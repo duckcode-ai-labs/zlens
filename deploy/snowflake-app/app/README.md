@@ -4,6 +4,9 @@ Governed analytics in your Snowflake account: a semantic layer, certified answer
 and Apps. This free app serves **one person**. ZLens runs here, reads only what you grant it, and
 keeps its projects on a volume in your account.
 
+New to ZLens? Follow the [step-by-step setup guide with screenshots](https://zlens.app/guides/snowflake-get-started.html):
+Get, set up, ask, review and certify, in 20 short steps.
+
 When you get the app, Snowflake gives it what it needs to run: a small compute pool, its own address,
 and an extra-small warehouse for its queries. ZLens starts by itself.
 
@@ -18,16 +21,20 @@ several lines, run each line, or select them all and press **Run**: Snowsight's 
 statement at the cursor.
 
 1. **Name the person who uses ZLens.** Open **Apps** in Snowsight's left menu, then this app, then its
-   **Configurations** tab. Pick a warehouse at the top of the page first (Snowsight needs one to save),
-   then select **Review**, enter that person's Snowflake user name, and **Save**. When it is saved, the
-   tab shows a green **Configured** badge with the name. If it still shows **Review**, open Review and
-   Save again. Or in SQL:
+   **Configurations** tab. Pick a warehouse at the top of the page first (Snowsight needs one to save).
+   Then find **Snowflake user who uses ZLens**, select its **Review**, enter that person's Snowflake
+   user name, and **Save**. Snowsight may list **Stage for ZLens backups (optional)** above it: leave
+   that one for now. It takes a stage name, not a user (see **Backups** below). When the user is
+   saved, the tab shows a green **Configured** badge with the name. If it still shows **Review**, open
+   Review and Save again. Or in SQL:
 
    ```sql
    ALTER APPLICATION ZLENS_APP SET CONFIGURATION ZLENS_USER VALUE = 'THEIR_USER';
    ```
 
-2. **Grant one database.** Repeat the schema lines for each schema ZLens should read in that database:
+2. **Grant the data ZLens may read.** Repeat the schema lines for each schema ZLens should read, and the
+   database line for each database (ZLens reads every database granted to it; you choose the schemas
+   it reads when you open it):
 
    ```sql
    GRANT USAGE ON DATABASE MY_DB TO APPLICATION ZLENS_APP;
@@ -43,14 +50,10 @@ statement at the cursor.
    GRANT APPLICATION ROLE ZLENS_APP.app_user TO ROLE THEIR_ROLE;
    ```
 
-4. **Let ZLens ask Claude** (optional). If the app's **Permissions** tab does not show `CORTEX_USER`
-   as granted yet:
+4. **Open it.** Press **Launch app** on the app's page in Snowsight (next section).
 
-   ```sql
-   GRANT DATABASE ROLE SNOWFLAKE.CORTEX_USER TO APPLICATION ZLENS_APP;
-   ```
-
-5. **Open it.** Press **Launch app** on the app's page in Snowsight (next section).
+There's usually nothing to grant for Ask: Snowflake gives apps access to Cortex. If ZLens says Ask isn't
+ready, it shows the one line to run.
 
 ## Try it on Snowflake's sample data
 
@@ -82,16 +85,24 @@ data into a database you own (about 1.7 million rows), then grant that database 
    GRANT SELECT ON ALL TABLES IN SCHEMA ZLENS_SAMPLE.TPCH TO APPLICATION ZLENS_APP;
    ```
 
-3. **Open ZLens.** Within a minute or two it says it read 4 tables in ZLENS_SAMPLE and drafted 4 models
-   and 3 joins. Review the drafts and accept the ones that passed.
+3. **Open ZLens.** It asks which schemas to read. TPCH holds 4 tables, so it is ticked already: press
+   **Read these tables**. In seconds it says **Ready to ask**; the data checks run in the background,
+   and within a minute or two the strip at the top says it drafted 4 models and 3 joins. Review the
+   drafts and accept the ones that passed.
 
 4. **Ask** "Which 5 nations had the most order revenue in 1997?" The answer is labeled **AI-generated**:
    five rows, UNITED STATES first at 1,419,081,800.96. Ask "What was our payroll in 1997?" and ZLens
    says **Not in this data** and runs no query.
 
-5. **Certify it.** On the first answer, select **Save as saved query**, give it a name and an owner, and
-   **Save draft**. Open it under **Saved queries**. In **Compare with the old report**, upload the report
-   you trust today; for this sample, save these lines as `old-report.csv`:
+5. **Certify it.** On the first answer, select **Save as saved query**, check its name and owner, and
+   **Save draft**. ZLens says **Saved as a draft. Review it**: select **Review it** (it is also on the
+   **Drafts** tab of **Saved queries**). Press **Run** and look at the five rows, read **How it's worked
+   out** and **Checks**, then select **Certify** and **I reviewed it — certify**. Ask the first question
+   again: the answer is now **Certified**. It runs the saved query you reviewed, not SQL that AI wrote.
+
+   Optional, before you certify: compare it with the report you trust today. In the saved query's **⋯**
+   menu, select **Compare with an old report** and upload the file. For this sample, save these lines as
+   `old-report.csv`:
 
    ```csv
    N_NATIONKEY,N_NAME,ORDER_REVENUE
@@ -104,8 +115,8 @@ data into a database you own (about 1.7 million rows), then grant that database 
 
    ZLens says **Matches: 5 of 5 rows, every value**. It matches the file's columns to the answer's by
    name, ignoring case, spaces and underscores; if the answer's columns are named differently, change
-   the file's first line to match. Select **Certify**, then ask the first question again: the answer is
-   now **Certified**.
+   the file's first line to match. When you then certify, the receipt records the match. A match is
+   not needed to certify.
 
 6. **Clean up** when you are done:
 
@@ -175,14 +186,40 @@ one person.
 
 ## What ZLens does first
 
-Once it has the database, ZLens reads every schema in it the app can see, then drafts the models
-(entities, their keys and the joins between them) from those tables. A strip at the top says so while
-it runs, in a minute or two, then points to the drafts in **Modeling**. Nothing is saved until you
-review them.
+ZLens asks first, then reads fast, and does the slow work in the background:
+
+1. **Choose your data.** The first time you open ZLens, it lists the schemas of every database granted
+   to it, each with its tables, rows, size and how many tables declare their keys, and two estimates:
+   reading the names (seconds to minutes) and the background checks (time and credits). With 100
+   tables or fewer in all, every schema is ticked already; otherwise start with one area, under 100
+   tables, and add more later. A schema that is not listed needs a grant (step 2); the list shows the
+   lines with this app's name filled in.
+2. **Read these tables.** ZLens reads names, types, comments and declared keys: no table is scanned.
+   The page shows the tables read so far, and **Stop** stops it within seconds. When it is done, ZLens
+   is **Ready to ask**: answers are labeled **AI-generated** until you review the drafts.
+3. **The data checks, in the background.** Unless you untick **Check the data in the background**,
+   ZLens then checks the keys, joins and rules behind the drafted models, smallest tables first, and
+   builds the search index. Tables over 10 million rows are checked on a block sample, and the drafts
+   say "checked on a sample". Each check has a 60-second limit: a table that runs over is listed, not
+   waited for, with **Check this table now**. A strip at the top shows the counts as they go ("Checking
+   keys and joins: 312 of 1,240 tables"); when the checks end, it points to the drafts in
+   **Modeling**. Nothing is saved until you review them.
+4. **Setup page.** **Settings » Database** shows every stage with its counts, the time so far, an
+   estimate of the time left and of the warehouse credits, and what could not be checked. **Pause**
+   stops the checks; **Resume** picks up where they stopped, asking nothing again that was already
+   answered. A restart, ZLens's own idle stop or an upgrade resumes them the same way.
+5. **Check faster (optional).** Before reading, you can have the background checks run on a Small or
+   Medium size of the app's own warehouse (`<app>_WH`): about the same credits, sooner. It goes back
+   to extra-small when the checks end. If Snowflake refuses the resize, the checks run on extra-small
+   and the Setup page says why.
+
+The launcher page shows the same status before ZLens opens ("ZLens is ready to ask. Background checks:
+25%."). An install that was set up before keeps its models: nothing is read or drafted again on an
+upgrade.
 
 **Tables added later.** The grants in step 2 cover the tables and views that exist when you run them.
 After you add tables or schemas, run those grant lines again for them, then in ZLens open
-**Settings » Database » Apply and synchronize**.
+**Settings » Database**, tick them and press **Read these tables**.
 
 ## AI: Claude through Snowflake Cortex
 
@@ -198,7 +235,19 @@ After you add tables or schemas, run those grant lines again for them, then in Z
   inside your account. Indexing costs about a cent of Snowflake credits for a small project (about
   $0.35 for one with hundreds of tables, the first time; after that only new text is embedded). Turn
   it off in **Settings » AI provider » Search**.
-- **Without `CORTEX_USER`** (step 4), Ask is off. Everything else works.
+- **Usually nothing to grant.** Snowflake gives apps access to Cortex, so the app's **Permissions** tab
+  usually shows the `CORTEX_USER` database role as granted. An admin can restrict it, and where Claude is
+  not in your account's region, Cortex needs cross-region inference.
+- **Ask checks itself.** When ZLens starts, it asks Cortex for one word. If that fails, Ask, Settings and
+  the launcher say "Ask is not ready" with the one line an `ACCOUNTADMIN` runs: the `CORTEX_USER` grant with
+  your app's name, or the account's cross-region setting. While Ask is not ready, ZLens checks again every
+  few minutes for an hour; **Check again** over Ask checks at once. Where Snowflake keeps the Cortex REST API
+  off for the account, a working `AI_COMPLETE` counts as ready: nothing to do.
+- **When Claude Sonnet 5.5 is not offered to your account**, Ask uses the next Claude model Cortex offers
+  you (`claude-opus-5-5`, then `claude-sonnet-4-6`, then `claude-sonnet-4-5`), and **Settings » AI provider**
+  says "Ask uses" that model. A model you name there is never replaced.
+- **When Ask stops waiting** (its time limit, or you press Stop), ZLens cancels the Cortex query still
+  running on the app's warehouse, so the warehouse stops too.
 
 ## Operations
 
@@ -227,7 +276,7 @@ CALL ZLENS_APP.app_public.app_url();
 ```
 
 The launcher page (**Launch app**) uses three short calls instead, so it can show progress: the
-first reads ZLens's state, its address and the person it serves, and starts nothing; the second
+first reads ZLens's state, its address, the person it serves, and setup's status with whether Ask is ready, and starts nothing; the second
 lists, by name only, the databases ZLens can read (at most 5), so the page can say when none is
 granted yet; the third starts a stopped ZLens and returns at once. Any user of the app may call them:
 
@@ -319,8 +368,10 @@ An open ZLens tab does not keep it running: ZLens stops after 60 minutes with no
 
 The app asks for three account privileges, each shown on its **Permissions** tab: `BIND SERVICE
 ENDPOINT` (its own address), `CREATE COMPUTE POOL` (one small pool) and `CREATE WAREHOUSE` (its own
-extra-small warehouse), plus the `SNOWFLAKE.CORTEX_USER` database role for Claude. It creates no
-listings, shares or external access integrations.
+extra-small warehouse). The tab usually also shows the `SNOWFLAKE.CORTEX_USER` database role for Claude
+as granted: Snowflake gives apps access to Cortex, so there's usually nothing to grant for it. The app
+creates no listings,
+shares or external access integrations.
 
 When you press **Get**, Snowflake's dialog also lists, under **Future upgrades**, privileges a later
 version could be granted without asking again: `EXECUTE TASK`, `EXECUTE MANAGED TASK`,

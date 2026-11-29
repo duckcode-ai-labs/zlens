@@ -17,7 +17,7 @@ export function appearanceChoice(mode: ThemeMode): 'paper' | 'white' | 'obsidian
   return 'paper';
 }
 
-/** Settings » Appearance: the theme (it used to sit in every page's header). */
+/** Settings » Appearance: the theme (it used to sit in every page's header), and whether Ask's home shows the certify guide. */
 export function AppearanceSettings() {
   const themeMode = useNotebookStore((state) => state.themeMode);
   const dispatch = useDispatch();

@@ -13,10 +13,17 @@ GRANT USAGE ON SCHEMA app_public TO APPLICATION ROLE app_user;
 
 -- Who uses ZLens: entered on the app's Configurations tab (or ALTER APPLICATION ... SET CONFIGURATION
 -- zlens_user VALUE = '...'). ZLens reads it on every sign-in; until it is set, ZLens shows the steps.
+--
+-- Snowsight does not list the configurations in the order this script defines them: it shows
+-- ZLENS_BACKUP_STAGE above ZLENS_USER, as SHOW CONFIGURATIONS does (by name, it seems; Snowflake documents no
+-- order and no way to set one). In the V18 test a first-time admin typed the user into the backup stage.
+-- Renaming either would lose the values installed apps hold, so each description says first whether it is
+-- required, and the README and the launcher name the user's row. The stage's description stays no longer than the
+-- 224 characters V18 installed with (Snowflake documents no limit for it; privilege descriptions stop at 200).
 ALTER APPLICATION SET CONFIGURATION DEFINITION zlens_user
   TYPE = STRING
   LABEL = 'Snowflake user who uses ZLens'
-  DESCRIPTION = 'The one Snowflake user this free app serves (their user name, for example JSMITH). Anyone else who opens ZLens is refused.'
+  DESCRIPTION = 'Required. The one Snowflake user this free app serves (their user name, for example JSMITH). Anyone else who opens ZLens is refused.'
   APPLICATION_ROLES = (app_admin)
   SENSITIVE = FALSE;
 
@@ -26,7 +33,7 @@ ALTER APPLICATION SET CONFIGURATION DEFINITION zlens_user
 ALTER APPLICATION SET CONFIGURATION DEFINITION zlens_backup_stage
   TYPE = STRING
   LABEL = 'Stage for ZLens backups (optional)'
-  DESCRIPTION = 'A stage you own, as DATABASE.SCHEMA.STAGE. First grant this app USAGE on its database, USAGE on its schema, and READ, WRITE on the stage. ZLens copies its projects there once a day; the copies stay if the app is uninstalled.'
+  DESCRIPTION = 'Optional: leave it empty unless you made a backup stage. A stage name, not a user: MY_DB.MY_SCHEMA.ZLENS_BACKUPS. Grant this app USAGE on its database, USAGE on its schema, and READ, WRITE on the stage.'
   APPLICATION_ROLES = (app_admin)
   SENSITIVE = FALSE;
 
@@ -286,6 +293,23 @@ CREATE OR REPLACE VIEW app_public.history AS
   FROM core.history_log;
 GRANT SELECT ON VIEW app_public.history TO APPLICATION ROLE app_admin;
 
+-- Setup's status (onboarding design P5): while ZLens reads the chosen schemas and checks the data in the
+-- background, the container keeps one row here (stage, one line, a percent), so the launcher page can say
+-- "ZLens is ready to ask. Background checks: 25%." before ZLens opens. No data, no SQL, no names of the
+-- person's tables: the stage and counts only. Written only while setup works; kept through upgrades.
+CREATE TABLE IF NOT EXISTS core.setup_status (
+  id NUMBER,
+  updated_at TIMESTAMP_TZ,
+  stage VARCHAR,
+  line VARCHAR,
+  percent NUMBER
+);
+-- Ask's readiness (fix plan risk 3) rides in the same row: whether Ask's Snowflake Cortex is set up, as ZLens last
+-- checked it with one tiny Cortex call, and the one line an ACCOUNTADMIN runs when it is not (the CORTEX_USER grant
+-- with this app's name, or the account's cross-region setting). Its words, the fix line, the model and the time:
+-- never SQL, questions, rows or the customer's data. Added to an existing table on upgrade.
+ALTER TABLE core.setup_status ADD COLUMN IF NOT EXISTS ask_readiness VARIANT;
+
 -- Launch app (V2): Snowsight's Launch app button opens this page (manifest default_streamlit). It
 -- starts ZLens when it has stopped, waits until Snowflake reports it READY, and only then offers
 -- Open ZLens and its address, so no one lands on Snowflake's "service is not yet running" page. It
@@ -295,8 +319,8 @@ GRANT SELECT ON VIEW app_public.history TO APPLICATION ROLE app_admin;
 -- Once ZLens is ready it checks again every minute for 10 minutes, then stops so the warehouse can
 -- suspend, and every state says when it was checked. app_url() stays for SQL.
 
--- The state the launcher shows: the service status, its address and the configured ZLens user.
--- Starts nothing. READY means the service is RUNNING and its container reports READY (a service
+-- The state the launcher shows: the service status, its address, the configured ZLens user, and setup's
+-- status when there is one (onboarding design P5), with Ask's readiness in it. Starts nothing. READY means the service is RUNNING and its container reports READY (a service
 -- reports RUNNING; READY is its container's state); RUNNING with a container not ready yet is PENDING.
 CREATE OR REPLACE PROCEDURE app_public.launcher_status()
 RETURNS VARIANT
@@ -307,6 +331,7 @@ DECLARE
   svc_status VARCHAR DEFAULT '';
   url VARCHAR DEFAULT '';
   zlens_user VARCHAR DEFAULT '';
+  setup VARIANT DEFAULT NULL;
   ready_containers INTEGER DEFAULT 0;
   other_containers INTEGER DEFAULT 0;
   services RESULTSET;
@@ -354,7 +379,16 @@ BEGIN
   EXCEPTION WHEN OTHER THEN
     NULL;
   END;
-  RETURN OBJECT_CONSTRUCT('status', :svc_status, 'url', :url, 'zlens_user', :zlens_user);
+  BEGIN
+    SELECT OBJECT_CONSTRUCT('stage', stage, 'line', line, 'percent', percent, 'updated_at', updated_at, 'ask_readiness', ask_readiness)
+      INTO :setup
+      FROM core.setup_status
+      ORDER BY updated_at DESC
+      LIMIT 1;
+  EXCEPTION WHEN OTHER THEN
+    NULL;
+  END;
+  RETURN OBJECT_CONSTRUCT('status', :svc_status, 'url', :url, 'zlens_user', :zlens_user, 'setup', :setup);
 END;
 $$;
 GRANT USAGE ON PROCEDURE app_public.launcher_status() TO APPLICATION ROLE app_user;

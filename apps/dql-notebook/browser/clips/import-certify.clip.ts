@@ -13,12 +13,12 @@ clip('import-certify', async ({ page, sample, director }) => {
   await openAndRecord(page, director, server.baseUrl);
 
   await director.click(page.getByRole('button', { name: 'Saved queries', exact: true }).first());
-  await director.click(page.getByRole('button', { name: 'Start import' }));
+  await director.click(page.getByTestId('saved-queries-home').getByRole('button', { name: 'Import', exact: true }));
   await director.click(page.getByRole('button', { name: 'Local path', exact: true }), { after: 300 });
   await director.type(page.getByPlaceholder(/^\.\/queries/), './legacy', { clear: true });
   await director.beat(500);
   await director.type(page.getByPlaceholder('auto'), 'commerce', { clear: true });
-  await director.type(page.getByPlaceholder('analytics'), 'analytics@jaffle.shop', { clear: true, delay: 25 });
+  await director.type(page.getByPlaceholder('Person or team to ask'), 'analytics@jaffle.shop', { clear: true, delay: 25 });
   await director.click(page.getByRole('button', { name: 'Generate DQL drafts' }), { after: 300 });
 
   // One draft per query: the workbook's Custom SQL, the template's native queries, the script's report.

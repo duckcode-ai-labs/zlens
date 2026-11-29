@@ -15,6 +15,30 @@ const setup = read('setup.sql');
 const readme = read('README.md');
 
 describe('the app package for Snowflake', () => {
+  it('keeps every role and privilege description in the manifest within Snowflake\'s 200 characters', () => {
+    // Snowflake refuses the whole version when one is longer (093303); V18 first failed on CREATE WAREHOUSE at 201.
+    const manifest = yaml.load(read('manifest.yml')) as {
+      privileges?: Array<Record<string, { description?: string }>>;
+      snowflake_database?: { roles?: Array<Record<string, { description?: string }>> };
+    };
+    const entries = [...(manifest.privileges ?? []), ...(manifest.snowflake_database?.roles ?? [])];
+    expect(entries.length).toBeGreaterThan(0);
+    for (const entry of entries) {
+      for (const [name, value] of Object.entries(entry)) {
+        expect(value.description, name).toBeTruthy();
+        expect(value.description!.length, name).toBeLessThanOrEqual(200);
+      }
+    }
+  });
+
+  it('links the step-by-step setup guide on the website from the readme and the launcher\'s set-up page', () => {
+    const guide = 'https://zlens.app/guides/snowflake-get-started.html';
+    expect(readme.split('\n').slice(0, 12).join('\n')).toContain(guide);
+    const launcher = read('launcher/launcher.py');
+    expect(launcher).toContain(`TUTORIAL_URL = "${guide}"`);
+    expect(launcher).toMatch(/Set up ZLens first[\s\S]*TUTORIAL_URL[\s\S]*SETUP_RECHECK_FOR_SECONDS - \(now/);
+  });
+
   it('lists the compute pool it creates in marketplace.yml', () => {
     const family = /INSTANCE_FAMILY\s*=\s*([A-Z0-9_]+)/.exec(setup)?.[1];
     expect(family).toBe('CPU_X64_XS');
@@ -149,6 +173,10 @@ describe('the app package for Snowflake', () => {
     expect(status).toContain("svc_status := IFF(ready_containers > 0 AND other_containers = 0, 'READY', 'PENDING');");
     expect(status).toContain("SYS_CONTEXT('SNOWFLAKE$APPLICATION', 'GET_CONFIGURATION_VALUE', 'ZLENS_USER')");
     expect(status).not.toMatch(/RESUME|SUSPEND;|CREATE /);
+    // Setup's status (onboarding design P5): the row ZLens keeps in core.setup_status, returned as `setup`.
+    expect(setup).toMatch(/CREATE TABLE IF NOT EXISTS core\.setup_status \(\s+id NUMBER,\s+updated_at TIMESTAMP_TZ,\s+stage VARCHAR,\s+line VARCHAR,\s+percent NUMBER\s+\);/);
+    expect(status).toContain('FROM core.setup_status');
+    expect(status).toContain("RETURN OBJECT_CONSTRUCT('status', :svc_status, 'url', :url, 'zlens_user', :zlens_user, 'setup', :setup);");
     // Start only resumes a stopped ZLens and returns at once: no long wait inside a page's call.
     const start = procedure('launcher_start');
     expect(start).toMatch(/IF \(svc_status = 'SUSPENDED'\) THEN\s+BEGIN\s+ALTER COMPUTE POOL IDENTIFIER\(:pool\) RESUME;[\s\S]*?ALTER SERVICE core\.zlens RESUME;/);
@@ -162,6 +190,29 @@ describe('the app package for Snowflake', () => {
     }
   });
 
+  it('Ask readiness rides in setup\'s status: one column in core.setup_status, returned in `setup`, shown on the ready page', () => {
+    // One table, one write, one read (no table of its own): a column added to P5's row, also on upgrade.
+    expect(setup).toContain('ALTER TABLE core.setup_status ADD COLUMN IF NOT EXISTS ask_readiness VARIANT;');
+    expect(setup).not.toMatch(/core\.ask_readiness/);
+    expect(setup).not.toMatch(/ON (TABLE|VIEW) [a-z_.]*setup_status[a-z_]* TO APPLICATION ROLE/i);
+    const status = procedure('launcher_status');
+    expect(status).toContain("SELECT OBJECT_CONSTRUCT('stage', stage, 'line', line, 'percent', percent, 'updated_at', updated_at, 'ask_readiness', ask_readiness)");
+    expect(status).toContain("RETURN OBJECT_CONSTRUCT('status', :svc_status, 'url', :url, 'zlens_user', :zlens_user, 'setup', :setup);");
+    const page = read('launcher/launcher.py');
+    const ready = branch(page, 'if name == "READY" and status["url"]:');
+    expect(ready).toMatch(/st\.info\(setup_line\)\n\s+show_ask\(ask_readiness\(status\.get\("setup"\)\), setup_line, moment\)[\s\S]*?st\.link_button/);
+    // The words, the fix line and who runs it are ZLens's (settings/ask-readiness.ts); setup's line already says the
+    // headline when Ask is not ready, so the warning gives the reason and the line without repeating it.
+    expect(page).toMatch(/def show_ask\(ask, setup_line, moment\):[\s\S]*?said = ask\["headline"\] in setup_line[\s\S]*?st\.warning\(reason if said and reason else f"\*\*\{ask\['headline'\]\}\*\* \{reason\}"\.strip\(\)\)[\s\S]*?st\.caption\(ask\["fixIntro"\]\)\n\s+st\.code\(ask\["fixSql"\], language="sql"\)/);
+    expect(page).not.toMatch(/CORTEX_ENABLED_CROSS_REGION/);
+    // ZLens checks Ask as it starts, on Check again and when a page asks after 10 minutes, not every minute: the
+    // time is said as the last check, with the day when not today (V18 p2 test: "Checked at 12:31" read as now).
+    expect(page).toContain('checked_at = f" Last checked at {when}." if when else ""');
+    expect(page).toMatch(/def checked_clock\(value, moment\):[\s\S]*?if checked\.date\(\) != moment\.date\(\):\n\s+return f"\{checked\.day\} \{checked:%b\} \{clock\(checked\)\}"/);
+    expect(readme).toContain('**Ask checks itself.**');
+    expect(readme).toContain("setup's status with whether Ask is ready");
+  });
+
   it('V2: the launcher page calls only the app\'s own procedures, and pins a Streamlit with link_button', () => {
     const page = read('launcher/launcher.py');
     const calls = [...page.matchAll(/session\.sql\("([^"]+)"\)/g)].map((match) => match[1]);
@@ -171,6 +222,8 @@ describe('the app package for Snowflake', () => {
     // The address is offered only once READY, with a copy of it in case the browser blocks the tab.
     expect(page).toMatch(/if name == "READY" and status\["url"\]:[\s\S]*?st\.link_button[\s\S]*?st\.code\(status\["url"\]/);
     expect(page.indexOf('st.link_button')).toBeGreaterThan(page.indexOf('if name == "READY"'));
+    // Once ready, setup's line from launcher_status() (onboarding design P5).
+    expect(page).toMatch(/setup_line = str\(\(status\.get\("setup"\) or \{\}\)\.get\("line"\) or ""\)\n\s+if setup_line:\n\s+st\.info\(setup_line\)/);
     const env = yaml.load(read('launcher/environment.yml')) as { channels: string[]; dependencies: string[] };
     expect(env.channels).toEqual(['snowflake']);
     const pin = env.dependencies.find((dep) => dep.startsWith('streamlit='));
@@ -359,11 +412,12 @@ describe('the app package for Snowflake', () => {
     const lines = /def grant_lines\(app\):[\s\S]*?return \(([\s\S]*?)\n    \)/.exec(page)?.[1] ?? '';
     expect(lines).toContain('GRANT USAGE ON DATABASE MY_DB TO APPLICATION {app};');
     expect(lines).not.toContain('CORTEX_USER');
-    // The set-up screen still offers Cortex, as the README's optional step 4, on its own line.
+    // No Cortex step on the set-up screen: every app may use Cortex through SNOWFLAKE.APP_PUBLIC (V18 test,
+    // 27 Nov 2026). The fix line shows only when ZLens's own Cortex check fails (show_ask, ZLens's fixSql).
     const setUp = branch(page, 'if not status["zlens_user"]:');
     expect(setUp).toContain("If you have not yet granted it a database (the README's step 2), run these too, ");
-    expect(setUp).toContain('"To let ZLens ask Claude (optional), also run this if the app\'s **Permissions** tab does not show "');
-    expect(setUp).toContain('st.code(cortex_line(app), language="sql")');
+    expect(setUp).not.toContain('CORTEX_USER');
+    expect(setUp).not.toContain('cortex_line');
     expect(page).toContain('return f"GRANT DATABASE ROLE SNOWFLAKE.CORTEX_USER TO APPLICATION {app};"');
     // The user's name in capitals when unquoted, as Snowflake shows it (tester: "ZLens serves Test_admin").
     expect(page).toContain('return name.upper() if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_$]*", name) else name');

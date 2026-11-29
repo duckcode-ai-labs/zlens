@@ -3,10 +3,12 @@ import { certifiedByLabel, certifierDisplayName, plainCertificationChecks } from
 import { useShallow } from 'zustand/react/shallow';
 import { useQuery } from '@tanstack/react-query';
 import { certificationFieldGaps, certificationFieldLabel, renderSemanticBlockSource } from '@zlens/core/blocks';
-import { AlertTriangle, Blocks, Bot, CheckCircle2, CheckSquare, ChevronLeft, ChevronRight, Code2, Database, FileInput, Loader2, MoreHorizontal, PanelBottomOpen, PanelRightOpen, Pencil, Play, Plus, Search, ShieldCheck, Sparkles, Square, Trash2, X, type LucideIcon } from 'lucide-react';
+import { AlertTriangle, Blocks, CheckCircle2, CheckSquare, ChevronLeft, ChevronRight, Circle, Code2, Database, FileInput, GitCompare, History, Loader2, MoreHorizontal, PanelBottomOpen, PanelRightOpen, Pencil, Play, Plus, Search, ShieldCheck, Sparkles, Square, Trash2, X, type LucideIcon } from 'lucide-react';
 import { hostProposesCertification, hostReadOnly, readOnlyReason, useHostUi } from '../../host/host-ui';
 import { api, DqlApiError, type BlockCertificationOperationResult } from '../../api/client';
 import { importRunError, isHostRefusal, type ImportRunError } from './import-run-error';
+import { SavedQueriesHome } from './SavedQueriesHome';
+import { howItsWorkedOut, howSemanticIsWorkedOut, savedQueryChecks } from './saved-query-review';
 import { useDispatch, useNotebookStore } from '../../store/NotebookStore';
 import { useOperations } from '../../operations/OperationsProvider';
 import { newestMatchingBlockCertificationOperation } from '../../operations/operation-state';
@@ -74,7 +76,7 @@ import type { Theme, ThemeMode } from '../../themes/notebook-theme';
 import { ReportComparePanel, verdictTone } from './ReportComparePanel';
 import { CertificationReportLines, certificationReportView, DiffersSinceCertifiedBadge, reportMatchReceipt, SavedQueryReportCheck, useQueryReportMatch } from './SavedQueryReportCheck';
 import { isSnowflakeApp, useSnowflakeApp } from '../../snowflake-app/snowflake-app-mode';
-import { builderQueryWords, editedSavedQueryTags, importAddSqlStep, importContextHint, importDraftWords, importEmptyMessage, importHelpLine, importSourceModes, importStartDetail, noDomainLabel, savedQueryDomainWords, savedQueryFolderWords, savedQueryTagsShown, semanticLayerName, sourceEditorWords, sqlConvertHint, sqlPlaceholder } from '../../snowflake-app/snowflake-app-words';
+import { builderQueryWords, editedSavedQueryTags, importAddSqlStep, importContextHint, importDraftWords, importEmptyMessage, importHelpLine, importSourceModes, noDomainLabel, savedQueryDomainWords, savedQueryFolderWords, savedQueryTagsShown, sourceEditorWords, sqlConvertHint, sqlPlaceholder } from '../../snowflake-app/snowflake-app-words';
 import { SQLCellEditor } from '../cells/SQLCellEditor';
 import { ChartOutput, CHART_TYPE_OPTIONS, resolveChartType } from '../output/ChartOutput';
 import { MiniLineageGraph } from '../lineage/MiniLineageGraph';
@@ -250,6 +252,7 @@ export function BlockStudio() {
   const [bottomPaneCollapsed, setBottomPaneCollapsed] = useState(false);
   const [compactLayout, setCompactLayout] = useState(() => typeof window !== 'undefined' ? window.innerWidth < 900 : false);
   const [workspaceMode, setWorkspaceMode] = useState<BlockStudioWorkspaceMode>(() => state.blockStudioImportOpen ? 'import' : 'start');
+  const [newMenuRequested, setNewMenuRequested] = useState(false);
   const [editorMode, setEditorMode] = useState<BlockStudioEditorMode>('visual');
   const [aiDockOpen, setAiDockOpen] = useState(() => readBlockStudioBoolean('dql.block-studio.ai.open', false));
   const [aiDockWidth, setAiDockWidth] = useState(() => readBlockStudioNumber('dql.block-studio.ai.width', 420, 360, 520));
@@ -332,13 +335,6 @@ export function BlockStudio() {
   const dbtStatusQuery = useQuery({
     queryKey: ['block-studio', 'dbt-status'],
     queryFn: () => api.getBlockStudioDbtStatus(),
-    staleTime: 30_000,
-  });
-  // The tables ZLens indexed (Settings » Database). The Database tree here lists a dbt project's
-  // relations only, so without dbt the home said "0 tables" while 18 were indexed (V14).
-  const indexedTablesQuery = useQuery({
-    queryKey: ['block-studio', 'indexed-tables'],
-    queryFn: async () => (await api.getConnections()).metadataStatus?.relationCount ?? 0,
     staleTime: 30_000,
   });
   const semanticLayerQuery = useQuery({
@@ -814,6 +810,8 @@ export function BlockStudio() {
   // where the AI / import / manual choice is made.
   const beginNewWorkspace = () => {
     goToBlockStudioHome();
+    // The list opens with New saved query's choices showing: Ask AI, Build manually, Blank SQL query.
+    setNewMenuRequested(true);
   };
 
   const requestOpenBlock = (block: BlockEntry) => {
@@ -1686,7 +1684,7 @@ export function BlockStudio() {
           @keyframes dql-agent-run-spin { to { transform: rotate(360deg); } }
         `}</style>
         {/* Prototype toolbar: breadcrumb · status pill · Visual/Source toggle · actions */}
-        <div style={{ height: 46, flexShrink: 0, display: 'flex', alignItems: 'center', gap: 10, padding: '0 16px', borderBottom: `1px solid ${t.headerBorder}`, background: t.cellBg, overflowX: 'auto' }}>
+        <div style={blockToolbarStyles(t).row}>
           {leftPaneCollapsed && (
             <button
               onClick={() => setLeftPaneCollapsed(false)}
@@ -1739,10 +1737,10 @@ export function BlockStudio() {
               onClick={() => setContextInspectorOpen((open) => !open)}
             />
           )}
-          <div style={{ flex: 1 }} />
-          {/* Run, Save draft and Certify stay in view at any width (B10): the
-              toolbar scrolls sideways under them, never them off-screen. */}
-          <div data-block-toolbar-actions="" style={{ position: 'sticky', right: 0, zIndex: 2, flexShrink: 0, display: 'flex', alignItems: 'center', gap: 10, alignSelf: 'stretch', paddingLeft: 10, background: t.cellBg, boxShadow: `-8px 0 8px -8px ${t.headerBorder}` }}>
+          {/* Run, Save draft and Certify stay in view at any width (B10): when the
+              row is too narrow they wrap onto a second line, right-aligned. They
+              no longer sit over the row, which hid Context and the name (V18 p2). */}
+          <div data-block-toolbar-actions="" style={blockToolbarStyles(t).actions}>
           {/* The block overview has its own Run and Delete; the toolbar shows them only while editing. */}
           <BlockToolbarActions
             readOnly={readOnlyBlocks}
@@ -1845,16 +1843,20 @@ export function BlockStudio() {
               inline
             />
           ) : !hasActiveDraft ? (
-            <BlockStudioStartPage
-              dbtStatus={state.blockStudioDbtStatus}
-              semanticStats={semanticStats}
-              semanticObjectCount={semanticObjectCount}
-              databaseStats={{ ...databaseStats, tables: homeTableCount(databaseStats.tables, state.schemaTables.length, indexedTablesQuery.data) }}
-              onCreateSql={readOnlyBlocks ? undefined : () => beginManualDraft('custom')}
-              onCreateSemantic={readOnlyBlocks ? undefined : () => beginManualDraft('semantic')}
-              readOnlyReason={readOnlyBlocksReason}
+            // Saved queries opens on the list (the trust flow approved 2026-11-27).
+            <SavedQueriesHome
               onImport={readOnlyBlocks ? undefined : () => setWorkspaceMode('import')}
-              onBuildDql={() => openAskAi({ kind: 'build', initialInput: 'Draft a reusable saved query that ' })}
+              onAskAi={() => openAskAi({ kind: 'build', initialInput: 'Draft a reusable saved query that ' })}
+              onBuildManually={readOnlyBlocks ? undefined : () => beginManualDraft('semantic')}
+              onBlankSql={readOnlyBlocks ? undefined : () => beginManualDraft('custom')}
+              onReviewMetricDraft={(importId) => {
+                // A metric draft is reviewed and approved in the import it came from.
+                setWorkspaceMode('import');
+                void api.getBlockStudioImport(importId).then(setImportSession).catch(() => undefined);
+              }}
+              readOnlyReason={readOnlyBlocksReason}
+              openNewMenu={newMenuRequested}
+              onNewMenuShown={() => setNewMenuRequested(false)}
               t={t}
             />
           ) : editorMode === 'detail' ? (
@@ -1870,6 +1872,9 @@ export function BlockStudio() {
               proposes={proposesCertification}
               onOpenBuilder={() => setEditorMode('visual')}
               onOpenSource={() => setEditorMode('source')}
+              onModifyWithAi={readOnlyBlocks ? undefined : () => openAskAi({ kind: 'edit', initialInput: `Modify this saved query${activeBlockName ? ` (${activeBlockName})` : ''}: ` })}
+              problems={state.blockStudioValidation?.diagnostics.filter((item) => item.severity === 'error').length ?? 0}
+              runFailed={Boolean(runError)}
               onOpenReplacement={openReplacementBlock}
               onDelete={readOnlyBlocks ? undefined : () => state.activeBlockPath && requestDeleteBlock(state.activeBlockPath, state.blockStudioMetadata?.name || activeBlockName || state.activeBlockPath)}
               onRun={() => void handleRun()}
@@ -2402,6 +2407,39 @@ function ExplorerTabButton({
 }
 
 /**
+ * The editor toolbar's row and its action group. The row wraps instead of
+ * scrolling sideways: before, the actions sat over the row (sticky), so at
+ * about 1024px they covered Context ("Con…") and squeezed the name to nothing.
+ * Wrapped, the actions keep to the right on their own line.
+ */
+export function blockToolbarStyles(t: Theme): { row: React.CSSProperties; actions: React.CSSProperties } {
+  return {
+    row: {
+      minHeight: 46,
+      flexShrink: 0,
+      display: 'flex',
+      flexWrap: 'wrap',
+      alignItems: 'center',
+      columnGap: 10,
+      rowGap: 6,
+      padding: '8px 16px',
+      borderBottom: `1px solid ${t.headerBorder}`,
+      background: t.cellBg,
+    },
+    actions: {
+      marginLeft: 'auto',
+      maxWidth: '100%',
+      display: 'flex',
+      flexWrap: 'wrap',
+      justifyContent: 'flex-end',
+      alignItems: 'center',
+      columnGap: 10,
+      rowGap: 6,
+    },
+  };
+}
+
+/**
  * The toolbar's action buttons. Under a host without dataset.author the person
  * may look and run, but not create, delete, save, certify or ask AI to change:
  * those are left out and the toolbar says why once.
@@ -2433,14 +2471,16 @@ export function BlockToolbarActions(props: {
       {!readOnly && activeBlockPath && !detail && (
         <TemplateButton label="Delete" Icon={Trash2} variant="danger" title="Delete this saved query" onClick={props.onDelete} />
       )}
-      {!readOnly && <TemplateButton label="New saved query" Icon={Plus} onClick={props.onNew} />}
+      {/* On the Saved queries list its own New saved query holds the choices; from a saved query, this one goes there. */}
+      {!readOnly && hasActiveDraft && <TemplateButton label="New saved query" Icon={Plus} onClick={props.onNew} />}
       {hasActiveDraft && (
         <>
           {/* A saved block gets one AI action, Modify with AI; Ask AI is for a block not saved yet. */}
           {!readOnly && !activeBlockPath && <TemplateButton label="Ask AI" Icon={Sparkles} onClick={props.onAsk} />}
           {/* Modify the block currently in the editor — the governed cascade in
               edit mode (workspaceContext.mode='edit' + blockPath). */}
-          {!readOnly && activeBlockPath && <TemplateButton label="Modify with AI" Icon={Sparkles} onClick={props.onModify} />}
+          {/* On the saved query's page it is in the page's ⋯ menu (the trust flow approved 2026-11-27). */}
+          {!readOnly && activeBlockPath && !detail && <TemplateButton label="Modify with AI" Icon={Sparkles} onClick={props.onModify} />}
           {!detail && <TemplateButton label="Run" Icon={Play} onClick={props.onRun} busy={props.running} />}
           {!readOnly && (
             <>
@@ -2726,286 +2766,6 @@ function DeleteBlockDialog({
           </button>
         </div>
       </div>
-    </div>
-  );
-}
-
-export function BlockStudioStartPage({
-  dbtStatus,
-  semanticStats,
-  semanticObjectCount,
-  databaseStats,
-  onCreateSql,
-  onCreateSemantic,
-  readOnlyReason,
-  onImport,
-  onBuildDql,
-  t,
-}: {
-  dbtStatus: BlockStudioDbtStatus | null;
-  semanticStats: {
-    metrics: number;
-    measures: number;
-    dimensions: number;
-    timeDimensions: number;
-    entities: number;
-    hierarchies: number;
-    semanticModels: number;
-    savedQueries: number;
-  };
-  semanticObjectCount: number;
-  databaseStats: { schemas: number; tables: number; columns: number };
-  onCreateSql?: () => void;
-  onCreateSemantic?: () => void;
-  readOnlyReason?: string;
-  onImport?: () => void;
-  onBuildDql: () => void;
-  t: Theme;
-}) {
-  const manualActions = [
-    onCreateSql && {
-      title: 'Blank SQL query',
-      detail: 'Start with an empty custom query.',
-      action: onCreateSql,
-      label: 'Create',
-      Icon: Code2,
-    },
-    onCreateSemantic && {
-      title: 'Query from metrics',
-      detail: 'Build directly from governed metrics.',
-      action: onCreateSemantic,
-      label: 'Build',
-      Icon: Blocks,
-    },
-  ].filter((card): card is NonNullable<typeof card> => Boolean(card));
-  const snowflakeApp = useSnowflakeApp();
-  const dbtReady = Boolean(dbtStatus?.artifacts.manifest.exists);
-  const semanticMetricCount = dbtStatus?.counts.metrics ?? semanticStats.metrics;
-  const sourceSummary = dbtStatus
-    ? `${dbtStatus.counts.models} dbt models · ${semanticMetricCount} MetricFlow metrics`
-    : 'Waiting for dbt artifacts';
-  const projectLabel = dbtStatus?.projectName || dbtStatus?.projectPath?.split('/').filter(Boolean).pop() || 'dbt project';
-
-  return (
-    <div style={{ height: '100%', overflow: 'auto', padding: 22, display: 'grid', gap: 14, alignContent: 'start', background: t.appBg }}>
-      <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 16, flexWrap: 'wrap' }}>
-        <div>
-          <div style={{ fontSize: 20, fontWeight: 800, color: t.textPrimary, fontFamily: t.font }}>Create saved queries</div>
-          <div style={{ fontSize: 12, color: t.textMuted, lineHeight: 1.45, marginTop: 5, maxWidth: 560, fontFamily: t.font }}>
-            Start from SQL you already have, or describe the business asset you want ZLens to build from project context.
-          </div>
-        </div>
-        {/* The app for Snowflake has no dbt project: no dbt chip there (V14). */}
-        {snowflakeApp ? null : (
-        <div style={{ display: 'flex', alignItems: 'center', gap: 7, padding: '7px 10px', border: `1px solid ${dbtReady ? '#2ea04340' : t.headerBorder}`, borderRadius: 8, background: dbtReady ? '#2ea0430d' : t.cellBg }}>
-          <CheckCircle2 size={15} strokeWidth={2} color={dbtReady ? '#2ea043' : t.textMuted} aria-hidden="true" />
-          <span style={{ fontSize: 11, color: dbtReady ? '#2ea043' : t.textMuted, fontWeight: 700, fontFamily: t.font }}>
-            {dbtReady ? 'dbt ready' : 'dbt pending'}
-          </span>
-        </div>
-        )}
-      </div>
-
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: 10 }}>
-        <PrimaryStartAction
-          title="Ask AI"
-          detail="Describe the business asset you need. ZLens uses this domain's saved queries, models, and semantic metrics to draft it."
-          label="Describe the query"
-          Icon={Bot}
-          onClick={onBuildDql}
-          t={t}
-        />
-        {onImport && (
-          <PrimaryStartAction
-            title="Import SQL"
-            detail={importStartDetail(snowflakeApp)}
-            label="Start import"
-            Icon={FileInput}
-            onClick={onImport}
-            t={t}
-          />
-        )}
-        {onCreateSemantic && (
-          <PrimaryStartAction
-            title="Build manually"
-            detail="Use the visual semantic builder for multiple metrics, compatible dimensions, time grain, filters, and chart intent."
-            label="Open builder"
-            Icon={Blocks}
-            onClick={onCreateSemantic}
-            t={t}
-          />
-        )}
-      </div>
-      {readOnlyReason && !onCreateSemantic && (
-        <div style={{ fontSize: 12, color: t.textMuted, fontFamily: t.font }}>{readOnlyReason}</div>
-      )}
-
-      <details style={importDisclosureStyle(t)}>
-        <summary style={importSummaryStyle(t)}>Manual options</summary>
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))', gap: 10 }}>
-          {manualActions.map((card) => (
-            <CompactStartTile
-              key={card.title}
-              title={card.title}
-              detail={card.detail}
-              label={card.label}
-              Icon={card.Icon}
-              onClick={card.action}
-              t={t}
-            />
-          ))}
-        </div>
-      </details>
-
-      <section style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))', gap: 8 }}>
-        {snowflakeApp ? null : <ReadinessChip Icon={Database} label={projectLabel ? `${projectLabel} dbt` : 'dbt context'} value={sourceSummary} tone={dbtReady ? 'success' : 'neutral'} t={t} />}
-        <ReadinessChip Icon={Database} label="Database" value={`${databaseStats.tables.toLocaleString()} ${databaseStats.tables === 1 ? 'table' : 'tables'}`} tone={databaseStats.tables > 0 ? 'success' : 'neutral'} t={t} />
-        <ReadinessChip Icon={Blocks} label={semanticLayerName(snowflakeApp)} value={`${semanticObjectCount} objects`} tone={semanticObjectCount > 0 ? 'success' : 'neutral'} t={t} />
-      </section>
-    </div>
-  );
-}
-
-function PrimaryStartAction({
-  title,
-  detail,
-  label,
-  Icon,
-  onClick,
-  t,
-}: {
-  title: string;
-  detail: string;
-  label: string;
-  Icon: LucideIcon;
-  onClick: () => void;
-  t: Theme;
-}) {
-  return (
-    <button
-      onClick={onClick}
-      style={{
-        border: `1px solid ${t.accent}`,
-        borderRadius: 8,
-        background: t.cellBg,
-        color: t.textPrimary,
-        cursor: 'pointer',
-        display: 'grid',
-        gridTemplateColumns: '42px minmax(0, 1fr) auto',
-        gap: 12,
-        alignItems: 'center',
-        padding: 16,
-        minHeight: 104,
-        textAlign: 'left',
-        fontFamily: t.font,
-        boxShadow: `inset 0 0 0 1px ${t.accent}22`,
-      }}
-    >
-      <span style={{ width: 42, height: 42, borderRadius: 8, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', background: `${t.accent}18`, color: t.accent }}>
-        <Icon size={20} strokeWidth={2} aria-hidden="true" />
-      </span>
-      <span style={{ display: 'grid', gap: 5, minWidth: 0 }}>
-        <span style={{ fontSize: 15, fontWeight: 850, color: t.textPrimary }}>{title}</span>
-        <span style={{ fontSize: 12, color: t.textMuted, lineHeight: 1.4 }}>{detail}</span>
-      </span>
-      <span style={{ color: '#ffffff', background: t.accent, borderRadius: 6, padding: '7px 10px', fontSize: 11, fontWeight: 800, whiteSpace: 'nowrap' }}>
-        {label}
-      </span>
-    </button>
-  );
-}
-
-function CompactStartTile({
-  title,
-  detail,
-  label,
-  Icon,
-  onClick,
-  t,
-}: {
-  title: string;
-  detail: string;
-  label: string;
-  Icon: LucideIcon;
-  onClick: () => void;
-  t: Theme;
-}) {
-  return (
-    <button
-      onClick={onClick}
-      style={{
-        textAlign: 'left',
-        background: t.cellBg,
-        border: `1px solid ${t.headerBorder}`,
-        borderRadius: 8,
-        padding: 12,
-        cursor: 'pointer',
-        color: t.textPrimary,
-        display: 'grid',
-        gridTemplateColumns: '30px minmax(0, 1fr)',
-        gap: 10,
-        minHeight: 94,
-        fontFamily: t.font,
-        alignItems: 'start',
-      }}
-    >
-      <span style={{ width: 30, height: 30, borderRadius: 7, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', background: `${t.accent}14`, color: t.accent }}>
-        <Icon size={16} strokeWidth={2} aria-hidden="true" />
-      </span>
-      <span style={{ display: 'grid', gap: 5, minWidth: 0 }}>
-        <span style={{ fontSize: 13, fontWeight: 800, color: t.textPrimary }}>{title}</span>
-        <span style={{ fontSize: 11, color: t.textMuted, lineHeight: 1.35 }}>{detail}</span>
-        <span style={{ color: t.accent, fontSize: 11, fontWeight: 800 }}>{label}</span>
-      </span>
-    </button>
-  );
-}
-
-function StartPill({ label, t }: { label: string; t: Theme }) {
-  return (
-    <span style={{
-      border: `1px solid ${t.headerBorder}`,
-      borderRadius: 999,
-      color: t.textSecondary,
-      background: t.btnBg,
-      fontSize: 10,
-      fontWeight: 750,
-      padding: '3px 7px',
-      lineHeight: 1.2,
-      whiteSpace: 'nowrap',
-    }}>
-      {label}
-    </span>
-  );
-}
-
-function ReadinessChip({
-  Icon,
-  label,
-  value,
-  tone,
-  t,
-}: {
-  Icon: LucideIcon;
-  label: string;
-  value: string;
-  tone: 'success' | 'neutral';
-  t: Theme;
-}) {
-  const color = tone === 'success' ? '#2ea043' : t.textMuted;
-  return (
-    <div style={{ border: `1px solid ${t.headerBorder}`, borderRadius: 8, background: t.cellBg, padding: '9px 10px', display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
-      <span style={{ color, display: 'inline-flex', flexShrink: 0 }}>
-        <Icon size={15} strokeWidth={2} aria-hidden="true" />
-      </span>
-      <span style={{ display: 'grid', gap: 2, minWidth: 0 }}>
-        <span style={{ fontSize: 10, color: t.textMuted, fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.04em', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-          {label}
-        </span>
-        <span style={{ fontSize: 12, color: t.textPrimary, fontWeight: 700, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-          {value}
-        </span>
-      </span>
     </div>
   );
 }
@@ -3394,6 +3154,9 @@ export function BlockDetailView({
   proposes = false,
   onOpenBuilder,
   onOpenSource,
+  onModifyWithAi,
+  problems = 0,
+  runFailed = false,
   onOpenReplacement,
   onDelete,
   onRun,
@@ -3413,6 +3176,12 @@ export function BlockDetailView({
   proposes?: boolean;
   onOpenBuilder: () => void;
   onOpenSource: () => void;
+  /** Modify with AI: in the page's ⋯ menu. */
+  onModifyWithAi?: () => void;
+  /** Errors in the query, for the checks list. */
+  problems?: number;
+  /** The last run failed, for the checks list. */
+  runFailed?: boolean;
   onOpenReplacement?: (path: string) => void;
   onDelete?: () => void;
   onRun: () => void;
@@ -3439,6 +3208,28 @@ export function BlockDetailView({
   const upCount = lineageDetail?.incoming?.length ?? 0;
   const downCount = lineageDetail?.outgoing?.length ?? 0;
   const [lineageOpen, setLineageOpen] = useState(false);
+  // The ⋯ menu: Compare with an old report (optional), Modify with AI, Open in builder, History.
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [compareOpen, setCompareOpen] = useState(false);
+  const menuRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!menuOpen) return undefined;
+    const close = (event: MouseEvent) => { if (!menuRef.current?.contains(event.target as Node)) setMenuOpen(false); };
+    const escape = (event: KeyboardEvent) => { if (event.key === 'Escape') setMenuOpen(false); };
+    document.addEventListener('mousedown', close);
+    document.addEventListener('keydown', escape);
+    return () => { document.removeEventListener('mousedown', close); document.removeEventListener('keydown', escape); };
+  }, [menuOpen]);
+  const workedOut = semanticFields ? howSemanticIsWorkedOut(semanticFields) : howItsWorkedOut(queryBody);
+  const checks = savedQueryChecks({
+    ran: Boolean(preview || lastRun),
+    runFailed,
+    problems,
+    owner: metadata?.owner,
+    parameters,
+    tests,
+    ...(certified && metadata?.certification ? { certifiedChecks: plainCertificationChecks(receiptLines.checks) } : {}),
+  });
   const upstreamNames = ((lineageDetail?.incoming ?? []) as Array<{ node?: { name?: string } }>).map((item) => item.node?.name).filter(Boolean).slice(0, 3) as string[];
   const downstreamNames = ((lineageDetail?.outgoing ?? []) as Array<{ node?: { name?: string } }>).map((item) => item.node?.name).filter(Boolean).slice(0, 3) as string[];
   const sectionLabel: React.CSSProperties = { fontSize: 11, fontWeight: 700, letterSpacing: '0.05em', textTransform: 'uppercase', color: t.textMuted, marginBottom: 8, fontFamily: t.font };
@@ -3451,7 +3242,6 @@ export function BlockDetailView({
     ['Last run', preview || lastRun ? (typeof lastRunDuration === 'number' ? `${(lastRunDuration / 1000).toFixed(1)}s` : 'Completed') : 'Not run yet'],
     ['Rows', preview ? String(preview.result.rowCount ?? preview.result.rows.length) : lastRun ? String(lastRun.rowCount) : '—'],
     ['Used in', downCount > 0 ? `${downCount} downstream` : '—'],
-    ['Tests', tests.length > 0 ? `${tests.length} declared` : 'None yet'],
   ];
   return (
     <div style={{ height: '100%', overflow: 'auto', background: t.appBg }}>
@@ -3463,7 +3253,7 @@ export function BlockDetailView({
           </span>
           <div style={{ flex: 1, minWidth: 0 }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: 9, flexWrap: 'wrap' }}>
-              <span style={{ fontSize: 17, fontWeight: 700, color: t.textPrimary, fontFamily: t.fontMono, letterSpacing: '-0.01em' }}>{name}</span>
+              <span style={{ fontSize: 17, fontWeight: 700, color: t.textPrimary, fontFamily: t.fontMono, letterSpacing: '-0.01em', overflowWrap: 'anywhere', minWidth: 0 }}>{name}</span>
               {metadata?.reviewStatus ? <BlockStatusBadge status={certified && metadata.certificationSourceChanged ? 'pending_recertification' : proposed ? 'proposed' : metadata.reviewStatus} t={t} /> : null}
               <DiffersSinceCertifiedBadge since={comparedSince} />
               {metadata?.reviewStatus === 'deprecated' ? (
@@ -3499,9 +3289,6 @@ export function BlockDetailView({
             {metadata?.reviewStatus === 'deprecated' && onOpenReplacement ? (
               <OpenReplacementButton info={{ status: metadata.reviewStatus, replacedBy: metadata.replacedBy, deprecatedOn: metadata.deprecatedOn, replacement: metadata.replacement }} t={t} onOpen={onOpenReplacement} />
             ) : null}
-            <button type="button" onClick={onOpenBuilder} style={{ display: 'inline-flex', alignItems: 'center', gap: 7, height: 32, padding: '0 14px', borderRadius: 8, border: 'none', background: t.accent, color: '#fff', fontSize: 12.5, fontWeight: 650, cursor: 'pointer', fontFamily: t.font, boxShadow: '0 1px 4px rgba(107,93,211,0.25)' }}>
-              <Pencil size={13} strokeWidth={1.75} /> Open in builder
-            </button>
             <button type="button" onClick={onRun} disabled={running} style={{ display: 'inline-flex', alignItems: 'center', gap: 6, height: 32, padding: '0 13px', borderRadius: 8, border: `1px solid ${t.headerBorder}`, background: t.cellBg, color: t.textSecondary, fontSize: 12.5, fontWeight: 600, cursor: 'pointer', fontFamily: t.font, opacity: running ? 0.7 : 1 }}>
               {running ? <Loader2 size={12} style={{ animation: 'dql-agent-run-spin 0.8s linear infinite' }} /> : <Play size={11} fill="currentColor" />} Run
             </button>
@@ -3510,9 +3297,29 @@ export function BlockDetailView({
                 <Trash2 size={14} />
               </button>
             ) : null}
-            <button type="button" title="History and metadata" onClick={onOpenHistory} style={{ width: 32, height: 32, borderRadius: 8, border: `1px solid ${t.headerBorder}`, background: t.cellBg, color: t.textMuted, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', cursor: 'pointer' }}>
-              <MoreHorizontal size={15} />
-            </button>
+            <div ref={menuRef} style={{ position: 'relative' }}>
+              <button type="button" title="More" aria-label="More" aria-haspopup="menu" aria-expanded={menuOpen} onClick={() => setMenuOpen((open) => !open)} style={{ width: 32, height: 32, borderRadius: 8, border: `1px solid ${t.headerBorder}`, background: t.cellBg, color: t.textMuted, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', cursor: 'pointer' }}>
+                <MoreHorizontal size={15} />
+              </button>
+              {menuOpen ? (
+                <div role="menu" style={{ position: 'absolute', right: 0, top: 'calc(100% + 6px)', zIndex: 20, width: 250, background: t.cellBg, border: `1px solid ${t.headerBorder}`, borderRadius: 8, boxShadow: '0 10px 30px rgba(0,0,0,0.18)', padding: 4, display: 'grid' }}>
+                  {[
+                    ...(metadata?.name && blockPath ? [{ label: 'Compare with an old report', detail: 'Optional: check every value against an export of the report it replaces.', Icon: GitCompare, action: () => setCompareOpen(true) }] : []),
+                    ...(onModifyWithAi ? [{ label: 'Modify with AI', detail: undefined, Icon: Sparkles, action: onModifyWithAi }] : []),
+                    { label: 'Open in builder', detail: undefined, Icon: Pencil, action: onOpenBuilder },
+                    { label: 'History and details', detail: undefined, Icon: History, action: onOpenHistory },
+                  ].map(({ label, detail, Icon, action }) => (
+                    <button key={label} type="button" role="menuitem" onClick={() => { setMenuOpen(false); action(); }} style={{ display: 'grid', gridTemplateColumns: '20px minmax(0, 1fr)', gap: 8, alignItems: 'start', textAlign: 'left', background: 'transparent', border: 'none', borderRadius: 6, padding: '7px 8px', cursor: 'pointer', color: t.textPrimary, fontFamily: t.font }}>
+                      <Icon size={14} color={t.accent} style={{ marginTop: 1 }} />
+                      <span style={{ display: 'grid', gap: 2 }}>
+                        <span style={{ fontSize: 12.5, fontWeight: 600 }}>{label}</span>
+                        {detail ? <span style={{ fontSize: 11, color: t.textMuted, lineHeight: 1.35 }}>{detail}</span> : null}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              ) : null}
+            </div>
           </div>
         </div>
 
@@ -3530,7 +3337,8 @@ export function BlockDetailView({
           ))}
         </div>
 
-        {metadata?.name && blockPath ? (
+        {/* Optional (the trust flow approved 2026-11-27): opened from ⋯, and shown while a comparison stands. */}
+        {metadata?.name && blockPath && (compareOpen || reportCheck.status?.match) ? (
           <SavedQueryReportCheck name={metadata.name} path={blockPath} certified={certified} status={reportCheck.status} onRecorded={reportCheck.reload} primaryButton={primaryImportButtonStyle(t)} t={t} />
         ) : null}
 
@@ -3568,37 +3376,50 @@ export function BlockDetailView({
 
         {/* DQL source. In the app for Snowflake (V4 review) the page shows the SQL the saved query runs instead: the
             saved query's own source (`block "…" {`, its tags, the format line) is ZLens's file, not the reviewer's. */}
+        {workedOut ? (
+          <div data-testid="saved-query-worked-out">
+            <div style={sectionLabel}>How it&apos;s worked out</div>
+            <div style={{ fontSize: 13, lineHeight: 1.55, color: t.textSecondary }}>{workedOut}</div>
+          </div>
+        ) : null}
         {snowflakeApp ? (
           queryBody ? (
-            <div data-testid="saved-query-sql">
-              <div style={sectionLabel}>SQL</div>
+            <details data-testid="saved-query-sql">
+              <summary style={{ ...sectionLabel, cursor: 'pointer' }}>SQL</summary>
               <pre style={{ margin: 0, border: '1px solid var(--border-subtle)', background: t.cellBg, borderRadius: 9, padding: '13px 15px', fontSize: 11.5, lineHeight: 1.65, fontFamily: t.fontMono, whiteSpace: 'pre', overflowX: 'auto', color: t.textPrimary, maxHeight: 320, overflowY: 'auto' }}>{dedentSql(queryBody)}</pre>
-            </div>
+            </details>
           ) : null
         ) : (
-        <div>
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8 }}>
-            <span style={{ ...sectionLabel, marginBottom: 0 }}>{sourceEditorWords(snowflakeApp).section}</span>
-            <button type="button" onClick={onOpenSource} style={{ display: 'inline-flex', alignItems: 'center', gap: 5, border: 'none', background: 'none', color: t.accent, fontSize: 11.5, fontWeight: 600, cursor: 'pointer', fontFamily: t.font, padding: 0 }}>
-              {sourceEditorWords(snowflakeApp).open} <ChevronRight size={11} strokeWidth={2} />
-            </button>
-          </div>
+        // Folded; opening it in the editor stays one click, beside the fold.
+        <div style={{ position: 'relative' }}>
+          <button type="button" onClick={onOpenSource} style={{ position: 'absolute', top: 0, right: 0, display: 'inline-flex', alignItems: 'center', gap: 5, border: 'none', background: 'none', color: t.accent, fontSize: 11.5, fontWeight: 600, cursor: 'pointer', fontFamily: t.font, padding: 0 }}>
+            {sourceEditorWords(snowflakeApp).open} <ChevronRight size={11} strokeWidth={2} />
+          </button>
+        <details>
+          <summary style={{ ...sectionLabel, cursor: 'pointer' }}>{sourceEditorWords(snowflakeApp).section}</summary>
           <pre style={{ margin: 0, border: '1px solid var(--border-subtle)', background: t.cellBg, borderRadius: 9, padding: '13px 15px', fontSize: 11.5, lineHeight: 1.65, fontFamily: t.fontMono, whiteSpace: 'pre', overflowX: 'auto', color: t.textPrimary, maxHeight: 320, overflowY: 'auto' }}>{source.trim() || 'Open the builder to author this saved query.'}</pre>
+        </details>
         </div>
         )}
 
-        {/* tests + lineage */}
+        {/* checks + lineage */}
         <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 20 }}>
-          <div>
-            <div style={sectionLabel}>Tests</div>
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-              {tests.length > 0 ? tests.map((test) => (
-                <div key={test} style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12 }}>
-                  <CheckCircle2 size={13} color="var(--status-success)" strokeWidth={2} style={{ flexShrink: 0 }} />
-                  <span style={{ fontFamily: t.fontMono, color: t.textSecondary }}>{test}</span>
-                </div>
-              )) : <span style={{ fontSize: 11.5, color: t.textMuted }}>No tests yet. Tests are optional: add assertions in the builder to check the result each time it is certified.</span>}
-            </div>
+          <div data-testid="saved-query-checks">
+            <div style={sectionLabel}>Checks</div>
+            <ul style={{ listStyle: 'none', margin: 0, padding: 0, display: 'flex', flexDirection: 'column', gap: 6 }}>
+              {checks.map((check) => (
+                <li key={check.label} style={{ display: 'flex', alignItems: 'flex-start', gap: 8, fontSize: 12 }}>
+                  {check.state === 'passed'
+                    ? <CheckCircle2 size={13} color="var(--status-success)" strokeWidth={2} style={{ flexShrink: 0, marginTop: 1 }} aria-label="passed" />
+                    : check.state === 'failed'
+                      ? <AlertTriangle size={13} color="var(--status-warning)" strokeWidth={2} style={{ flexShrink: 0, marginTop: 1 }} aria-label="not passed" />
+                      : <Circle size={13} color={t.textMuted} strokeWidth={2} style={{ flexShrink: 0, marginTop: 1 }} aria-label="not checked yet" />}
+                  <span style={{ color: t.textSecondary }}>
+                    {check.label}{check.detail ? <span style={{ color: t.textMuted }}> · {check.detail}</span> : null}
+                  </span>
+                </li>
+              ))}
+            </ul>
           </div>
           <div>
             <button type="button" onClick={() => setLineageOpen((open) => !open)} style={{ display: 'flex', alignItems: 'center', gap: 6, border: 'none', background: 'none', cursor: 'pointer', padding: 0, fontFamily: t.font, marginBottom: 8 }}>
@@ -4548,6 +4369,7 @@ export function BlockStudioImportWorkspace({
   const [uploadNote, setUploadNote] = useState<string | null>(null);
   const [domain, setDomain] = useState(defaultDomain);
   const [owner, setOwner] = useState(defaultOwner);
+  const ownerTyped = useRef(Boolean(defaultOwner));
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [savingAll, setSavingAll] = useState(false);
@@ -4570,6 +4392,16 @@ export function BlockStudioImportWorkspace({
   const [metricDraftsBusy, setMetricDraftsBusy] = useState<string | null>(null);
   const [metricDraftsMessage, setMetricDraftsMessage] = useState<string | null>(null);
   const [metricDraftsDone, setMetricDraftsDone] = useState<Record<string, 'approved' | 'discarded'>>({});
+
+  // The owner is the person importing, as in Ask's "Save as a draft": filled in from who is signed in, never guessed.
+  useEffect(() => {
+    if (defaultOwner) return undefined;
+    let cancelled = false;
+    api.getIdentity()
+      .then((id) => { if (!cancelled && id?.owner && !ownerTyped.current) setOwner(id.owner); })
+      .catch(() => { /* identity is optional: the owner is then typed */ });
+    return () => { cancelled = true; };
+  }, [defaultOwner]);
 
   useEffect(() => {
     setMetricDraftsMessage(null);
@@ -5101,9 +4933,10 @@ export function BlockStudioImportWorkspace({
   };
 
   return (
-    <div style={{ position: 'relative', height: '100%', display: 'grid', gridTemplateRows: '80px minmax(0, 1fr)', minHeight: 0, background: t.appBg, borderRadius: inline ? 0 : 8 }}>
-      <header style={{ borderBottom: `1px solid ${t.headerBorder}`, background: t.cellBg, padding: '14px 14px 12px', display: 'flex', alignItems: 'center', gap: 14, minWidth: 0 }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 260 }}>
+    <div style={{ position: 'relative', height: '100%', display: 'grid', gridTemplateRows: 'auto minmax(0, 1fr)', minHeight: 0, background: t.appBg, borderRadius: inline ? 0 : 8 }}>
+      {/* Wraps when the page is narrow: the steps and the close button go on a second line instead of past the right edge. */}
+      <header style={{ borderBottom: `1px solid ${t.headerBorder}`, background: t.cellBg, padding: '14px 14px 12px', display: 'flex', flexWrap: 'wrap', alignItems: 'center', columnGap: 14, rowGap: 10, minWidth: 0 }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10, flex: '0 1 auto', minWidth: 0 }}>
           <span style={{ width: 34, height: 34, borderRadius: 8, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', color: t.accent, background: `${t.accent}16`, flexShrink: 0 }}>
             <Sparkles size={17} strokeWidth={2} aria-hidden="true" />
           </span>
@@ -5114,17 +4947,16 @@ export function BlockStudioImportWorkspace({
             </span>
           </span>
         </div>
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(130px, 1fr))', gap: 6, width: 'min(560px, 44vw)', minWidth: 390 }}>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: 6, flex: '1 1 390px', maxWidth: 560, minWidth: 0 }}>
           <ImportStep index={1} active={activeStep === 1} complete={Boolean(session)} title="Source" detail={mode === 'paste' ? 'Paste SQL' : mode === 'upload' ? 'Upload files' : 'Local path'} t={t} />
           <ImportStep index={2} active={activeStep === 2} complete={smartCounts.ready > 0 || smartCounts.saved > 0} title="Draft" detail={session ? `${session.candidates.length} saved queries · ${readyCount} ready` : importDraftWords(snowflakeApp).generateStep} t={t} />
           <ImportStep index={3} active={activeStep === 3} complete={certifiedCount > 0} title="Review" detail={certifiedCount > 0 ? `${certifiedCount} certified` : draftSavedCount > 0 ? `${draftSavedCount} draft${draftSavedCount === 1 ? '' : 's'} saved · certify next` : 'Preview and certify'} t={t} />
         </div>
-        <div style={{ flex: 1 }} />
         <button
           onClick={onClose}
           title="Close import"
           aria-label="Close import"
-          style={{ ...secondaryImportButtonStyle(t), width: 32, height: 32, padding: 0, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}
+          style={{ ...secondaryImportButtonStyle(t), width: 32, height: 32, padding: 0, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0, marginLeft: 'auto' }}
         >
           <X size={15} strokeWidth={2} aria-hidden="true" />
         </button>
@@ -5196,7 +5028,7 @@ export function BlockStudioImportWorkspace({
                     <input value={domain} onChange={(event) => setDomain(event.target.value)} placeholder="auto" style={importInputStyle(t)} />
                   </FieldLabel>
                   <FieldLabel label="Owner" t={t}>
-                    <input value={owner} onChange={(event) => setOwner(event.target.value)} placeholder="analytics" style={importInputStyle(t)} />
+                    <input value={owner} onChange={(event) => { ownerTyped.current = true; setOwner(event.target.value); }} placeholder={IMPORT_OWNER_HINT} style={importInputStyle(t)} />
                   </FieldLabel>
                 </div>
                 <button
@@ -5230,6 +5062,16 @@ export function BlockStudioImportWorkspace({
               </div>
             ) : (
               <>
+                <ImportResult
+                  queryDrafts={session.candidates.length}
+                  metricDrafts={metricDrafts && metricDrafts.importId === session.id ? metricDrafts.items.length : 0}
+                  leftOut={session.skippedStatements?.length ?? 0}
+                  onReview={() => {
+                    const first = visibleCandidates[0] ?? session.candidates[0];
+                    if (first) setSelectedId(first.id);
+                  }}
+                  t={t}
+                />
                 <div style={{ display: 'grid', gap: 8 }}>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
                     <span style={{ fontSize: 12, fontWeight: 800, color: t.textPrimary, fontFamily: t.font }}>Drafts</span>
@@ -5298,7 +5140,8 @@ export function BlockStudioImportWorkspace({
                   </button>
                 )}
                 {(session.skippedStatements?.length ?? 0) > 0 && (
-                  <details style={{ border: `1px solid ${t.headerBorder}`, borderRadius: 8, padding: '8px 10px' }}>
+                  // Open: what was left out, and why, is part of the result (a newcomer looks for their sheets here).
+                  <details open style={{ border: `1px solid ${t.headerBorder}`, borderRadius: 8, padding: '8px 10px' }}>
                     <summary style={{ cursor: 'pointer', fontSize: 12, fontWeight: 800, color: t.textSecondary, fontFamily: t.font }}>
                       Left out ({session.skippedStatements!.length})
                     </summary>
@@ -6074,6 +5917,43 @@ function ImportStep({ index, active, complete, title, detail, t }: { index: numb
   );
 }
 
+/** The files Import reads, said before anything is added (the trust flow approved 2026-11-27). */
+export const IMPORT_READS: ReadonlyArray<{ what: string; files: string }> = [
+  { what: 'SQL', files: '.sql files' },
+  { what: 'Tableau', files: 'workbooks, .twb or .twbx' },
+  { what: 'Power BI', files: 'a template (.pbit), model.bim, or TMDL files' },
+];
+/** The Owner box's hint on Import. It was "analytics", which read like a real value (V18 p2 test). */
+export const IMPORT_OWNER_HINT = 'Person or team to ask';
+export const IMPORT_PBIX_NOTE = '.pbix can\'t be read: in Power BI, use File › Export › Power BI template, then import the .pbit.';
+
+/**
+ * What an import made, at the top of its list: query drafts, metric drafts, and what was left out (each with its
+ * reason, below). Each draft waits for review; none answers until it is certified.
+ */
+export function ImportResult({ queryDrafts, metricDrafts, leftOut, onReview, t }: { queryDrafts: number; metricDrafts: number; leftOut: number; onReview: () => void; t: Theme }) {
+  const plural = (count: number, one: string, many: string) => `${count} ${count === 1 ? one : many}`;
+  const parts = [
+    plural(queryDrafts, 'query draft', 'query drafts'),
+    ...(metricDrafts > 0 ? [plural(metricDrafts, 'metric draft', 'metric drafts')] : []),
+    ...(leftOut > 0 ? [`Left out ${leftOut}`] : []),
+  ];
+  const drafts = queryDrafts + metricDrafts;
+  return (
+    <div data-testid="import-result" style={{ border: `1px solid ${t.headerBorder}`, borderRadius: 8, background: t.appBg, padding: '10px 12px', display: 'grid', gap: 8 }}>
+      <span style={{ fontSize: 12.5, fontWeight: 800, color: t.textPrimary, fontFamily: t.font }}>{parts.join(' · ')}</span>
+      <span style={{ fontSize: 11, color: t.textMuted, fontFamily: t.font, lineHeight: 1.4 }}>
+        Each draft waits for your review; none answers questions until you certify it.{leftOut > 0 ? ' What was left out, and why, is listed below.' : ''}
+      </span>
+      {queryDrafts > 0 ? (
+        <button type="button" onClick={onReview} style={{ ...primaryImportButtonStyle(t), justifySelf: 'start' }}>
+          {drafts === 1 ? 'Review the draft' : `Review the ${drafts} drafts`}
+        </button>
+      ) : null}
+    </div>
+  );
+}
+
 function ImportGuide({ t }: { t: Theme }) {
   const snowflakeApp = useSnowflakeApp();
   const items = [
@@ -6084,6 +5964,15 @@ function ImportGuide({ t }: { t: Theme }) {
   return (
     <div style={{ display: 'grid', gap: 12 }}>
       <EmptyPanel message={importEmptyMessage(snowflakeApp)} />
+      <div data-testid="import-reads" style={{ border: `1px solid ${t.headerBorder}`, borderRadius: 8, background: t.appBg, padding: 12, display: 'grid', gap: 6 }}>
+        <span style={{ fontSize: 12, fontWeight: 700, color: t.textPrimary, fontFamily: t.font }}>Bring in the SQL behind your existing reports. Each query becomes a draft for you to review. It reads:</span>
+        <ul style={{ margin: 0, paddingLeft: 18, display: 'grid', gap: 3 }}>
+          {IMPORT_READS.map((item) => (
+            <li key={item.what} style={{ fontSize: 11.5, color: t.textSecondary, fontFamily: t.font }}><strong>{item.what}</strong>: {item.files}</li>
+          ))}
+        </ul>
+        <span style={{ fontSize: 11, color: t.textMuted, fontFamily: t.font, lineHeight: 1.4 }}>{IMPORT_PBIX_NOTE}</span>
+      </div>
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: 10 }}>
         {items.map(([index, title, detail]) => (
           <div key={title} style={{ border: `1px solid ${t.headerBorder}`, borderRadius: 8, background: t.appBg, padding: 12, display: 'grid', gap: 6 }}>
@@ -6836,7 +6725,7 @@ function StatusWorkflow({
   );
 }
 
-function CertificationChecklistPanel({
+export function CertificationChecklistPanel({
   result,
   proposes = false,
   t,
@@ -6914,22 +6803,46 @@ function CertificationChecklistPanel({
         correction: 'Update the saved query, run it again, and retry certification.',
         action: message === 'The query must run successfully.' ? 'run_again' : 'edit_source',
       }));
-  const accent = result.pending ? t.accent : result.ok ? '#3fb950' : '#d29922';
+  // Certify on a saved query AI wrote stops once, on purpose, for the person's
+  // own review. When that is the only thing left, it is the normal last step,
+  // not a failure: say so calmly and put the button first.
+  const lastStepIsReview = !result.pending
+    && !result.ok
+    && Boolean(onConfirmAiReview)
+    && awaitsOnlyAiReview(issues)
+    && items.every(([, ok, required]) => ok || !required);
+  const accent = result.pending || lastStepIsReview ? t.accent : result.ok ? '#3fb950' : '#d29922';
+  const panelRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    // The panel sits in a short bottom pane: bring the review button into view.
+    if (lastStepIsReview) panelRef.current?.scrollIntoView?.({ block: 'nearest' });
+  }, [lastStepIsReview]);
+  const checkedAt = lastStepIsReview ? undefined : checkedAtLabel(checklist?.checkedAt);
   return (
-    <div style={{ margin: '12px 12px 0', border: `1px solid ${accent}55`, borderRadius: 8, background: `${accent}0d`, padding: 12, display: 'grid', gap: 10 }}>
+    <div ref={panelRef} style={{ margin: '12px 12px 0', border: `1px solid ${accent}55`, borderRadius: 8, background: `${accent}0d`, padding: 12, display: 'grid', gap: 10 }}>
       <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
         <span style={{ fontSize: 12, fontWeight: 800, color: accent, fontFamily: t.font }}>
-          {certificationPanelHeading(result, proposes)}
+          {certificationPanelHeading(result, proposes, lastStepIsReview)}
         </span>
-        {checklist?.checkedAt && <span style={{ fontSize: 10, color: t.textMuted, fontFamily: t.fontMono }}>{checklist.checkedAt}</span>}
+        {checkedAt && <span style={{ fontSize: 10, color: t.textMuted }}>{checkedAt}</span>}
       </div>
       <div style={{ fontSize: 12, color: t.textMuted, lineHeight: 1.45 }}>
         {result.pending
           ? result.message ?? 'The exact draft is saved and the certification gates are running in the background.'
           : result.ok
           ? certificationPassedLine(Boolean(checklist?.tests), proposes)
+          : lastStepIsReview
+          ? CERTIFY_REVIEW_LINE
           : `The draft is saved. Certification stopped with ${issues.length || 1} required fix${issues.length === 1 ? '' : 'es'}; nothing was partially certified.`}
       </div>
+      {lastStepIsReview && onConfirmAiReview && (
+        <div style={{ display: 'flex', gap: 7, flexWrap: 'wrap' }}>
+          <button type="button" onClick={onConfirmAiReview} style={primaryImportButtonStyle(t)}>
+            I reviewed it — certify
+          </button>
+          <button type="button" onClick={onEditSource} style={secondaryImportButtonStyle(t)}>Edit the SQL</button>
+        </div>
+      )}
       {result.pending && (
         <div style={{ display: 'grid', gap: 5 }}>
           <div style={{ height: 5, borderRadius: 999, background: t.headerBorder, overflow: 'hidden' }}>
@@ -6951,7 +6864,7 @@ function CertificationChecklistPanel({
         </div>
       )}
       {result.error && issues.length === 0 && <div style={{ fontSize: 12, color: '#f85149' }}>{result.error}</div>}
-      {!result.pending && !result.ok && issues.length > 0 && (
+      {!result.pending && !result.ok && !lastStepIsReview && issues.length > 0 && (
         <div style={{ display: 'grid', gap: 8 }}>
           <div style={{ fontSize: 10, color: '#d29922', textTransform: 'uppercase', fontWeight: 800 }}>
             Fixes before certification · {issues.length}
@@ -7038,8 +6951,28 @@ function CertificationChecklistPanel({
   );
 }
 
+/** What the last step asks when the only thing left is the person's review of what AI wrote. */
+export const CERTIFY_REVIEW_LINE = 'AI wrote this saved query, and it passed its checks. Look over its SQL and the rows it returns. If they look right, confirm you reviewed it.';
+
+/**
+ * True when every remaining issue is the explicit review of what AI wrote:
+ * the normal last step of certifying an Ask answer, not a failed check.
+ */
+export function awaitsOnlyAiReview(issues: ReadonlyArray<{ action?: string; code?: string }>): boolean {
+  return issues.length > 0 && issues.every((issue) => issue.action === 'confirm_ai_review' || issue.code === 'ai_review_required');
+}
+
+/** "Checked 6:45 PM" in the viewer's own time, not a raw UTC timestamp. */
+export function checkedAtLabel(checkedAt: string | undefined): string | undefined {
+  if (!checkedAt) return undefined;
+  const when = new Date(checkedAt);
+  if (Number.isNaN(when.getTime())) return undefined;
+  return `Checked ${when.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}`;
+}
+
 /** The checklist panel's heading: under a host that certifies through review, Certify proposes. */
-export function certificationPanelHeading(result: { pending?: boolean; ok?: boolean }, proposes = false): string {
+export function certificationPanelHeading(result: { pending?: boolean; ok?: boolean }, proposes = false, lastStepIsReview = false): string {
+  if (lastStepIsReview && !result.pending && !result.ok) return 'One last step: confirm you reviewed it';
   if (proposes) return result.pending ? 'Proposing certification' : result.ok ? 'Certification proposed' : 'Unable to propose certification';
   return result.pending ? 'Certification running' : result.ok ? 'Saved query certified' : 'Unable to certify';
 }
@@ -7659,18 +7592,13 @@ function filterDatabaseTree(tree: DatabaseSchemaNode[], query: string): Database
 
 /**
  * The crumb after "Saved queries" in its toolbar. With nothing open the open-source page says "sql"
- * (or "semantic"); the app for Snowflake says nothing there, "Import SQL" while importing, and
+ * (or "semantic"); the app for Snowflake says nothing there, "Import" while importing, and
  * "New saved query" for an unnamed draft (V14).
  */
 export function savedQueriesCrumb(input: { name?: string | null; hasActiveDraft: boolean; importing: boolean; semantic: boolean; snowflakeApp: boolean }): string | null {
   if (input.name) return input.name;
-  if (input.snowflakeApp) return input.hasActiveDraft ? 'New saved query' : input.importing ? 'Import SQL' : null;
+  if (input.snowflakeApp) return input.hasActiveDraft ? 'New saved query' : input.importing ? 'Import' : null;
   return input.hasActiveDraft ? 'new_block' : input.semantic ? 'semantic' : 'sql';
-}
-
-/** The tables the Saved queries home counts: the most any source knows of (the tree, the schema list, the index). */
-export function homeTableCount(treeTables: number, schemaTables: number, indexedTables: number | null | undefined): number {
-  return Math.max(treeTables, schemaTables, typeof indexedTables === 'number' && Number.isFinite(indexedTables) ? indexedTables : 0);
 }
 
 function summarizeDatabaseTree(tree: DatabaseSchemaNode[]): { schemas: number; tables: number; columns: number } {

@@ -754,14 +754,79 @@ export interface SetupLaunchResponse {
   requiresDbtReapply: boolean;
   shouldOpen: boolean;
   reason: 'first_install' | 'version_upgrade' | null;
-  /** The ZLens app for Snowflake: it sets itself up, so the setup wizard stays closed. */
+  /** The ZLens app for Snowflake: its connection is set up; the wizard asks only what it reads (onboarding design P3). */
   snowflakeAppManaged?: boolean;
+  /** In the app: where setup stands. */
+  setupStage?: WarehouseSetupStage;
+}
+
+/** "Check faster" (onboarding design P7): the app's own warehouse a size up for the background checks. */
+export type CheckWarehouseSize = 'XSMALL' | 'SMALL' | 'MEDIUM';
+
+/** Where a two-stage setup stands (onboarding design P3). */
+export type WarehouseSetupStage = 'choose' | 'reading' | 'ready' | 'checking' | 'checked' | 'failed' | 'stopped';
+
+export interface WarehouseSetupStatus {
+  stage: WarehouseSetupStage;
+  setup: {
+    version: 1;
+    connectionId: string;
+    scopes: Array<{ catalogOrDatabase: string; schemas: string[] }>;
+    check: boolean;
+    /** "Check faster": the size of the app's own warehouse for the checks (decision D6). */
+    checkSize?: CheckWarehouseSize;
+    /** How the checks draft: the Domain the drafts go in, staging copies too (Guided Setup's Rename, onboarding D8). */
+    draft?: { domain?: string; includeStaging?: boolean };
+    read: { state: 'running' | 'done' | 'failed' | 'stopped'; operationId?: string; startedAt?: string; at?: string; relations?: number; warnings?: string[]; error?: string };
+    checks?: {
+      state: 'running' | 'done' | 'failed' | 'stopped' | 'off';
+      operationId?: string;
+      startedAt?: string;
+      at?: string;
+      proposalId?: string;
+      drafted?: number;
+      search?: 'meaning' | 'words';
+      searchNote?: string;
+      error?: string;
+      /** What could not be checked, by table. */
+      problems?: Array<{ relations: string[]; kind: string; text: string }>;
+      /** Tables checked on a block sample. */
+      sampled?: number;
+      /** Statements an earlier run answered that this run did not ask again. */
+      resumed?: number;
+      /** The size the checks ran on, and why a resize was refused. */
+      warehouse?: { size: string; resized: boolean; refused?: string };
+      /** What the drafts hold, for Guided Setup's "Draft my models" card (onboarding design D8). */
+      summary?: {
+        models: number;
+        joins: number;
+        relations: number;
+        validated: boolean;
+        sampled: number;
+        /** Tables read but over the draft budget, left for Modeling to draft. */
+        leftOut?: number;
+        domain?: string;
+        stagingHidden?: Array<{ relation: string; finalRelation: string }>;
+        readNotes?: string[];
+      };
+    };
+  } | null;
+  /** The stage running, with its phase and counts. */
+  operation: LocalOperation | null;
+  /** Whether Ask's Snowflake Cortex is set up, as last checked (null before a check): the Setup page's Ask line. */
+  askReadiness?: AskReadiness | null;
 }
 
 /** The ZLens app for Snowflake setting itself up: reading the granted database's tables, drafting the models. */
 export interface SnowflakeAppSetupStatus {
   managed: boolean;
-  state: 'idle' | 'running' | 'done' | 'failed';
+  /** `ready`: names are read and Ask works; the data checks run (or ran) in the background. `stopped`: someone pressed Stop. */
+  state: 'idle' | 'running' | 'ready' | 'done' | 'failed' | 'stopped';
+  stage?: WarehouseSetupStage;
+  /** When ready: the background checks' own state. */
+  checks?: 'running' | 'done' | 'failed' | 'stopped' | 'off';
+  /** The installed app's name, for the grant SQL of a database or schema not listed. */
+  appName?: string;
   database?: string;
   schemas?: string[];
   relations?: number;
@@ -770,6 +835,11 @@ export interface SnowflakeAppSetupStatus {
   error?: string;
   at?: string;
   waitingDraft?: WaitingWarehouseDrafts | null;
+  operationId?: string;
+  /** The setup's background operation: its phase, counts and time so far. */
+  operation?: LocalOperation | null;
+  /** Whether Ask's Snowflake Cortex is set up, as last checked (null before a check): the strip says when it is not. */
+  askReadiness?: AskReadiness | null;
 }
 
 export type DbtOnboardingErrorCode =
@@ -4127,7 +4197,32 @@ export interface ProviderSettings {
   connectionSignIn?: { connection?: string; method?: string; problem?: string };
   /** Snowflake Cortex: the model it asks when none is named (the server's CORTEX_DEFAULT_MODEL). */
   defaultModel?: string;
+  /** Snowflake Cortex: the model Ask uses now (after a region fallback, not the default). */
+  modelInUse?: string;
+  /** Snowflake Cortex: the default Ask fell back from, because Cortex does not offer it to the account. */
+  modelFallbackFrom?: string;
+  /** Snowflake Cortex: how Ask reaches it; `sql` (AI_COMPLETE) is the usual route where Snowflake keeps REST off. */
+  modelRoute?: 'rest' | 'sql';
 }
+
+/**
+ * Whether Ask's Snowflake Cortex is set up (GET /api/ask/readiness; apps/cli settings/ask-readiness.ts). The words,
+ * the fix line and who runs it are the server's, so Ask, Settings and the launcher say the same thing.
+ */
+export type AskReadiness =
+  | { state: 'not_applicable' }
+  | { state: 'checking'; headline: string }
+  | {
+    state: 'ready' | 'missing_grant' | 'region' | 'model_unavailable' | 'other';
+    headline: string;
+    message?: string;
+    fixSql?: string;
+    fixIntro?: string;
+    model?: string;
+    fellBackFrom?: string;
+    route?: 'rest' | 'sql';
+    checkedAt: string;
+  };
 
 /** Subscription providers that support browser OAuth sign-in. */
 export type OAuthProviderId = 'claude' | 'codex';
@@ -4210,6 +4305,8 @@ export interface LocalOperation<TResult = unknown> {
   progress: number;
   message: string;
   cancellable: boolean;
+  /** Counts a long operation reports as it goes (the setup's tables read and checked). */
+  detail?: Record<string, unknown>;
   result?: TResult;
   error?: { code: string; message: string; retryable: boolean };
   createdAt: string;
@@ -4661,9 +4758,15 @@ export async function streamAgentRunResponse(
  * The runtime also rejects it at ingress; this client-side omission protects
  * callers that construct an untyped payload.
  */
+/**
+ * An answer asked here is saved only when the person presses Save as saved query, never on its own. The server
+ * keeps a draft per answer unless it is told not to (`zlens agent ask` and MCP still get one): a draft written on
+ * its own is a project source, so it also made a model review opened before it go stale ("Project sources changed
+ * before the authoring proposal was previewed", V18 test).
+ */
 function serializeCreateAgentRunInput(input: CreateAgentRunInput): string {
   const { runId: _discardedRunId, requestId: _discardedRequestId, ...safeInput } = input as CreateAgentRunInput & { runId?: unknown; requestId?: unknown };
-  return JSON.stringify(safeInput);
+  return JSON.stringify({ ...safeInput, reviewDraftCapture: 'off' });
 }
 
 /** A fresh submission identity: a UUID when the platform has one, else time plus entropy. */
@@ -5280,12 +5383,31 @@ export interface WarehouseMetadataDiscovery {
       name: string;
       inDbtProject: boolean;
       dbtRelationCount: number;
+      /** From the warehouse's catalog, when it could say (Snowflake, DuckDB, PostgreSQL). */
+      size?: WarehouseSchemaSize;
     }>;
   }>;
   dbtScopes: Array<{ catalogOrDatabase: string; schemas: string[] }>;
   queryCount: number;
   truncated: boolean;
   message: string;
+  /** What one Apply and synchronize can read. */
+  limits?: { tables: number; columnsPerDatabase: number; checkRowBudget: number };
+  /** Databases whose sizes could not be read. */
+  sizesUnavailable?: string[];
+}
+
+/** How big a schema is, from the warehouse's catalog (onboarding design P1). */
+export interface WarehouseSchemaSize {
+  tables: number;
+  views: number;
+  columns?: number;
+  rows?: number;
+  bytes?: number;
+  tablesWithKeys: number;
+  foreignKeys: number;
+  largeTables?: number;
+  largestTableRows?: number;
 }
 
 export type ContextAuthoringOrigin = 'manual' | 'yaml_import' | 'dbt_discovery' | 'warehouse_discovery' | 'ai' | 'correction';
@@ -5501,7 +5623,8 @@ export const api = {
    * nothing new to draft.
    */
   async draftWarehouseModel(input: { expectedSnapshotId?: string; domain?: string; validate?: boolean; queryHistory?: boolean; includeStaging?: boolean; scope?: DraftScopeRequest; source?: 'dbt' | 'warehouse' } = {}): Promise<{ report: WarehouseDiscoveryReport; proposal: ContextAuthoringProposalV1 | null }> {
-    return request('/api/modeling/warehouse/discover/proposal', { method: 'POST', body: JSON.stringify({ validate: true, ...input }) });
+    // Checking the data can outlast the Snowflake ingress's 90 s: asked as a long request (onboarding design P2).
+    return requestLong('/api/modeling/warehouse/discover/proposal', { method: 'POST', body: JSON.stringify({ validate: true, ...input }) });
   },
 
   /**
@@ -6257,6 +6380,12 @@ export const api = {
       replacement?: { name: string; path: string } | null;
       /** An automatic Ask draft nobody changed: kept out of pickers, removed by "Clear drafts". */
       automaticDraft?: boolean;
+      /** The question Ask answered, on one saved from Ask. */
+      sourceQuestion?: string;
+      /** How often Ask counted it asked, on a draft Ask kept on its own before 2026-11-27. */
+      askedTimes?: number;
+      /** The file an import read it from: `tableau-workbook`, `powerbi-project`, or SQL. */
+      importedFrom?: { kind: string; path?: string };
     }>;
     /** Why the library could not be read; an empty library is not the same as a failed one. */
     error?: string;
@@ -6689,6 +6818,12 @@ export const api = {
     /** A saved query's last comparison with an old report, if it has one; with its file, what its receipt names. */
     async getQueryReportMatch(name: string, path?: string): Promise<ReportQueryMatch> {
       return request(`/api/report-match/query?name=${encodeURIComponent(name)}${path ? `&path=${encodeURIComponent(path)}` : ''}`);
+    },
+
+    /** The metric drafts waiting for review (from an import's calculated fields and measures), project-wide. */
+    async listMetricDrafts(): Promise<Array<{ name: string; label: string; path: string; domain?: string; inWords?: string; importId?: string }>> {
+      const result = await request<{ drafts: Array<{ name: string; label: string; path: string; domain?: string; inWords?: string; importId?: string }> }>('/api/semantic-layer/metric-drafts');
+      return result.drafts ?? [];
     },
 
     async discardMetricDrafts(names: string[]): Promise<{ discarded: string[] }> {
@@ -7492,11 +7627,31 @@ export const api = {
     return request(`/api/connections/${encodeURIComponent(connectionId)}/metadata-scope`);
   },
 
+  /** Where the two-stage setup stands (onboarding design P3). */
+  async getWarehouseSetup(connectionId: string): Promise<WarehouseSetupStatus> {
+    return requestUncached(`/api/connections/${encodeURIComponent(connectionId)}/setup`);
+  },
+
+  /** Stage 1: read the names of the chosen schemas (no table is scanned); the data checks follow unless `check` is false. */
+  async startSetupRead(connectionId: string, input: ConnectionMetadataScopeInput & { check: boolean; tablesExpected?: number; checkSize?: CheckWarehouseSize }): Promise<WarehouseSetupStatus> {
+    return request(`/api/connections/${encodeURIComponent(connectionId)}/setup/read`, { method: 'POST', body: JSON.stringify(input) });
+  },
+
+  /**
+   * Stage 2: check the data in the background (again). It resumes where it stopped; `fresh` asks the warehouse
+   * everything again; `anyway` checks those tables without the background time limit; `domain` and
+   * `includeStaging` draft into that Domain, staging copies too (kept for later runs).
+   */
+  async startSetupCheck(connectionId: string, options: { fresh?: boolean; anyway?: string[]; checkSize?: CheckWarehouseSize; domain?: string; includeStaging?: boolean } = {}): Promise<WarehouseSetupStatus> {
+    return request(`/api/connections/${encodeURIComponent(connectionId)}/setup/check`, { method: 'POST', body: JSON.stringify(options) });
+  },
+
   async applyConnectionMetadataScope(
     connectionId: string,
     input: ConnectionMetadataScopeInput,
   ): Promise<{ scope: ConnectionMetadataScopeV1; status: WarehouseMetadataStatus; warehouseCatalog?: WarehouseCatalogSummary }> {
-    return request(`/api/connections/${encodeURIComponent(connectionId)}/metadata-scope`, {
+    // A large scope can outlast the Snowflake ingress's 90 s: asked as a long request (onboarding design P2).
+    return requestLong(`/api/connections/${encodeURIComponent(connectionId)}/metadata-scope`, {
       method: 'PUT',
       body: JSON.stringify(input),
     });
@@ -9792,6 +9947,18 @@ export const api = {
       method: 'PUT',
       body: JSON.stringify({ domain }),
     });
+  },
+
+  /** Whether Ask's Snowflake Cortex is set up, as last checked. → GET /api/ask/readiness */
+  async getAskReadiness(): Promise<AskReadiness> {
+    const response = await request<{ askReadiness: AskReadiness }>('/api/ask/readiness');
+    return response.askReadiness;
+  },
+
+  /** Check again now (one tiny Cortex call). → POST /api/ask/readiness */
+  async checkAskReadinessAgain(): Promise<AskReadiness> {
+    const response = await request<{ askReadiness: AskReadiness }>('/api/ask/readiness', { method: 'POST', body: '{}' });
+    return response.askReadiness;
   },
 
   /** Domains, subject areas and purposes Ask can be scoped to. → GET /api/ask/scopes */

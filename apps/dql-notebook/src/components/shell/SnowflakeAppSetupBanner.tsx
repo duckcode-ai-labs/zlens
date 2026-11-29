@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { api, CONTEXT_PROPOSALS_CHANGED_EVENT, type SnowflakeAppBackups, type SnowflakeAppSetupStatus } from '../../api/client';
 import { useDispatch } from '../../store/NotebookStore';
+import { askNotReadyHeadline } from '../agent/AskReadinessStrip';
 
 const POLL_MS = 3000;
 const DISMISSED_KEY = 'zlens.snowflakeAppSetup.dismissed';
@@ -18,11 +19,37 @@ function plural(count: number, one: string, many: string): string {
 }
 
 /** What the strip says, or nothing. Exported for tests. */
-export function snowflakeAppSetupMessage(status: SnowflakeAppSetupStatus | null): { tone: 'info' | 'caution'; text: string; action?: 'review' | 'retry'; key?: string } | null {
+export function snowflakeAppSetupMessage(status: SnowflakeAppSetupStatus | null): { tone: 'info' | 'caution'; text: string; action?: 'review' | 'retry' | 'stop' | 'start' | 'choose' | 'check'; key?: string } | null {
   if (!status?.managed) return null;
   const database = status.database ?? 'your database';
+  // Nothing read yet: the person chooses what ZLens reads (onboarding design P3).
+  if (status.state === 'idle' && status.stage === 'choose') {
+    return { tone: 'info', text: 'Choose the data ZLens reads to start asking.', action: 'choose' };
+  }
+  // Names are read, so Ask works; the data checks run, or ran, in the background (onboarding design P3).
+  if (status.state === 'ready') {
+    // Ask's Snowflake Cortex not set up (fix plan risk 3): its headline in place of "Ready to ask.", as a caution.
+    const askNotReady = askNotReadyHeadline(status.askReadiness);
+    const ready = askNotReady ?? 'Ready to ask.';
+    const checking = status.operation && (status.operation.status === 'running' || status.operation.status === 'queued') ? status.operation : null;
+    if (checking) {
+      const live = checking.message && checking.phase !== 'queued' && checking.phase !== 'starting' ? ` ${checking.message}.` : ' Checking keys and joins on the data.';
+      return { tone: askNotReady ? 'caution' : 'info', text: `${ready}${live} Answers get better as the checks land.`, ...(checking.cancellable ? { action: 'stop' as const } : {}) };
+    }
+    if (status.error) return { tone: 'caution', text: `${ready} The data checks did not finish: ${status.error}`, action: 'check' };
+    const why = status.checks === 'stopped' ? 'The data checks were stopped' : status.checks === 'off' ? 'The data checks are off' : 'The data checks are not running';
+    return { tone: askNotReady ? 'caution' : 'info', text: `${ready} ${why}: answers stay labeled AI-generated until they run and you review the drafts.`, action: 'check' };
+  }
   if (status.state === 'idle' || status.state === 'running') {
-    return { tone: 'info', text: `ZLens is reading the tables in ${database} and drafting your models. This takes a minute or two.` };
+    // The setup's own operation says where it is, with numbers and the time so far (onboarding design P2).
+    const live = status.operation && (status.operation.status === 'running' || status.operation.status === 'queued') ? status.operation : null;
+    if (live?.message && live.phase !== 'queued' && live.phase !== 'starting') {
+      return { tone: 'info', text: `Setting up ZLens. ${live.message}`, ...(live.cancellable ? { action: 'stop' as const } : {}) };
+    }
+    return { tone: 'info', text: `ZLens is reading the tables in ${database} and drafting your models. This takes a minute or two.`, ...(live?.cancellable ? { action: 'stop' as const } : {}) };
+  }
+  if (status.state === 'stopped') {
+    return { tone: 'caution', text: `Setup from ${database} was stopped. Nothing was drafted.`, action: 'start' };
   }
   if (status.state === 'failed') {
     return { tone: 'caution', text: `ZLens could not read the tables in ${database}: ${status.error ?? 'unknown error'}`, action: 'retry' };
@@ -83,7 +110,8 @@ export function SnowflakeAppSetupBanner({ enabled }: { enabled: boolean }) {
     return () => window.removeEventListener(CONTEXT_PROPOSALS_CHANGED_EVENT, reload);
   }, [enabled, load]);
 
-  const settled = status?.state === 'done' || status?.state === 'failed' || status?.managed === false;
+  const checking = status?.state === 'ready' && Boolean(status.operation && (status.operation.status === 'running' || status.operation.status === 'queued'));
+  const settled = status?.state === 'done' || status?.state === 'failed' || status?.state === 'stopped' || (status?.state === 'ready' && !checking) || status?.managed === false;
   useEffect(() => {
     if (!enabled || settled) return;
     const timer = window.setInterval(() => { void load(); }, POLL_MS);
@@ -143,8 +171,33 @@ export function SnowflakeAppSetupBanner({ enabled }: { enabled: boolean }) {
       {message.action === 'review' && (
         <button type="button" style={linkStyle} onClick={() => dispatch({ type: 'SET_MAIN_VIEW', view: 'modeling' })}>Review the drafts</button>
       )}
-      {message.action === 'retry' && (
-        <button type="button" style={linkStyle} onClick={() => { void api.retrySnowflakeAppSetup().then(setStatus).catch(() => undefined); }}>Try again</button>
+      {(message.action === 'retry' || message.action === 'start' || message.action === 'check') && (
+        <button type="button" style={linkStyle} onClick={() => { void api.retrySnowflakeAppSetup().then(setStatus).catch(() => undefined); }}>{message.action === 'start' ? 'Start again' : message.action === 'check' ? 'Check the data' : 'Try again'}</button>
+      )}
+      {message.action === 'choose' && (
+        <button type="button" style={linkStyle} onClick={() => dispatch({ type: 'OPEN_SETUP' })}>Choose your data</button>
+      )}
+      {/* The Setup page: every stage with its counts, and what could not be checked (onboarding design P5). */}
+      {status && status.stage && status.stage !== 'choose' && (status.state === 'running' || status.state === 'ready' || status.state === 'failed' || status.state === 'stopped' || status.state === 'done') && (
+        <button
+          type="button"
+          style={linkStyle}
+          onClick={() => {
+            dispatch({ type: 'SET_MAIN_VIEW', view: 'settings' });
+            dispatch({ type: 'SET_SETTINGS_TAB', tab: 'database' });
+          }}
+        >
+          Setup
+        </button>
+      )}
+      {message.action === 'stop' && status?.operation && (
+        <button
+          type="button"
+          style={linkStyle}
+          onClick={() => { void api.cancelOperation(status.operation!.id).then(() => load()).catch(() => undefined); }}
+        >
+          Stop
+        </button>
       )}
       {message.key && (
         <button

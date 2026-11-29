@@ -57,6 +57,23 @@ import {
   type LocalOperationProgress,
 } from './local-operation-coordinator.js';
 import { ProjectRefreshCoordinator } from './project-refresh-coordinator.js';
+import { SetupOperationProgress } from './setup-operation-progress.js';
+import { CheckStatementFailure, SetupCheckCache } from './setup-check-cache.js';
+import { SetupStatusWriter } from './setup-status-sql.js';
+import { budgetWarehouseDraft } from './warehouse-draft-budget.js';
+import { AppWarehouseSizer, appOwnWarehouse, isCheckWarehouseSize, type CheckWarehouseSize } from './snowflake-app-warehouse.js';
+import {
+  isTimeLimitError,
+  plainSetupError,
+  readWarehouseSetupState,
+  settleInterruptedStages,
+  timeLimitProblemText,
+  setupStatusLine,
+  warehouseSetupStage,
+  writeWarehouseSetupState,
+  type WarehouseSetupStage,
+  type WarehouseSetupStateV1,
+} from './warehouse-setup-state.js';
 import { createPhaseTimer, logSlowRequest, type PhaseTimer } from './phase-timing.js';
 import {
   buildMixedSourceWarehouseFallbackSql,
@@ -223,6 +240,8 @@ import {
   type DiffReport,
   previewModelingChange,
   previewModelingChanges,
+  previewModelingChangesAsync,
+  type ModelingChangesPreview,
   applyModelingChanges,
   applyModelingChange,
   previewDbtSourcePatch,
@@ -770,6 +789,7 @@ import {
   type RedactedProviderSettings,
 } from './settings/provider-settings.js';
 import { cortexInProjectAccount, cortexSignIn, createCortexProvider, setProjectConnectionLookup, useCortexSqlExecutor } from './settings/cortex-sign-in.js';
+import { AskReadinessCheck } from './settings/ask-readiness.js';
 import { ClaudeCodeCliProvider, CodexCliProvider } from './providers/subscription-cli.js';
 import { createFailoverProvider } from './providers/failover-provider.js';
 import {
@@ -921,6 +941,8 @@ import {
   warehouseMetadataStatus,
   type ConnectionMetadataScopeInput,
   type ConnectionMetadataScopeV1,
+  type WarehouseReadProgress,
+  CHECK_ROW_BUDGET,
 } from './warehouse-metadata.js';
 import { readWarehouseCatalogRelations, syncWarehouseCatalog, type LakeSizesSummary } from './warehouse-catalog-sync.js';
 import { dbtModelSnapshot, dbtWarehouseNodes, dbtWarehouseScopes, readDbtManifest } from './dbt-model-discovery.js';
@@ -950,7 +972,7 @@ import {
   markSampledFacts,
   viewOverSmallTables,
 } from './warehouse-model-discovery.js';
-import { boundedReads } from './read-budget.js';
+import { boundedReads, relationsNamedIn } from './read-budget.js';
 import {
   NotebookDatasetWorkspace,
   type DatasetSource,
@@ -1310,6 +1332,11 @@ export interface LocalServerOptions {
   snowflakeAppSettings?: SnowflakeAppSettingsOptions;
   /** Tests: how the app's settings are read (defaults to the project's connection). */
   snowflakeAppQuery?: SnowflakeAppQuery;
+  /**
+   * Check Ask's Snowflake Cortex setup once at start (one tiny Cortex call; settings/ask-readiness.ts). Defaults to
+   * on inside Snowflake (the ZLens app); elsewhere the first page that shows Ask asks for it.
+   */
+  askReadinessAtStart?: boolean;
   /**
    * Tests: the idle stop of the app for Snowflake in place of ZLENS_SNOWFLAKE_IDLE_SUSPEND_MINUTES and
    * ZLENS_SNOWFLAKE_SERVICE (only with the Snowflake sign-in on), with its clock and a handle on it.
@@ -8755,7 +8782,7 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
     return harvested.length ? [...operations, ...harvested] : operations;
   };
 
-  const previewContextAuthoring = (input: {
+  type ContextAuthoringInput = {
     origin: ContextAuthoringOrigin;
     operations: ContextAuthoringOperation[];
     /** The draft this one revises: carried forward, then overwritten by `operations` sharing an id. */
@@ -8769,7 +8796,9 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
     domainNames?: Record<string, string>;
     /** False: build it without keeping it (Save checks a reviewed proposal against the current project this way). */
     persist?: boolean;
-  }): ContextAuthoringProposalV1 => {
+  };
+  /** The proposal, built around its modeling batch: the caller composes the batch, at once or in turns. */
+  const composeContextAuthoring = function* (input: ContextAuthoringInput): Generator<ModelingAuthoringChange[], ContextAuthoringProposalV1, ModelingChangesPreview> {
     const snapshot = projectSnapshot();
     if (input.expectedSnapshotId && input.expectedSnapshotId !== snapshot.snapshotId) {
       throw Object.assign(new Error('Project sources changed before the authoring proposal was previewed.'), { code: 'PROPOSAL_STALE' });
@@ -8870,7 +8899,7 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
     const patches: ContextAuthoringPatchV1[] = [];
     const modelingOperations = scopedOperations.filter((operation): operation is Extract<ContextAuthoringOperation, { kind: 'modeling_change' }> => operation.kind === 'modeling_change');
     if (modelingOperations.length > 0) {
-      const batch = previewModelingChanges(projectRoot, modelingOperations.map((operation) => operation.change));
+      const batch: ModelingChangesPreview = yield modelingOperations.map((operation) => operation.change);
       // The batch attributes each path while composing its shadow, so a change
       // that depends on an earlier one (an entity in a Domain this same batch
       // creates) is attributed correctly and without re-previewing per patch.
@@ -8964,6 +8993,25 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
     if (input.persist !== false) contextProposalStore.save(proposal);
     return proposal;
   };
+  const previewContextAuthoring = (input: ContextAuthoringInput): ContextAuthoringProposalV1 => {
+    const composing = composeContextAuthoring(input);
+    let step = composing.next();
+    while (!step.done) step = composing.next(previewModelingChanges(projectRoot, step.value));
+    return step.value;
+  };
+  /**
+   * The same proposal with its modeling batch composed in turns, so ZLens keeps answering while a large one is
+   * written (the background setup's drafts: the onboarding large test, 26 Nov 2026), with how far it is.
+   */
+  const previewContextAuthoringInTurns = async (
+    input: ContextAuthoringInput,
+    options: { onProgress?: (done: number, total: number) => void; signal?: AbortSignal } = {},
+  ): Promise<ContextAuthoringProposalV1> => {
+    const composing = composeContextAuthoring(input);
+    let step = composing.next();
+    while (!step.done) step = composing.next(await previewModelingChangesAsync(projectRoot, step.value, options));
+    return step.value;
+  };
 
 
   /**
@@ -9007,8 +9055,11 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
       // The reviewed proposal was saved as its rebased copy: it waits for no one now.
       if (reviewed !== proposal) contextProposalStore.save({ ...proposal, status: 'discarded', discardedAt: committedAt, supersededBy: committed.id });
       contextProposalStore.saveCommitReceipt(idempotencyKey, { proposalId: proposal.id, proposalHash: proposal.proposalHash, snapshotId: nextSnapshot.snapshotId });
-      // Saved drafts are reviewed: older copies of them wait for no one.
-      if (proposal.origin === 'warehouse_discovery') closeWaitingWarehouseDrafts({ supersededBy: committed.id });
+      // Saved drafts are reviewed: older copies of them wait for no one, and the launcher's line says so.
+      if (proposal.origin === 'warehouse_discovery') {
+        closeWaitingWarehouseDrafts({ supersededBy: committed.id });
+        writeLauncherSetupStatus();
+      }
       return { committed, snapshotId: nextSnapshot.snapshotId, modeling: nextSnapshot.manifest.modeling, rebased: reviewed !== proposal };
     } catch (error) {
       for (const { patch, absolute } of written.reverse()) {
@@ -15373,7 +15424,7 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
 
   // Modeling » Draft from warehouse, callable on its own: the route below, and the ZLens app for Snowflake
   // drafting its models by itself after its first sync.
-  const draftWarehouseProposal = async (body: { validate?: boolean; queryHistory?: boolean; domain?: string; includeStaging?: boolean; scope?: { select?: unknown; hops?: unknown; budget?: unknown }; source?: 'dbt' | 'warehouse' }, snapshot: ReturnType<typeof projectSnapshot>) => {
+  const draftWarehouseProposal = async (body: { validate?: boolean; queryHistory?: boolean; domain?: string; includeStaging?: boolean; scope?: { select?: unknown; hops?: unknown; budget?: unknown }; source?: 'dbt' | 'warehouse' }, snapshot: ReturnType<typeof projectSnapshot>, signal?: AbortSignal, setupChecks?: SetupCheckOptions, onDrafts?: (done: number, total: number) => void) => {
     // Staging copies of a final table are left out unless the person asks
     // for them ("Show staging tables"), so the map has one Customer.
     const domain = typeof body.domain === 'string' && body.domain.trim() ? body.domain.trim().slice(0, 80) : undefined;
@@ -15381,9 +15432,15 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
     // A hybrid project drafts either side: its dbt models, or the warehouse
     // tables dbt does not build (the default, as before).
     const projectMode = modelingModeOf(loadProjectConfig(projectRoot));
-    const report = projectMode === 'dbt-first' || (projectMode === 'hybrid' && body.source === 'dbt')
+    const drafted = projectMode === 'dbt-first' || (projectMode === 'hybrid' && body.source === 'dbt')
       ? await discoverProjectDbtModel(projectRoot, { manifest: snapshot.manifest, domain, hideStagingDuplicates: body.includeStaging !== true, scope: draftScopeFromBody(body.scope), executor })
-      : await discoverProjectWarehouseModel(projectRoot, { manifest: snapshot.manifest, domain, validate: body.validate === true, queryHistory: body.queryHistory === true, hideStagingDuplicates: body.includeStaging !== true, executor });
+      : await discoverProjectWarehouseModel(projectRoot, { manifest: snapshot.manifest, domain, validate: body.validate === true, queryHistory: body.queryHistory === true, hideStagingDuplicates: body.includeStaging !== true, executor, ...(signal ? { signal } : {}), ...(setupChecks ? { setup: setupChecks } : {}) });
+    // Stopped: no draft is written from a half-checked report.
+    signal?.throwIfAborted();
+    // The background setup checks every table read, but drafts at most the draft budget's tables for review
+    // (onboarding design, Reuse: the 150-table budget, on the warehouse path too); the rest are listed. Past it,
+    // building the review kept ZLens busy for minutes (1,005 tables: 129 s, the large test).
+    const report = setupChecks && !drafted.scope ? budgetWarehouseDraft(drafted, undefined, { checkedJoinsOnly: true }) : drafted;
     // New Domains and subject areas are created by the proposal's own scope
     // step, as for dbt discovery, so the batch stays in dependency order.
     // A drafted join lives in the subject area of the entity it starts
@@ -15404,11 +15461,13 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
           `warehouse relation ${entity?.relation ?? change.value.dbtModel}`,
           ...(entity?.grainSource === 'primary_key' ? [`declared primary key ${entity.grain}`] : entity?.grainSource === 'unique_column' ? [`${entity.grain} is unique on the warehouse`] : []),
           ...(entity?.useInstead ? [`use ${tableName(entity.useInstead.relation)} instead: ${entity.useInstead.reason}`] : []),
+          // A table over the row budget was checked on a block sample (onboarding design P4): the review says so.
+          ...(entity?.sampled ? [`checked on ${entity.sampled}`] : []),
         ];
       }
       if (change.operation === 'upsert_relationship') {
         const relationship = report.relationships.find((item) => item.id === change.value.id && item.domain === change.value.domain);
-        return [...(relationship?.evidence.map((item) => item.reason) ?? []), ...(relationship?.validation ? [`warehouse check: ${relationship.validation.message}`] : [])];
+        return [...(relationship?.evidence.map((item) => item.reason) ?? []), ...(relationship?.validation ? [`warehouse check: ${relationship.validation.message}`] : []), ...(relationship?.sampled ? [`checked on ${relationship.sampled}`] : [])];
       }
       if (change.operation === 'upsert_rule' && change.value.evidence) return [`measured on the warehouse: ${change.value.evidence.query}`];
       return [`warehouse catalog ${report.catalogFingerprint.slice(0, 12)}`];
@@ -15423,12 +15482,17 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
       change,
       evidence: evidenceFor(change),
     }));
-    const proposal = previewContextAuthoring({
-      origin: 'warehouse_discovery',
+    const authoring = {
+      origin: 'warehouse_discovery' as const,
       operations,
       expectedSnapshotId: snapshot.snapshotId,
       domainNames: Object.fromEntries(report.domains.map((item) => [item.id, item.name])),
-    });
+    };
+    // The background setup writes its drafts in turns, so its counts keep moving and ZLens keeps answering: written
+    // at once, 150 tables' drafts held it for 3 to 4 s (the onboarding large test, 26 Nov 2026; target 3 s).
+    const proposal = setupChecks
+      ? await previewContextAuthoringInTurns(authoring, { ...(onDrafts ? { onProgress: onDrafts } : {}), ...(signal ? { signal } : {}) })
+      : previewContextAuthoring(authoring);
     // The newest draft replaces the ones before it; they wait for no one now.
     closeWaitingWarehouseDrafts({ supersededBy: proposal.id });
     return { report, proposal };
@@ -15436,7 +15500,13 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
 
   // Settings » Database » Apply and synchronize, callable on its own: the route, and the ZLens app for
   // Snowflake reading its granted database by itself.
-  const syncConnectionMetadataScope = async (connectionId: string, selectedConnection: ConnectionConfig, cfg: ReturnType<typeof loadProjectConfig>, body: ConnectionMetadataScopeInput) => {
+  const syncConnectionMetadataScope = async (
+    connectionId: string,
+    selectedConnection: ConnectionConfig,
+    cfg: ReturnType<typeof loadProjectConfig>,
+    body: ConnectionMetadataScopeInput,
+    control: { signal?: AbortSignal; onNames?: (progress: WarehouseReadProgress) => void; onCatalog?: (progress: WarehouseReadProgress) => void } = {},
+  ) => {
     const scope = normalizeConnectionMetadataScope(
       connectionId,
       selectedConnection,
@@ -15452,23 +15522,25 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
       executor,
       connection: selectedConnection,
       scope,
+      signal: control.signal,
+      onProgress: control.onNames,
     });
     persistConnectionMetadataScope(projectRoot, connectionId, scope);
     projectConfig = loadProjectConfig(projectRoot);
-    const warehouseCatalog = await refreshWarehouseCatalogAfterSync(projectRoot, projectConfig, executor, selectedConnection, connectionId, synced.scope, modelBeforeSync, Boolean(hostHooks));
+    const warehouseCatalog = await refreshWarehouseCatalogAfterSync(projectRoot, projectConfig, executor, selectedConnection, connectionId, synced.scope, modelBeforeSync, Boolean(hostHooks), { signal: control.signal, onProgress: control.onCatalog });
     return { synced, warehouseCatalog };
   };
 
-  // The ZLens app for Snowflake sets itself up (approved design D1, D2, 2026-11-09): once it knows the
-  // database granted to it, it reads every schema in it the app can see (the sync Settings » Database
-  // runs) and drafts the models from them (Modeling » Draft from warehouse). The drafts wait for review
-  // as always. Once per database: a marker in .dql/local remembers it across restarts.
-  type SnowflakeAppSetup = { state: 'idle' | 'running' | 'done' | 'failed'; database?: string; schemas?: string[]; relations?: number; drafted?: number; proposalId?: string; search?: 'meaning' | 'words'; searchNote?: string; error?: string; at?: string };
+  // The ZLens app for Snowflake: until 25 Nov 2026 it set itself up in one go, on every schema of the database
+  // granted to it (approved design D1, D2, 2026-11-09); its marker in .dql/local says an install did, and such an
+  // install keeps its model (nothing is read or drafted again on upgrade). Now the person chooses what it reads
+  // and setup runs in two stages (onboarding design P3, below).
+  type SnowflakeAppSetup = { state: 'idle' | 'running' | 'ready' | 'done' | 'failed' | 'stopped'; database?: string; schemas?: string[]; relations?: number; drafted?: number; proposalId?: string; search?: 'meaning' | 'words'; searchNote?: string; error?: string; at?: string; operationId?: string };
   let snowflakeAppSetup: SnowflakeAppSetup = { state: 'idle' };
   const snowflakeAppSetupMarker = join(projectRoot, '.dql', 'local', 'snowflake-app-setup.json');
   // In the ZLens app for Snowflake, the schema list offers only the databases granted to the app (approved
   // design D4): not Snowflake's own SNOWFLAKE database, the app's own schemas or INFORMATION_SCHEMA.
-  const onlyGrantedScopes = async <T extends { scopes: Array<{ catalogOrDatabase: string; schemas: Array<{ name: string }> }>; dbtScopes?: unknown[]; supported?: boolean; message?: string }>(discovery: T): Promise<T> => {
+  const grantedDatabases = async (): Promise<string[]> => {
     let granted: string[] = [];
     try {
       granted = (await snowflakeApp!.current()).databases;
@@ -15476,6 +15548,10 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
       // The settings could not be read: keep to the database ZLens reads now.
     }
     if (granted.length === 0 && typeof connection?.database === 'string') granted = [connection.database];
+    return granted;
+  };
+  const onlyGrantedScopes = async <T extends { scopes: Array<{ catalogOrDatabase: string; schemas: Array<{ name: string }> }>; dbtScopes?: unknown[]; supported?: boolean; message?: string }>(discovery: T, granted?: string[]): Promise<T> => {
+    granted ??= await grantedDatabases();
     const wanted = new Set(granted.map((name) => name.toUpperCase()));
     const scopes = discovery.scopes
       .filter((scope) => wanted.has(scope.catalogOrDatabase.toUpperCase()))
@@ -15487,72 +15563,425 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
       : discovery.message;
     return { ...discovery, scopes, ...(message ? { message } : {}) };
   };
-  const SNOWFLAKE_APP_SETUP_RETRY_MS = 10 * 60_000;
-  const runSnowflakeAppSetup = async (database: string, options: { again?: boolean } = {}): Promise<void> => {
-    if (snowflakeAppSetup.state === 'running') return;
-    if (!options.again && snowflakeAppSetup.database === database) {
-      if (snowflakeAppSetup.state === 'done') return;
-      // A failed setup is not retried on every request: after a quiet spell, or when someone asks.
-      if (snowflakeAppSetup.state === 'failed' && Date.now() - Date.parse(snowflakeAppSetup.at ?? '') < SNOWFLAKE_APP_SETUP_RETRY_MS) return;
-    }
-    if (!options.again) try {
-      const marker = existsSync(snowflakeAppSetupMarker) ? JSON.parse(readFileSync(snowflakeAppSetupMarker, 'utf-8')) as SnowflakeAppSetup : undefined;
-      if (marker?.state === 'done' && marker.database === database) {
-        snowflakeAppSetup = marker;
-        return;
-      }
-    } catch {
-      // An unreadable marker: set up again.
-    }
-    snowflakeAppSetup = { state: 'running', database };
+  // An install that finished the one-go setup before the two stages: its marker, read once.
+  const legacySnowflakeAppSetup = ((): SnowflakeAppSetup | null => {
     try {
-      const cfg = loadProjectConfig(projectRoot);
-      const connections = getStoredConnections(cfg as unknown as Record<string, unknown>);
-      const connectionId = resolveDefaultConnectionKey(cfg as unknown as Record<string, unknown>, connections) ?? Object.keys(connections)[0];
-      const selectedConnection = connectionId ? projectConnectionById(projectRoot, cfg, connectionId) : undefined;
-      if (!connectionId || !selectedConnection) throw new Error('ZLens has no Snowflake connection.');
-      const discovery = await discoverWarehouseMetadataScopes({ connectionId, executor, connection: selectedConnection, dbtRelations: metadataScopeDbtDefaults(projectRoot, cfg).relations });
-      const found = discovery.scopes.find((item) => item.catalogOrDatabase.toUpperCase() === database.toUpperCase());
-      const schemas = (found?.schemas ?? []).map((item) => item.name).filter((name) => name.toUpperCase() !== 'INFORMATION_SCHEMA');
-      if (!found || schemas.length === 0) throw new Error("the app can see no schemas there. Grant it USAGE on the schemas to read.");
-      const { warehouseCatalog } = await syncConnectionMetadataScope(connectionId, selectedConnection, cfg, { mode: 'selected_scopes', scopes: [{ catalogOrDatabase: found.catalogOrDatabase, schemas }] } as ConnectionMetadataScopeInput);
-      if (warehouseCatalog?.error) throw new Error(warehouseCatalog.error);
-      if (warehouseCatalog?.skipped) throw new Error(warehouseCatalog.skipped);
-      const { report, proposal } = await draftWarehouseProposal({ validate: true }, projectSnapshot());
-      // Meaning search through Cortex (approved design S3): a refresh gives the embedder only a few seconds,
-      // so the first index is built here, whole. Later refreshes re-embed only new text (the vector cache).
-      const embedder = projectEmbeddingProvider(projectRoot);
-      let search: { search: 'meaning' | 'words'; searchNote?: string } = { search: 'words' };
-      if (!isHashedEmbeddingProvider(embedder)) {
-        try {
-          await ensureMetadataCatalogFresh(projectRoot);
-          const indexed = await upgradeVectorIndexForProject(projectRoot, embedder);
-          search = indexed.upgraded || indexed.reason === 'index already embedded with this provider'
-            ? { search: 'meaning' }
-            : { search: 'words', ...(indexed.reason ? { searchNote: indexed.reason } : {}) };
-        } catch (error) {
-          search = { search: 'words', searchNote: error instanceof Error ? error.message : String(error) };
-        }
-      }
-      snowflakeAppSetup = {
-        state: 'done',
-        database,
-        schemas,
-        relations: typeof warehouseCatalog?.relations === 'number' ? warehouseCatalog.relations : undefined,
-        drafted: proposal ? report.entities.length : 0,
-        ...(proposal ? { proposalId: proposal.id } : {}),
-        ...search,
-        at: new Date().toISOString(),
-      };
-      mkdirSync(dirname(snowflakeAppSetupMarker), { recursive: true });
-      writeFileSync(snowflakeAppSetupMarker, JSON.stringify(snowflakeAppSetup, null, 2) + '\n', 'utf-8');
-      console.log(`[zlens] Read ${snowflakeAppSetup.relations ?? 0} tables and views in ${database} (${schemas.join(', ')}) and drafted ${snowflakeAppSetup.drafted} models for review.`);
-      // What the set-up wrote into the project is ZLens's version, not the next person's (V15 History).
-      void snowflakeHistory?.commitPending(ZLENS_AUTHOR, 'setup', `Set up from ${database}: drafted models for review`).catch(() => undefined);
-    } catch (error) {
-      snowflakeAppSetup = { state: 'failed', database, error: error instanceof Error ? error.message : String(error), at: new Date().toISOString() };
-      console.warn(`[zlens] Could not set up from ${database} by itself: ${snowflakeAppSetup.error}`);
+      const marker = existsSync(snowflakeAppSetupMarker) ? JSON.parse(readFileSync(snowflakeAppSetupMarker, 'utf-8')) as SnowflakeAppSetup : undefined;
+      return marker?.state === 'done' ? marker : null;
+    } catch {
+      return null;
     }
+  })();
+  if (legacySnowflakeAppSetup) snowflakeAppSetup = legacySnowflakeAppSetup;
+
+  // Setup in two stages (onboarding design P3, decisions D3 and D8), for the app and for any warehouse project:
+  // 1. "read": names, types, comments and declared keys of the schemas the person chose; no table is scanned.
+  //    When it is done the project is Ready: Ask answers from the catalog ("draft first").
+  // 2. "check": the data checks behind the drafted models, then the search index, in the background. When they
+  //    land the drafts wait for review.
+  // Each is a background operation (Stop cancels it within seconds); what they did is kept in
+  // .dql/local/warehouse-setup.json. A stage running when ZLens stopped did not finish, and says so.
+  // Checks that were running when ZLens stopped (a restart, the idle stop, an upgrade) pick up where they were:
+  // their answers so far are kept, so the run asks only what it had not (onboarding design P4).
+  let resumeChecksOnStart = false;
+  let warehouseSetup: WarehouseSetupStateV1 | null = (() => {
+    const saved = readWarehouseSetupState(projectRoot);
+    if (!saved) return null;
+    resumeChecksOnStart = saved.read.state === 'done' && saved.checks?.state === 'running';
+    const settled = settleInterruptedStages(saved, () => false);
+    if (settled !== saved) writeWarehouseSetupState(projectRoot, settled);
+    return settled;
+  })();
+  // The launcher page's setup status (onboarding design P5): a row in the app's own core.setup_status, written
+  // only while setup works (a change of stage at once, progress at most every 30 s), so it never wakes the warehouse,
+  // and when Ask's readiness changes (at start, and when an admin's grant lands), which is rare.
+  const setupStatusWriter = snowflakeApp && snowflakeAppOptions?.appName
+    ? new SetupStatusWriter({ appName: snowflakeAppOptions.appName, query: (sql) => snowflakeAppQuery(sql) })
+    : undefined;
+  // Whether drafts still wait for review: once they are saved or discarded, the launcher's line stops saying so.
+  const launcherDraftsWaiting = (): boolean => {
+    try {
+      return waitingWarehouseDrafts().length > 0;
+    } catch {
+      return true;
+    }
+  };
+  // Ask readiness (fix plan risk 3): is Ask's Snowflake Cortex set up? Checked with one tiny Cortex call at start in
+  // Snowflake, kept for a few minutes, checked again on demand. In the app it rides in the setup status row, so the
+  // launcher shows it through the same write and the same read.
+  const askReadiness = new AskReadinessCheck({
+    provider: async () => {
+      const selected = await selectAssistProvider(projectRoot, undefined, { availability: 'defer' }).catch(() => null);
+      return selected && isCortexClaudeProvider(selected.provider) ? selected.provider : null;
+    },
+    ...(setupStatusWriter ? {
+      onResult: async (readiness) => {
+        const row = setupStatusLine(warehouseSetup, currentSetupOperation(), readiness, { draftsWaiting: launcherDraftsWaiting });
+        // Before setup has started (or after a one-go setup from an earlier version), only Ask's part: no setup line.
+        await setupStatusWriter.write(warehouseSetup ? row : { ...row, line: '' }, { force: true });
+      },
+    } : {}),
+  });
+  if (opts.askReadinessAtStart ?? Boolean(snowflakeIngress)) {
+    // A few seconds in, so the check does not slow the start itself.
+    const askReadinessStart = setTimeout(() => askReadiness.start(), 5_000);
+    askReadinessStart.unref?.();
+  }
+  // "Check faster" (onboarding design P7, decision D6): only the app's own <app>_WH is ever resized.
+  const appWarehouse = snowflakeApp ? appOwnWarehouse(snowflakeAppOptions?.appName, typeof connection?.warehouse === 'string' ? connection.warehouse : process.env.ZLENS_SNOWFLAKE_WAREHOUSE) : null;
+  const warehouseSizer = appWarehouse ? new AppWarehouseSizer({ warehouse: appWarehouse, query: (sql) => snowflakeAppQuery(sql) }) : undefined;
+  const saveWarehouseSetup = (next: WarehouseSetupStateV1): WarehouseSetupStateV1 => {
+    warehouseSetup = next;
+    writeWarehouseSetupState(projectRoot, next);
+    void setupStatusWriter?.write(setupStatusLine(next, currentSetupOperation(), askReadiness.latest(), { draftsWaiting: launcherDraftsWaiting }), { force: true });
+    return next;
+  };
+  if (setupStatusWriter) {
+    operationCoordinator.subscribe((operation) => {
+      if (operation.type !== 'warehouse-read' && operation.type !== 'warehouse-check') return;
+      if (operation.status !== 'running') return;
+      void setupStatusWriter.write(setupStatusLine(warehouseSetup, operation, askReadiness.latest(), { draftsWaiting: launcherDraftsWaiting }));
+    });
+  }
+  const setupOperationRunning = () => warehouseSetup?.read.state === 'running' || warehouseSetup?.checks?.state === 'running';
+  const currentSetupOperation = (): LocalOperation | null => {
+    const id = warehouseSetup?.read.state === 'running'
+      ? warehouseSetup.read.operationId
+      : warehouseSetup?.checks?.state === 'running' ? warehouseSetup.checks.operationId : undefined;
+    return id ? operationCoordinator.get(id) : null;
+  };
+  /** The launcher's row again, at once: drafts were saved or discarded, so its line changes. Never throws. */
+  const writeLauncherSetupStatus = (): void => {
+    if (!setupStatusWriter || !warehouseSetup) return;
+    try {
+      void setupStatusWriter.write(setupStatusLine(warehouseSetup, currentSetupOperation(), askReadiness.latest(), { draftsWaiting: launcherDraftsWaiting }), { force: true });
+    } catch {
+      // The launcher's row is best effort; saving and discarding go on.
+    }
+  };
+  /** The data checks and the search index, in the background (stage 2). Null when there is nothing read to check. */
+  const startSetupCheck = (options: { fresh?: boolean; anyway?: string[]; checkSize?: CheckWarehouseSize; domain?: string; includeStaging?: boolean } = {}): LocalOperation | null => {
+    let state = warehouseSetup;
+    if (!state || state.read.state !== 'done') return null;
+    if (options.checkSize && options.checkSize !== state.checkSize) state = saveWarehouseSetup({ ...state, checkSize: options.checkSize });
+    if (state.checks?.state === 'running' && state.checks.operationId) return operationCoordinator.get(state.checks.operationId);
+    // Rename and "Show staging tables" (onboarding design D8): kept for the runs after this one too.
+    if (options.domain !== undefined || options.includeStaging !== undefined) {
+      const domain = options.domain !== undefined ? options.domain.trim().slice(0, 80) : state.draft?.domain;
+      const includeStaging = options.includeStaging ?? state.draft?.includeStaging;
+      state = saveWarehouseSetup({ ...state, draft: { ...(domain ? { domain } : {}), ...(includeStaging ? { includeStaging: true } : {}) } });
+    }
+    const draftOptions = state.draft ?? {};
+    const database = state.scopes[0]?.catalogOrDatabase;
+    // The answers kept from an earlier run on this catalog: a resume asks none of them again (onboarding design P4).
+    const catalog = (() => { try { return readWarehouseCatalog(projectRoot).snapshot; } catch { return undefined; } })();
+    const cache = SetupCheckCache.open(projectRoot, catalog?.fingerprint ?? state.read.at ?? 'catalog');
+    if (options.fresh) cache.reset();
+    if (options.anyway?.length) cache.forgetFailures(options.anyway);
+    const inScope = catalog?.relations ?? [];
+    const largeTables = inScope.filter((relation) => relation.kind === 'table' && (relation.rowCountEstimate ?? 0) > CHECK_ROW_BUDGET).length;
+    const operation = operationCoordinator.create({
+      type: 'warehouse-check',
+      scope: `warehouse-setup:${state.connectionId}`,
+      phase: 'queued',
+      message: 'Checking keys and joins on the data.',
+      cancellable: true,
+    });
+    const startedAt = new Date().toISOString();
+    const size: CheckWarehouseSize = isCheckWarehouseSize(state.checkSize) ? state.checkSize : 'XSMALL';
+    saveWarehouseSetup({ ...state, checks: { state: 'running', operationId: operation.id, startedAt, warehouse: { size: 'XSMALL', resized: false } } });
+    let outcome: { proposalId?: string; drafted: number; search: 'meaning' | 'words'; searchNote?: string; summary?: NonNullable<WarehouseSetupStateV1['checks']>['summary'] } | undefined;
+    let warehouseUse: { size: string; resized: boolean; refused?: string } = { size: 'XSMALL', resized: false };
+    let problems: SetupCheckProblem[] = [];
+    let sampledTables = 0;
+    let resumed = 0;
+    void operationCoordinator.run(operation.id, async (signal, report) => {
+      const progress = new SetupOperationProgress(report, { ...(database ? { database } : {}) });
+      const stopHeartbeat = progress.heartbeat();
+      try {
+        progress.phase('check', { tables: state.read.relations ?? 0, schemas: state.scopes.reduce((count, scope) => count + scope.schemas.length, 0) });
+        const known = new Map(inScope.map((relation) => [relation.relation.toLowerCase(), relation.relation]));
+        const touched = new Set<string>();
+        const counts = { tablesChecked: 0, tables: inScope.length, keys: { done: 0, total: 0 }, joins: { done: 0, total: 0 }, largeTables, resumed: 0 };
+        progress.update({ checks: counts });
+        // Check faster: the app's warehouse a size up for the checks, back to X-Small when they end.
+        if (size !== 'XSMALL') {
+          if (!warehouseSizer) {
+            warehouseUse = { size: 'XSMALL', resized: false, refused: 'ZLens resizes only the app\'s own warehouse, <app>_WH' };
+          } else {
+            const resized = await warehouseSizer.resize(size);
+            warehouseUse = resized.ok ? { size, resized: true } : { size: 'XSMALL', resized: false, refused: resized.error };
+          }
+          const latest = warehouseSetup;
+          if (latest?.checks?.operationId === operation.id) saveWarehouseSetup({ ...latest, checks: { ...latest.checks, warehouse: warehouseUse } });
+          progress.update({ warehouseSize: warehouseUse.size });
+          signal.throwIfAborted();
+        }
+        const setupChecks: SetupCheckOptions = {
+          rowBudget: CHECK_ROW_BUDGET,
+          // "Check it anyway" lifts the background limit for the tables named.
+          statementDeadlineMs: options.anyway?.length ? 15 * 60_000 : SETUP_CHECK_STATEMENT_MS,
+          cache,
+          onProgress: (step) => {
+            counts[step.kind] = { done: step.done, total: step.total };
+          },
+          onStatement: (relations) => {
+            for (const relation of relations) if (known.has(relation.toLowerCase())) touched.add(relation.toLowerCase());
+            counts.tablesChecked = touched.size;
+            counts.resumed = cache.resumed;
+            progress.update({ checks: counts });
+          },
+        };
+        // Writing the drafts for review is a phase of its own, with its counts (target: an update every 3 s).
+        let writingDrafts = false;
+        const onDrafts = (done: number, total: number) => {
+          if (!writingDrafts) {
+            writingDrafts = true;
+            progress.phase('draft', { drafts: { done, total } });
+          } else {
+            progress.update({ drafts: { done, total } });
+          }
+        };
+        const { report: drafted, proposal } = await draftWarehouseProposal({
+          validate: true,
+          ...(draftOptions.domain ? { domain: draftOptions.domain } : {}),
+          ...(draftOptions.includeStaging ? { includeStaging: true } : {}),
+        }, projectSnapshot(), signal, setupChecks, onDrafts);
+        signal.throwIfAborted();
+        // What could not be checked, by table, for the Setup page (onboarding design P4, P5).
+        problems = setupCheckProblems(drafted, cache, CHECK_ROW_BUDGET, SETUP_CHECK_STATEMENT_MS);
+        sampledTables = (drafted.readNotes ?? []).filter((note) => note.kind === 'sampled').length;
+        resumed = cache.resumed;
+        // Meaning search through the configured embedder (Cortex in the app, approved design S3): a refresh gives
+        // the embedder only a few seconds, so the first index is built here, whole. Words search works meanwhile.
+        const embedder = projectEmbeddingProvider(projectRoot);
+        let search: { search: 'meaning' | 'words'; searchNote?: string } = { search: 'words' };
+        if (!isHashedEmbeddingProvider(embedder)) {
+          progress.phase('index');
+          try {
+            await ensureMetadataCatalogFresh(projectRoot);
+            const indexed = await upgradeVectorIndexForProject(projectRoot, embedder);
+            search = indexed.upgraded || indexed.reason === 'index already embedded with this provider'
+              ? { search: 'meaning' }
+              : { search: 'words', ...(indexed.reason ? { searchNote: indexed.reason } : {}) };
+          } catch (error) {
+            search = { search: 'words', searchNote: error instanceof Error ? error.message : String(error) };
+          }
+        }
+        // What Guided Setup's card says of the drafts (onboarding design D8).
+        const newDomain = drafted.domains.find((item) => !item.existing)?.name ?? drafted.domains[0]?.name;
+        const summary = {
+          models: drafted.entities.filter((entity) => !entity.existing).length,
+          joins: drafted.relationships.length,
+          relations: drafted.relations,
+          validated: drafted.validated,
+          sampled: (drafted.readNotes ?? []).filter((note) => note.kind === 'sampled').length,
+          ...(drafted.scope?.leftOut.length ? { leftOut: drafted.scope.leftOut.length } : {}),
+          ...(newDomain ? { domain: newDomain } : {}),
+          ...(drafted.stagingHidden?.length ? { stagingHidden: drafted.stagingHidden } : {}),
+          ...(drafted.readNotes?.length ? { readNotes: drafted.readNotes.map((note) => note.text) } : {}),
+        };
+        outcome = { ...(proposal ? { proposalId: proposal.id } : {}), drafted: proposal ? drafted.entities.length : 0, ...search, summary };
+        return outcome;
+      } catch (error) {
+        throw plainTimeLimitError(error, signal);
+      } finally {
+        stopHeartbeat();
+      }
+    }).then(async () => {
+      // Whatever the outcome, the warehouse goes back to X-Small (a close leaves it to the next start).
+      if (warehouseUse.resized && !runtimeClosing) {
+        const restored = await warehouseSizer?.restore();
+        if (restored) warehouseUse = { ...warehouseUse, resized: false };
+      }
+      // ZLens is closing: the stage stays `running` on disk, and the next start resumes it.
+      if (runtimeClosing) return;
+      const final = operationCoordinator.get(operation.id);
+      const latest = warehouseSetup;
+      // A new read replaced this check meanwhile: its outcome is no one's now.
+      if (!latest || latest.checks?.operationId !== operation.id) return;
+      const at = new Date().toISOString();
+      if (final?.status === 'succeeded' && outcome) {
+        saveWarehouseSetup({ ...latest, checks: { state: 'done', operationId: operation.id, startedAt, at, ...outcome, problems, sampled: sampledTables, resumed, warehouse: warehouseUse } });
+        if (snowflakeApp && database) {
+          // The app's own record of a finished setup: the strip points to the drafts, and an upgrade drafts nothing again.
+          snowflakeAppSetup = {
+            state: 'done',
+            database,
+            schemas: latest.scopes.flatMap((scope) => scope.schemas),
+            ...(typeof latest.read.relations === 'number' ? { relations: latest.read.relations } : {}),
+            drafted: outcome.drafted,
+            ...(outcome.proposalId ? { proposalId: outcome.proposalId } : {}),
+            search: outcome.search,
+            ...(outcome.searchNote ? { searchNote: outcome.searchNote } : {}),
+            at,
+            operationId: operation.id,
+          };
+          try {
+            mkdirSync(dirname(snowflakeAppSetupMarker), { recursive: true });
+            writeFileSync(snowflakeAppSetupMarker, JSON.stringify(snowflakeAppSetup, null, 2) + '\n', 'utf-8');
+          } catch (error) {
+            console.warn(`[zlens] Could not record the finished setup: ${error instanceof Error ? error.message : String(error)}`);
+          }
+          // What the set-up wrote into the project is ZLens's version, not the next person's (V15 History).
+          void snowflakeHistory?.commitPending(ZLENS_AUTHOR, 'setup', `Set up from ${database}: drafted models for review`).catch(() => undefined);
+        }
+        console.log(`[zlens] Checked the data and drafted ${outcome.drafted} models for review.`);
+      } else if (final?.status === 'cancelled') {
+        saveWarehouseSetup({ ...latest, checks: { state: 'stopped', operationId: operation.id, startedAt, at, warehouse: warehouseUse } });
+      } else {
+        saveWarehouseSetup({ ...latest, checks: { state: 'failed', operationId: operation.id, startedAt, at, error: plainSetupError(final?.error?.message ?? 'the checks did not finish'), warehouse: warehouseUse } });
+        console.warn(`[zlens] The background checks did not finish: ${final?.error?.message ?? 'unknown error'}`);
+      }
+    });
+    return operation;
+  };
+  // A warehouse left a size up when ZLens stopped mid-check goes back to X-Small, unless the checks resume (they
+  // size it again, and back when they end).
+  if (!resumeChecksOnStart && warehouseSetup?.checks?.warehouse?.resized && warehouseSizer) {
+    void warehouseSizer.restore().then((restored) => {
+      const latest = warehouseSetup;
+      if (restored && latest?.checks?.warehouse) saveWarehouseSetup({ ...latest, checks: { ...latest.checks, warehouse: { ...latest.checks.warehouse, resized: false } } });
+    });
+  }
+  if (resumeChecksOnStart) {
+    const timer = setTimeout(() => {
+      if (runtimeClosing) return;
+      console.log('[zlens] Resuming the background data checks where they stopped.');
+      startSetupCheck();
+    }, 1_000);
+    timer.unref?.();
+  }
+  /**
+   * Read the names of what the person chose (stage 1). A new read replaces the setup before it: a check still
+   * running is stopped, since it checks what was read before.
+   */
+  const startSetupRead = (input: {
+    connectionId: string;
+    scopes: Array<{ catalogOrDatabase: string; schemas: string[] }>;
+    mode?: ConnectionMetadataScopeInput['mode'];
+    check: boolean;
+    tablesExpected?: number;
+    checkSize?: CheckWarehouseSize;
+  }): LocalOperation => {
+    if (warehouseSetup?.read.state === 'running' && warehouseSetup.read.operationId) {
+      const running = operationCoordinator.get(warehouseSetup.read.operationId);
+      if (running && (running.status === 'running' || running.status === 'queued')) return running;
+    }
+    if (warehouseSetup?.checks?.state === 'running' && warehouseSetup.checks.operationId) operationCoordinator.cancel(warehouseSetup.checks.operationId);
+    const database = input.scopes[0]?.catalogOrDatabase;
+    const operation = operationCoordinator.create({
+      type: 'warehouse-read',
+      scope: `warehouse-setup:${input.connectionId}`,
+      phase: 'queued',
+      message: 'Reading names.',
+      cancellable: true,
+    });
+    const startedAt = new Date().toISOString();
+    saveWarehouseSetup({
+      version: 1,
+      connectionId: input.connectionId,
+      scopes: input.scopes,
+      check: input.check,
+      ...(input.checkSize && input.checkSize !== 'XSMALL' ? { checkSize: input.checkSize } : {}),
+      // A Domain name or "Show staging tables" chosen for this connection stays for the next read's drafts.
+      ...(warehouseSetup?.connectionId === input.connectionId && warehouseSetup.draft ? { draft: warehouseSetup.draft } : {}),
+      read: { state: 'running', operationId: operation.id, startedAt },
+      // Nothing to check until the read is done; `check` says whether a check follows it.
+      checks: { state: 'off' },
+    });
+    let read: { relations?: number; warnings: string[] } | undefined;
+    void operationCoordinator.run(operation.id, async (signal, report) => {
+      const progress = new SetupOperationProgress(report, {
+        ...(database ? { database } : {}),
+        ...(input.tablesExpected !== undefined ? { tablesExpected: input.tablesExpected } : {}),
+      });
+      const stopHeartbeat = progress.heartbeat();
+      try {
+        const cfg = loadProjectConfig(projectRoot);
+        const selectedConnection = projectConnectionById(projectRoot, cfg, input.connectionId);
+        if (!selectedConnection) throw new Error(`Unknown connection "${input.connectionId}".`);
+        progress.phase('names', { schemas: input.scopes.reduce((count, scope) => count + scope.schemas.length, 0) });
+        const { warehouseCatalog } = await syncConnectionMetadataScope(
+          input.connectionId,
+          selectedConnection,
+          cfg,
+          { mode: input.mode ?? 'selected_scopes', scopes: input.scopes } as ConnectionMetadataScopeInput,
+          {
+            signal,
+            onNames: (step) => progress.read(step),
+            onCatalog: (step) => {
+              if (progress.current.phase !== 'catalog') progress.phase('catalog');
+              progress.read(step);
+            },
+          },
+        );
+        if (warehouseCatalog?.error) throw new Error(warehouseCatalog.error);
+        if (warehouseCatalog?.skipped) throw new Error(warehouseCatalog.skipped);
+        read = {
+          ...(typeof warehouseCatalog?.relations === 'number' ? { relations: warehouseCatalog.relations } : {}),
+          warnings: warehouseCatalog?.warnings ?? [],
+        };
+        return read;
+      } catch (error) {
+        throw plainTimeLimitError(error, signal);
+      } finally {
+        stopHeartbeat();
+      }
+    }).then(() => {
+      if (runtimeClosing) return;
+      const final = operationCoordinator.get(operation.id);
+      const latest = warehouseSetup;
+      if (!latest || latest.read.operationId !== operation.id) return;
+      const at = new Date().toISOString();
+      if (final?.status === 'succeeded' && read) {
+        saveWarehouseSetup({ ...latest, read: { state: 'done', operationId: operation.id, startedAt, at, ...read } });
+        console.log(`[zlens] Read ${read.relations ?? 0} tables and views: ready to ask.`);
+        if (latest.check) startSetupCheck();
+      } else if (final?.status === 'cancelled') {
+        saveWarehouseSetup({ ...latest, read: { state: 'stopped', operationId: operation.id, startedAt, at } });
+      } else {
+        saveWarehouseSetup({ ...latest, read: { state: 'failed', operationId: operation.id, startedAt, at, error: plainSetupError(final?.error?.message ?? 'the read did not finish') } });
+        console.warn(`[zlens] Could not read the chosen schemas: ${final?.error?.message ?? 'unknown error'}`);
+      }
+    });
+    return operation;
+  };
+  /** Setup as a page shows it: where it stands, both stages, and the operation running. */
+  const warehouseSetupStatus = () => ({
+    stage: warehouseSetupStage(warehouseSetup),
+    setup: warehouseSetup,
+    operation: currentSetupOperation(),
+    // Ask's readiness as last checked (fix plan risk 3), for the Setup page's Ask line; null before a check.
+    askReadiness: askReadiness.latest(),
+  });
+  /** The app's setup, for its strip: a finished one-go setup, else the two stages in the strip's words. */
+  const snowflakeAppSetupView = (): SnowflakeAppSetup & { stage?: WarehouseSetupStage; checks?: string } => {
+    if (legacySnowflakeAppSetup && !warehouseSetup) return { ...snowflakeAppSetup, stage: 'checked' };
+    const state = warehouseSetup;
+    const stage = warehouseSetupStage(state);
+    if (!state) return { state: 'idle', ...(snowflakeAppDatabase ? { database: snowflakeAppDatabase } : {}), stage };
+    const base = {
+      // Several databases read (onboarding design P6): named together, as the strip says them.
+      database: state.scopes.map((scope) => scope.catalogOrDatabase).join(', ') || undefined,
+      schemas: state.scopes.flatMap((scope) => state.scopes.length > 1 ? scope.schemas.map((schema) => `${scope.catalogOrDatabase}.${schema}`) : scope.schemas),
+      ...(typeof state.read.relations === 'number' ? { relations: state.read.relations } : {}),
+      ...(state.checks?.proposalId ? { proposalId: state.checks.proposalId } : {}),
+      ...(typeof state.checks?.drafted === 'number' ? { drafted: state.checks.drafted } : {}),
+      ...(state.checks?.search ? { search: state.checks.search } : {}),
+      stage,
+    };
+    if (stage === 'reading') return { ...base, state: 'running', operationId: state.read.operationId };
+    if (stage === 'failed') return { ...base, state: 'failed', error: state.read.error, at: state.read.at };
+    if (stage === 'stopped') return { ...base, state: 'stopped', at: state.read.at };
+    if (stage === 'checked') return { ...base, state: 'done', at: state.checks?.at };
+    return {
+      ...base,
+      state: 'ready',
+      checks: state.checks?.state ?? 'off',
+      ...(state.checks?.operationId ? { operationId: state.checks.operationId } : {}),
+      ...(state.checks?.error ? { error: state.checks.error } : {}),
+    } as SnowflakeAppSetup & { stage: WarehouseSetupStage; checks: string };
   };
 
   const server = createServer((req, res) => withServerScope(scope, () => {
@@ -15615,14 +16044,14 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
         console.warn(`[zlens] Could not read this app's settings: ${error instanceof Error ? error.message : String(error)}`);
       }
       if (state) {
-        const database = chooseDatabase(state.databases, typeof connection?.database === 'string' ? connection.database : undefined);
+        // Every granted database is readable (onboarding design P6); the first is only the session's default.
+        const database = chooseDatabase(state.databases, typeof connection?.database === 'string' ? connection.database : undefined)[0];
         if (database && connection && database !== connection.database) {
           try { await useSnowflakeAppDatabase(database); } catch (error) {
             console.warn(`[zlens] Could not switch to the granted database: ${error instanceof Error ? error.message : String(error)}`);
           }
         }
-        // Then it reads the tables and drafts the models by itself, in the background (once per database).
-        if (database && (snowflakeAppDatabase === database || connection?.database === database)) void runSnowflakeAppSetup(database);
+        // Nothing is read until the person chooses what (onboarding design P3): the setup wizard asks.
         const refusal = state.user ? snowflakeIngressRefusal({ appUser: state.user }, req.headers[SNOWFLAKE_USER_HEADER]) : undefined;
         if (refusal) {
           if (path.startsWith('/api/')) {
@@ -15900,21 +16329,36 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
       } catch {
         // The project cannot be read yet: no drafts to point to.
       }
+      // Where the two stages stand, and the operation running with its phase and counts (onboarding design P2, P3).
+      const view = snowflakeAppSetupView();
+      const operation = operationVisible(currentSetupOperation() ?? (view.operationId ? operationCoordinator.get(view.operationId) : null), operationReader());
       res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
-      res.end(serializeJSON({ managed: Boolean(snowflakeApp), ...snowflakeAppSetup, waitingDraft: waiting ?? null }));
+      // The app's name fills in the grant SQL for a database or schema not listed yet (onboarding design P6).
+      res.end(serializeJSON({ managed: Boolean(snowflakeApp), ...(snowflakeAppOptions?.appName ? { appName: snowflakeAppOptions.appName } : {}), ...view, waitingDraft: waiting ?? null, operation, askReadiness: askReadiness.latest() }));
       return;
     }
-    // Try again (the banner's button after a failed setup): reads the tables and drafts the models anew.
+    // Try again, Start again after a Stop, or Check the data (the strip's buttons): a read that failed or was stopped
+    // runs again on what was chosen; after a read, the checks run (again).
     if (req.method === 'POST' && path === '/api/snowflake-app/setup') {
-      const database = snowflakeAppDatabase ?? (typeof connection?.database === 'string' ? connection.database : undefined);
-      if (!snowflakeApp || !database) {
-        res.writeHead(409, { 'Content-Type': 'application/json; charset=utf-8' });
-        res.end(serializeJSON({ error: 'Only the ZLens app for Snowflake sets itself up, once it has a database.' }));
+      const send = (status: number, body: unknown) => {
+        res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(serializeJSON(body));
+      };
+      if (!snowflakeApp) {
+        send(409, { error: 'Only the ZLens app for Snowflake sets itself up.' });
         return;
       }
-      void runSnowflakeAppSetup(database, { again: true });
-      res.writeHead(202, { 'Content-Type': 'application/json; charset=utf-8' });
-      res.end(serializeJSON({ managed: true, ...snowflakeAppSetup }));
+      const stage = warehouseSetupStage(warehouseSetup);
+      if (!warehouseSetup || stage === 'choose') {
+        send(409, { code: 'SETUP_CHOOSE_FIRST', error: 'Choose the data ZLens reads first: open Settings » Database.' });
+        return;
+      }
+      if (stage === 'failed' || stage === 'stopped') {
+        startSetupRead({ connectionId: warehouseSetup.connectionId, scopes: warehouseSetup.scopes, check: warehouseSetup.check });
+      } else if (stage !== 'reading' && stage !== 'checking') {
+        startSetupCheck();
+      }
+      send(202, { managed: true, ...snowflakeAppSetupView(), operation: currentSetupOperation() });
       return;
     }
 
@@ -15977,10 +16421,19 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
       // With a host (RFC 0010 HH-9) the host sets up the project; the
       // installer's first-run review never opens for the people it signs in.
       const hostManaged = Boolean(hostIdentity);
-      // The ZLens app for Snowflake sets up its own project (its connection, locked, and the database
-      // granted to it): the first-run questions have nothing left to ask there.
+      // The ZLens app for Snowflake sets up its own connection (locked) and the database granted to it. What it
+      // reads is the person's choice (onboarding design P3, decision D1): the setup wizard opens until the chosen
+      // schemas are read, without the questions the app answers itself (where the model lives, which AI). An
+      // install set up before keeps its model and never sees it again.
       const snowflakeAppManaged = Boolean(snowflakeApp);
-      const shouldOpen = !hostManaged && !snowflakeAppManaged && acknowledgedVersion !== runtimeVersion;
+      const snowflakeAppSetUp = snowflakeAppManaged && (
+        Boolean(legacySnowflakeAppSetup)
+        || warehouseSetup?.read.state === 'done'
+        || (!warehouseSetup && (() => { try { return (readWarehouseCatalog(projectRoot).snapshot?.relations.length ?? 0) > 0; } catch { return false; } })())
+        // A project with work of its own (saved queries, a semantic layer) is not a new install, whatever it recorded.
+        || (!warehouseSetup && projectHasOwnWork(projectRoot))
+      );
+      const shouldOpen = !hostManaged && !snowflakeAppSetUp && acknowledgedVersion !== runtimeVersion;
       const dbtConfigured = dbtProjectConfigured(projectRoot, projectConfig);
       const requiresDbtReapply = Boolean(
         shouldOpen
@@ -15998,7 +16451,7 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
         shouldOpen,
         reason: shouldOpen ? (acknowledgedVersion ? 'version_upgrade' : 'first_install') : null,
         ...(hostManaged ? { hostManaged: true } : {}),
-        ...(snowflakeAppManaged ? { snowflakeAppManaged: true } : {}),
+        ...(snowflakeAppManaged ? { snowflakeAppManaged: true, setupStage: warehouseSetupStage(warehouseSetup) } : {}),
       }));
       return;
     }
@@ -16953,6 +17406,7 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
       }
       const discarded: ContextAuthoringProposalV1 = proposal.status === 'discarded' ? proposal : { ...proposal, status: 'discarded', discardedAt: new Date().toISOString() };
       contextProposalStore.save(discarded);
+      if (discarded.origin === 'warehouse_discovery') writeLauncherSetupStatus();
       res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
       res.end(serializeJSON({ requestId, proposal: discarded }));
       return;
@@ -17423,33 +17877,35 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
     }
 
     if (req.method === 'POST' && path === '/api/modeling/warehouse/discover/proposal') {
-      const requestId = apiRequestId('modeling-warehouse-proposal');
-      const snapshot = projectSnapshot();
-      try {
-        const body = await readJSON(req).catch(() => ({})) as { validate?: boolean; queryHistory?: boolean; domain?: string; expectedSnapshotId?: string; includeStaging?: boolean; scope?: { select?: unknown; hops?: unknown; budget?: unknown }; source?: 'dbt' | 'warehouse' };
-        if (body.expectedSnapshotId && body.expectedSnapshotId !== snapshot.snapshotId) {
-          throw Object.assign(new Error('Project sources changed. Refresh Modeling and draft again.'), { code: 'PROPOSAL_STALE' });
+      // Drafting checks the data and can outlast the Snowflake ingress's 90 s: a page that asks for it is answered
+      // as a long request it polls (onboarding design P2, long-request.ts).
+      await answerLongRequest(req, res as unknown as ServerResponse, async () => {
+        const requestId = apiRequestId('modeling-warehouse-proposal');
+        const snapshot = projectSnapshot();
+        try {
+          const body = await readJSON(req).catch(() => ({})) as { validate?: boolean; queryHistory?: boolean; domain?: string; expectedSnapshotId?: string; includeStaging?: boolean; scope?: { select?: unknown; hops?: unknown; budget?: unknown }; source?: 'dbt' | 'warehouse' };
+          if (body.expectedSnapshotId && body.expectedSnapshotId !== snapshot.snapshotId) {
+            throw Object.assign(new Error('Project sources changed. Refresh Modeling and draft again.'), { code: 'PROPOSAL_STALE' });
+          }
+          const { report, proposal } = await draftWarehouseProposal(body, snapshot);
+          return proposal
+            ? { status: 201, body: { requestId, report, proposal } }
+            : { status: 200, body: { requestId, report, proposal: null } };
+        } catch (error) {
+          const code = apiErrorCode(error, 'WAREHOUSE_DISCOVERY_FAILED');
+          const status = code === 'PROPOSAL_STALE' ? 409 : code === 'WAREHOUSE_MODELING_NOT_ENABLED' ? 404 : code === 'WAREHOUSE_CATALOG_MISSING' ? 409 : 400;
+          return {
+            status,
+            body: apiErrorEnvelope({
+              requestId,
+              snapshotId: snapshot.snapshotId,
+              code,
+              message: apiErrorMessage(error),
+              nextActions: code === 'WAREHOUSE_CATALOG_MISSING' ? ['Open Settings → Connections and Sync schema, or run `zlens sync warehouse --schemas <schema>`.'] : [],
+            }),
+          };
         }
-        const { report, proposal } = await draftWarehouseProposal(body, snapshot);
-        if (!proposal) {
-          res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
-          res.end(serializeJSON({ requestId, report, proposal: null }));
-          return;
-        }
-        res.writeHead(201, { 'Content-Type': 'application/json; charset=utf-8' });
-        res.end(serializeJSON({ requestId, report, proposal }));
-      } catch (error) {
-        const code = apiErrorCode(error, 'WAREHOUSE_DISCOVERY_FAILED');
-        const status = code === 'PROPOSAL_STALE' ? 409 : code === 'WAREHOUSE_MODELING_NOT_ENABLED' ? 404 : code === 'WAREHOUSE_CATALOG_MISSING' ? 409 : 400;
-        res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
-        res.end(serializeJSON(apiErrorEnvelope({
-          requestId,
-          snapshotId: snapshot.snapshotId,
-          code,
-          message: apiErrorMessage(error),
-          nextActions: code === 'WAREHOUSE_CATALOG_MISSING' ? ['Open Settings → Connections and Sync schema, or run `zlens sync warehouse --schemas <schema>`.'] : [],
-        })));
-      }
+      }, { serialize: serializeJSON });
       return;
     }
 
@@ -20333,6 +20789,22 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
       } catch (error) {
         res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8' });
         res.end(serializeJSON({ error: error instanceof Error ? error.message : String(error) }));
+      }
+      return;
+    }
+
+    // ── Ask readiness — whether Ask's Snowflake Cortex is set up, and the one
+    //    line of SQL an admin runs when it is not. POST checks again now. ────
+    if ((req.method === 'GET' || req.method === 'POST') && path === '/api/ask/readiness') {
+      try {
+        const view = req.method === 'POST' ? await askReadiness.check({ fresh: true }) : await askReadiness.read();
+        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+        res.end(serializeJSON({ askReadiness: view }));
+      } catch (error) {
+        // The check itself never throws (a failure is a result); anything else goes to the log, not the page.
+        console.warn(`[zlens] Ask readiness could not be read: ${error instanceof Error ? error.message : String(error)}`);
+        res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(serializeJSON({ error: 'ZLens could not check whether Ask is ready. Try again.' }));
       }
       return;
     }
@@ -28346,6 +28818,12 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
           certificationProposed?: boolean;
           /** An automatic Ask draft nobody changed: kept out of pickers, and removed by "Clear drafts". */
           automaticDraft?: boolean;
+          /** The question Ask answered when it was saved from Ask (`source_question`). */
+          sourceQuestion?: string;
+          /** How often Ask counted it asked, on a draft Ask kept on its own before 2026-11-27 (`asked_times`). */
+          askedTimes?: number;
+          /** The file an import read it from, as its companion records (`import.sourceKind`, `import.sourcePath`). */
+          importedFrom?: { kind: string; path?: string };
         }> = [];
         const seen = new Set<string>();
         const servedBranch = hostHooks ? currentGitBranch(projectRoot) : undefined;
@@ -28393,6 +28871,11 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
                 const companionPath = servedBranch && status === 'certified' ? coreBlockCompanionRelativePath(projectRoot, relPath, companionRegistry) : null;
                 const certificationProposed = Boolean(companionPath && existsSync(join(projectRoot, companionPath))
                   && readCompanionCertification(readFileSync(join(projectRoot, companionPath), 'utf-8'))?.branch === servedBranch);
+                // Where it came from, for Saved queries' list (the trust flow approved 2026-11-27): the question
+                // an Ask answer was saved from, or the file an import read it from.
+                const questionMatch = /^\s*source_question\s*=\s*"((?:[^"\\]|\\.)*)"/m.exec(source);
+                const askedMatch = /^\s*asked_times\s*=\s*(\d+)/m.exec(source);
+                const importedFrom = blockImportOrigin(projectRoot, relPath);
                 blocks.push({
                   name: nameMatch?.[1] ?? entry.name.replace('.dql', ''),
                   domain: (domainMatch?.[1] ?? inferBlockStudioPathDomain(projectRoot, relPath)) || 'uncategorized',
@@ -28408,6 +28891,9 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
                   ...(deprecatedOnMatch ? { deprecatedOn: deprecatedOnMatch[1] } : {}),
                   ...(certificationProposed ? { certificationProposed } : {}),
                   ...(/(^|\/)_drafts\//.test(relPath) && automaticAskDraftState(source, stat.mtimeMs) === 'untouched' ? { automaticDraft: true } : {}),
+                  ...(questionMatch?.[1]?.trim() ? { sourceQuestion: questionMatch[1].replace(/\\(.)/g, '$1').trim() } : {}),
+                  ...(askedMatch ? { askedTimes: Number(askedMatch[1]) } : {}),
+                  ...(importedFrom ? { importedFrom } : {}),
                 });
               } catch { /* skip unreadable files */ }
             }
@@ -30359,6 +30845,70 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
     const metadataScopeMatch = path.match(/^\/api\/connections\/([^/]+)\/metadata-scope$/);
     const metadataSyncMatch = path.match(/^\/api\/connections\/([^/]+)\/metadata-sync$/);
 
+    // Setup in two stages (onboarding design P3): where it stands, read the names of what was chosen, check the data.
+    const setupStageMatch = path.match(/^\/api\/connections\/([^/]+)\/setup(?:\/(read|check))?$/);
+    if (setupStageMatch) {
+      const send = (status: number, body: unknown) => {
+        res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(serializeJSON(body));
+      };
+      const connectionId = decodeURIComponent(setupStageMatch[1]!);
+      const action = setupStageMatch[2];
+      const status = () => {
+        const current = warehouseSetupStatus();
+        return { ...current, operation: operationVisible(current.operation, operationReader()) };
+      };
+      if (!action && req.method === 'GET') {
+        send(200, status());
+        return;
+      }
+      if (action === 'read' && req.method === 'POST') {
+        try {
+          const cfg = loadProjectConfig(projectRoot);
+          const selectedConnection = projectConnectionById(projectRoot, cfg, connectionId);
+          if (!selectedConnection) throw new Error(`Unknown connection "${connectionId}".`);
+          const body = await readJSON(req).catch(() => ({})) as ConnectionMetadataScopeInput & { check?: boolean; tablesExpected?: number; checkSize?: unknown };
+          const mode = body.mode ?? 'selected_scopes';
+          // The same checks Apply and synchronize makes, before anything runs: a scope too large is refused here.
+          const scope = normalizeConnectionMetadataScope(connectionId, selectedConnection, { ...body, mode }, metadataScopeDbtDefaults(projectRoot, cfg));
+          if (scope.selectedScopes.length === 0 && mode === 'selected_scopes') throw new Error('Choose at least one schema to read.');
+          const operation = startSetupRead({
+            connectionId,
+            scopes: scope.selectedScopes.length > 0 ? scope.selectedScopes : scope.scopes,
+            mode,
+            check: body.check !== false,
+            ...(typeof body.tablesExpected === 'number' && Number.isFinite(body.tablesExpected) ? { tablesExpected: Math.max(0, Math.round(body.tablesExpected)) } : {}),
+            ...(isCheckWarehouseSize(body.checkSize) ? { checkSize: body.checkSize } : {}),
+          });
+          send(202, { ...status(), operation });
+        } catch (error) {
+          send(400, { error: error instanceof Error ? error.message : String(error) });
+        }
+        return;
+      }
+      if (action === 'check' && req.method === 'POST') {
+        // `fresh`: ask the warehouse everything again; `anyway`: check these tables without the background time limit.
+        // `domain` and `includeStaging`: Guided Setup's Rename and "Show staging tables" (onboarding design D8).
+        const body = await readJSON(req).catch(() => ({})) as { fresh?: boolean; anyway?: unknown; checkSize?: unknown; domain?: unknown; includeStaging?: unknown };
+        const anyway = Array.isArray(body.anyway) ? body.anyway.filter((item): item is string => typeof item === 'string').slice(0, 200) : undefined;
+        const operation = startSetupCheck({
+          ...(body.fresh === true ? { fresh: true } : {}),
+          ...(anyway?.length ? { anyway } : {}),
+          ...(isCheckWarehouseSize(body.checkSize) ? { checkSize: body.checkSize } : {}),
+          ...(typeof body.domain === 'string' ? { domain: body.domain } : {}),
+          ...(typeof body.includeStaging === 'boolean' ? { includeStaging: body.includeStaging } : {}),
+        });
+        if (!operation) {
+          send(409, { code: 'SETUP_READ_FIRST', error: 'Read the names of the chosen schemas first.' });
+          return;
+        }
+        send(202, { ...status(), operation });
+        return;
+      }
+      send(405, { error: 'Method not allowed' });
+      return;
+    }
+
     if (metadataDiscoveryMatch && req.method === 'POST') {
       try {
         const connectionId = decodeURIComponent(metadataDiscoveryMatch[1]!);
@@ -30366,14 +30916,17 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
         const selectedConnection = projectConnectionById(projectRoot, cfg, connectionId);
         if (!selectedConnection) throw new Error(`Unknown connection "${connectionId}".`);
         const defaults = metadataScopeDbtDefaults(projectRoot, cfg);
+        // Sizes too, for the picker (onboarding design P1); in the app, of the granted databases only.
+        const granted = snowflakeApp ? await grantedDatabases() : undefined;
         const discovery = await discoverWarehouseMetadataScopes({
           connectionId,
           executor,
           connection: selectedConnection,
           dbtRelations: defaults.relations,
+          sizes: granted ? { databases: granted } : true,
         });
         res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
-        res.end(serializeJSON(snowflakeApp ? await onlyGrantedScopes(discovery) : discovery));
+        res.end(serializeJSON(granted ? await onlyGrantedScopes(discovery, granted) : discovery));
       } catch (error) {
         res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
         res.end(serializeJSON({ error: error instanceof Error ? error.message : String(error) }));
@@ -30433,23 +30986,27 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
     }
 
     if (metadataScopeMatch && req.method === 'PUT') {
-      try {
-        const connectionId = decodeURIComponent(metadataScopeMatch[1]!);
-        const cfg = loadProjectConfig(projectRoot);
-        const selectedConnection = projectConnectionById(projectRoot, cfg, connectionId);
-        if (!selectedConnection) throw new Error(`Unknown connection "${connectionId}".`);
-        const body = await readJSON(req) as ConnectionMetadataScopeInput;
-        const { synced, warehouseCatalog } = await syncConnectionMetadataScope(connectionId, selectedConnection, cfg, body);
-        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
-        res.end(serializeJSON({
-          scope: synced.scope,
-          status: warehouseMetadataStatus(projectRoot, synced.scope.scopeFingerprint, connectionId),
-          ...(warehouseCatalog ? { warehouseCatalog } : {}),
-        }));
-      } catch (error) {
-        res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
-        res.end(serializeJSON({ error: error instanceof Error ? error.message : String(error) }));
-      }
+      // A large scope can outlast the Snowflake ingress's 90 s: a page that asks is answered as a long request.
+      await answerLongRequest(req, res as unknown as ServerResponse, async () => {
+        try {
+          const connectionId = decodeURIComponent(metadataScopeMatch[1]!);
+          const cfg = loadProjectConfig(projectRoot);
+          const selectedConnection = projectConnectionById(projectRoot, cfg, connectionId);
+          if (!selectedConnection) throw new Error(`Unknown connection "${connectionId}".`);
+          const body = await readJSON(req) as ConnectionMetadataScopeInput;
+          const { synced, warehouseCatalog } = await syncConnectionMetadataScope(connectionId, selectedConnection, cfg, body);
+          return {
+            status: 200,
+            body: {
+              scope: synced.scope,
+              status: warehouseMetadataStatus(projectRoot, synced.scope.scopeFingerprint, connectionId),
+              ...(warehouseCatalog ? { warehouseCatalog } : {}),
+            },
+          };
+        } catch (error) {
+          return { status: 400, body: { error: error instanceof Error ? error.message : String(error) } };
+        }
+      }, { serialize: serializeJSON });
       return;
     }
 
@@ -33973,7 +34530,7 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
   idleSuspender?.holdWhile(() => longRequestsRunning() > 0
     || activeAgentRunControllers.size > 0
     || snowflakeBackupRunning
-    || snowflakeAppSetup.state === 'running'
+    || setupOperationRunning()
     || meaningDraftJob?.running === true);
   idleSuspender?.start();
   if (idleSuspender) opts.snowflakeIdleSuspend?.capture?.(idleSuspender);
@@ -39824,6 +40381,8 @@ async function refreshWarehouseCatalogAfterSync(
   manifest?: DQLManifest,
   /** An RFC 0010 host serves this runtime: column values are never profiled. */
   hosted = false,
+  /** Stop and progress for a setup that runs as an operation (onboarding design P2). */
+  control: { signal?: AbortSignal; onProgress?: (progress: WarehouseReadProgress) => void } = {},
 ): Promise<WarehouseCatalogSummary | undefined> {
   if (!warehouseCatalogModeling(config)) return undefined;
   const path = readWarehouseCatalog(projectRoot).path;
@@ -39833,7 +40392,8 @@ async function refreshWarehouseCatalogAfterSync(
   }
   try {
     const previous = readWarehouseCatalog(projectRoot).snapshot;
-    const { snapshot, warnings, sizes } = await syncWarehouseCatalog({ projectRoot, executor, connection, scope });
+    const { snapshot, warnings, sizes } = await syncWarehouseCatalog({ projectRoot, executor, connection, scope, signal: control.signal, onProgress: control.onProgress });
+    control.signal?.throwIfAborted();
     // What the columns hold, read only when the project opted in.
     const valueProfile = await refreshValueProfile({ projectRoot, config, executor, connection, snapshot, hosted });
     const drift = previous && previous.fingerprint !== snapshot.fingerprint ? diffWarehouseCatalogs(previous, snapshot) : undefined;
@@ -39850,6 +40410,8 @@ async function refreshWarehouseCatalogAfterSync(
       ...(sizes ? { sizes } : {}),
     };
   } catch (error) {
+    // Stopped: the caller says so; it is not a catalog that failed.
+    if (control.signal?.aborted) throw error;
     return { path, error: error instanceof Error ? error.message : String(error) };
   }
 }
@@ -39927,6 +40489,10 @@ export async function discoverProjectWarehouseModel(projectRoot: string, options
   /** Read views that join or aggregate on a warehouse other than DuckDB or SQLite (decision M4: off unless asked). */
   readViews?: boolean;
   executor?: QueryExecutor;
+  /** Cancels the check running and stops the ones after it (onboarding design P2). */
+  signal?: AbortSignal;
+  /** The background setup's checks: row budget, statement time limit, kept answers, progress (onboarding design P4). */
+  setup?: SetupCheckOptions;
 }): Promise<WarehouseDiscoveryReport> {
   const cfg = loadProjectConfig(projectRoot);
   const mode = modelingModeOf(cfg);
@@ -39987,7 +40553,10 @@ export async function discoverProjectWarehouseModel(projectRoot: string, options
   const leftToDbt = hybrid?.leftToDbt.length ? { dbtLeftOut: hybrid.leftToDbt } : {};
   const report = { ...drafted, ...(queryHistory ? { queryHistory } : {}), ...leftToDbt };
   if (!options.validate || !connection || !options.executor) return report;
-  return { ...(await checkDraftOnWarehouse(projectRoot, cfg, report, snapshot, connection, options.executor, { readViews: options.readViews === true, manifest })), ...leftToDbt };
+  const checked = await checkDraftOnWarehouse(projectRoot, cfg, report, snapshot, connection, options.executor, { readViews: options.readViews === true, manifest, ...(options.signal ? { signal: options.signal } : {}), ...(options.setup ? { setup: options.setup } : {}) });
+  // A check stopped part way fails the ones after it: such a report is never a draft.
+  options.signal?.throwIfAborted();
+  return { ...checked, ...leftToDbt };
 }
 
 /**
@@ -40022,6 +40591,111 @@ function hybridWarehouseTables(snapshot: WarehouseCatalogSnapshotV1, manifest: D
  * the picks' row identities. A local file warehouse reads every view;
  * elsewhere a view that joins or aggregates is read only when asked.
  */
+/**
+ * Whether a project holds work of its own: a saved query (`blocks/**.dql`) or a semantic layer file. A new
+ * install has neither (`zlens init` writes skills and a welcome notebook only).
+ */
+export function projectHasOwnWork(projectRoot: string): boolean {
+  const found = (dir: string, pattern: RegExp, depth: number): boolean => {
+    let entries: import('node:fs').Dirent[];
+    try {
+      entries = readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return false;
+    }
+    for (const entry of entries) {
+      if (entry.isFile() && pattern.test(entry.name)) return true;
+      if (entry.isDirectory() && depth > 0 && !entry.name.startsWith('.') && found(join(dir, entry.name), pattern, depth - 1)) return true;
+    }
+    return false;
+  };
+  return found(join(projectRoot, 'blocks'), /\.dql$/i, 4) || found(join(projectRoot, 'semantic-layer'), /\.ya?ml$/i, 4);
+}
+
+/** Each background check statement's time limit (onboarding design P4): one that runs over is listed, not waited for. */
+export const SETUP_CHECK_STATEMENT_MS = 60_000;
+
+/** What the background checks could not do, by table, for the Setup page (onboarding design P4, P5). */
+export interface SetupCheckProblem {
+  relations: string[];
+  kind: 'too_big' | 'failed' | 'skipped' | 'join' | 'joins_over_limit' | 'not_drafted';
+  text: string;
+}
+
+export function setupCheckProblems(report: WarehouseDiscoveryReport, cache: SetupCheckCache, rowBudget: number, statementMs: number): SetupCheckProblem[] {
+  const problems: SetupCheckProblem[] = [];
+  const seen = new Set<string>();
+  const nameOf = (relation: string) => tableName(relation) || relation;
+  for (const failure of cache.failures()) {
+    // A check Snowflake cancelled at its time limit, kept by a version before the driver said so ("SQL execution
+    // canceled"): a time-out too. Stop's own cancels are never kept.
+    const timedOut = failure.timedOut === true || isTimeLimitError(failure.error);
+    const key = `${failure.relations.map((relation) => relation.toLowerCase()).sort().join('|')}#${timedOut ? 'time' : failure.error}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const names = failure.relations.length ? failure.relations.map(nameOf).join(' and ') : 'A check';
+    problems.push(timedOut
+      ? { relations: failure.relations, kind: 'too_big', text: timeLimitProblemText(names, failure.relations.length, Math.round(statementMs / 1000)) }
+      : { relations: failure.relations, kind: 'failed', text: `${names}: a check failed: ${failure.error}` });
+  }
+  for (const note of report.readNotes ?? []) {
+    if (note.kind === 'skipped') problems.push({ relations: [note.relation], kind: 'skipped', text: note.text });
+  }
+  // Joins a check could not settle (onboarding design P5: what setup dropped before is shown). A time-out is
+  // already listed by its tables; a view that joins is checked only when a person asks.
+  for (const relationship of report.relationships) {
+    const error = relationship.validationError;
+    if (!error || /^not validated: (discovery validates at most|a view that joins)/.test(error) || /exceeded the \d+ ?ms deadline/i.test(error)) continue;
+    const from = nameOf(relationship.fromRelation);
+    const to = nameOf(relationship.toRelation);
+    const key = `join#${from}#${to}#${error}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    problems.push({ relations: [relationship.fromRelation, relationship.toRelation], kind: 'join', text: `${from} → ${to}: join not checked: ${error.replace(/^not validated: /, '')}` });
+  }
+  // Checked but over the draft budget: listed, so a person can draft them next (Modeling » Draft from warehouse).
+  if (report.scope?.description === 'the tables setup read' && report.scope.leftOut.length > 0) {
+    const left = report.scope.leftOut.length;
+    problems.push({ relations: [], kind: 'not_drafted', text: `${left.toLocaleString('en-US')} more table${left === 1 ? ' was' : 's were'} read and checked but not drafted: the drafts hold the ${report.scope.budget} most connected business tables, to keep the review short. Ask reads them all; Modeling » Draft from warehouse drafts the next ones.` });
+  }
+  const overLimit = report.uncheckedJoins ?? report.relationships.filter((relationship) => /^not validated: discovery validates at most/.test(relationship.validationError ?? '')).length;
+  if (overLimit > 0) problems.push({ relations: [], kind: 'joins_over_limit', text: `${overLimit.toLocaleString('en-US')} join${overLimit === 1 ? '' : 's'} not checked: the background check validates at most 200 a run; joins with declared keys and small tables went first${report.uncheckedJoins !== undefined ? '. They are not in the drafts' : ''}.` });
+  void rowBudget;
+  return problems;
+}
+
+/** How the background setup checks the data (onboarding design P4). */
+export interface SetupCheckOptions {
+  /** Above this many rows, the table a check is about is read from a block sample (decision D5). */
+  rowBudget: number;
+  /** Each check statement's time limit; one that runs over is listed, not waited for. */
+  statementDeadlineMs: number;
+  cache: SetupCheckCache;
+  onProgress?: (step: { kind: 'keys' | 'joins'; done: number; total: number }) => void;
+  /** A statement is done (answered, failed, or from the kept answers): the tables it read. */
+  onStatement?: (relations: string[]) => void;
+}
+
+/**
+ * A setup stage that failed on a statement's time limit fails in plain words, so the background tasks panel says
+ * what the Setup page says. Stop's own cancel, and any other error, is left as it is.
+ */
+function plainTimeLimitError(error: unknown, signal: AbortSignal): unknown {
+  if (signal.aborted) return error;
+  const message = error instanceof Error ? error.message : String(error);
+  if (!isTimeLimitError(message)) return error;
+  return Object.assign(new Error(plainSetupError(message)), { cause: error });
+}
+
+/** A statement that ran over its time limit (Snowflake's TIMEOUT, or any driver's deadline). */
+function isStatementTimeout(error: unknown): boolean {
+  if (error instanceof CheckStatementFailure) return error.timedOut;
+  const vendor = (error as { vendorCode?: unknown } | null)?.vendorCode;
+  if (vendor === 'TIMEOUT') return true;
+  const message = error instanceof Error ? error.message : String(error);
+  return isTimeLimitError(message) || /timeout/i.test(message);
+}
+
 async function checkDraftOnWarehouse(
   projectRoot: string,
   cfg: ProjectConfig,
@@ -40029,16 +40703,49 @@ async function checkDraftOnWarehouse(
   snapshot: Parameters<typeof validateWarehouseDiscovery>[1],
   connection: ConnectionConfig,
   executor: QueryExecutor,
-  options: { readViews?: boolean; manifest?: DQLManifest } = {},
+  options: { readViews?: boolean; manifest?: DQLManifest; signal?: AbortSignal; setup?: SetupCheckOptions } = {},
 ): Promise<WarehouseDiscoveryReport> {
   // Lake tables are read within the read budget: a sample of files, or not at all (open-formats plan L4).
-  const bounded = boundedReads({ run: (sql: string) => executor.executeQuery(sql, [], {}, connection), snapshot });
+  const signal = options.signal;
+  const setup = options.setup;
+  // The background setup's checks (onboarding design P4): each statement within a time limit, its answer kept so a
+  // resume asks it again never, and the tables each statement reads counted for the progress.
+  const relationsOf = (sql: string): string[] => {
+    const lower = sql.toLowerCase();
+    return relationsNamedIn(sql, snapshot.relations.filter((relation) => lower.includes(relation.name.toLowerCase())));
+  };
+  const direct = (sql: string) => {
+    signal?.throwIfAborted();
+    return executor.executeQuery(sql, [], {}, connection, {
+      ...(signal ? { signal } : {}),
+      ...(setup ? { deadlineMs: setup.statementDeadlineMs } : {}),
+    });
+  };
+  const kept = setup ? setup.cache.wrap(direct, { relationsOf, isTimeout: isStatementTimeout, ...(signal ? { signal } : {}) }) : direct;
+  const counted = setup?.onStatement
+    ? async (sql: string) => {
+      try {
+        return await kept(sql);
+      } finally {
+        setup.onStatement!(relationsOf(sql));
+      }
+    }
+    : kept;
+  const bounded = boundedReads({
+    run: counted,
+    snapshot,
+    ...(setup ? { warehouseSample: { dialect: connection.driver, rowBudget: setup.rowBudget } } : {}),
+  });
   const run = bounded.run;
   const quote = (identifier: string) => getDialect(connection.driver).quoteIdentifier(identifier);
   const allViews = options.readViews === true || /^(duckdb|sqlite|motherduck)$/i.test(connection.driver);
   // A view that joins or aggregates is read on a cloud warehouse too when the tables under it are small.
   const readable = (relation: Parameters<typeof cheapToRead>[0]) => allViews || cheapToRead(relation) || viewOverSmallTables(relation, snapshot.relations);
-  const validated = await validateWarehouseDiscovery(report, snapshot, run, quote, { dialect: connection.driver, readable });
+  const validated = await validateWarehouseDiscovery(report, snapshot, run, quote, {
+    dialect: connection.driver,
+    readable,
+    ...(setup ? { smallFirst: true, ...(setup.onProgress ? { onProgress: setup.onProgress } : {}) } : {}),
+  });
   const dbtManifestPath = resolveDbtManifestPath(projectRoot, cfg);
   let dbt: ReturnType<typeof readDbtRelationFacts> | undefined;
   try {
@@ -46259,6 +46966,36 @@ function inferBlockStudioFolderPath(projectRoot: string, blockPath: string): str
 
 function blockCompanionRelativePath(projectRoot: string, blockPath: string): string | null {
   return coreBlockCompanionRelativePath(projectRoot, blockPath);
+}
+
+/** The file an import read a saved query from, as its companion YAML records it; none when it was not imported. */
+export function blockImportOrigin(projectRoot: string, blockPath: string): { kind: string; path?: string } | undefined {
+  const companion = blockCompanionRelativePath(projectRoot, blockPath);
+  if (!companion) return undefined;
+  let yaml: string;
+  try {
+    yaml = readFileSync(join(projectRoot, companion), 'utf-8');
+  } catch {
+    return undefined;
+  }
+  // Read line by line: the indented lines under a top-level `import:` key.
+  const fields = new Map<string, string>();
+  let inImport = false;
+  for (const line of yaml.split('\n')) {
+    if (!inImport) {
+      inImport = /^import:\s*$/.test(line);
+      continue;
+    }
+    if (!/^[ \t]/.test(line)) break;
+    const colon = line.indexOf(':');
+    if (colon < 0) continue;
+    const value = line.slice(colon + 1).trim().replace(/^(['"])(.*)\1$/, '$2');
+    if (value) fields.set(line.slice(0, colon).trim(), value);
+  }
+  const kind = fields.get('sourceKind');
+  const path = fields.get('sourcePath');
+  if (!kind && !path) return undefined;
+  return { kind: kind ?? 'sql', ...(path ? { path } : {}) };
 }
 
 function domainBlockPathParts(
@@ -53548,7 +54285,7 @@ async function testCortexProviderConfig(
     if (isCortexClaudeProvider(provider) && provider.route() === 'sql') {
       return {
         ok: true,
-        message: `${label} answered through Cortex SQL${details}. Snowflake refuses the Cortex REST API for this account, so ZLens asks Cortex through SQL (AI_COMPLETE): Ask works, with no prompt caching.`,
+        message: `${label} answered through Cortex SQL${details}. Snowflake keeps the Cortex REST API off for this account, as it does for most accounts, so ZLens asks Cortex through SQL (AI_COMPLETE): Ask works, with no prompt caching.`,
       };
     }
     return {
