@@ -9,12 +9,10 @@ packages; the two user-facing surfaces are the CLI and the notebook.
 | --- | --- |
 | `@zlens/core` | Lexer, parser, AST, semantic resolution, lineage, canonical format |
 | `@zlens/dql-compiler` | IR + Vega-Lite / HTML emitters |
-| `@zlens/runtime` | Query execution, param binding, result shaping |
 | `@zlens/connectors` | Active Databricks HTTP, DuckDB/file, and Snowflake drivers, with optional project-local installs for native packages |
 | `@zlens/governance` | Lint rules, certification gates |
 | `@zlens/project` | SQLite-backed project registry & manifest cache |
 | `@zlens/dql-lsp` | Language server for editor integrations |
-| `@zlens/charts` | Chart spec resolution |
 | `@zlens/ui` | Shared design tokens + primitives (v0.10) |
 
 ## Apps
@@ -38,10 +36,11 @@ user edits .dql file
         │                   dql-governance (lint)
         │                         │
         ▼                         ▼
-   dql-compiler IR ────▶ dql-runtime ────▶ warehouse (via dql-connectors)
+   dql-compiler IR       CLI runtime ────▶ warehouse (via dql-connectors)
         │                    │
         ▼                    ▼
-  HTML dashboard         notebook result
+  HTML dashboard         notebook, Ask and App results
+  (deprecated)               │
         │                    │
         └──────┬─────────────┘
                ▼

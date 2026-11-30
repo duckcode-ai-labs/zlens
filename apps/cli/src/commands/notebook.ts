@@ -2,8 +2,7 @@ import { existsSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import type { Server } from 'node:http';
 import { networkInterfaces, type NetworkInterfaceInfo } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { join, resolve } from 'node:path';
 import { QueryExecutor, type ConnectionConfig } from '@zlens/connectors';
 import type { DqlHostHooks } from '../host/request-context.js';
 import type { CLIFlags } from '../args.js';
@@ -20,12 +19,7 @@ import { maybeOpenBrowser } from '../open-browser.js';
 import { createRuntimePageRunner } from '../schedule/app-page-run.js';
 import { findRunningNotebook, localRuntimeUrl, writeNotebookDescriptor } from '../schedule/notebook-runtime.js';
 import { readEnv } from '@zlens/core';
-
-const COMMAND_DIR = dirname(fileURLToPath(import.meta.url));
-// Bundled assets are always at dist/assets/ relative to the CLI dist root
-const REACT_APP_DIR = resolve(COMMAND_DIR, '../assets/dql-notebook');
-const LEGACY_APP_DIR = resolve(COMMAND_DIR, '../assets/notebook-browser');
-const NOTEBOOK_APP_DIR = existsSync(join(REACT_APP_DIR, 'index.html')) ? REACT_APP_DIR : LEGACY_APP_DIR;
+import { NOTEBOOK_APP_DIR, assertNotebookAppBundled } from './notebook-app-assets.js';
 
 export function resolveNotebookConnection(config: ProjectConfig, projectRoot: string) {
   return config.defaultConnection
@@ -188,6 +182,8 @@ export async function ensureNotebookProject(
 }
 
 export async function runNotebook(targetArg: string | null, flags: CLIFlags): Promise<void> {
+  // Before anything is created or started: without the app there is nothing to open.
+  assertNotebookAppBundled();
   const baseDir = resolve(targetArg ?? '.');
   const projectRoot = await ensureNotebookProject(baseDir, flags);
   const config = loadProjectConfig(projectRoot);

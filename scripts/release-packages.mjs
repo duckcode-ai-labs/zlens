@@ -16,8 +16,6 @@ export const RELEASE_PACKAGE_PATHS = [
   'packages/dql-ui',
   'packages/dql-core',
   'packages/dql-compiler',
-  'packages/dql-runtime',
-  'packages/dql-charts',
   'packages/dql-project',
   'packages/dql-governance',
   'packages/dql-connectors',

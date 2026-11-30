@@ -45,8 +45,8 @@ The repo uses [Turborepo](https://turbo.build/) for incremental builds. After th
 
 Build through `pnpm build` (or each package's own `build` script, in dependency
 order), not with `npx tsc -b` in `apps/cli` alone: TypeScript's project
-references there do not build the UI packages (`@zlens/ui`,
-`@zlens/charts`), so the notebook build then fails with
+references there do not build the UI package (`@zlens/ui`),
+so the notebook build then fails with
 `TS2307: Cannot find module '@zlens/ui'`. To build only what the
 CLI and the notebook need, dependencies first:
 
@@ -102,20 +102,17 @@ built `zlens notebook` CLI (see [AGENTS.md](./AGENTS.md)).
 apps/
   cli/                   zlens CLI entry point and local notebook server
   dql-notebook/          React notebook UI (Vite)
-  notebook-browser/      Browser notebook build
   desktop/               Tauri desktop shell
   vscode-extension/      VS Code extension package
 packages/
   dql-core/              Lexer, parser, AST, semantic layer, formatter
   dql-compiler/          IR lowering and code generation
-  dql-runtime/           Browser runtime
   dql-connectors/        Database driver layer
   dql-governance/        Certification and cost rules
   dql-lsp/               Language server
   datalex-lsp/           DataLex language server
   dql-project/           Git-backed registry
   dql-notebook/          Notebook document model and execution helpers
-  dql-charts/            React SVG chart components
   dql-ui/                Shared UI components and theme tokens
   dql-agent/             Ask and agent runtime
   dql-mcp/               MCP server

@@ -33,10 +33,10 @@ How we build and release, and how the app for Snowflake is protected: [docs/secu
 This security policy applies to the open-source ZLens repository:
 
 - `zlens` and all CLI commands
-- `@zlens/core`, `@zlens/dql-compiler`, `@zlens/connectors`, `@zlens/governance`, `@zlens/notebook`, `@zlens/runtime`, `@zlens/dql-lsp`, `@zlens/project`
+- `@zlens/core`, `@zlens/dql-compiler`, `@zlens/connectors`, `@zlens/governance`, `@zlens/notebook`, `@zlens/dql-lsp`, `@zlens/project`
 - The Ask and agent runtime (`@zlens/agent`), including prompts, tool calls, and the SQL it generates
 - The MCP server (`@zlens/mcp`) and the Slack bot (`@zlens/slack`)
-- The notebook UI (`@zlens/ui`, `@zlens/charts`, and the notebook app)
+- The notebook UI (`@zlens/ui` and the notebook app)
 - The `create-zlens-app` scaffolder
 - The `DQL for ZLens` VS Code extension (`dql-language-support`)
 

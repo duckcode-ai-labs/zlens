@@ -423,14 +423,12 @@ ZLens ships as 19 npm packages. Most people only need `create-zlens` (for
 | [`create-zlens-app`](./packages/create-dql-app) | Scaffolds a ZLens project, next to your dbt project or for a database alone |
 | [`@zlens/core`](./packages/dql-core) | DQL language core: lexer, parser, AST and semantic analysis |
 | [`@zlens/dql-compiler`](./packages/dql-compiler) | DQL compiler: IR lowering, Vega-Lite generation, HTML and CSS output |
-| [`@zlens/runtime`](./packages/dql-runtime) | Browser runtime: data fetching, Vega rendering, hot reload |
 | [`@zlens/project`](./packages/dql-project) | Project and block registry: block metadata, versions, sync and storage |
 | [`@zlens/governance`](./packages/dql-governance) | Block testing, certification, cost estimation and access policies |
 | [`@zlens/connectors`](./packages/dql-connectors) | Connectors for local files, SQL warehouses and lakehouse engines |
 | [`@zlens/notebook`](./packages/dql-notebook) | Notebook document model and execution helpers |
 | [`@zlens/agent`](./packages/dql-agent) | The agent: knowledge graph, Skills, block-first answer loop, LLM providers |
 | [`@zlens/mcp`](./packages/dql-mcp) | MCP server exposing certified blocks, semantic layer, lineage and governance |
-| [`@zlens/charts`](./packages/dql-charts) | React SVG chart components for blocks |
 | [`@zlens/ui`](./packages/dql-ui) | Design tokens, theme provider and headless UI primitives |
 | [`@zlens/dql-lsp`](./packages/dql-lsp) | DQL language server |
 | [`@zlens/slack`](./packages/dql-slack) | Slack slash-command bot that answers through the block-first agent loop |

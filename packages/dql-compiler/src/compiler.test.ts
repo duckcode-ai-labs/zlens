@@ -850,7 +850,7 @@ describe('compile', () => {
     // Default compile inlines the runtime JS
     expect(html).toContain('initDashboard');
     expect(html).toContain('function fetchQueryData');
-    // External mode marker should not appear in default output
+    // The runtime is always inline: the HTML never loads a separate runtime script
     expect(html).not.toContain('src="/dql-runtime.js"');
   });
 

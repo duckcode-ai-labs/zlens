@@ -114,8 +114,6 @@ test('the release inventory has exactly the intended public packages and exclude
     'packages/dql-ui',
     'packages/dql-core',
     'packages/dql-compiler',
-    'packages/dql-runtime',
-    'packages/dql-charts',
     'packages/dql-project',
     'packages/dql-governance',
     'packages/dql-connectors',
@@ -133,7 +131,7 @@ test('the release inventory has exactly the intended public packages and exclude
   assert.equal(JSON.parse(readFileSync(path.join(root, 'packages/zlens/package.json'), 'utf8')).private, true);
 
   const releaseManifests = readReleasePackageManifests(root);
-  assert.equal(releaseManifests.length, 19);
+  assert.equal(releaseManifests.length, 17);
   // Version-agnostic: every release bumps the workspace in lockstep, so the
   // CLI's own version is the one the whole inventory must share.
   const releaseVersion = JSON.parse(readFileSync(path.join(root, 'apps/cli/package.json'), 'utf8')).version;

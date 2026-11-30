@@ -31,7 +31,7 @@ Register via `dql.config.json`:
 
 ## Custom chart types
 
-Implement `ChartRenderer` from `@zlens/charts`:
+Implement `ChartRenderer` from `@zlens/plugin-api`:
 
 ```ts
 export const sankey: ChartRenderer = {

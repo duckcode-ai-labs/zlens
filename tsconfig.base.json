@@ -16,8 +16,6 @@
         "packages/dql-core/src/artifacts/index.ts"
       ],
       "@zlens/dql-compiler": ["packages/dql-compiler/src/index.ts"],
-      "@zlens/runtime": ["packages/dql-runtime/src/index.ts"],
-      "@zlens/charts": ["packages/dql-charts/src/index.ts"],
       "@zlens/dql-lsp": ["packages/dql-lsp/src/index.ts"],
       "@zlens/connectors": ["packages/dql-connectors/src/index.ts"],
       "@zlens/governance": ["packages/dql-governance/src/index.ts"],

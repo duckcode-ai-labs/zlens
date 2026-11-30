@@ -116,7 +116,7 @@ npm dist-tag add @zlens/cli@0.2.0-rc.1 next
 npm dist-tag ls @zlens/cli
 ```
 
-   Repeat for each of the 19 packages (`npm dist-tag ls` shows the tags).
+   Repeat for each of the 17 packages (`npm dist-tag ls` shows the tags).
 8. Smoke the published packages:
 
 ```bash

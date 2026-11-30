@@ -27,6 +27,7 @@ import { fetchLatestPublishedDqlVersion, resolveDqlRuntimeVersionStatus } from '
 import { resolveRetrievalHealthStatus } from '../retrieval-health.js';
 import { getSemanticRuntimeStatus, explainMissingSemanticRuntime } from '../semantic-runtime.js';
 import { isGovernedSourceFile, isLegacyBroadDqlIgnore } from '../git-contract.js';
+import { hasNotebookApp, notebookAppMissingMessage } from './notebook-app-assets.js';
 
 interface Check {
   name: string;
@@ -1034,17 +1035,11 @@ function checkOutputContractDrift(projectRoot: string): Check {
 }
 
 function checkNotebookAssets(): Check {
-  const commandDir = dirname(fileURLToPath(import.meta.url));
-  const reactAppDir = resolve(commandDir, '../assets/dql-notebook');
-  const legacyAppDir = resolve(commandDir, '../assets/notebook-browser');
-  const hasReact = existsSync(join(reactAppDir, 'index.html'));
-  const hasLegacy = existsSync(join(legacyAppDir, 'index.html'));
+  const found = hasNotebookApp();
   return {
     name: 'Notebook app assets',
-    ok: hasReact || hasLegacy,
-    detail: hasReact || hasLegacy
-      ? 'found'
-      : 'missing — try reinstalling: npm i -g @zlens/cli',
+    ok: found,
+    detail: found ? 'found' : notebookAppMissingMessage(),
   };
 }
 
