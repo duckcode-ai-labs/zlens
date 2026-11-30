@@ -478,7 +478,11 @@ export function datasetFieldForFilter(descriptor: DatasetDescriptor, fieldId: st
 export interface DatasetNameIdentity {
   /** The name field. */
   field: string;
-  /** What one name stands for, singular, in lower-case words: "customer". */
+  /**
+   * What one name stands for, singular, in lower-case words: "customer".
+   * Empty when the column's name doesn't say (a table prefix, `N_NAME`, with
+   * no key to read it from): the tile then words it without one.
+   */
   entity: string;
   /** The Dataset field holding that thing's key, when known. */
   key?: string;
@@ -528,6 +532,18 @@ export function datasetNameIdentity(descriptor: DatasetDescriptor, fieldName: st
   const entity = singularWords(stem);
   const sibling = ENTITY_KEY_SUFFIXES.map((suffix) => usable(`${stem}_${suffix}`)).find(Boolean);
   if (sibling) return { field: field.name, entity, key: sibling };
+  // A short stem is a table prefix, not a thing (TPC-H's N_NAME beside
+  // N_NATIONKEY, C_NAME beside C_CUSTKEY): the key is the prefixed key
+  // column, and its words name the thing ("nation").
+  if (stem.length <= 2) {
+    const prefixedKey = new RegExp(`^${stem.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}_([a-z0-9]+?)_?(?:${ENTITY_KEY_SUFFIXES.join('|')})$`, 'i');
+    const keys = physical.filter((candidate) => candidate.status === 'approved' && candidate.name !== field.name && prefixedKey.test(candidate.name));
+    // Several (C_CUSTKEY and C_NATIONKEY): only the row's own key, or one declared a key, says which.
+    const declared = keys.filter((candidate) => candidate.role === 'key' || descriptor.grain.keyFields.some((name) => name.toLowerCase() === candidate.name.toLowerCase()));
+    const own = keys.length === 1 ? keys[0] : declared.length === 1 ? declared[0] : undefined;
+    if (own) return { field: field.name, entity: singularWords(prefixedKey.exec(own.name)![1]!), key: own.name };
+    return { field: field.name, entity: '' };
+  }
   // "customer_name" on a Customers table (one row per customer) is the row's own name.
   if (rowEntity && singularWords(rowEntity) === entity) return { field: field.name, entity, ...(rowKey ? { key: rowKey } : {}) };
   return { field: field.name, entity };

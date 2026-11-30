@@ -521,9 +521,13 @@ export function compileDatasetTileQuery(input: {
   ], input.query, appliedFilters, validation, joins, { nameKeys, nameWarnings }, oneRowPerGroup ? { measures: oneRowPerGroup.measures, column: ROWS_PER_GROUP_COLUMN } : undefined);
 }
 
-/** "Customer Name may not be unique: …" — a name grouped without a key. */
+/**
+ * "Customer Name may not be unique: …" — a name grouped without a key. When
+ * the column's name doesn't say what it names (`N_NAME`), it says rows.
+ */
 export function nameWarning(field: string, entity: string): string {
   const label = field.replace(/^.*__/, '').replace(/_/g, ' ').replace(/\b\w/g, (letter) => letter.toUpperCase());
+  if (!entity.trim()) return `${label} may not be unique: rows with the same name are shown as one, and this data has no key column to tell them apart.`;
   const many = entity.endsWith('s') ? entity : entity.endsWith('y') && !/[aeiou]y$/.test(entity) ? `${entity.slice(0, -1)}ies` : `${entity}s`;
   return `${label} may not be unique: different ${many} with the same name are shown as one, and this data has no ${entity} key to tell them apart.`;
 }
