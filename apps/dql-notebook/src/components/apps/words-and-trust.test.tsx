@@ -53,16 +53,16 @@ describe('Certified by <name> · <date> (D5)', () => {
 
   it('puts the warning next to Certified on a tile, and next to the count on the page, when the old report differs since', () => {
     const words = 'Differs from powerbi-export-v2-with-tax (Power BI), 2026-11-30: 25 of 25 values differ (first in Net revenue) at the full value, 1 filter waived';
-    const tile = certifiedTile({ by: 'DATA_LEAD', at: today, reportDiffersSince: { words, at: today } });
+    const tile = certifiedTile({ by: 'FINANCE_ANALYST', at: today, reportDiffersSince: { words, at: today } });
     const html = badge(tile, true);
     // Still Certified, by whom and when, with the warning beside it and its evidence in the receipt.
-    expect(html).toMatch(/<span>Certified by DATA_LEAD · \d{1,2} [A-Z][a-z]{2}<\/span>/);
+    expect(html).toMatch(/<span>Certified by FINANCE_ANALYST · \d{1,2} [A-Z][a-z]{2}<\/span>/);
     expect(html).toContain('class="dql-trust-warning" role="status"');
     expect(html).toContain('Differs from the old report since it was certified</span>');
     expect(html).toContain('class="dql-receipt-warning"');
     expect(html).toContain('25 of 25 values differ (first in Net revenue)');
     // Without a later Differs, nothing is added.
-    expect(badge(certifiedTile({ by: 'DATA_LEAD', at: today }))).not.toContain('dql-trust-warning');
+    expect(badge(certifiedTile({ by: 'FINANCE_ANALYST', at: today }))).not.toContain('dql-trust-warning');
 
     const lens = renderToStaticMarkup(
       <TrustLensBar counts={[{ state: 'certified', label: 'Certified', count: 1 }]} summary="All tiles certified" warning="1 tile differs from its old report since it was certified" on={false} onToggle={() => undefined} />,

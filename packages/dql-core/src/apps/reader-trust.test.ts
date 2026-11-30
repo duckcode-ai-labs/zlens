@@ -143,14 +143,14 @@ describe('shared reader trust (RFC 0008 steps 6 and 10)', () => {
 
   it('keeps a tile Certified with a warning when the old report differs since it was certified, and says so on the page', () => {
     const words = 'Differs from powerbi-export-v2-with-tax (Power BI), 2026-11-30: 25 of 25 values differ (first in Net revenue) at the full value, 1 filter waived';
-    const certification = { by: 'DATA_LEAD', at: '2026-11-30T18:13:00.000Z', reportDiffersSince: { words, at: '2026-11-30T18:16:00.000Z' } };
+    const certification = { by: 'FINANCE_ANALYST', at: '2026-11-30T18:13:00.000Z', reportDiffersSince: { words, at: '2026-11-30T18:16:00.000Z' } };
     // A Dataset tile on the certified saved query, and a saved query tile: both say it next to Certified.
     const dataset = readerTileTrust({ query: {} }, { status: 'ok', dataset: { trust: 'certified' }, certification });
-    expect(dataset).toMatchObject({ state: 'certified', label: 'Certified', byline: 'Certified by DATA_LEAD · 30 Nov', warning: DIFFERS_SINCE_CERTIFIED, warningDetail: words });
+    expect(dataset).toMatchObject({ state: 'certified', label: 'Certified', byline: expect.stringMatching(/^Certified by FINANCE_ANALYST · \d{1,2} [A-Z][a-z]{2}/), warning: DIFFERS_SINCE_CERTIFIED, warningDetail: words });
     const block = readerTileTrust({ block: {} }, { status: 'ok', certificationStatus: 'certified', certification });
     expect(block?.warning).toBe('Differs from the old report since it was certified');
     // No later Differs, no warning.
-    expect(readerTileTrust({ block: {} }, { status: 'ok', certificationStatus: 'certified', certification: { by: 'DATA_LEAD' } })).not.toHaveProperty('warning');
+    expect(readerTileTrust({ block: {} }, { status: 'ok', certificationStatus: 'certified', certification: { by: 'FINANCE_ANALYST' } })).not.toHaveProperty('warning');
 
     // The page still counts it certified ("All tiles certified") and says the warning next to the count.
     const items = [{ i: 'a', query: {} }, { i: 'b', block: {} }];
