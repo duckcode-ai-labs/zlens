@@ -69,6 +69,8 @@ export interface CLIFlags {
   waive?: string[];
   /** `--map "Sales=total_sales"`, repeatable. */
   compareMap?: string[];
+  /** `zlens import sql report.pbix --table "TPCH revenue=TPCH.TPCH_REVENUE"`, repeatable: a Power BI table's database table, or `leave out`. */
+  reportTables?: string[];
   /** `--key <column>`, repeatable: a column that is a key, whatever it looks like. */
   compareKeys?: string[];
   /** `--ignore <column>`, repeatable: a column left out by choice. */
@@ -320,6 +322,8 @@ export function parseArgs(argv: string[]): ParsedArgs {
       (flags.waive ??= []).push(argv[++i]);
     } else if (arg === '--map' && i + 1 < argv.length) {
       (flags.compareMap ??= []).push(argv[++i]);
+    } else if (arg === '--table' && i + 1 < argv.length) {
+      flags.reportTables = [...(flags.reportTables ?? []), argv[++i]!];
     } else if (arg === '--key' && i + 1 < argv.length) {
       (flags.compareKeys ??= []).push(argv[++i]);
     } else if (arg === '--ignore' && i + 1 < argv.length) {

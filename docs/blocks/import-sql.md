@@ -18,9 +18,10 @@ one at a time or all that ran at once.
 
 The page is titled **Import SQL to DQL** and shows three steps: **Source**,
 **Draft** and **Review**. It lists the files it reads: `.sql` files, Tableau
-`.twb` or `.twbx`, and Power BI `.pbit` or `model.bim`/TMDL. It cannot read a
-`.pbix`: in Power BI Desktop choose **File › Export › Power BI template** and
-import the `.pbit`.
+`.twb` or `.twbx`, and Power BI `.pbix`, `.pbit` or `model.bim`/TMDL. From a
+`.pbix` it reads the report's visuals, not its DAX measures: for those, in
+Power BI Desktop choose **File › Export › Power BI template** and import the
+`.pbit`.
 
 ## 2. Give it your SQL
 
@@ -86,9 +87,35 @@ not covered:
 - **Calculated fields and DAX measures:** they have no SQL. The simple,
   filtered and ratio ones become metric drafts (below); the rest are listed
   there with why.
-- **A `.pbix`**, which stores its model compressed. In Power BI Desktop choose
-  **File → Export → Power BI template** and import the `.pbit`, or save the
-  report as a Power BI project.
+- **A `.pbix`'s model**, which it stores compressed: its Power Query steps,
+  DAX measures and relationships. In Power BI Desktop choose **File → Export →
+  Power BI template** and import the `.pbit`, or save the report as a Power BI
+  project. A visual that shows a DAX measure, or reads two tables, is listed
+  with why.
+
+### A Power BI report (.pbix)
+
+A `.pbix` is what Power BI Desktop saves, and what the Power BI service
+downloads with **File → Download this file**. ZLens reads each visual of its
+report as a question: the Power BI table it reads, the columns it groups by,
+what it adds up (sum, average, count, distinct count, min, max), and every
+filter on it, from the report, its page, a slicer or the visual itself.
+
+1. **Match the tables.** Under **Power BI tables**, each table the visuals read
+   is matched to a table ZLens has read: by its name with every column the
+   visuals use, else the one table that has them all. Check each match. To
+   change one, pick another table or view and click **Import again with these
+   tables**.
+2. **Data that is not in the database.** Data typed into Power BI (**Enter
+   data**) or loaded from a file has no table to match. Choose **Leave out**:
+   its visuals are listed as left out, not from the database.
+3. **Review the drafts.** Each visual on a matched table becomes a query draft:
+   its columns named as the visual names them, and its filters in the `WHERE`
+   clause (text compared ignoring case, as Power BI does).
+
+When you compare a draft with that visual's **Export data** file, the visual's
+filters count as stated: a matching export says **Matches** without a waiver.
+Edit the draft's SQL and they no longer do: state or waive them again.
 
 Upload is fine for workbooks without extracts. For a large `.twbx`, point the
 **Local path** at it instead.
@@ -236,6 +263,13 @@ project, or a folder holding any of them:
 
 ```bash
 zlens import sql ./reports/Sales.pbit --domain finance --owner you@example.com
+```
+
+For a `.pbix`, it lists each Power BI table and what it was matched to among
+the tables ZLens has read. Pick a table, or leave one out, with `--table`:
+
+```bash
+zlens import sql ./reports/Revenue.pbix --table "TPCH revenue=TPCH.TPCH_REVENUE"
 ```
 
 It prints one line per query with the draft's path and whether it ran (`ran:

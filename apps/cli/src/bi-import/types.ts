@@ -22,6 +22,61 @@ export interface ExtractedBiFile {
   models?: BiCalculationModel[];
   /** Tableau worksheets and the filters saved on them, which an export of the worksheet does not show. */
   worksheets?: BiWorksheet[];
+  /** Power BI: the report's visuals, each as the question it asks, from a .pbix's report part. */
+  report?: BiReport;
+}
+
+/** The aggregates a Power BI visual applies to a column, as SQL has them. */
+export type BiReportAggregate = 'sum' | 'avg' | 'count' | 'count_distinct' | 'min' | 'max';
+
+/** A condition a Power BI filter keeps rows by, on columns of one Power BI table. */
+export type BiReportCondition =
+  | { kind: 'compare'; column: string; operator: '=' | '<>' | '>' | '>=' | '<' | '<='; value: BiLiteral }
+  | { kind: 'in'; column: string; values: BiLiteral[] }
+  | { kind: 'contains' | 'starts-with' | 'ends-with'; column: string; value: string }
+  | { kind: 'not'; part: BiReportCondition }
+  | { kind: 'and' | 'or'; parts: BiReportCondition[] };
+
+/** One filter that applies to a visual: on the whole report, its page, or the visual itself. */
+export interface BiReportFilter {
+  level: 'report' | 'page' | 'visual' | 'slicer';
+  entity: string;
+  /** The column it filters, as the Power BI table names it. */
+  column: string;
+  /** In Power BI's words, as an export's "Applied filters" line puts it: `SHIP_YEAR is 1997`. */
+  words: string;
+  condition: BiReportCondition;
+}
+
+/**
+ * One data visual of a Power BI report as the question it asks: the table it
+ * reads, what it groups by, what it adds up, and every filter on it.
+ */
+export interface BiReportQuestion {
+  /** `<page>/<visual>`, the report's own ids: stable within the file. */
+  id: string;
+  page: string;
+  /** Power BI's name for the kind of visual: `tableEx`, `clusteredBarChart`, `cardVisual`. */
+  visualType: string;
+  /** The visual's title, else what it shows: `Net revenue by Nation`. */
+  title: string;
+  /** The Power BI table its fields read. */
+  entity: string;
+  /** Columns it groups by, with the name the visual (and its export) gives each. */
+  groupBy: Array<{ column: string; label: string }>;
+  values: Array<{ column: string; aggregate: BiReportAggregate; label: string }>;
+  filters: BiReportFilter[];
+  orderBy: Array<{ label: string; descending: boolean }>;
+  /** Why no query can be drafted from it: a DAX measure, two tables, a filter ZLens can't read. */
+  leftOut?: string;
+}
+
+export interface BiReport {
+  questions: BiReportQuestion[];
+  /** Each Power BI table the questions read, with the columns they use. */
+  tables: Array<{ entity: string; columns: string[] }>;
+  /** Visuals that show no data (text boxes, images, buttons) or only filter (slicers), counted. */
+  otherVisuals: number;
 }
 
 export interface BiWorksheet {
@@ -128,6 +183,12 @@ export interface BiReportPage {
 export function sqlSourceContent(name: string, notes: string[], sql: string): string {
   const lines = [`-- name: ${name.replace(/[\r\n]+/g, ' ')}`, ...notes.filter(Boolean).map((note) => `-- zlens-note: ${note.replace(/[\r\n]+/g, ' ')}`), sql.trim()];
   return `${lines.join('\n')}\n`;
+}
+
+/** Names in a sentence: `A`, `A and B`, `A, B and C`, `A, B and 3 more`. */
+export function andNames(names: string[], limit = 5): string {
+  if (names.length > limit) return `${names.slice(0, limit).join(', ')} and ${names.length - limit} more`;
+  return names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}` : names[0] ?? '';
 }
 
 export function listNames(names: string[], limit = 5): string {

@@ -80,7 +80,7 @@ const HELP = `
     zlens migrate modeling --to dbt-first --dry-run|--apply
                                     Explicitly adopt manifest v3, consolidate
                                     modeling, and relocate legacy shared products
-    zlens import sql <path>         Draft saved queries from SQL, Tableau (.twb, .twbx) or Power BI (.pbit, PBIP) files
+    zlens import sql <path>         Draft saved queries from SQL, Tableau (.twb, .twbx) or Power BI (.pbit, .pbix, PBIP) files
     zlens import sql <path> --save  Compatibility alias; drafts autosave before certification
     zlens propose [path]            Draft a ranked governance layer from dbt evidence
                                     (one DRAFT block per high-value model; never
@@ -182,6 +182,7 @@ const HELP = `
     --from-draft <path>             For "certify": promote a Tier-2 draft block to certified
     --from-import [id|latest]       For "certify": check an SQL import's drafts; with --apply, certify the ones that pass
     --no-preview                    For "import sql": make the drafts without running them
+    --table <pbi=db>                For "import sql" of a .pbix: the database table of a Power BI table, or "=leave out" (repeatable)
     --contract <id@version>         For "certify --from-draft": DataLex contract id (e.g. commerce.Customer.foo@1)
     --datalex-manifest <path>       Optional DataLex manifest for datalex_contract validation
     --open-pr                       For "certify --from-draft": push branch + open GitHub PR with the diff
@@ -274,6 +275,7 @@ const COMMAND_HELP: Record<string, string> = {
     zlens import sql <file-or-folder> [--domain <name>] [--owner <name>]
     zlens import sql <file-or-folder> --save [--domain <name>] [--owner <name>]
     zlens import sql <workbook> [--no-preview] [--no-metrics] [--no-check]
+    zlens import sql <report.pbix> [--table "<Power BI table>=<schema.table>"]
 
   Notes:
     Import creates AI-first draft blocks under _drafts, parameterizes safe
@@ -284,6 +286,11 @@ const COMMAND_HELP: Record<string, string> = {
     semantic-layer/metrics/_drafts/<domain>/, on the database table it reads,
     run once over all rows (--no-check skips that; --no-metrics skips the
     drafts). Approve them with zlens semantic approve.
+    From a Power BI report (.pbix), each visual becomes a query draft once
+    its Power BI table is matched to a table ZLens has read: by name and
+    columns, or --table "TPCH revenue=TPCH.TPCH_REVENUE" (or "=leave out"
+    for data typed into Power BI). Its filters stay in the SQL, and comparing
+    it with the visual's export counts them as stated.
   `,
   propose: `
   zlens propose — Draft a governance layer from dbt evidence

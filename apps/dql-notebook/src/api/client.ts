@@ -6716,6 +6716,8 @@ export const api = {
       provider?: string;
       async?: boolean;
       persistence?: 'session-only' | 'draft-files';
+      /** A .pbix's Power BI tables as the person matched them: a table's id, or `leave out`. */
+      reportPicks?: Record<string, string>;
     }): Promise<DqlGenerationSession> {
       return request<DqlGenerationSession>('/api/block-studio/ai-imports', {
         method: 'POST',

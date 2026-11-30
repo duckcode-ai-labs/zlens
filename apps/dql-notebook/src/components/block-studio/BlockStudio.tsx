@@ -73,6 +73,7 @@ function selectedTimeGrains(
 }
 import { themes } from '../../themes/notebook-theme';
 import type { Theme, ThemeMode } from '../../themes/notebook-theme';
+import { PowerBiTablesSection } from './PowerBiTables';
 import { ReportComparePanel, verdictTone } from './ReportComparePanel';
 import { CertificationReportLines, certificationReportView, DiffersSinceCertifiedBadge, reportMatchReceipt, SavedQueryReportCheck, useQueryReportMatch } from './SavedQueryReportCheck';
 import { isSnowflakeApp, useSnowflakeApp } from '../../snowflake-app/snowflake-app-mode';
@@ -4524,7 +4525,8 @@ export function BlockStudioImportWorkspace({
       ? uploadSources.length > 0
       : path.trim());
 
-  const buildImportPayload = () => {
+  /** `reportPicks`: a .pbix's Power BI tables as the person matched them, for importing it again. */
+  const buildImportPayload = (reportPicks?: Record<string, string>) => {
     if (mode === 'paste') {
       return {
         inputMode: 'paste' as const,
@@ -4545,12 +4547,13 @@ export function BlockStudioImportWorkspace({
         sources: uploadSources,
         async: true,
         persistence: 'session-only' as const,
+        ...(reportPicks ? { reportPicks } : {}),
       };
     }
-    return { path, inputMode: 'path' as const, sourceKind: 'raw-sql' as const, domain, owner, async: true, persistence: 'session-only' as const };
+    return { path, inputMode: 'path' as const, sourceKind: 'raw-sql' as const, domain, owner, async: true, persistence: 'session-only' as const, ...(reportPicks ? { reportPicks } : {}) };
   };
 
-    const runSmartImport = async () => {
+    const runSmartImport = async (reportPicks?: Record<string, string>) => {
     setLoading(true);
     setSavingAll(true);
     setError(null);
@@ -4558,7 +4561,7 @@ export function BlockStudioImportWorkspace({
     setSmartItems({});
       setSmartPhase('creating');
       try {
-        const created = await api.createDqlGenerationSession(buildImportPayload());
+        const created = await api.createDqlGenerationSession(buildImportPayload(reportPicks));
         let workingSession: BlockStudioImportSession = created;
         let items: Record<string, SmartImportItem> = Object.fromEntries(created.candidates.map((candidate) => [
           candidate.id,
@@ -5009,7 +5012,7 @@ export function BlockStudioImportWorkspace({
                     <FieldLabel label="Upload SQL, Tableau or Power BI files" t={t}>
                       <input type="file" multiple accept=".sql,.twb,.twbx,.pbit,.pbix,.tmdl,.bim,text/sql,text/plain" onChange={(event) => void handleFiles(event.target.files)} style={importInputStyle(t)} />
                       <span style={{ fontSize: 11, color: t.textMuted, fontFamily: t.font }}>
-                        {uploadSources.length > 0 ? `${uploadSources.length} file(s) ready` : 'Choose .sql files, Tableau workbooks (.twb, .twbx) or Power BI templates (.pbit).'}
+                        {uploadSources.length > 0 ? `${uploadSources.length} file(s) ready` : 'Choose .sql files, Tableau workbooks (.twb, .twbx) or Power BI files (.pbix, .pbit).'}
                       </span>
                       {uploadNote ? (
                         <span role="alert" data-testid="import-source-export-note" style={{ fontSize: 11, color: 'var(--status-warning)', fontFamily: t.font, lineHeight: 1.45 }}>{uploadNote}</span>
@@ -5072,6 +5075,16 @@ export function BlockStudioImportWorkspace({
                   }}
                   t={t}
                 />
+                {(session.reportTables?.length ?? 0) > 0 && (
+                  <PowerBiTablesSection
+                    sessionId={session.id}
+                    tables={session.reportTables!}
+                    busy={loading}
+                    onImportAgain={(picks) => void runSmartImport(picks)}
+                    primaryButton={primaryImportButtonStyle(t)}
+                    t={t}
+                  />
+                )}
                 <div style={{ display: 'grid', gap: 8 }}>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
                     <span style={{ fontSize: 12, fontWeight: 800, color: t.textPrimary, fontFamily: t.font }}>Drafts</span>
@@ -5921,11 +5934,11 @@ function ImportStep({ index, active, complete, title, detail, t }: { index: numb
 export const IMPORT_READS: ReadonlyArray<{ what: string; files: string }> = [
   { what: 'SQL', files: '.sql files' },
   { what: 'Tableau', files: 'workbooks, .twb or .twbx' },
-  { what: 'Power BI', files: 'a template (.pbit), model.bim, or TMDL files' },
+  { what: 'Power BI', files: 'a report (.pbix), a template (.pbit), model.bim, or TMDL files' },
 ];
 /** The Owner box's hint on Import. It was "analytics", which read like a real value (V18 p2 test). */
 export const IMPORT_OWNER_HINT = 'Person or team to ask';
-export const IMPORT_PBIX_NOTE = '.pbix can\'t be read: in Power BI, use File › Export › Power BI template, then import the .pbit.';
+export const IMPORT_PBIX_NOTE = 'From a .pbix, each visual becomes a draft once you match its Power BI table to a table ZLens has read. Its DAX measures need the template: in Power BI Desktop, File › Export › Power BI template.';
 
 /**
  * What an import made, at the top of its list: query drafts, metric drafts, and what was left out (each with its

@@ -33,8 +33,10 @@ export type SkippedSqlStatementKind =
   | 'no-sql'
   /** Tableau calculated fields, DAX measures and calculated tables. */
   | 'calculations'
-  /** A file ZLens could not read (a .pbix, a damaged workbook). */
-  | 'unreadable';
+  /** A file ZLens could not read (a damaged workbook), or the part of one it does not read yet (a .pbix's model). */
+  | 'unreadable'
+  /** A Power BI visual that got no query draft: a DAX measure, two tables, or a table not matched to the database. */
+  | 'visual';
 
 export interface SkippedSqlStatement {
   sourcePath: string;

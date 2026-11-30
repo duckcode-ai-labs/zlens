@@ -199,9 +199,9 @@ const MIGRATION_GUIDANCE: Record<MigrationSource, { reads: string; next: string[
     ],
   },
   powerbi: {
-    reads: 'Reads the native SQL in Power BI templates (.pbit) and projects (PBIP), with their parameters. DAX measures are listed, not converted; export a .pbix as a template first.',
+    reads: 'Reads the native SQL in Power BI templates (.pbit) and projects (PBIP), with their parameters, and each visual of a report (.pbix) as a query on the table you match it to. DAX measures are listed, not converted; a .pbix\'s measures need it exported as a template first.',
     next: [
-      'Import them: zlens migrate powerbi --input <.pbit, project folder or folder> (the same as zlens import sql <path>)',
+      'Import them: zlens migrate powerbi --input <.pbix, .pbit, project folder or folder> (the same as zlens import sql <path>; match a .pbix\'s tables with --table "<Power BI table>=<schema.table>")',
       'Certify the drafts that pass: zlens certify --from-import --apply',
       'Rebuild the DAX measures your reports need as metrics.',
     ],

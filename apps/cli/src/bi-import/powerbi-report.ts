@@ -1,0 +1,640 @@
+import { readPowerBiReportDefinition, readPowerBiReportLayout } from './powerbi.js';
+import type {
+  BiLiteral,
+  BiReport,
+  BiReportAggregate,
+  BiReportCondition,
+  BiReportFilter,
+  BiReportPage,
+  BiReportQuestion,
+  ExtractedBiFile,
+} from './types.js';
+import { andNames } from './types.js';
+import { decodeModelText, listZipEntries, readZipEntry } from './zip.js';
+
+/**
+ * The report part of a Power BI file, read as questions: each data visual is
+ * the table it reads, what it groups by, what it adds up, and every filter on
+ * it (report, page, slicer and visual). A .pbix keeps this as plain JSON: PBIR
+ * (`Report/definition/…`) in new files, `Report/Layout` (UTF-16 JSON) in older
+ * ones. Its model (`DataModel`) is compressed and not read here, so DAX
+ * measures and relationships are not known: a visual that needs one is left
+ * out, saying which.
+ */
+
+/** Visuals that show no data of their own. A slicer filters; its selection is read as a filter. */
+const NO_DATA = new Set(['textbox', 'image', 'shape', 'basicShape', 'actionButton', 'pageNavigator', 'bookmarkNavigator', 'qnaVisual']);
+const SLICERS = new Set(['slicer', 'advancedSlicerVisual', 'listSlicer', 'textSlicer', 'buttonSlicer']);
+/** Roles that show extra fields on hover, not in the visual or its export of current layout. */
+const HOVER_ROLES = new Set(['Tooltips']);
+
+/**
+ * Power BI's semantic query aggregate functions (`Aggregation.Function`). "Count"
+ * (2) is the visual's Count (Distinct); CountNonNull (5) is its Count.
+ */
+const AGGREGATES: Record<number, { aggregate?: BiReportAggregate; words: string }> = {
+  0: { aggregate: 'sum', words: 'Sum' },
+  1: { aggregate: 'avg', words: 'Average' },
+  2: { aggregate: 'count_distinct', words: 'Count (Distinct)' },
+  3: { aggregate: 'min', words: 'Min' },
+  4: { aggregate: 'max', words: 'Max' },
+  5: { aggregate: 'count', words: 'Count' },
+  6: { words: 'Median' },
+  7: { words: 'Standard deviation' },
+  8: { words: 'Variance' },
+};
+
+type Aliases = Map<string, string>;
+
+/** A field a visual shows or a filter reads. */
+type Field =
+  | { kind: 'column'; entity: string; column: string }
+  | { kind: 'aggregate'; entity: string; column: string; fn: number; aggregate?: BiReportAggregate; words: string }
+  | { kind: 'measure'; entity: string; name: string }
+  | { kind: 'hierarchy'; entity: string; column: string; level: string }
+  | { kind: 'other'; what: string };
+
+// ── Expressions ─────────────────────────────────────────────────────────────
+
+function aliasesOf(from: unknown): Aliases {
+  const aliases: Aliases = new Map();
+  for (const item of Array.isArray(from) ? from : []) {
+    if (item && typeof item.Name === 'string' && typeof item.Entity === 'string') aliases.set(item.Name, item.Entity);
+  }
+  return aliases;
+}
+
+function entityOf(expression: any, aliases: Aliases): string {
+  const ref = expression?.SourceRef;
+  if (typeof ref?.Entity === 'string') return ref.Entity;
+  if (typeof ref?.Source === 'string') return aliases.get(ref.Source) ?? ref.Source;
+  return '';
+}
+
+function readField(expression: any, aliases: Aliases): Field {
+  if (expression?.Column) return { kind: 'column', entity: entityOf(expression.Column.Expression, aliases), column: String(expression.Column.Property ?? '') };
+  if (expression?.Aggregation) {
+    const inner = readField(expression.Aggregation.Expression, aliases);
+    const fn = Number(expression.Aggregation.Function);
+    const known = AGGREGATES[fn] ?? { words: `aggregate ${fn}` };
+    if (inner.kind === 'column') return { kind: 'aggregate', entity: inner.entity, column: inner.column, fn, words: known.words, ...(known.aggregate ? { aggregate: known.aggregate } : {}) };
+    return { kind: 'other', what: `${known.words.toLowerCase()} of ${fieldWords(inner)}` };
+  }
+  if (expression?.Measure) return { kind: 'measure', entity: entityOf(expression.Measure.Expression, aliases), name: String(expression.Measure.Property ?? '') };
+  if (expression?.HierarchyLevel) {
+    const hierarchy = expression.HierarchyLevel.Expression?.Hierarchy;
+    const variation = hierarchy?.Expression?.PropertyVariationSource;
+    const entity = entityOf(variation?.Expression ?? hierarchy?.Expression, aliases);
+    return { kind: 'hierarchy', entity, column: String(variation?.Property ?? hierarchy?.Hierarchy ?? ''), level: String(expression.HierarchyLevel.Level ?? '') };
+  }
+  return { kind: 'other', what: 'a calculation' };
+}
+
+function fieldWords(field: Field): string {
+  if (field.kind === 'column') return field.column;
+  if (field.kind === 'aggregate') return `${field.words} of ${field.column}`;
+  if (field.kind === 'measure') return `the measure ${field.name}`;
+  if (field.kind === 'hierarchy') return `${field.column} (${field.level})`;
+  return field.what;
+}
+
+/** The name Power BI gives a field when the person has not renamed it: `Sum of NET_REVENUE`. */
+function defaultLabel(field: Field): string {
+  if (field.kind === 'aggregate') return field.fn === 2 ? `Count of ${field.column} (Distinct)` : `${field.words} of ${field.column}`;
+  if (field.kind === 'measure') return field.name;
+  if (field.kind === 'hierarchy') return field.level;
+  return field.kind === 'column' ? field.column : field.what;
+}
+
+/** A literal as Power BI writes it: `'France'`, `1997L`, `2.5D`, `2.5M`, `true`, `null`, `datetime'2024-01-01T00:00:00'`. */
+export function readPowerBiLiteral(value: unknown): BiLiteral | null {
+  if (typeof value !== 'string') return null;
+  const text = value.trim();
+  if (text === 'null') return { kind: 'null' };
+  if (text === 'true' || text === 'false') return { kind: 'boolean', value: text === 'true' };
+  const quoted = /^'((?:[^']|'')*)'$/.exec(text);
+  if (quoted) return { kind: 'string', value: quoted[1]!.replace(/''/g, "'") };
+  const date = /^datetime'(\d{4}-\d{2}-\d{2})(?:T([\d:.]+))?'$/i.exec(text);
+  if (date) return { kind: 'date', value: date[2] && !/^00:00:00(?:\.0+)?$/.test(date[2]) ? `${date[1]} ${date[2]}` : date[1]! };
+  const number = /^(-?\d+(?:\.\d+)?(?:E[+-]?\d+)?)[LDM]?$/i.exec(text);
+  if (number) return { kind: 'number', value: Number(number[1]) };
+  return null;
+}
+
+function literalWords(literal: BiLiteral): string {
+  if (literal.kind === 'null') return 'blank';
+  if (literal.kind === 'boolean') return literal.value ? 'True' : 'False';
+  return String(literal.value);
+}
+
+// ── Filters ─────────────────────────────────────────────────────────────────
+
+type Read<T> = { ok: T; entities: Set<string> } | { problem: string };
+
+const COMPARISONS: Record<number, '=' | '>' | '>=' | '<' | '<='> = { 0: '=', 1: '>', 2: '>=', 3: '<', 4: '<=' };
+
+/** One condition of a filter's `Where`, on columns only. A filter on a total or a measure is a problem. */
+function readCondition(condition: any, aliases: Aliases): Read<BiReportCondition> {
+  const column = (expression: any): Read<string> => {
+    const field = readField(expression, aliases);
+    if (field.kind === 'column') return { ok: field.column, entities: new Set([field.entity]) };
+    return { problem: `a filter on ${fieldWords(field)}` };
+  };
+  const both = <T>(left: Read<T>, right: Read<T>, make: (a: T, b: T) => BiReportCondition): Read<BiReportCondition> => {
+    if ('problem' in left) return left;
+    if ('problem' in right) return right;
+    return { ok: make(left.ok, right.ok), entities: new Set([...left.entities, ...right.entities]) };
+  };
+  if (condition?.Comparison) {
+    const operator = COMPARISONS[Number(condition.Comparison.ComparisonKind)];
+    const read = column(condition.Comparison.Left);
+    const literal = readPowerBiLiteral(condition.Comparison.Right?.Literal?.Value);
+    if ('problem' in read) return read;
+    if (!operator || !literal) return { problem: `a filter on ${read.ok} ZLens can't read` };
+    return { ok: { kind: 'compare', column: read.ok, operator, value: literal }, entities: read.entities };
+  }
+  if (condition?.In) {
+    const expressions = condition.In.Expressions;
+    if (!Array.isArray(expressions) || expressions.length !== 1) return { problem: 'a filter on several columns at once' };
+    const read = column(expressions[0]);
+    if ('problem' in read) return read;
+    const values = (Array.isArray(condition.In.Values) ? condition.In.Values : []).map((tuple: any) => readPowerBiLiteral(tuple?.[0]?.Literal?.Value));
+    if (!values.length || values.some((value: BiLiteral | null) => !value)) return { problem: `a filter on ${read.ok} ZLens can't read` };
+    return { ok: { kind: 'in', column: read.ok, values }, entities: read.entities };
+  }
+  for (const [key, kind] of [['Contains', 'contains'], ['StartsWith', 'starts-with'], ['EndsWith', 'ends-with']] as const) {
+    if (!condition?.[key]) continue;
+    const read = column(condition[key].Left);
+    const literal = readPowerBiLiteral(condition[key].Right?.Literal?.Value);
+    if ('problem' in read) return read;
+    if (literal?.kind !== 'string') return { problem: `a filter on ${read.ok} ZLens can't read` };
+    return { ok: { kind, column: read.ok, value: literal.value }, entities: read.entities };
+  }
+  if (condition?.Not) {
+    const inner = readCondition(condition.Not.Expression, aliases);
+    return 'problem' in inner ? inner : { ok: { kind: 'not', part: inner.ok }, entities: inner.entities };
+  }
+  if (condition?.And) return both(readCondition(condition.And.Left, aliases), readCondition(condition.And.Right, aliases), (a, b) => ({ kind: 'and', parts: [a, b] }));
+  if (condition?.Or) return both(readCondition(condition.Or.Left, aliases), readCondition(condition.Or.Right, aliases), (a, b) => ({ kind: 'or', parts: [a, b] }));
+  return { problem: 'a filter ZLens can\'t read' };
+}
+
+/** A condition in Power BI's words, after the field: `is 1997`, `is FRANCE or GERMANY`, `is greater than 10`. */
+function conditionWords(condition: BiReportCondition): string {
+  switch (condition.kind) {
+    case 'compare': {
+      const value = literalWords(condition.value);
+      const words = { '=': 'is', '<>': 'is not', '>': 'is greater than', '>=': 'is greater than or equal to', '<': 'is less than', '<=': 'is less than or equal to' }[condition.operator];
+      return `${words} ${value}`;
+    }
+    case 'in':
+      return `is ${condition.values.map(literalWords).join(' or ')}`;
+    case 'contains':
+      return `contains ${condition.value}`;
+    case 'starts-with':
+      return `starts with ${condition.value}`;
+    case 'ends-with':
+      return `ends with ${condition.value}`;
+    case 'not': {
+      const inner = conditionWords(condition.part);
+      if (/^is /.test(inner) && !/^is not /.test(inner)) return inner.replace(/^is /, 'is not ');
+      if (/^contains /.test(inner)) return inner.replace(/^contains /, 'does not contain ');
+      if (/^starts with /.test(inner)) return inner.replace(/^starts with /, 'does not start with ');
+      if (/^ends with /.test(inner)) return inner.replace(/^ends with /, 'does not end with ');
+      return `is not (${inner})`;
+    }
+    case 'and':
+    case 'or':
+      return condition.parts.map(conditionWords).join(` ${condition.kind} `);
+  }
+}
+
+/** Every column a condition reads. */
+export function conditionColumns(condition: BiReportCondition): string[] {
+  switch (condition.kind) {
+    case 'not':
+      return conditionColumns(condition.part);
+    case 'and':
+    case 'or':
+      return Array.from(new Set(condition.parts.flatMap(conditionColumns)));
+    default:
+      return [condition.column];
+  }
+}
+
+interface FilterReading {
+  filters: BiReportFilter[];
+  /** Filters with a condition ZLens cannot turn into SQL, in words. */
+  unreadable: string[];
+}
+
+/**
+ * The filters in a `filterConfig.filters` (PBIR) or a Layout `filters` string.
+ * A filter card with no condition (only the field, as Power BI adds for each
+ * field of a visual) keeps every row and is not a filter.
+ */
+function readFilterList(items: unknown, level: BiReportFilter['level']): FilterReading {
+  const reading: FilterReading = { filters: [], unreadable: [] };
+  for (const item of Array.isArray(items) ? items as any[] : []) {
+    const definition = item?.filter;
+    const fieldExpression = item?.field ?? item?.expression;
+    const field = fieldExpression ? readField(fieldExpression, new Map()) : undefined;
+    const named = item?.displayName || (field ? fieldWords(field) : 'a field');
+    const type = String(item?.type ?? '');
+    if (!definition) continue;
+    if (type === 'TopN') {
+      reading.unreadable.push(`a Top N filter on ${named}`);
+      continue;
+    }
+    if (type === 'RelativeDate' || type === 'RelativeTime') {
+      reading.unreadable.push(`a relative date filter on ${named} (it moves with today's date)`);
+      continue;
+    }
+    const filter = readFilterDefinition(definition, level, item?.displayName);
+    if ('problem' in filter) reading.unreadable.push(filter.problem === 'a filter ZLens can\'t read' ? `a ${level} filter on ${named} ZLens can't read` : filter.problem);
+    else if (filter.ok) reading.filters.push(filter.ok);
+  }
+  return reading;
+}
+
+/** A filter's `{ Version, From, Where }`: its conditions, all of which must hold. Null when it keeps every row. */
+function readFilterDefinition(definition: any, level: BiReportFilter['level'], displayName?: string): { ok: BiReportFilter | null } | { problem: string } {
+  const aliases = aliasesOf(definition?.From);
+  const conditions: BiReportCondition[] = [];
+  const entities = new Set<string>();
+  for (const where of Array.isArray(definition?.Where) ? definition.Where : []) {
+    const read = readCondition(where?.Condition, aliases);
+    if ('problem' in read) return read;
+    conditions.push(read.ok);
+    for (const entity of read.entities) entities.add(entity);
+  }
+  if (!conditions.length) return { ok: null };
+  if (entities.size > 1) return { problem: `a filter across ${andNames([...entities])}` };
+  const condition: BiReportCondition = conditions.length === 1 ? conditions[0]! : { kind: 'and', parts: conditions };
+  const columns = conditionColumns(condition);
+  const column = columns[0]!;
+  const label = displayName?.trim() || column;
+  return {
+    ok: {
+      level,
+      entity: [...entities][0] ?? '',
+      column,
+      words: `${label} ${conditionWords(condition)}`,
+      condition,
+    },
+  };
+}
+
+// ── Visuals ─────────────────────────────────────────────────────────────────
+
+interface Projection {
+  field: Field;
+  label: string;
+  key: string;
+}
+
+interface VisualReading {
+  id: string;
+  page: string;
+  visualType: string;
+  title?: string;
+  projections: Projection[];
+  filters: FilterReading;
+  sort: Array<{ key: string; descending: boolean }>;
+}
+
+const fieldKey = (field: Field) => JSON.stringify(field);
+
+function literalText(container: any): string | undefined {
+  const value = container?.[0]?.properties?.text?.expr?.Literal?.Value;
+  const literal = readPowerBiLiteral(value);
+  return literal?.kind === 'string' && literal.value.trim() ? literal.value.trim() : undefined;
+}
+
+/** A slicer's selection, saved on it: a filter on every visual of its page. */
+function slicerFilter(objects: any): FilterReading {
+  const definition = objects?.general?.[0]?.properties?.filter?.filter;
+  if (!definition) return { filters: [], unreadable: [] };
+  const filter = readFilterDefinition(definition, 'slicer');
+  if ('problem' in filter) return { filters: [], unreadable: [`a slicer's selection: ${filter.problem}`] };
+  return { filters: filter.ok ? [filter.ok] : [], unreadable: [] };
+}
+
+/** Builds the questions once every visual, page filter and report filter is read. */
+function assemble(
+  visuals: VisualReading[],
+  pageFilters: Map<string, FilterReading>,
+  reportFilters: FilterReading,
+  otherVisuals: number,
+): BiReport {
+  const questions = visuals.map((visual) => question(visual, [reportFilters, pageFilters.get(visual.page) ?? { filters: [], unreadable: [] }, visual.filters]));
+  const columns = new Map<string, Set<string>>();
+  for (const item of questions) {
+    if (item.leftOut) continue;
+    const used = columns.get(item.entity) ?? new Set<string>();
+    for (const column of [...item.groupBy.map((field) => field.column), ...item.values.map((field) => field.column), ...item.filters.flatMap((filter) => conditionColumns(filter.condition))]) used.add(column);
+    columns.set(item.entity, used);
+  }
+  return {
+    questions,
+    tables: [...columns.entries()].map(([entity, used]) => ({ entity, columns: [...used] })),
+    otherVisuals,
+  };
+}
+
+function question(visual: VisualReading, filterSets: FilterReading[]): BiReportQuestion {
+  const groupBy: BiReportQuestion['groupBy'] = [];
+  const values: BiReportQuestion['values'] = [];
+  const problems: string[] = [];
+  const entities = new Set<string>();
+  for (const projection of visual.projections) {
+    const field = projection.field;
+    if (field.kind === 'column') {
+      groupBy.push({ column: field.column, label: projection.label });
+      entities.add(field.entity);
+    } else if (field.kind === 'aggregate' && field.aggregate) {
+      values.push({ column: field.column, aggregate: field.aggregate, label: projection.label });
+      entities.add(field.entity);
+    } else if (field.kind === 'aggregate') {
+      problems.push(`It shows ${projection.label}, a ${field.words.toLowerCase()}, which ZLens does not draft yet.`);
+      entities.add(field.entity);
+    } else if (field.kind === 'measure') {
+      problems.push(`It shows the DAX measure ${field.name}. A .pbix keeps its measures in its compressed model, which ZLens does not read yet.`);
+      entities.add(field.entity);
+    } else if (field.kind === 'hierarchy') {
+      problems.push(`It groups by the date hierarchy of ${field.column} (${field.level}), which ZLens does not draft yet.`);
+      entities.add(field.entity);
+    } else {
+      problems.push(`It shows ${projection.label}, ${field.what}, which ZLens does not draft yet.`);
+    }
+  }
+  const filters = filterSets.flatMap((set) => set.filters);
+  const unreadable = filterSets.flatMap((set) => set.unreadable);
+  if (unreadable.length) problems.push(`It has ${andNames(unreadable, 3)}, which ZLens can't turn into SQL.`);
+  const named = [...entities].filter(Boolean);
+  if (named.length > 1) {
+    problems.push(`It reads ${andNames(named.map((entity) => `'${entity}'`), 4)}. Joining them needs the report's relationships, which are in its compressed model.`);
+  }
+  // A filter on another table narrows this one only through a relationship.
+  const elsewhere = named.length ? filters.filter((filter) => filter.entity && !entities.has(filter.entity)) : [];
+  if (elsewhere.length) {
+    problems.push(`Its ${andNames(elsewhere.map((filter) => `${filter.level} filter ${filter.words} on '${filter.entity}'`), 3)} reaches it through a relationship in the report's compressed model, which ZLens does not read yet.`);
+  }
+  const byKey = new Map(visual.projections.map((projection) => [projection.key, projection.label]));
+  const shown = [...values.map((value) => value.label)];
+  const title = visual.title ?? (shown.length ? `${shown.join(' and ')}${groupBy.length ? ` by ${groupBy.map((field) => field.label).join(' and ')}` : ''}` : visual.visualType);
+  return {
+    id: visual.id,
+    page: visual.page,
+    visualType: visual.visualType,
+    title,
+    entity: named[0] ?? '',
+    groupBy,
+    values,
+    filters,
+    orderBy: visual.sort.filter((sort) => byKey.has(sort.key)).map((sort) => ({ label: byKey.get(sort.key)!, descending: sort.descending })),
+    ...(problems.length ? { leftOut: problems.join(' ') } : {}),
+  };
+}
+
+/** The projections of a visual's roles, without hover-only fields. In a drill-down, only the level shown. */
+function roleProjections(roles: Array<{ role: string; items: Array<{ field: Field; label?: string; active?: boolean; ref?: string }> }>): Projection[] {
+  const projections: Projection[] = [];
+  const seen = new Set<string>();
+  for (const { role, items } of roles) {
+    if (HOVER_ROLES.has(role)) continue;
+    const drill = items.some((item) => item.active !== undefined);
+    for (const item of items) {
+      if (drill && item.active === false) continue;
+      const key = fieldKey(item.field);
+      const dedupe = item.ref ?? key;
+      if (seen.has(dedupe)) continue;
+      seen.add(dedupe);
+      projections.push({ field: item.field, label: item.label?.trim() || defaultLabel(item.field), key });
+    }
+  }
+  return projections;
+}
+
+// ── PBIR ────────────────────────────────────────────────────────────────────
+
+/**
+ * A PBIR report: `files` are its JSON files with paths from the report folder
+ * (`definition/report.json`, `definition/pages/<page>/page.json`,
+ * `definition/pages/<page>/visuals/<visual>/visual.json`).
+ */
+export function readPowerBiReportQuestions(files: Array<{ path: string; text: string }>): BiReport {
+  const parse = (text: string): any => {
+    try {
+      return JSON.parse(text);
+    } catch {
+      return null;
+    }
+  };
+  const normalized = files.map((file) => ({ path: file.path.replace(/\\/g, '/'), text: file.text })).sort((a, b) => a.path.localeCompare(b.path));
+  const report = parse(normalized.find((file) => /(?:^|\/)definition\/report\.json$/i.test(file.path))?.text ?? '{}');
+  const reportFilters = readFilterList(report?.filterConfig?.filters, 'report');
+  const pageNames = new Map<string, string>();
+  const pageFilters = new Map<string, FilterReading>();
+  const visuals: VisualReading[] = [];
+  let otherVisuals = 0;
+  for (const file of normalized) {
+    const pageMatch = /(?:^|\/)pages\/([^/]+)\/page\.json$/i.exec(file.path);
+    if (!pageMatch) continue;
+    const json = parse(file.text);
+    pageNames.set(pageMatch[1]!, json?.displayName || pageMatch[1]!);
+    pageFilters.set(pageMatch[1]!, readFilterList(json?.filterConfig?.filters, 'page'));
+  }
+  for (const file of normalized) {
+    const visualMatch = /(?:^|\/)pages\/([^/]+)\/visuals\/([^/]+)\/visual\.json$/i.exec(file.path);
+    if (!visualMatch) continue;
+    const json = parse(file.text);
+    const visual = json?.visual;
+    const visualType = String(visual?.visualType ?? '');
+    const pageId = visualMatch[1]!;
+    if (!visualType || NO_DATA.has(visualType) || !visual?.query?.queryState) {
+      otherVisuals += 1;
+      continue;
+    }
+    if (SLICERS.has(visualType)) {
+      otherVisuals += 1;
+      const slicer = slicerFilter(visual.objects);
+      const page = pageFilters.get(pageId) ?? { filters: [], unreadable: [] };
+      pageFilters.set(pageId, { filters: [...page.filters, ...slicer.filters], unreadable: [...page.unreadable, ...slicer.unreadable] });
+      continue;
+    }
+    const state = visual.query.queryState as Record<string, { projections?: any[] }>;
+    const projections = roleProjections(Object.entries(state).map(([role, value]) => ({
+      role,
+      items: (value?.projections ?? []).map((projection) => ({
+        field: readField(projection?.field, new Map()),
+        label: projection?.displayName ?? projection?.nativeQueryRef,
+        ...(typeof projection?.active === 'boolean' ? { active: projection.active } : {}),
+        ...(typeof projection?.queryRef === 'string' ? { ref: projection.queryRef } : {}),
+      })),
+    })));
+    if (!projections.length) {
+      otherVisuals += 1;
+      continue;
+    }
+    const title = literalText(visual.visualContainerObjects?.title);
+    visuals.push({
+      id: `${pageId}/${visualMatch[2]}`,
+      page: pageId,
+      visualType,
+      ...(title ? { title } : {}),
+      projections,
+      filters: readFilterList(json?.filterConfig?.filters, 'visual'),
+      sort: (visual.query.sortDefinition?.sort ?? []).map((sort: any) => ({ key: fieldKey(readField(sort?.field, new Map())), descending: /^desc/i.test(String(sort?.direction ?? '')) })),
+    });
+  }
+  // Pages are named by their display names once every filter is in place.
+  const assembled = assemble(visuals, pageFilters, reportFilters, otherVisuals);
+  for (const item of assembled.questions) item.page = pageNames.get(item.page) ?? item.page;
+  return assembled;
+}
+
+// ── Layout (older files) ────────────────────────────────────────────────────
+
+/** The older report format: one JSON document whose filters and visual configs are JSON strings. */
+export function readPowerBiLayoutQuestions(text: string): BiReport {
+  const parse = (value: unknown): any => {
+    if (typeof value !== 'string') return value ?? null;
+    try {
+      return JSON.parse(value);
+    } catch {
+      return null;
+    }
+  };
+  const layout = parse(text) ?? {};
+  const reportFilters = readFilterList(parse(layout.filters), 'report');
+  const pageFilters = new Map<string, FilterReading>();
+  const pageNames = new Map<string, string>();
+  const visuals: VisualReading[] = [];
+  let otherVisuals = 0;
+  for (const section of Array.isArray(layout.sections) ? layout.sections : []) {
+    const pageId = String(section?.name ?? section?.displayName ?? 'Page');
+    pageNames.set(pageId, section?.displayName || pageId);
+    const page = readFilterList(parse(section?.filters), 'page');
+    for (const container of Array.isArray(section?.visualContainers) ? section.visualContainers : []) {
+      const config = parse(container?.config);
+      const single = config?.singleVisual;
+      const visualType = String(single?.visualType ?? '');
+      const query = single?.prototypeQuery;
+      if (!visualType || NO_DATA.has(visualType) || !query) {
+        otherVisuals += 1;
+        continue;
+      }
+      if (SLICERS.has(visualType)) {
+        otherVisuals += 1;
+        const slicer = slicerFilter(single.objects);
+        page.filters.push(...slicer.filters);
+        page.unreadable.push(...slicer.unreadable);
+        continue;
+      }
+      const aliases = aliasesOf(query.From);
+      const selected = new Map<string, { field: Field; native?: string }>();
+      for (const select of Array.isArray(query.Select) ? query.Select : []) {
+        if (typeof select?.Name === 'string') selected.set(select.Name, { field: readField(select, aliases), ...(typeof select.NativeReferenceName === 'string' ? { native: select.NativeReferenceName } : {}) });
+      }
+      const roles = Object.entries((single.projections ?? {}) as Record<string, Array<{ queryRef?: string; active?: boolean }>>).map(([role, items]) => ({
+        role,
+        items: (Array.isArray(items) ? items : []).flatMap((item) => {
+          const found = item?.queryRef ? selected.get(item.queryRef) : undefined;
+          if (!found) return [];
+          const label = single.columnProperties?.[item.queryRef!]?.displayName ?? found.native;
+          return [{ field: found.field, ref: item.queryRef!, ...(label ? { label } : {}), ...(typeof item.active === 'boolean' ? { active: item.active } : {}) }];
+        }),
+      }));
+      const projections = roleProjections(roles);
+      if (!projections.length) {
+        otherVisuals += 1;
+        continue;
+      }
+      const title = literalText(single.vcObjects?.title);
+      visuals.push({
+        id: `${pageId}/${String(config?.name ?? container?.id ?? visuals.length + 1)}`,
+        page: pageId,
+        visualType,
+        ...(title ? { title } : {}),
+        projections,
+        filters: readFilterList(parse(container?.filters), 'visual'),
+        sort: (Array.isArray(query.OrderBy) ? query.OrderBy : []).map((order: any) => ({ key: fieldKey(readField(order?.Expression, aliases)), descending: Number(order?.Direction) === 2 })),
+      });
+    }
+    pageFilters.set(pageId, page);
+  }
+  const assembled = assemble(visuals, pageFilters, reportFilters, otherVisuals);
+  for (const item of assembled.questions) item.page = pageNames.get(item.page) ?? item.page;
+  return assembled;
+}
+
+// ── A .pbix ─────────────────────────────────────────────────────────────────
+
+const MODEL_NOT_READ = 'A .pbix keeps its model compressed, so ZLens does not read its Power Query steps (the SQL or table each Power BI table loads), DAX measures or relationships yet. It reads the report\'s visuals instead, and each Power BI table is matched to a table ZLens has read. For the queries and measures, in Power BI Desktop choose File → Export → Power BI template and import the .pbit.';
+
+/**
+ * A .pbix: its report's visuals as questions (drafted once each Power BI table
+ * is matched to a database table), and its compressed model listed as not read.
+ */
+export function extractPowerBiReportFile(zip: Buffer, displayPath: string): ExtractedBiFile {
+  const fileName = displayPath.split('/').pop() ?? displayPath;
+  let entries: ReturnType<typeof listZipEntries>;
+  try {
+    entries = listZipEntries(zip);
+  } catch (error) {
+    const reason = `ZLens could not read this .pbix: ${error instanceof Error ? error.message : String(error)} Save it again from Power BI, or in Power BI Desktop choose File → Export → Power BI template and import the .pbit.`;
+    return { sources: [], skipped: [{ sourcePath: displayPath, kind: 'unreadable', reason, sql: fileName }] };
+  }
+  const definition = entries.filter((entry) => /^Report\/definition\/.+\.json$/i.test(entry.name));
+  let report: BiReport | undefined;
+  let pages: BiReportPage[] = [];
+  if (definition.length) {
+    const files = definition.map((entry) => ({ path: entry.name.slice('Report/'.length), text: decodeModelText(readZipEntry(zip, entry)) }));
+    report = readPowerBiReportQuestions(files);
+    pages = readPowerBiReportDefinition(files);
+  } else {
+    const layout = entries.find((entry) => entry.name === 'Report/Layout');
+    if (layout) {
+      const text = decodeModelText(readZipEntry(zip, layout));
+      report = readPowerBiLayoutQuestions(text);
+      pages = readPowerBiReportLayout(text);
+    }
+  }
+  if (!report) {
+    return {
+      sources: [],
+      skipped: [{ sourcePath: displayPath, kind: 'unreadable', reason: `ZLens found no report in this .pbix. ${MODEL_NOT_READ}`, sql: fileName }],
+    };
+  }
+  const skipped: ExtractedBiFile['skipped'] = [];
+  for (const item of report.questions) {
+    if (!item.leftOut) continue;
+    skipped.push({ sourcePath: reportQuestionPath(displayPath, item), kind: 'visual', reason: item.leftOut, sql: questionWords(item) });
+  }
+  if (entries.some((entry) => entry.name === 'DataModel')) {
+    skipped.push({ sourcePath: displayPath, kind: 'unreadable', reason: MODEL_NOT_READ, sql: `${fileName} (DataModel)` });
+  }
+  return {
+    sources: [],
+    skipped,
+    inventory: { tool: 'powerbi', dataSources: [], calculations: [], tablesWithoutSql: 0, pages },
+    report,
+  };
+}
+
+/** Where a visual's draft came from, for the draft list: `report.pbix#Page 1/Net revenue by nation, 1997`. */
+export function reportQuestionPath(displayPath: string, item: Pick<BiReportQuestion, 'page' | 'title'>): string {
+  return `${displayPath}#${item.page}/${item.title}`;
+}
+
+/** A visual's question in a line: `sum of NET_REVENUE by NATION from 'TPCH revenue', where SHIP_YEAR is 1997`. */
+export function questionWords(item: BiReportQuestion): string {
+  const aggregateWords: Record<BiReportAggregate, string> = { sum: 'sum', avg: 'average', count: 'count', count_distinct: 'distinct count', min: 'min', max: 'max' };
+  const shown = item.values.map((value) => `${aggregateWords[value.aggregate]} of ${value.column}`);
+  const groups = item.groupBy.map((field) => field.column);
+  const what = [shown.join(' and '), groups.length ? `${shown.length ? 'by ' : ''}${groups.join(' and ')}` : ''].filter(Boolean).join(' ');
+  const from = item.entity ? ` from '${item.entity}'` : '';
+  const where = item.filters.length ? `, where ${item.filters.map((filter) => filter.words).join(' and ')}` : '';
+  return `${what || item.visualType}${from}${where}`;
+}

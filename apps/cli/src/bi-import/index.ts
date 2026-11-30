@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
-import { extractPowerBiModelJson, extractPowerBiTemplate, extractPowerBiTmdl, powerBiReportWithoutModel } from './powerbi.js';
+import { extractPowerBiModelJson, extractPowerBiTemplate, extractPowerBiTmdl } from './powerbi.js';
+import { extractPowerBiReportFile } from './powerbi-report.js';
 import { extractTableauPackagedWorkbook, extractTableauWorkbook } from './tableau.js';
 import type { ExtractedBiFile } from './types.js';
 import { decodeModelText } from './zip.js';
@@ -9,7 +10,8 @@ export type { ExtractedBiFile, ExtractedSqlSource } from './types.js';
 /**
  * Import SQL reads BI files as well as .sql: Tableau workbooks (.twb, .twbx)
  * and Power BI templates (.pbit), projects (model.bim, a TMDL folder) and
- * reports (.pbix, which only gets a note on how to export a template).
+ * reports (.pbix: its visuals, each a question drafted once its table is
+ * matched; its compressed model is not read yet).
  */
 
 /** Files the import reads besides .sql. A .tmdl file is read with the rest of its folder. */
@@ -29,7 +31,7 @@ export function readBiFile(content: Buffer, displayPath: string): ExtractedBiFil
   if (lower.endsWith('.twb')) return extractTableauWorkbook(content.toString('utf8'), displayPath);
   if (lower.endsWith('.twbx')) return extractTableauPackagedWorkbook(content, displayPath);
   if (lower.endsWith('.pbit')) return extractPowerBiTemplate(content, displayPath);
-  if (lower.endsWith('.pbix')) return powerBiReportWithoutModel(displayPath);
+  if (lower.endsWith('.pbix')) return extractPowerBiReportFile(content, displayPath);
   if (lower.endsWith('model.bim')) return extractPowerBiModelJson(decodeModelText(content), displayPath);
   if (lower.endsWith('.tmdl')) return extractPowerBiTmdl([{ path: displayPath, text: decodeModelText(content) }], displayPath);
   return { sources: [], skipped: [] };

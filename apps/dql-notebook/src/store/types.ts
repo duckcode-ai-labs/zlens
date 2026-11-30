@@ -1345,7 +1345,22 @@ export interface BlockStudioImportSession {
   candidateIds: string[];
   /** Statements that got no draft: they change data, run a procedure, or repeat a query already in this import. */
   skippedStatements?: BlockStudioImportSkippedStatement[];
+  /** A Power BI report's tables (.pbix), each matched to a table ZLens has read, or why not. */
+  reportTables?: ImportReportTable[];
   candidates: BlockStudioImportCandidate[];
+}
+
+/** A Power BI table of an imported report, and the database table its visuals read (the CLI's `ImportReportTable`). */
+export interface ImportReportTable {
+  file: string;
+  entity: string;
+  columns: string[];
+  visuals: number;
+  status: 'matched' | 'picked' | 'not-matched' | 'left-out';
+  table?: { id: string; label: string };
+  how?: 'name' | 'columns';
+  reason?: string;
+  options: Array<{ id: string; label: string; missing: string[] }>;
 }
 
 export type ReportVerdict = 'matches' | 'differs' | 'not-proven';
@@ -1452,7 +1467,7 @@ export interface ImportMetricDrafts {
 
 export interface BlockStudioImportSkippedStatement {
   sourcePath: string;
-  kind: 'writes' | 'duplicate' | 'runs-procedure' | 'not-a-query' | 'no-sql' | 'calculations' | 'unreadable';
+  kind: 'writes' | 'duplicate' | 'runs-procedure' | 'not-a-query' | 'no-sql' | 'calculations' | 'unreadable' | 'visual';
   reason: string;
   sql: string;
 }
