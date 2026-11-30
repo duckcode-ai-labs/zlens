@@ -1,4 +1,4 @@
-import { readdirSync, readFileSync, statSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { readPowerBiReportQuestions } from './powerbi-report.js';
@@ -11,9 +11,9 @@ const FIXTURE = join(__dirname, '..', '..', 'test', 'fixtures', 'powerbi-pbix', 
 function demoReport() {
   const files: Array<{ path: string; text: string }> = [];
   const walk = (dir: string) => {
-    for (const entry of readdirSync(dir)) {
-      const path = join(dir, entry);
-      if (statSync(path).isDirectory()) walk(path);
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const path = join(dir, entry.name);
+      if (entry.isDirectory()) walk(path);
       else files.push({ path: relative(FIXTURE, path).split('\\').join('/'), text: readFileSync(path, 'utf8') });
     }
   };
