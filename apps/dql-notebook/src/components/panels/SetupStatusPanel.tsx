@@ -87,6 +87,13 @@ export function setupStageLines(status: WarehouseSetupStatus): Array<{ key: stri
 }
 
 /**
+ * Beside Check again: it checks the tables already read, so a table granted
+ * since setup is not in it until Read again (30 Nov demo: LINEITEM, granted
+ * after install, was found only after Read again).
+ */
+export const CHECK_AGAIN_HINT = 'Check again checks the tables ZLens has read. A table granted since then needs Read again first.';
+
+/**
  * The Setup page (onboarding design P5): every stage of the two-stage setup
  * with counts, time, an estimate and credits, what could not be checked, and
  * Stop, Resume, Check again and "Check this table now". Shown in Settings »
@@ -179,7 +186,7 @@ export function SetupStatusPanel({ connectionId, credits, t }: { connectionId: s
           <button type="button" disabled={busy} style={button} onClick={() => void act(() => api.startSetupCheck(connectionId))}>{checks?.state === 'stopped' || checks?.state === 'failed' ? 'Resume' : 'Check the data'}</button>
         ) : null}
         {status.stage === 'checked' && connectionId ? (
-          <button type="button" disabled={busy} style={button} onClick={() => void act(() => api.startSetupCheck(connectionId, { fresh: true }))}>Check again</button>
+          <button type="button" disabled={busy} style={button} title={CHECK_AGAIN_HINT} onClick={() => void act(() => api.startSetupCheck(connectionId, { fresh: true }))}>Check again</button>
         ) : null}
         {(status.stage === 'failed' || status.stage === 'stopped') && connectionId ? (
           <button type="button" disabled={busy} style={button} onClick={() => void act(() => api.startSetupRead(connectionId, { mode: 'selected_scopes', scopes: setup.scopes, check: setup.check }))}>Read again</button>
@@ -188,6 +195,9 @@ export function SetupStatusPanel({ connectionId, credits, t }: { connectionId: s
           <button type="button" style={button} onClick={() => dispatch({ type: 'SET_MAIN_VIEW', view: 'modeling' })}>Review the drafts</button>
         ) : null}
       </div>
+      {(status.stage === 'checked' || status.stage === 'ready') && connectionId ? (
+        <div data-testid="setup-check-again-hint" style={{ fontSize: 11, color: t.textMuted, lineHeight: 1.45 }}>{CHECK_AGAIN_HINT}</div>
+      ) : null}
       {problems.length ? (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
           <div style={{ fontSize: 11.5, fontWeight: 700, color: t.textPrimary }}>Not checked ({problems.length.toLocaleString('en-US')})</div>
