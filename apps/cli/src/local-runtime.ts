@@ -849,6 +849,7 @@ import {
   type BlockStudioImportInputMode,
   type BlockStudioImportSource,
   type BlockStudioImportSourceKind,
+  type CreateBlockStudioImportOptions,
   type BlockStudioImportCandidate,
   type BlockStudioImportSession,
   type DqlGenerationCandidate,
@@ -859,7 +860,7 @@ import {
   type DqlCandidateRecommendedAction,
   type DqlParameterDecision,
 } from './block-studio-import.js';
-import { findImportedWorksheet, readBlockStudioImportCalculations } from './block-studio-import.js';
+import { blockQueryText, findImportedReportDraft, findImportedWorksheet, readBlockStudioImportCalculations } from './block-studio-import.js';
 import { comparisonLayer, compareOptionProblem, ComparisonStopped, ExportRefused, MAX_EXPORT_ROWS, queryFingerprint, runComparison } from './report-match/run.js';
 import { readExportAside } from './report-match/read-export-aside.js';
 import { moveMatchRecords, readComparisonDetail, readMatchRecords, receiptMatchWords, writeComparisonDetail, writeMatchRecords } from './report-match/record.js';
@@ -13784,8 +13785,36 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
     candidate: BlockStudioImportCandidate,
   ): DqlGenerationCandidate => saveDqlGenerationDraftForProject(projectRoot, importId, candidate);
 
+  /**
+   * For a .pbix, the tables its visuals are matched against when ZLens's catalog has none: the
+   * connected database's, listed live. Null when there is no .pbix, no connection, or no list.
+   */
+  const reportTablesForImport = async (body: any): Promise<CreateBlockStudioImportOptions['reportTables'] | undefined> => {
+    const names = [typeof body?.path === 'string' ? body.path : '', ...(Array.isArray(body?.sources) ? body.sources.map((source: any) => String(source?.path ?? '')) : [])];
+    if (!names.some((name) => /\.pbix$/i.test(name.trim())) || !connection) return undefined;
+    const active = connection;
+    try {
+      const run = async (sql: string, purpose: 'data' | 'metadata' = 'metadata') => (await executor.executePositional(sql, [], active, { maxRows: 50_000, maxBytes: 32 * 1024 * 1024, batchSize: 5_000, deadlineMs: 60_000, purpose })).rows as Array<Record<string, unknown>>;
+      const listed = await listWarehouseTables({ projectRoot, driver: active.driver, run });
+      return listed.source === 'live' ? { tables: listed.tables, driver: active.driver } : undefined;
+    } catch {
+      return undefined;
+    }
+  };
+
+  const reportPicksOf = (body: any): Record<string, string> | undefined => {
+    const picks = body?.reportPicks;
+    if (!picks || typeof picks !== 'object' || Array.isArray(picks)) return undefined;
+    const entries = Object.entries(picks as Record<string, unknown>).filter((entry): entry is [string, string] => typeof entry[1] === 'string' && entry[1].trim() !== '');
+    return entries.length ? Object.fromEntries(entries) : undefined;
+  };
+
   const createDqlGenerationSessionFromBody = async (body: any): Promise<DqlGenerationSession> => {
+    const reportTables = await reportTablesForImport(body);
+    const reportPicks = reportPicksOf(body);
     return createDqlGenerationSessionForProject(projectRoot, {
+      ...(reportTables ? { reportTables } : {}),
+      ...(reportPicks ? { reportPicks } : {}),
       inputPath: typeof body.path === 'string' ? body.path : '',
       ...hostedImportFiles(),
       inputMode: body.inputMode === 'paste' || body.inputMode === 'upload' || body.inputMode === 'path' ? body.inputMode : undefined,
@@ -19735,8 +19764,17 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
             // HH-13: a saved query compared by name is its Dataset, as when it is run by name.
             const refusal = await restrictedBlockRefusal({ name: block.name, filePath: block.filePath, ...(block.domain ? { domain: block.domain } : {}) });
             if (refusal) throw new ComparisonStopped(refusal.error);
-            const preview = await runBlockStudioPreviewSource(readBlockSource(projectRoot, block.filePath), active, parameters);
-            return { name: block.name, sql: preview.sql, ...(preview.sqlParams ? { sqlParams: preview.sqlParams } : {}), variables: preview.variables };
+            const blockSource = readBlockSource(projectRoot, block.filePath);
+            const preview = await runBlockStudioPreviewSource(blockSource, active, parameters);
+            // A query drafted from a Power BI visual, its SQL as drafted: the visual's filters are stated.
+            const drafted = findImportedReportDraft(projectRoot, blockQueryText(blockSource) ?? '');
+            return {
+              name: block.name,
+              sql: preview.sql,
+              ...(preview.sqlParams ? { sqlParams: preview.sqlParams } : {}),
+              variables: preview.variables,
+              ...(drafted ? { visual: { report: drafted.report, visual: drafted.visual, filters: drafted.filters } } : {}),
+            };
           },
         });
         const outcome = readerDependent ? { ...compared, readerDependent } : compared;
@@ -30152,6 +30190,7 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
           res.end(serializeJSON({ error: HOSTED_FILE_REFUSED, code: 'PERMISSION_DENIED' }));
           return;
         }
+        const reportTables = await reportTablesForImport(body);
         const session = createBlockStudioImportSession(projectRoot, {
           inputPath,
           ...hostedImportFiles(),
@@ -30167,6 +30206,8 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
           domain: typeof body.domain === 'string' ? body.domain : undefined,
           owner: typeof body.owner === 'string' ? body.owner : undefined,
           tags: Array.isArray(body.tags) ? body.tags.map(String) : undefined,
+          ...(reportPicksOf(body) ? { reportPicks: reportPicksOf(body)! } : {}),
+          ...(reportTables ? { reportTables } : {}),
         });
         const candidates = session.candidates.map(validateImportCandidate);
         const validatedSession = { ...session, candidates };
@@ -45956,6 +45997,10 @@ export interface CreateDqlGenerationSessionForProjectOptions {
   provider?: string;
   async?: boolean;
   persistence?: 'session-only' | 'draft-files';
+  /** A Power BI report's tables as the person matched them: Power BI table to a database table, or `leave out`. */
+  reportPicks?: Record<string, string>;
+  /** The tables a report's visuals are matched against, when ZLens's catalog has none. */
+  reportTables?: CreateBlockStudioImportOptions['reportTables'];
 }
 
 export interface CreateDqlArtifactGenerationSessionForProjectOptions {
@@ -46089,6 +46134,8 @@ export async function createDqlGenerationSessionForProject(
     domain: options.domain,
     owner: options.owner,
     tags: options.tags,
+    ...(options.reportPicks ? { reportPicks: options.reportPicks } : {}),
+    ...(options.reportTables ? { reportTables: options.reportTables } : {}),
   });
 
   const persistence = options.persistence ?? 'draft-files';

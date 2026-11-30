@@ -1,8 +1,8 @@
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { afterEach, describe, expect, it } from 'vitest';
-import { runImport } from './import.js';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { printReportTables, reportPicksFrom, runImport } from './import.js';
 
 const tempDirs: string[] = [];
 
@@ -61,5 +61,34 @@ group by region;
     } finally {
       process.chdir(originalCwd);
     }
+  });
+});
+
+describe('a Power BI report on the command line', () => {
+  it('reads --table picks: a table, or leave out', () => {
+    expect(reportPicksFrom([])).toBeUndefined();
+    expect(reportPicksFrom(['TPCH revenue=TPCH.TPCH_REVENUE', 'Notes = leave out'])).toEqual({ 'TPCH revenue': 'TPCH.TPCH_REVENUE', Notes: 'leave out' });
+    expect(() => reportPicksFrom(['TPCH revenue='])).toThrow('--table takes "Power BI table=database table"');
+  });
+
+  it('says what each Power BI table was matched to, or how to pick one', () => {
+    const lines: string[] = [];
+    const log = vi.spyOn(console, 'log').mockImplementation((line?: unknown) => { lines.push(String(line ?? '')); });
+    try {
+      printReportTables([
+        { file: 'a.pbix', entity: 'Sales', columns: ['Region', 'Amount'], visuals: 3, status: 'matched', how: 'name', table: { id: 'main.sales', label: 'MAIN.SALES' }, options: [] },
+        { file: 'a.pbix', entity: 'TPCH revenue', columns: ['NATION'], visuals: 1, status: 'not-matched', reason: 'No table ZLens has read has NATION.', options: [{ id: 'tpch.nation', label: 'TPCH.NATION', missing: ['NATION'] }] },
+      ]);
+    } finally {
+      log.mockRestore();
+    }
+    expect(lines).toEqual([
+      '',
+      '  Power BI tables (each visual on a matched table became a draft):',
+      "  • 'Sales' → MAIN.SALES (matched by name and columns; 3 visuals)",
+      "  • 'TPCH revenue': not matched (1 visual). No table ZLens has read has NATION.",
+      '    Closest: TPCH.NATION (no NATION)',
+      '    Pick one: --table "TPCH revenue=<schema.table>", or --table "TPCH revenue=leave out"',
+    ]);
   });
 });

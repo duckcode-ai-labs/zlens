@@ -305,3 +305,50 @@ describe('a worksheet\'s saved filters', () => {
     expect(file.worksheets![0]!.filters.map((filter) => filter.words)).toEqual(['region in (East)', 'segment in (SMB)']);
   });
 });
+
+describe('a saved query drafted from a Power BI visual', () => {
+  /** The demo's export of the table visual (Power BI, 30 Nov 2026): 25 nations, a Total row, "Applied filters: SHIP_YEAR is 1997". */
+  const exported = readFileSync(join(__dirname, '..', '..', 'test', 'fixtures', 'report-match', 'powerbi-net-revenue-by-nation-1997.xlsx'));
+  const file = { name: 'powerbi-export-v1-net-shipped.xlsx', bytes: exported };
+  /** What ZLens returns for the same question: each nation's value, as the export has it. */
+  const zlensRows = () => readExport(exported, file.name).rows.map((row) => ({ Nation: row[0], 'Net revenue': Number(row[1]) }));
+  const visual = { report: 'net-revenue-by-nation-1997.pbix', visual: 'Net revenue by Nation', filters: [{ column: 'SHIP_YEAR', words: 'SHIP_YEAR is 1997', level: 'page' }] };
+  const SQL = 'SELECT NATION AS "Nation", SUM(NET_REVENUE) AS "Net revenue" FROM ANALYTICS.TPCH.TPCH_REVENUE WHERE SHIP_YEAR = 1997 GROUP BY NATION';
+  const drafted = (filters = visual) => deps(zlensRows(), { savedQuery: async (name) => (name === 'Net Revenue By Nation' ? { name, sql: SQL, visual: filters } : undefined) });
+
+  it("states the visual's filters, so a matching export says Matches with no waiver", async () => {
+    const outcome = await runComparison({ file, query: 'Net Revenue By Nation' }, drafted());
+    expect(outcome.comparison.verdict).toBe('matches');
+    expect(outcome.comparison.rows).toMatchObject({ inFile: 25, inBoth: 25, totalsSetAside: 1 });
+    expect(outcome.comparison.missing).toEqual([]);
+    expect(outcome.filters).toEqual({
+      stated: ['SHIP_YEAR is 1997'],
+      shape: ['SHIP_YEAR (Power BI page filter)'],
+      waived: [],
+      seen: ['Applied filters: SHIP_YEAR is 1997'],
+    });
+    expect(outcome.comparison.notes).toContain('Net Revenue By Nation was drafted from the Power BI visual "Net revenue by Nation" in net-revenue-by-nation-1997.pbix, and its SQL keeps that visual\'s filters (SHIP_YEAR is 1997), so they are stated.');
+    // The record keeps the shape, never the value.
+    const root = mkdtempSync(join(tmpdir(), 'dql-visual-match-'));
+    roots.push(root);
+    writeMatchRecords(root, outcome, { comparedBy: 'tester', via: 'cli' });
+    expect(readMatchRecords(root, 'query', 'Net Revenue By Nation')[0]!.filters).toEqual({ stated: ['SHIP_YEAR (Power BI page filter)'], waived: [] });
+  });
+
+  it('is Not proven when the saved query is not a visual\'s, or its visual does not keep the filter shown', async () => {
+    const plain = await runComparison({ file, query: 'Net Revenue By Nation' }, deps(zlensRows(), { savedQuery: async (name) => ({ name, sql: SQL }) }));
+    expect(plain.comparison).toMatchObject({ verdict: 'not-proven', missing: ['Nobody stated or waived the filter on SHIP_YEAR is 1997.'] });
+    expect(plain.filters.stated).toEqual([]);
+    const other = await runComparison({ file, query: 'Net Revenue By Nation' }, drafted({ ...visual, filters: [{ column: 'REGION', words: 'REGION is EUROPE', level: 'visual' }] }));
+    expect(other.comparison.verdict).toBe('not-proven');
+    // A waiver still answers the line, as before.
+    const waived = await runComparison({ file, query: 'Net Revenue By Nation', waive: ['Applied filters: the saved query keeps SHIP_YEAR = 1997'] }, deps(zlensRows(), { savedQuery: async (name) => ({ name, sql: SQL }) }));
+    expect(waived.comparison.verdict).toBe('matches');
+  });
+
+  it('still says Differs when the visual\'s filter is stated but the numbers are not the report\'s', async () => {
+    const rows = zlensRows().map((row, index) => (index === 0 ? { ...row, 'Net revenue': row['Net revenue'] + 1000 } : row));
+    const outcome = await runComparison({ file, query: 'Net Revenue By Nation' }, deps(rows, { savedQuery: async (name) => ({ name, sql: SQL, visual }) }));
+    expect(outcome.comparison.verdict).toBe('differs');
+  });
+});

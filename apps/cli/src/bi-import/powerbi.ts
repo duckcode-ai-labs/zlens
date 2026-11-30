@@ -110,19 +110,6 @@ export function readPowerBiReportDefinition(files: Array<{ path: string; text: s
   return [...pages.entries()].sort((a, b) => rank(a[0]) - rank(b[0])).map(([, page]) => page);
 }
 
-/** A .pbix keeps its model compressed in a format ZLens does not read: say how to get a template instead. */
-export function powerBiReportWithoutModel(displayPath: string): ExtractedBiFile {
-  return {
-    sources: [],
-    skipped: [{
-      sourcePath: displayPath,
-      kind: 'unreadable',
-      reason: 'A .pbix stores its model compressed, so ZLens cannot read its queries. In Power BI Desktop choose File → Export → Power BI template and import the .pbit, or save the report as a Power BI project (PBIP).',
-      sql: displayPath.split('/').pop() ?? displayPath,
-    }],
-  };
-}
-
 export function extractPowerBiModelJson(text: string, displayPath: string): ExtractedBiFile {
   const json = JSON.parse(text) as { model?: { tables?: any[]; expressions?: any[]; defaultMode?: string } };
   const joined = (value: unknown) => (Array.isArray(value) ? value.join('\n') : typeof value === 'string' ? value : '');

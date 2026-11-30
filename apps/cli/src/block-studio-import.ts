@@ -1,8 +1,10 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { basename, dirname, extname, join, relative, resolve, sep } from 'node:path';
+import { readWarehouseCatalog } from '@zlens/core';
 import { biSourceKind, isBiImportFile, readBiFile, readTmdlFolder, unreadableBiFile, type ExtractedBiFile } from './bi-import/index.js';
 import { classifyCalculations, type BiCalculation } from './bi-import/calculations.js';
+import { reportDraftSources, type ReportDatabaseTable, type ReportDraftRecord, type ReportTableMatch } from './bi-import/report-drafts.js';
 import type { BiCalculationModel, BiWorksheet } from './bi-import/types.js';
 import { currentRecordOwner, ownedBy } from './host/record-owner.js';
 import {
@@ -200,7 +202,12 @@ export interface BlockStudioImportManifest {
   skippedStatements?: SkippedSqlStatement[];
   /** With a host (RFC 0010): the person who imported; its SQL and preview rows are read only by them. */
   ownerId?: string;
+  /** Power BI tables a report's visuals read (.pbix), each matched to a table ZLens has read, or why not. */
+  reportTables?: ImportReportTable[];
 }
+
+/** A Power BI table of one imported report, matched to a database table or not. */
+export type ImportReportTable = ReportTableMatch & { file: string };
 
 export interface BlockStudioImportSession extends BlockStudioImportManifest {
   candidates: BlockStudioImportCandidate[];
@@ -244,6 +251,13 @@ export interface CreateBlockStudioImportOptions {
   domain?: string;
   owner?: string;
   tags?: string[];
+  /**
+   * A Power BI report's tables, as the person matched them: Power BI table to a
+   * database table (`TPCH.TPCH_REVENUE`) or `leave out`. Others are matched by name and columns.
+   */
+  reportPicks?: Record<string, string>;
+  /** The tables a report's visuals are matched against. Without them, the tables ZLens has read (its catalog). */
+  reportTables?: { tables: ReportDatabaseTable[]; driver: string };
 }
 
 interface SqlStatementCandidate {
@@ -351,6 +365,10 @@ export interface ImportCalculations {
   models: BiCalculationModel[];
   /** Tableau worksheets and their saved filters, for comparing an export of one. */
   worksheets?: BiWorksheet[];
+  /** Power BI visuals drafted as queries, with the filters their SQL keeps: stated when compared with an export. */
+  reportDrafts?: ReportDraftRecord[];
+  /** The report's Power BI tables and what each was matched to. */
+  reportTables?: ImportReportTable[];
 }
 
 /** The newest imported worksheet of this name, for the filters an export of it does not show. */
@@ -362,6 +380,31 @@ export function findImportedWorksheet(projectRoot: string, name: string): BiWork
   // Two imports may hold the name with different filters: all of them must be answered, not the newest.
   const filters = new Map(found.flatMap((worksheet) => worksheet.filters).map((filter) => [filter.words, filter]));
   return { name: found[0]!.name, filters: Array.from(filters.values()) };
+}
+
+/** A saved query's own SQL: what its `query = """…"""` holds, parameters unresolved. */
+export function blockQueryText(source: string): string | undefined {
+  return /\bquery\s*=\s*"""([\s\S]*?)"""/.exec(source)?.[1]?.trim() || undefined;
+}
+
+/**
+ * The Power BI visual a saved query was drafted from, found by its SQL: the
+ * query as drafted, or as the import made its literals parameters. An edited
+ * query is no longer the visual's, and its filters must be stated again.
+ */
+export function findImportedReportDraft(projectRoot: string, sql: string): ReportDraftRecord | undefined {
+  const fingerprint = sqlLogicFingerprint(sql);
+  for (const session of listBlockStudioImportSessions(projectRoot)) {
+    let drafts: ReportDraftRecord[] = [];
+    try {
+      drafts = readBlockStudioImportCalculations(projectRoot, session.id).reportDrafts ?? [];
+    } catch {
+      continue;
+    }
+    const found = drafts.find((draft) => draft.fingerprints.includes(fingerprint));
+    if (found) return found;
+  }
+  return undefined;
 }
 
 /** Whether any calculation could become a metric draft (simple, filtered or ratio). */
@@ -383,7 +426,8 @@ export function createBlockStudioImportSession(
   const inputMode = options.inputMode ?? (options.sources?.length ? 'upload' : 'path');
   const { sourceKind, inputPath, sourceFiles, candidates, skippedStatements, importId, defaults, createdAt: now, calculations } = planBlockStudioImport(projectRoot, options);
   // A workbook with calculations and no SQL still imports: its calculations become metric drafts.
-  if (candidates.length === 0 && !hasMetricCalculations(calculations)) {
+  // A report whose tables are not matched yet imports too: the person matches them and imports again.
+  if (candidates.length === 0 && !hasMetricCalculations(calculations) && !calculations.reportTables?.length) {
     throw new Error(`Nothing to import: ${skippedStatements.length === 1 ? 'the one statement' : `all ${skippedStatements.length} statements`} found ${skippedStatements.length === 1 ? 'was' : 'were'} left out. ${skippedStatements.slice(0, 3).map((item) => item.reason).join(' ')}`);
   }
   giveUniqueNames(candidates);
@@ -398,10 +442,11 @@ export function createBlockStudioImportSession(
     defaults,
     candidateIds: candidates.map((candidate) => candidate.id),
     ...(skippedStatements.length ? { skippedStatements } : {}),
+    ...(calculations.reportTables?.length ? { reportTables: calculations.reportTables } : {}),
   };
   const session = { ...manifest, candidates };
   writeBlockStudioImportSession(projectRoot, session);
-  if (calculations.calculations.length || calculations.worksheets?.length) writeFileSync(join(importRoot(projectRoot, importId), 'calculations.json'), JSON.stringify(calculations) + '\n', 'utf-8');
+  if (calculations.calculations.length || calculations.worksheets?.length || calculations.reportDrafts?.length) writeFileSync(join(importRoot(projectRoot, importId), 'calculations.json'), JSON.stringify(calculations) + '\n', 'utf-8');
   return session;
 }
 
@@ -491,6 +536,7 @@ export function writeBlockStudioImportSession(projectRoot: string, session: Bloc
     defaults: session.defaults,
     candidateIds: session.candidates.map((candidate) => candidate.id),
     ...(session.skippedStatements?.length ? { skippedStatements: session.skippedStatements } : {}),
+    ...(session.reportTables?.length ? { reportTables: session.reportTables } : {}),
     ...(existing?.ownerId ? { ownerId: existing.ownerId } : typeof owner === 'string' ? { ownerId: owner } : {}),
   };
   writeFileSync(join(root, 'manifest.json'), JSON.stringify(manifest, null, 2) + '\n', 'utf-8');
@@ -1750,7 +1796,7 @@ function collectSqlSources(projectRoot: string, options: CreateBlockStudioImport
 } {
   const sources: SqlSource[] = [];
   const skipped: SkippedSqlStatement[] = [];
-  const calculations: ImportCalculations = { calculations: [], models: [], worksheets: [] };
+  const calculations: ImportCalculations = { calculations: [], models: [], worksheets: [], reportDrafts: [], reportTables: [] };
   const add = (extracted: ExtractedBiFile) => {
     sources.push(...extracted.sources);
     skipped.push(...extracted.skipped);
@@ -1758,9 +1804,25 @@ function collectSqlSources(projectRoot: string, options: CreateBlockStudioImport
     calculations.models.push(...(extracted.models ?? []));
     calculations.worksheets!.push(...(extracted.worksheets ?? []));
   };
+  // The tables a report's visuals are matched against, read once: given, else ZLens's catalog.
+  let databaseTables: { tables: ReportDatabaseTable[] | null; driver: string } | undefined;
+  const reportTables = () => (databaseTables ??= options.reportTables ? { tables: options.reportTables.tables, driver: options.reportTables.driver } : catalogTables(projectRoot));
+  /** A report's visuals become SQL sources once their tables are matched; the rest are listed with why. */
+  const withReportDrafts = (extracted: ExtractedBiFile, displayName: string): ExtractedBiFile => {
+    if (!extracted.report) return extracted;
+    const { tables, driver } = reportTables();
+    const drafted = reportDraftSources({ report: extracted.report, displayPath: displayName, tables, picks: options.reportPicks ?? {}, driver });
+    calculations.reportTables!.push(...drafted.tables.map((table) => ({ ...table, file: displayName })));
+    // The import makes literals parameters (`SHIP_YEAR = ${ship_year}`): the saved query is found either way.
+    calculations.reportDrafts!.push(...drafted.drafts.map((draft, index) => {
+      const sql = drafted.sources[index]!.content;
+      return { ...draft, fingerprints: Array.from(new Set([...draft.fingerprints, sqlLogicFingerprint(parameterizeSqlForDqlImport(sql).sql)])) };
+    }));
+    return { ...extracted, sources: [...extracted.sources, ...drafted.sources], skipped: [...drafted.skipped, ...extracted.skipped] };
+  };
   const readSafely = (displayName: string, read: () => ExtractedBiFile) => {
     try {
-      add(read());
+      add(withReportDrafts(read(), displayName));
     } catch (error) {
       add(unreadableBiFile(displayName, error));
     }
@@ -1827,6 +1889,27 @@ function collectSqlSources(projectRoot: string, options: CreateBlockStudioImport
     skipped,
     calculations,
   };
+}
+
+/** The tables and views ZLens has read (its warehouse catalog), with their driver; null when it has read none. */
+function catalogTables(projectRoot: string): { tables: ReportDatabaseTable[] | null; driver: string } {
+  try {
+    const { snapshot } = readWarehouseCatalog(projectRoot);
+    if (!snapshot?.relations.length) return { tables: null, driver: snapshot?.driver ?? '' };
+    return {
+      driver: snapshot.driver,
+      tables: snapshot.relations.map((relation) => ({
+        id: relation.id,
+        name: relation.name,
+        ...(relation.schema ? { schema: relation.schema } : {}),
+        relation: relation.relation,
+        kind: relation.kind,
+        columns: relation.columns.map((column) => ({ name: column.name })),
+      })),
+    };
+  } catch {
+    return { tables: null, driver: '' };
+  }
 }
 
 /** A PBIP model's `definition` folder holding this .tmdl file (its tables/ folder's parent), else the file's own folder. */

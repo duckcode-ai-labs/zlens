@@ -37,7 +37,7 @@ describe('Import, before anything is added', () => {
       expect(words).toContain('Bring in the SQL behind your existing reports. Each query becomes a draft for you to review.');
       expect(words).toContain('SQL : .sql files');
       expect(words).toContain('Tableau : workbooks, .twb or .twbx');
-      expect(words).toContain('Power BI : a template (.pbit), model.bim, or TMDL files');
+      expect(words).toContain('Power BI : a report (.pbix), a template (.pbit), model.bim, or TMDL files');
       expect(words).toContain(IMPORT_PBIX_NOTE);
     });
   }

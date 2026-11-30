@@ -39,6 +39,13 @@ export interface SavedQueryRun {
   variables?: Record<string, unknown>;
 }
 
+/** The Power BI visual a saved query was drafted from, and the filters its SQL keeps. */
+export interface VisualFilters {
+  report: string;
+  visual: string;
+  filters: Array<{ column: string; words: string; level: string }>;
+}
+
 export interface CompareDeps {
   /** `cubes` carry the joins between tables. */
   catalog: TargetCatalog & { cubes?: CubeDefinition[] };
@@ -51,8 +58,11 @@ export interface CompareDeps {
   run: (sql: string, saved?: SavedQueryRun) => Promise<{ rows: Array<Record<string, unknown>>; truncated: boolean }>;
   /** Reads the export away from the server's own thread. Without it, here. */
   readFile?: (bytes: Buffer, fileName: string) => Promise<ExportTable>;
-  /** A saved query's SQL, and what its parameters bind. */
-  savedQuery?: (name: string, parameters: Record<string, unknown>) => Promise<({ name: string; sql: string } & SavedQueryRun) | undefined>;
+  /**
+   * A saved query's SQL, and what its parameters bind. A query drafted from a Power BI visual, and not edited
+   * since, brings the visual's filters: its SQL keeps them, so they are stated.
+   */
+  savedQuery?: (name: string, parameters: Record<string, unknown>) => Promise<({ name: string; sql: string; visual?: VisualFilters } & SavedQueryRun) | undefined>;
   now?: Date;
 }
 
@@ -135,6 +145,17 @@ export function compareOptionProblem(options: Record<string, unknown>): string |
   return null;
 }
 
+/**
+ * Whether a filter an export shows in words (Power BI's `SHIP_YEAR is 1997`) is
+ * one the saved query's Power BI visual keeps: the same words, or a filter on
+ * the field it names.
+ */
+export function shownByVisual(words: string, visual: VisualFilters | undefined): boolean {
+  const squash = (text: string) => text.trim().toLowerCase().replace(/\s+/g, ' ');
+  const line = squash(words);
+  return (visual?.filters ?? []).some((filter) => squash(filter.words) === line || line.startsWith(`${squash(filter.column)} `));
+}
+
 export async function runComparison(request: CompareRequest, deps: CompareDeps): Promise<CompareOutcome> {
   const table = await tableOf(request, deps);
   const stated = (request.filters ?? []).map(parseStatedFilter);
@@ -142,6 +163,12 @@ export async function runComparison(request: CompareRequest, deps: CompareDeps):
   for (const text of waived) {
     if (!/^[^:]+:\s*\S/.test(text)) throw new ComparisonStopped(`A waiver needs a field and a reason: --waive "Order Date: covers every row". "${text}" has no reason.`);
   }
+  // A saved query first: one drafted from a Power BI visual states the visual's filters.
+  const parameters = request.parameters ?? {};
+  if (request.query && stated.length) throw new ComparisonStopped('--filter applies to metrics. A saved query takes its report parameters with --param.');
+  const saved = request.query ? await deps.savedQuery?.(request.query, parameters) : undefined;
+  if (request.query && !saved) throw new ComparisonStopped(`There is no saved query named ${request.query}.`);
+  const visual = saved?.visual?.filters.length ? saved.visual : undefined;
 
   // Filters ZLens can see, each needing an answer.
   const worksheet = request.worksheet ? deps.worksheet(request.worksheet) : undefined;
@@ -149,15 +176,18 @@ export async function runComparison(request: CompareRequest, deps: CompareDeps):
   const seen = [...(worksheet?.filters ?? []).map((filter) => filter.words), ...(table.appliedFilters ? [`Applied filters: ${table.appliedFilters}`] : []), ...(table.unread ?? [])];
   const statedFields = stated.map((filter) => filter.field);
   const unanswered = (worksheet?.filters ?? []).filter((filter) => !isFilterAnswered(filter.field, statedFields, waived)).map((filter) => filter.field);
-  // The line can name several filters, so stating one does not answer it: the person says it is answered.
-  const unseen = [...(table.appliedFilters ? [table.appliedFilters] : []), ...(table.unread ?? [])];
+  // Each filter line the file shows needs an answer: the saved query's Power BI visual keeps it, or the
+  // person says it is answered (`Applied filters: …`).
+  const unseen = [...(table.appliedFilters ? table.appliedFilters.split(/;\s+|\s*\n\s*/).filter(Boolean) : []), ...(table.unread ?? [])]
+    .filter((words) => !shownByVisual(words, visual));
   if (unseen.length && !isFilterAnswered('Applied filters', [], waived)) unanswered.push(...unseen);
+  const visualStated = (visual?.filters ?? []).map((filter) => ({ text: filter.words, shape: `${filter.column} (Power BI ${filter.level} filter)` }));
 
   const options: CompareOptions = {
     fileRowsOnly: Boolean(request.fileRows),
     ...(request.tolerance ? { tolerance: parseTolerance(request.tolerance) } : {}),
     unansweredFilters: unanswered,
-    filtersStated: stated.length > 0 || waived.length > 0,
+    filtersStated: stated.length > 0 || waived.length > 0 || visualStated.length > 0,
     ...(request.dates ? { dateOrder: request.dates } : {}),
   };
   const base = {
@@ -168,16 +198,17 @@ export async function runComparison(request: CompareRequest, deps: CompareDeps):
     file: { name: table.fileName, sha256: table.sha256, rows: table.rows.length },
     comparedAt: (deps.now ?? new Date()).toISOString(),
     connection: deps.connection,
-    filters: { stated: stated.map((filter) => filter.text), shape: stated.map((filter) => `${filter.field} ${filter.operator}`), waived, seen },
+    filters: {
+      stated: [...stated.map((filter) => filter.text), ...visualStated.map((filter) => filter.text)],
+      shape: [...stated.map((filter) => `${filter.field} ${filter.operator}`), ...visualStated.map((filter) => filter.shape)],
+      waived,
+      seen,
+    },
     scope: request.fileRows ? ("the file's rows" as const) : ('all rows' as const),
     ...(request.tolerance ? { tolerance: request.tolerance } : {}),
   };
 
-  if (request.query) {
-    if (stated.length) throw new ComparisonStopped('--filter applies to metrics. A saved query takes its report parameters with --param.');
-    const parameters = request.parameters ?? {};
-    const saved = await deps.savedQuery?.(request.query, parameters);
-    if (!saved) throw new ComparisonStopped(`There is no saved query named ${request.query}.`);
+  if (request.query && saved) {
     const result = await deps.run(saved.sql, { ...(saved.sqlParams ? { sqlParams: saved.sqlParams } : {}), ...(saved.variables ? { variables: saved.variables } : {}) });
     const columns = Object.keys(result.rows[0] ?? {});
     if (!columns.length) throw new ComparisonStopped(`The saved query ${saved.name} returned no rows, so there is nothing to compare.`);
@@ -189,6 +220,9 @@ export async function runComparison(request: CompareRequest, deps: CompareDeps):
     });
     if (proposedKeys?.length) {
       comparison.notes.unshift(`Rows were matched on ${proposedKeys.join(' and ')}: no two rows share ${proposedKeys.length === 1 ? 'a value there' : 'those values'}. If another column says which row is which, name it with --key.`);
+    }
+    if (visual) {
+      comparison.notes.push(`${saved.name} was drafted from the Power BI visual "${visual.visual}" in ${visual.report}, and its SQL keeps that visual's filters (${visual.filters.map((filter) => filter.words).join('; ')}), so they are stated.`);
     }
     return {
       ...base,

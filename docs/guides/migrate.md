@@ -60,9 +60,10 @@ report says so under **Not read** rather than counting it as empty.
 
 1. Put the reports you want to keep in one folder:
     - Tableau workbooks (`.twb`, `.twbx`), as they are.
-    - Power BI templates (`.pbit`), or Power BI projects (PBIP). For a
-      `.pbix`, export a template first: **File → Export → Power BI
-      template**.
+    - Power BI reports (`.pbix`), templates (`.pbit`) or projects (PBIP).
+      From a `.pbix`, ZLens reads each visual and drafts it on the table you
+      match it to; for its DAX measures, export a template: **File → Export →
+      Power BI template**.
     - Other SQL, copied into `.sql` files, one or several queries per file.
 2. Import them:
 

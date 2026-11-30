@@ -8,7 +8,7 @@ import { assessMigrationFolder, migrationAssessmentMarkdown, migrationAssessment
  * A folder as a team leaving Tableau and Power BI would hand over: a workbook
  * with Custom SQL, calculated fields, worksheets and a dashboard; a Power BI
  * model (native SQL, measures, a calculated column) with its PBIP report; SQL
- * scripts with a duplicate and a cleanup step; and a .pbix ZLens cannot read.
+ * scripts with a duplicate and a cleanup step; and a damaged .pbix ZLens cannot read.
  */
 
 const WORKBOOK = `<?xml version='1.0' encoding='utf-8' ?>
@@ -175,7 +175,7 @@ describe('zlens migrate assess', () => {
     expect(markdown).toContain('| Report | 2 worksheets, 1 dashboard, 2 report pages with 3 visuals |');
     expect(markdown).toContain('npx zlens import sql reports');
     expect(markdown).toMatch(/\| Sales YTD \| Time intelligence \(TOTALYTD, SAMEPERIODLASTYEAR, DATEADD …\)\. \| `TOTALYTD\(\[Total Sales\], Dates\[Date\]\)` \|/);
-    expect(markdown).toContain('| reports/old/finance.pbix | A .pbix stores its model compressed');
+    expect(markdown).toContain('| reports/old/finance.pbix | ZLens could not read this .pbix: Not a zip file.');
 
     const summary = migrationAssessmentSummary(assessment, 'zlens-migration-assessment.md').join('\n');
     expect(summary).toContain('Read:          reports (1 Tableau workbook, 2 Power BI files, 3 SQL files)');

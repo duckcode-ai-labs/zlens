@@ -1,5 +1,5 @@
 import type { CLIFlags } from '../args.js';
-import type { BlockStudioImportCandidate } from '../block-studio-import.js';
+import type { BlockStudioImportCandidate, DqlGenerationSession } from '../block-studio-import.js';
 import { importFailureKind, previewImportCandidate, withImportRuntime, type ImportPreviewOutcome } from '../import-runtime.js';
 import { createDqlGenerationSessionForProject } from '../local-runtime.js';
 import type { ImportMetricDrafts } from '../import-metric-drafts.js';
@@ -21,12 +21,20 @@ export async function runImport(source: string, rest: string[], flags: CLIFlags)
     process.exit(1);
   }
 
+  let reportPicks: Record<string, string> | undefined;
+  try {
+    reportPicks = reportPicksFrom(flags.reportTables ?? []);
+  } catch (error) {
+    console.error(`\n  ✗ ${error instanceof Error ? error.message : String(error)}\n`);
+    process.exit(1);
+  }
   const session = await createDqlGenerationSessionForProject(process.cwd(), {
     sourceKind: 'raw-sql',
     inputPath,
     domain: flags.domain || 'imported',
     owner: flags.owner || '',
     provider: flags.provider,
+    ...(reportPicks ? { reportPicks } : {}),
   });
   const candidates = session.candidates;
   const drafts = candidates
@@ -125,6 +133,7 @@ export async function runImport(source: string, rest: string[], flags: CLIFlags)
       console.log(`    match: ${match.name} (${match.kind}, ${Math.round(match.score * 100)}%)`);
     }
   }
+  printReportTables(session.reportTables ?? []);
   if (skipped.length > 0) {
     console.log('');
     console.log(`  Left out (${skipped.length}): no draft was made for these.`);
@@ -153,6 +162,38 @@ export async function runImport(source: string, rest: string[], flags: CLIFlags)
   }
   console.log('');
   if (errors.length > 0) process.exitCode = 1;
+}
+
+/** `--table "TPCH revenue=TPCH.TPCH_REVENUE"`: each Power BI table's database table, or `leave out`. */
+export function reportPicksFrom(values: string[]): Record<string, string> | undefined {
+  if (!values.length) return undefined;
+  const picks: Record<string, string> = {};
+  for (const value of values) {
+    const at = value.lastIndexOf('=');
+    if (at <= 0 || !value.slice(at + 1).trim()) throw new Error(`--table takes "Power BI table=database table" (or "=leave out"). "${value}" has no table after =.`);
+    picks[value.slice(0, at).trim()] = value.slice(at + 1).trim();
+  }
+  return picks;
+}
+
+/** A report's Power BI tables: what each was matched to, or why not, and how to pick one. */
+export function printReportTables(tables: NonNullable<DqlGenerationSession['reportTables']>): void {
+  if (!tables.length) return;
+  console.log('');
+  console.log('  Power BI tables (each visual on a matched table became a draft):');
+  for (const table of tables) {
+    const visuals = `${table.visuals} visual${table.visuals === 1 ? '' : 's'}`;
+    if (table.table) {
+      const how = table.status === 'picked' ? 'you picked it' : table.how === 'name' ? 'matched by name and columns' : 'matched by its columns';
+      console.log(`  • '${table.entity}' → ${table.table.label} (${how}; ${visuals})`);
+      continue;
+    }
+    console.log(`  • '${table.entity}': ${table.status === 'left-out' ? 'left out' : 'not matched'} (${visuals}). ${table.reason ?? ''}`.trimEnd());
+    if (table.status === 'not-matched') {
+      if (table.options.length) console.log(`    Closest: ${table.options.slice(0, 4).map((option) => `${option.label}${option.missing.length ? ` (no ${option.missing.join(', ')})` : ''}`).join('; ')}`);
+      console.log(`    Pick one: --table "${table.entity}=<schema.table>", or --table "${table.entity}=leave out"`);
+    }
+  }
 }
 
 /** The import's metric drafts: what each calculation became, its value over all rows, and what was left out with why. */
