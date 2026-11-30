@@ -861,6 +861,7 @@ import {
   type DqlParameterDecision,
 } from './block-studio-import.js';
 import { blockQueryText, findImportedReportDraft, findImportedWorksheet, readBlockStudioImportCalculations } from './block-studio-import.js';
+import { buildReportPageApp, reportPageSavedQuery } from './migrate-page-app.js';
 import { comparisonLayer, compareOptionProblem, ComparisonStopped, ExportRefused, MAX_EXPORT_ROWS, queryFingerprint, runComparison } from './report-match/run.js';
 import { readExportAside } from './report-match/read-export-aside.js';
 import { moveMatchRecords, readComparisonDetail, readMatchRecords, receiptMatchWords, writeComparisonDetail, writeMatchRecords } from './report-match/record.js';
@@ -29870,6 +29871,34 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
       } catch (error) {
         res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8' });
         res.end(serializeJSON({ error: error instanceof Error ? error.message : String(error) }));
+      }
+      return;
+    }
+
+    // Build this page (Migration v1, M1): an imported Power BI report's pages as a new App, one tile per visual.
+    const buildPageMatch = path.match(/^\/api\/block-studio\/(?:ai-)?imports\/([^/]+)\/build-page$/);
+    if (req.method === 'POST' && buildPageMatch) {
+      const importId = decodeURIComponent(buildPageMatch[1]);
+      try {
+        const result = buildReportPageApp(projectRoot, importId, {
+          savedQuery: (candidate) => reportPageSavedQuery(projectRoot, candidate, (unsaved) => {
+            const saved = saveDqlGenerationDraft(importId, { ...unsaved, dqlSource: setBlockStudioSourceStatus(unsaved.dqlSource, 'draft') });
+            writeBlockStudioImportCandidate(projectRoot, importId, saved);
+            return saved;
+          }),
+        });
+        if (!result.ok) {
+          res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
+          res.end(serializeJSON({ error: result.error }));
+          return;
+        }
+        if (!result.existing) await refreshLocalMetadataCatalog(projectRoot);
+        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(serializeJSON(result));
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        res.writeHead(/not found/i.test(message) ? 404 : 500, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(serializeJSON({ error: message }));
       }
       return;
     }

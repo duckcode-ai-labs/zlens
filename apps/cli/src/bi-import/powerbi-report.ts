@@ -7,6 +7,9 @@ import type {
   BiReportFilter,
   BiReportPage,
   BiReportQuestion,
+  BiReportText,
+  BiVisualFormat,
+  BiVisualPosition,
   ExtractedBiFile,
 } from './types.js';
 import { andNames } from './types.js';
@@ -285,6 +288,85 @@ function readFilterDefinition(definition: any, level: BiReportFilter['level'], d
   };
 }
 
+// ── Layout and text ─────────────────────────────────────────────────────────
+
+const finite = (value: unknown): number | undefined => {
+  const number = typeof value === 'string' && value.trim() !== '' ? Number(value) : value;
+  return typeof number === 'number' && Number.isFinite(number) ? number : undefined;
+};
+
+/** A visual's box on its page: PBIR `position`, or a Layout container's `x`, `y`, `width` and `height`. */
+export function readVisualPosition(value: any, tabOrder?: unknown): BiVisualPosition | undefined {
+  const x = finite(value?.x);
+  const y = finite(value?.y);
+  const width = finite(value?.width);
+  const height = finite(value?.height);
+  if (x === undefined || y === undefined || !width || !height || width < 0 || height < 0) return undefined;
+  const order = finite(tabOrder ?? value?.tabOrder);
+  return { x, y, width, height, ...(order !== undefined ? { tabOrder: order } : {}) };
+}
+
+/** Power BI's display units other than Auto (0) and None (1). */
+const DISPLAY_UNITS = new Set([1_000, 1_000_000, 1_000_000_000, 1_000_000_000_000]);
+/** Where a visual keeps the format of the numbers it shows: data labels, or a card's callout value. */
+const FORMAT_OBJECTS = ['labels', 'dataLabels', 'value', 'calloutValue', 'values'];
+
+/** How a visual shows its numbers, where the report says so: `labelDisplayUnits` 1000000 and `labelPrecision` 1. */
+export function readVisualFormat(objects: any): BiVisualFormat | undefined {
+  const value = (property: any) => readPowerBiLiteral(property?.expr?.Literal?.Value);
+  for (const key of FORMAT_OBJECTS) {
+    for (const entry of Array.isArray(objects?.[key]) ? objects[key] : []) {
+      // A setting for one series only (it has a selector) is not the visual's.
+      if (entry?.selector) continue;
+      const properties = entry?.properties ?? {};
+      const units = value(properties.labelDisplayUnits ?? properties.displayUnits);
+      const precision = value(properties.labelPrecision ?? properties.precision);
+      const format: BiVisualFormat = {
+        ...(units?.kind === 'number' && DISPLAY_UNITS.has(units.value) ? { displayUnits: units.value } : {}),
+        ...(precision?.kind === 'number' && Number.isInteger(precision.value) && precision.value >= 0 && precision.value <= 10 ? { precision: precision.value } : {}),
+      };
+      if (format.displayUnits !== undefined || format.precision !== undefined) return format;
+    }
+  }
+  return undefined;
+}
+
+/** Text as Markdown shows it, with the characters Markdown reads escaped. */
+function escapeMarkdown(text: string): string {
+  return text.replace(/([\\`*_[\]<>])/g, '\\$1');
+}
+
+/**
+ * A text box's paragraphs as Markdown, one paragraph each: bold and italic
+ * runs kept, a run with a web link as a link, a bulleted or numbered
+ * paragraph as a list item. Its fonts, sizes and colours are not kept.
+ */
+export function textBoxMarkdown(objects: any): string {
+  const paragraphs = objects?.general?.[0]?.properties?.paragraphs;
+  if (!Array.isArray(paragraphs)) return '';
+  const lines: string[] = [];
+  for (const paragraph of paragraphs) {
+    const runs = Array.isArray(paragraph?.textRuns) ? paragraph.textRuns : [];
+    const text = runs.map((run: any) => {
+      const value = typeof run?.value === 'string' ? run.value.replace(/\s+/g, ' ') : '';
+      const core = value.trim();
+      if (!core) return value;
+      const lead = value.startsWith(' ') ? ' ' : '';
+      const trail = value.endsWith(' ') ? ' ' : '';
+      const style = run?.textStyle ?? {};
+      let markdown = escapeMarkdown(core);
+      if (/^(bold|bolder|[6-9]00)$/i.test(String(style.fontWeight ?? '').trim())) markdown = `**${markdown}**`;
+      if (/^italic$/i.test(String(style.fontStyle ?? '').trim())) markdown = `_${markdown}_`;
+      if (typeof run?.url === 'string' && /^https?:\/\/[^\s)]+$/i.test(run.url.trim())) markdown = `[${markdown}](${run.url.trim()})`;
+      return `${lead}${markdown}${trail}`;
+    }).join('').trim();
+    if (!text) continue;
+    const list = String(paragraph?.listType ?? '').toLowerCase();
+    lines.push(list === 'bullet' ? `- ${text}` : list === 'number' ? `1. ${text}` : text);
+  }
+  return lines.join('\n\n');
+}
+
 // ── Visuals ─────────────────────────────────────────────────────────────────
 
 interface Projection {
@@ -301,6 +383,8 @@ interface VisualReading {
   projections: Projection[];
   filters: FilterReading;
   sort: Array<{ key: string; descending: boolean }>;
+  position?: BiVisualPosition;
+  format?: BiVisualFormat;
 }
 
 const fieldKey = (field: Field) => JSON.stringify(field);
@@ -326,6 +410,7 @@ function assemble(
   pageFilters: Map<string, FilterReading>,
   reportFilters: FilterReading,
   otherVisuals: number,
+  pages: { names: Map<string, string>; sizes: Map<string, { width?: number; height?: number }>; texts: BiReportText[] },
 ): BiReport {
   const questions = visuals.map((visual) => question(visual, [reportFilters, pageFilters.get(visual.page) ?? { filters: [], unreadable: [] }, visual.filters]));
   const columns = new Map<string, Set<string>>();
@@ -335,10 +420,15 @@ function assemble(
     for (const column of [...item.groupBy.map((field) => field.column), ...item.values.map((field) => field.column), ...item.filters.flatMap((filter) => conditionColumns(filter.condition))]) used.add(column);
     columns.set(item.entity, used);
   }
+  // Pages are named by their display names once every filter is in place.
+  for (const item of questions) item.page = pages.names.get(item.page) ?? item.page;
+  const texts = pages.texts.map((text) => ({ ...text, page: pages.names.get(text.page) ?? text.page }));
   return {
     questions,
     tables: [...columns.entries()].map(([entity, used]) => ({ entity, columns: [...used] })),
     otherVisuals,
+    ...(texts.length ? { texts } : {}),
+    pages: [...pages.names.entries()].map(([id, name]) => ({ name, ...pages.sizes.get(id) })),
   };
 }
 
@@ -394,6 +484,9 @@ function question(visual: VisualReading, filterSets: FilterReading[]): BiReportQ
     filters,
     orderBy: visual.sort.filter((sort) => byKey.has(sort.key)).map((sort) => ({ label: byKey.get(sort.key)!, descending: sort.descending })),
     ...(problems.length ? { leftOut: problems.join(' ') } : {}),
+    ...(visual.title ? { titled: true } : {}),
+    ...(visual.position ? { position: visual.position } : {}),
+    ...(visual.format ? { format: visual.format } : {}),
   };
 }
 
@@ -435,14 +528,17 @@ export function readPowerBiReportQuestions(files: Array<{ path: string; text: st
   const report = parse(normalized.find((file) => /(?:^|\/)definition\/report\.json$/i.test(file.path))?.text ?? '{}');
   const reportFilters = readFilterList(report?.filterConfig?.filters, 'report');
   const pageNames = new Map<string, string>();
+  const pageSizes = new Map<string, { width?: number; height?: number }>();
   const pageFilters = new Map<string, FilterReading>();
   const visuals: VisualReading[] = [];
+  const texts: BiReportText[] = [];
   let otherVisuals = 0;
   for (const file of normalized) {
     const pageMatch = /(?:^|\/)pages\/([^/]+)\/page\.json$/i.exec(file.path);
     if (!pageMatch) continue;
     const json = parse(file.text);
     pageNames.set(pageMatch[1]!, json?.displayName || pageMatch[1]!);
+    pageSizes.set(pageMatch[1]!, pageSize(json));
     pageFilters.set(pageMatch[1]!, readFilterList(json?.filterConfig?.filters, 'page'));
   }
   for (const file of normalized) {
@@ -452,8 +548,11 @@ export function readPowerBiReportQuestions(files: Array<{ path: string; text: st
     const visual = json?.visual;
     const visualType = String(visual?.visualType ?? '');
     const pageId = visualMatch[1]!;
+    const position = readVisualPosition(json?.position);
     if (!visualType || NO_DATA.has(visualType) || !visual?.query?.queryState) {
       otherVisuals += 1;
+      const markdown = visualType === 'textbox' ? textBoxMarkdown(visual?.objects) : '';
+      if (markdown) texts.push({ id: `${pageId}/${visualMatch[2]}`, page: pageId, markdown, ...(position ? { position } : {}) });
       continue;
     }
     if (SLICERS.has(visualType)) {
@@ -478,6 +577,7 @@ export function readPowerBiReportQuestions(files: Array<{ path: string; text: st
       continue;
     }
     const title = literalText(visual.visualContainerObjects?.title);
+    const format = readVisualFormat(visual.objects);
     visuals.push({
       id: `${pageId}/${visualMatch[2]}`,
       page: pageId,
@@ -486,12 +586,18 @@ export function readPowerBiReportQuestions(files: Array<{ path: string; text: st
       projections,
       filters: readFilterList(json?.filterConfig?.filters, 'visual'),
       sort: (visual.query.sortDefinition?.sort ?? []).map((sort: any) => ({ key: fieldKey(readField(sort?.field, new Map())), descending: /^desc/i.test(String(sort?.direction ?? '')) })),
+      ...(position ? { position } : {}),
+      ...(format ? { format } : {}),
     });
   }
-  // Pages are named by their display names once every filter is in place.
-  const assembled = assemble(visuals, pageFilters, reportFilters, otherVisuals);
-  for (const item of assembled.questions) item.page = pageNames.get(item.page) ?? item.page;
-  return assembled;
+  return assemble(visuals, pageFilters, reportFilters, otherVisuals, { names: pageNames, sizes: pageSizes, texts });
+}
+
+/** A page's size, in the units its visuals' positions use. */
+function pageSize(json: any): { width?: number; height?: number } {
+  const width = finite(json?.width);
+  const height = finite(json?.height);
+  return { ...(width ? { width } : {}), ...(height ? { height } : {}) };
 }
 
 // ── Layout (older files) ────────────────────────────────────────────────────
@@ -510,19 +616,26 @@ export function readPowerBiLayoutQuestions(text: string): BiReport {
   const reportFilters = readFilterList(parse(layout.filters), 'report');
   const pageFilters = new Map<string, FilterReading>();
   const pageNames = new Map<string, string>();
+  const pageSizes = new Map<string, { width?: number; height?: number }>();
   const visuals: VisualReading[] = [];
+  const texts: BiReportText[] = [];
   let otherVisuals = 0;
   for (const section of Array.isArray(layout.sections) ? layout.sections : []) {
     const pageId = String(section?.name ?? section?.displayName ?? 'Page');
     pageNames.set(pageId, section?.displayName || pageId);
+    pageSizes.set(pageId, pageSize(section));
     const page = readFilterList(parse(section?.filters), 'page');
     for (const container of Array.isArray(section?.visualContainers) ? section.visualContainers : []) {
       const config = parse(container?.config);
       const single = config?.singleVisual;
       const visualType = String(single?.visualType ?? '');
       const query = single?.prototypeQuery;
+      const id = `${pageId}/${String(config?.name ?? container?.id ?? visuals.length + texts.length + 1)}`;
+      const position = readVisualPosition(container, config?.layouts?.[0]?.position?.tabOrder);
       if (!visualType || NO_DATA.has(visualType) || !query) {
         otherVisuals += 1;
+        const markdown = visualType === 'textbox' ? textBoxMarkdown(single?.objects) : '';
+        if (markdown) texts.push({ id, page: pageId, markdown, ...(position ? { position } : {}) });
         continue;
       }
       if (SLICERS.has(visualType)) {
@@ -552,21 +665,22 @@ export function readPowerBiLayoutQuestions(text: string): BiReport {
         continue;
       }
       const title = literalText(single.vcObjects?.title);
+      const format = readVisualFormat(single.objects);
       visuals.push({
-        id: `${pageId}/${String(config?.name ?? container?.id ?? visuals.length + 1)}`,
+        id,
         page: pageId,
         visualType,
         ...(title ? { title } : {}),
         projections,
         filters: readFilterList(parse(container?.filters), 'visual'),
         sort: (Array.isArray(query.OrderBy) ? query.OrderBy : []).map((order: any) => ({ key: fieldKey(readField(order?.Expression, aliases)), descending: Number(order?.Direction) === 2 })),
+        ...(position ? { position } : {}),
+        ...(format ? { format } : {}),
       });
     }
     pageFilters.set(pageId, page);
   }
-  const assembled = assemble(visuals, pageFilters, reportFilters, otherVisuals);
-  for (const item of assembled.questions) item.page = pageNames.get(item.page) ?? item.page;
-  return assembled;
+  return assemble(visuals, pageFilters, reportFilters, otherVisuals, { names: pageNames, sizes: pageSizes, texts });
 }
 
 // ── A .pbix ─────────────────────────────────────────────────────────────────

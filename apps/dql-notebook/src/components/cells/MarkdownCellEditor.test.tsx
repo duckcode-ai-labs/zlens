@@ -31,4 +31,18 @@ describe('renderMarkdown', () => {
     expect(markup).toContain('<strong>Core path:</strong>');
     expect(markup).not.toContain('*');
   });
+
+  it('reads a Power BI text box as Markdown: escapes, _italic_ and only safe links (bug 15, M3)', () => {
+    const markup = html('**How this report counts revenue** _net_ of price \\* (1 \\- discount) for item\\_id \\<5\\>');
+    expect(markup).toContain('<strong>How this report counts revenue</strong>');
+    expect(markup).toContain('<em>net</em>');
+    expect(markup).toContain('price * (1 - discount) for item_id &lt;5&gt;');
+    expect(markup).not.toContain('\\');
+    // snake_case words stay words.
+    expect(html('ship_year and order_year')).not.toContain('<em>');
+    expect(html('[Source](https://example.com/tpch)')).toContain('href="https://example.com/tpch"');
+    const unsafe = html('[a link](javascript:alert(1))');
+    expect(unsafe).not.toContain('href');
+    expect(unsafe).toContain('a link');
+  });
 });

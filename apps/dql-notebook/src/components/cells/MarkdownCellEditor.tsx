@@ -180,7 +180,20 @@ export function renderMarkdown(text: string, t: Theme): React.ReactNode[] {
   return nodes;
 }
 
-/** Apply inline markdown: bold, italic, inline code, links */
+/** A link's address when it is safe to follow: a web or mail address, or one on this page. */
+export function safeMarkdownHref(href: string): string | null {
+  const trimmed = href.trim();
+  if (/^(https?:\/\/|mailto:)/i.test(trimmed)) return trimmed;
+  if (/^(#|\/(?!\/))/.test(trimmed)) return trimmed;
+  return null;
+}
+
+/** One line's inline markdown (bold, italic, code, safe links), for a surface that lays out its own paragraphs. */
+export function renderInlineMarkdown(text: string, t: Theme): React.ReactNode {
+  return inlineMarkdown(text, t);
+}
+
+/** Apply inline markdown: bold, italic (`*` or `_`), inline code, links, and `\*` for a literal character. */
 function inlineMarkdown(text: string, t: Theme): React.ReactNode {
   const parts: React.ReactNode[] = [];
   let remaining = text;
@@ -197,13 +210,19 @@ function inlineMarkdown(text: string, t: Theme): React.ReactNode {
     const code = remaining.match(/`(.+?)`/);
     // Link [text](url)
     const link = remaining.match(/\[(.+?)\]\((.+?)\)/);
+    // Italic _text_, inside no word
+    const underscored = remaining.match(/(?<![A-Za-z0-9_])_(?!\s)(.+?)(?<!\s)_(?![A-Za-z0-9_])/);
+    // A character written literally: \*
+    const escaped = remaining.match(/\\([\\`*_{}[\]()#+\-.!<>|])/);
 
     const candidates = [
+      escaped ? { match: escaped, type: 'escaped' as const } : null,
       boldItalic ? { match: boldItalic, type: 'boldItalic' as const } : null,
       bold ? { match: bold, type: 'bold' as const } : null,
       italic ? { match: italic, type: 'italic' as const } : null,
       code ? { match: code, type: 'code' as const } : null,
       link ? { match: link, type: 'link' as const } : null,
+      underscored ? { match: underscored, type: 'italic' as const } : null,
     ].filter(Boolean) as Array<{ match: RegExpMatchArray; type: string }>;
 
     if (candidates.length === 0) {
@@ -226,6 +245,9 @@ function inlineMarkdown(text: string, t: Theme): React.ReactNode {
     }
 
     switch (first.type) {
+      case 'escaped':
+        parts.push(<React.Fragment key={key++}>{first.match[1]}</React.Fragment>);
+        break;
       case 'boldItalic':
         parts.push(<strong key={key++} style={{ fontStyle: 'italic' }}>{first.match[1]}</strong>);
         break;
@@ -253,11 +275,17 @@ function inlineMarkdown(text: string, t: Theme): React.ReactNode {
           </code>
         );
         break;
-      case 'link':
+      case 'link': {
+        // Only a web, mail or same-page address becomes a link; anything else stays text.
+        const href = safeMarkdownHref(first.match[2]);
+        if (!href) {
+          parts.push(<React.Fragment key={key++}>{first.match[1]}</React.Fragment>);
+          break;
+        }
         parts.push(
           <a
             key={key++}
-            href={first.match[2]}
+            href={href}
             target="_blank"
             rel="noopener noreferrer"
             style={{ color: t.accent, textDecoration: 'underline' }}
@@ -266,6 +294,7 @@ function inlineMarkdown(text: string, t: Theme): React.ReactNode {
           </a>
         );
         break;
+      }
     }
 
     remaining = remaining.slice(idx + first.match[0].length);

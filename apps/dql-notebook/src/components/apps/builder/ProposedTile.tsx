@@ -1,7 +1,9 @@
 import type { CSSProperties } from 'react';
 import type { AppStudioBuildDraft } from '../../../api/client';
 import type { DatasetDescriptor } from '@zlens/core/datasets/descriptor';
-import type { ThemeMode } from '../../../themes/notebook-theme';
+import { themes, type ThemeMode } from '../../../themes/notebook-theme';
+import { renderInlineMarkdown } from '../../cells/MarkdownCellEditor';
+import { studioTextTileLines } from './text-tile-lines';
 import { DatasetQueryPreview } from './DraftTile';
 import type { ProposedTileChange } from './proposal-preview';
 import { humanize } from './studio-ui';
@@ -56,7 +58,7 @@ export function ProposedTileCard({
     </header>
     <div className="draft-body" style={{ minHeight: tile.text ? 0 : bodyHeight }}>
       {tile.text
-        ? <div className={tile.viz.type === 'heading' ? 'tile-heading' : 'tile-text'}>{tile.text.markdown.replace(/^#+\s*/, '')}</div>
+        ? <div className={tile.viz.type === 'heading' ? 'tile-heading' : 'tile-text'}>{studioTextTileLines(tile.text.markdown).map((line, index) => line.heading ? <strong key={index} className="tile-text-title">{renderInlineMarkdown(line.text, themes[themeMode])}</strong> : <p key={index}>{renderInlineMarkdown(line.text, themes[themeMode])}</p>)}</div>
         : tile.query && tile.sourceId
           // Drawn on its shelves, as it will be once applied: rows SEASON, colour GAME_TYPE, never SEASON as a value (new-user test V9).
           ? <DatasetQueryPreview sourceId={tile.sourceId} descriptor={descriptor} query={tile.query} visualization={tile.viz.type} {...(tile.viz.encoding ? { encoding: tile.viz.encoding } : {})} themeMode={themeMode} height={bodyHeight - 20} />

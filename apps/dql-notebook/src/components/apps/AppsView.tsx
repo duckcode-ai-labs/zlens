@@ -38,8 +38,10 @@ import {
   Workflow,
   X,
   History as HistoryIcon,
+  FileInput,
 } from 'lucide-react';
 import { useDispatch, useNotebookStore } from '../../store/NotebookStore';
+import { POWERBI_MIGRATION_WORDS, requestPowerBiMigration } from '../block-studio/migration-start';
 import {
   api,
   type AppDocumentSummary,
@@ -1024,6 +1026,10 @@ export function AppsView(): JSX.Element {
             });
           }}
           onStartStudio={startStudioBuilder}
+          onMigratePowerBi={() => {
+            requestPowerBiMigration();
+            dispatch({ type: 'OPEN_BLOCK_IMPORT' });
+          }}
           aiConnected={aiConnected}
           onConnectAi={openAiProviderSettings}
           onContinueDraft={(draft) => {
@@ -1208,6 +1214,7 @@ function AppLibrarySurface({
   onFilter,
   onToggleFavorite,
   onStartStudio,
+  onMigratePowerBi,
   aiConnected,
   onConnectAi,
   onContinueDraft,
@@ -1229,6 +1236,8 @@ function AppLibrarySurface({
   onFilter: (value: LibraryFilter) => void;
   onToggleFavorite: (appId: string) => void;
   onStartStudio: (config: AppStudioLaunchConfig) => void;
+  /** "Migrate a Power BI report" (M8): Import on Upload files, then Build this page. */
+  onMigratePowerBi?: () => void;
   /** Whether an AI provider is connected; `undefined` while settings load (design D4). */
   aiConnected?: boolean;
   onConnectAi?: () => void;
@@ -1338,6 +1347,18 @@ function AppLibrarySurface({
             >
               {launchExpanded ? <ChevronDown size={13} aria-hidden="true" /> : <Plus size={13} aria-hidden="true" />}
               {launchExpanded ? 'Hide new App form' : 'Build new App'}
+            </button>
+          ) : null}
+          {canAuthor && onMigratePowerBi ? (
+            <button
+              type="button"
+              className="dql-app-card-act"
+              data-testid="apps-migrate-powerbi"
+              title={POWERBI_MIGRATION_WORDS.body}
+              onClick={onMigratePowerBi}
+            >
+              <FileInput size={13} aria-hidden="true" />
+              {POWERBI_MIGRATION_WORDS.title}
             </button>
           ) : null}
           {words.localCounts ? (

@@ -78,6 +78,21 @@ export interface ReaderTrustItem {
   query?: unknown;
   aiPin?: unknown;
   draftAnalysis?: unknown;
+  /** Where the tile came from: `report_visual` for a tile Build this page made from a Power BI visual. */
+  sourceEvidence?: ReadonlyArray<{ kind?: string }>;
+}
+
+/**
+ * A tile Build this page made from a report visual (Migration v1, approved 30
+ * Nov 2026) whose saved query is still a draft. It turns Certified once that
+ * query is certified.
+ */
+export const DRAFT_NOT_CHECKED = 'Draft, not checked';
+export const DRAFT_NOT_CHECKED_DETAIL = 'Drafted from a Power BI visual. Compare it with the visual\'s export, then certify it.';
+
+/** Whether a tile was made from a report visual by Build this page. */
+export function isReportVisualTile(item: Pick<ReaderTrustItem, 'sourceEvidence'>): boolean {
+  return Boolean(item.sourceEvidence?.some((evidence) => evidence?.kind === 'report_visual'));
 }
 
 /** The parts of a run tile trust depends on. */
@@ -341,6 +356,8 @@ export function readerTileTrust(item: ReaderTrustItem, tile?: ReaderTrustTile): 
   if (tile.tileType === 'semantic' || item.semantic || tile.artifact?.sourceKind === 'semantic_query') {
     return trust('governed', 'Metrics and dimensions come from the semantic model; nobody has certified this result.');
   }
+  // A page built from a Power BI report says what its tiles are until their queries are certified.
+  if (isReportVisualTile(item) && !tile.certification?.at) return { ...trust('review', DRAFT_NOT_CHECKED_DETAIL), label: DRAFT_NOT_CHECKED };
   return trust('review', changedSinceCertifiedDetail(tile.certification?.at) ?? 'Nobody has certified this saved query yet.');
 }
 

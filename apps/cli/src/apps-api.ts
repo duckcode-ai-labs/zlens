@@ -10249,18 +10249,7 @@ export function createAppPackage(
   const appDir = resolveAppPackageDir(projectRoot, id);
   if (existsSync(appDir)) return { ok: false, error: `App already exists: ${id}` };
   const dashboardTitle = cleanString(input.dashboardTitle) || 'Overview';
-  const dashboardId = slugify(dashboardTitle) || 'overview';
 
-  const publisher = appPublisher(projectRoot);
-  const owner = cleanString(input.owners?.[0]) || publisher.id;
-  const audience = cleanString(input.audience);
-  const subdomain = cleanString(input.subdomain);
-  const groups = normalizeTags(input.groups ?? []);
-  // API-013: authoring always starts as a private draft. Project visibility is
-  // available only through the publication endpoint and its live trust checks.
-  const visibility = 'private' as const;
-  const lifecycle = 'draft' as const;
-  const tags = normalizeTags([...(input.tags ?? []), audience ? `audience:${slugify(audience)}` : '']);
   const selectedIds = Array.from(new Set((input.selectedBlockIds ?? []).map(cleanString).filter(Boolean)));
   const blocks = collectBlockCandidates(projectRoot);
   const selectedBlocks = selectedIds
@@ -10272,18 +10261,100 @@ export function createAppPackage(
   if (uncertifiedBlocks.length) {
     return { ok: false, error: `Manual App creation accepts certified saved queries only: ${uncertifiedBlocks.map((block) => block.name).join(', ')}` };
   }
+  return writeNewAppPackage(projectRoot, {
+    name,
+    domain,
+    purpose: cleanString(input.purpose) || undefined,
+    audience: cleanString(input.audience) || undefined,
+    subdomain: cleanString(input.subdomain) || undefined,
+    groups: input.groups,
+    tags: input.tags,
+    owners: input.owners,
+    usesDomains: input.usesDomains,
+    requiredExports: input.requiredExports,
+    classification: cleanString(input.classification) || undefined,
+    pages: [{
+      id: slugify(dashboardTitle) || 'overview',
+      title: dashboardTitle,
+      description: cleanString(input.purpose) || `Starter dashboard for ${name}`,
+      filters: dashboardFiltersForBlocks(selectedBlocks),
+      items: buildDashboardItems(projectRoot, selectedBlocks),
+    }],
+    savedQueries: selectedBlocks.map((block) => ({ name: block.name, certified: block.status === 'certified', path: block.path })),
+  });
+}
+
+/** Every saved query in the project by name, path and status, two of one name included. */
+export function listSavedQueries(projectRoot: string): Array<{ name: string; path: string; status: string }> {
+  return collectBlockCandidates(projectRoot, { preserveDuplicates: true }).map((block) => ({ name: block.name, path: block.path, status: block.status }));
+}
+
+/** Whether an App of this id, or of the id this name makes, is already in the project. */
+export function appExists(projectRoot: string, idOrName: string): boolean {
+  const id = suggestAppId(idOrName);
+  return Boolean(id) && existsSync(resolveAppPackageDir(projectRoot, id));
+}
+
+/** A new App's pages and the saved queries its tiles read, as `writeNewAppPackage` writes them. */
+export interface NewAppPackage {
+  name: string;
+  domain: string;
+  purpose?: string;
+  audience?: string;
+  subdomain?: string;
+  groups?: string[];
+  tags?: string[];
+  owners?: string[];
+  usesDomains?: string[];
+  requiredExports?: string[];
+  classification?: string;
+  /** The first page is the App's home page. */
+  pages: Array<{ id: string; title: string; description?: string; filters?: DashboardFilter[]; items: DashboardGridItem[] }>;
+  /** For the App's README. */
+  savedQueries: Array<{ name: string; certified: boolean; path: string }>;
+}
+
+/**
+ * Writes a new App as a private draft (API-013): `dql.app.json`, one
+ * `dashboards/<page>.dqld` per page and a README. Nothing checks trust here:
+ * the callers decide which saved queries a tile may read.
+ */
+export function writeNewAppPackage(
+  projectRoot: string,
+  spec: NewAppPackage,
+): { ok: true; app: ReturnType<typeof collectAppsList>[number]; paths: string[]; dashboardId: string } | { ok: false; error: string } {
+  const name = cleanString(spec.name);
+  const domain = cleanString(spec.domain);
+  if (!name) return { ok: false, error: 'name is required' };
+  if (!domain) return { ok: false, error: 'domain is required' };
+  if (!spec.pages.length) return { ok: false, error: 'An App needs a page.' };
+  const id = suggestAppId(name);
+  const appDir = resolveAppPackageDir(projectRoot, id);
+  if (existsSync(appDir)) return { ok: false, error: `App already exists: ${id}` };
+  const dashboardId = spec.pages[0]!.id;
+
+  const publisher = appPublisher(projectRoot);
+  const owner = cleanString(spec.owners?.[0]) || publisher.id;
+  const audience = cleanString(spec.audience);
+  const subdomain = cleanString(spec.subdomain);
+  const groups = normalizeTags(spec.groups ?? []);
+  // API-013: authoring always starts as a private draft. Project visibility is
+  // available only through the publication endpoint and its live trust checks.
+  const visibility = 'private' as const;
+  const lifecycle = 'draft' as const;
+  const tags = normalizeTags([...(spec.tags ?? []), audience ? `audience:${slugify(audience)}` : '']);
 
   const app: AppDocument = {
     version: 1,
     id,
     name,
-    description: cleanString(input.purpose) || `${name} consumption surface for ${domain}`,
+    description: cleanString(spec.purpose) || `${name} consumption surface for ${domain}`,
     visibility,
     ownerDomain: domain,
-    usesDomains: normalizeTags(input.usesDomains ?? [domain]),
-    purpose: cleanString(input.purpose) || undefined,
-    requiredExports: normalizeTags(input.requiredExports ?? []),
-    classification: cleanString(input.classification) || undefined,
+    usesDomains: normalizeTags(spec.usesDomains ?? [domain]),
+    purpose: cleanString(spec.purpose) || undefined,
+    requiredExports: normalizeTags(spec.requiredExports ?? []),
+    classification: cleanString(spec.classification) || undefined,
     domain,
     subdomain: subdomain || undefined,
     groups,
@@ -10328,12 +10399,12 @@ export function createAppPackage(
     homepage: { type: 'dashboard', id: dashboardId },
   };
 
-  const dashboard: DashboardDocument = {
+  const dashboards: DashboardDocument[] = spec.pages.map((page) => ({
     version: 2,
-    id: dashboardId,
+    id: page.id,
     metadata: {
-      title: dashboardTitle,
-      description: cleanString(input.purpose) || `Starter dashboard for ${name}`,
+      title: page.title,
+      description: cleanString(page.description) || cleanString(spec.purpose) || `Starter dashboard for ${name}`,
       domain,
       subdomain: subdomain || undefined,
       groups,
@@ -10342,20 +10413,20 @@ export function createAppPackage(
       lifecycle,
       tags,
     },
-    filters: dashboardFiltersForBlocks(selectedBlocks),
+    filters: page.filters ?? [],
     layout: {
       kind: 'grid',
       cols: 12,
       rowHeight: 80,
-      items: buildDashboardItems(projectRoot, selectedBlocks),
-      responsive: responsiveLayoutsForDashboardItems(buildDashboardItems(projectRoot, selectedBlocks)),
+      items: page.items,
+      responsive: responsiveLayoutsForDashboardItems(page.items),
     },
-  };
+  }));
 
   const paths = [
     join(appDir, 'dql.app.json'),
     join(appDir, 'README.md'),
-    join(appDir, 'dashboards', `${dashboardId}.dqld`),
+    ...dashboards.map((dashboard) => join(appDir, 'dashboards', `${dashboard.id}.dqld`)),
     join(appDir, 'notebooks'),
     join(appDir, 'drafts'),
   ];
@@ -10363,12 +10434,14 @@ export function createAppPackage(
   mkdirSync(join(appDir, 'notebooks'), { recursive: true });
   mkdirSync(join(appDir, 'drafts'), { recursive: true });
   writeFileSync(join(appDir, 'dql.app.json'), JSON.stringify(app, null, 2) + '\n', 'utf-8');
-  writeFileSync(join(appDir, 'dashboards', `${dashboardId}.dqld`), JSON.stringify(dashboard, null, 2) + '\n', 'utf-8');
-  writeFileSync(join(appDir, 'README.md'), appReadme(app, audience, selectedBlocks.map((block) => ({
-    name: appReadmeName(block.name),
+  for (const dashboard of dashboards) {
+    writeFileSync(join(appDir, 'dashboards', `${dashboard.id}.dqld`), JSON.stringify(dashboard, null, 2) + '\n', 'utf-8');
+  }
+  writeFileSync(join(appDir, 'README.md'), appReadme(app, audience, spec.savedQueries.map((query) => ({
+    name: appReadmeName(query.name),
     kind: 'Saved query' as const,
-    certified: block.status === 'certified',
-    path: block.path,
+    certified: query.certified,
+    path: query.path,
   })), dashboardId), 'utf-8');
 
   const created = collectAppsList(projectRoot).find((entry) => entry.id === id);

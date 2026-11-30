@@ -63,7 +63,9 @@ report says so under **Not read** rather than counting it as empty.
     - Power BI reports (`.pbix`), templates (`.pbit`) or projects (PBIP).
       From a `.pbix`, ZLens reads each visual and drafts it on the table you
       match it to; for its DAX measures, export a template: **File → Export →
-      Power BI template**.
+      Power BI template**. In the app, **Migrate a Power BI report** (welcome
+      screen or Apps) opens Import, and **Build this page** then makes the
+      App page, one tile per visual, each Certified once its query is.
     - Other SQL, copied into `.sql` files, one or several queries per file.
 2. Import them:
 

@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { ZLensMark } from '../shell/ZLensMark';
-import { ArrowLeft, ArrowRight, Boxes, FileText, LayoutDashboard, MessageCircleQuestion, Sparkles } from 'lucide-react';
+import { ArrowLeft, ArrowRight, Boxes, FileInput, FileText, LayoutDashboard, MessageCircleQuestion, Sparkles } from 'lucide-react';
+import { POWERBI_MIGRATION_WORDS, requestPowerBiMigration } from '../block-studio/migration-start';
 import { api, type ProviderSettings, type SetupLaunchResponse, type WaitingWarehouseDrafts, type WarehouseCatalogSummary, type WarehouseSetupStatus } from '../../api/client';
 import { isSnowflakeApp } from '../../snowflake-app/snowflake-app-mode';
 import { useNotebook } from '../../store/NotebookStore';
@@ -241,6 +242,16 @@ export function SetupOnboarding({
       if (target === 'apps') requestBuildNewApp();
       dispatch({ type: 'SET_MAIN_VIEW', view: target });
       if (target === 'notebook') dispatch({ type: 'OPEN_NEW_NOTEBOOK_MODAL' });
+      dispatch({ type: 'CLOSE_SETUP' });
+    });
+  };
+  // "Migrate a Power BI report" (M8): Import opens on Upload files for the .pbix.
+  const finishToMigration = () => {
+    if (acknowledging || requiresUpgradeReapply) return;
+    void acknowledge().then((acknowledged) => {
+      if (!acknowledged) return;
+      requestPowerBiMigration();
+      dispatch({ type: 'OPEN_BLOCK_IMPORT' });
       dispatch({ type: 'CLOSE_SETUP' });
     });
   };
@@ -576,6 +587,7 @@ export function SetupOnboarding({
                   <StartCard icon={<Boxes size={17} />} title="Review drafted models" body={checksRunning && !shownDraft?.proposalId && !waitingDrafts ? 'The drafts land in Modeling when the checks finish: certify the ones that are right, then Ask.' : 'Check the drafted models and joins, certify the ones that are right, then Ask.'} action="Open Modeling" onClick={() => finishTo('domains')} t={t} primary={finishTarget === 'domains'} />
                 ) : null}
                 <StartCard icon={<LayoutDashboard size={17} />} title="Build a dashboard" body="Pick a table from your database and publish a page with live, checked numbers." action="Build an App" onClick={() => finishTo('apps')} t={t} primary={finishTarget === 'apps'} />
+                <StartCard icon={<FileInput size={17} />} title={POWERBI_MIGRATION_WORDS.title} body={POWERBI_MIGRATION_WORDS.body} action={POWERBI_MIGRATION_WORDS.action} onClick={finishToMigration} t={t} />
                 {drafted ? null : (
                   <StartCard icon={<Boxes size={17} />} title="Build your domain" body="Add models, relationships, business terms, and skills." action="Open Modeling" onClick={() => finishTo('domains')} t={t} />
                 )}
