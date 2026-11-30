@@ -185,8 +185,11 @@ export function TableOutput({ result, themeMode, maxHeight = 440, initialPageSiz
   const [sortCol, setSortCol] = useState<string | null>(null);
   const [sortDir, setSortDir] = useState<SortDir>(null);
   const [filterText, setFilterText] = useState('');
-  // An App tile may ask for every row (25 nations on one page), not only a size from the list.
-  const [pageSize, setPageSize] = useState<number>(Number.isInteger(initialPageSize) && initialPageSize > 0 ? initialPageSize : 50);
+  // An App tile may ask for every row (25 nations on one page), not only a size from the list. Until the reader
+  // picks a size, the table follows the tile's: a filter that brings back 261 rows pages at 25, not at the 3 it
+  // opened with.
+  const [chosenPageSize, setPageSize] = useState<number | null>(null);
+  const pageSize = chosenPageSize ?? (Number.isInteger(initialPageSize) && initialPageSize > 0 ? initialPageSize : 50);
   const [page, setPage] = useState(0);
 
   const handleSort = useCallback((col: string) => {

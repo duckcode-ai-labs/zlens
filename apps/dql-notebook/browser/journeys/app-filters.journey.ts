@@ -306,7 +306,8 @@ test('the editor marks unlinked tiles, finds a value past the first 200, and map
   await page.goto(`${server!.baseUrl}/?appDraft=${contactsDraftId}`);
   const spendTile = page.getByRole('group', { name: 'App tile: Spend by contact' });
   const itemsTile = page.getByRole('group', { name: 'App tile: Items by day' });
-  await expect(spendTile.getByText(/Showing 1–10 of 261 rows/)).toBeVisible({ timeout: 60_000 });
+  // More than 50 rows: 25 a page (R1).
+  await expect(spendTile.getByText(/Showing 1–25 of 261 rows/)).toBeVisible({ timeout: 60_000 });
   await expect(itemsTile.getByText('Showing 1–4 of 4 rows')).toBeVisible({ timeout: 60_000 });
 
   // A Contact Name filter links only its own data; the Order items tile is
@@ -339,7 +340,8 @@ test('the editor marks unlinked tiles, finds a value past the first 200, and map
   // Back to every contact for the date check.
   await contactControl.locator('summary').click();
   await contactControl.getByRole('button', { name: 'All values', exact: true }).click();
-  await expect(spendTile.getByText(/Showing 1–10 of 261 rows/)).toBeVisible({ timeout: 60_000 });
+  // More than 50 rows: 25 a page (R1).
+  await expect(spendTile.getByText(/Showing 1–25 of 261 rows/)).toBeVisible({ timeout: 60_000 });
 
   // An Ordered At date filter: Contacts has no Ordered At, so the Filters tab
   // offers its own date field. Nothing is mapped until the author picks it.
