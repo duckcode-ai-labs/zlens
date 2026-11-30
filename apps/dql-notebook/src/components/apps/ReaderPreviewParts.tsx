@@ -64,6 +64,7 @@ export function ReaderPreviewParts({
               key="trust"
               counts={readerTrustCounts(trusts)}
               summary={summary.text}
+              warning={summary.warningText}
               on={trustLens}
               onToggle={() => setTrustLens((current) => !current)}
             />

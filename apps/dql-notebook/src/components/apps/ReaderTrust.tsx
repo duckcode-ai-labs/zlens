@@ -100,6 +100,8 @@ export function ReaderTrustBadge({
         {/* Who and when already date a certified tile; its freshness is in the receipt and the tooltip. */}
         {freshness && !(trust.byline && trust.byline !== trust.label) ? <span className="dql-trust-age">· {freshness}</span> : null}
       </button>
+      {/* Certified, and a later check contradicts it: the warning sits next to Certified (as on the saved query's page). */}
+      {trust.warning ? <TrustWarning warning={trust.warning} detail={trust.warningDetail} /> : null}
       {open ? (
         <div id={popoverId} className="dql-receipt" role="dialog" aria-label="Receipt for this tile">
           <header>
@@ -107,6 +109,7 @@ export function ReaderTrustBadge({
             <button type="button" className="dql-receipt-close" aria-label="Close receipt" onClick={() => onOpenChange(false)}><X size={13} /></button>
           </header>
           <p>{trust.detail}</p>
+          {trust.warning ? <p className="dql-receipt-warning"><AlertTriangle size={12} aria-hidden="true" /> {trust.warning}{trust.warningDetail ? `: ${trust.warningDetail}.` : '.'} The receipt keeps what was true when it was certified.</p> : null}
           <ReceiptBody rows={receipt.filter((row) => row.label !== 'Certified')} />
           {onShowEvidence ? (
             <button type="button" className="dql-receipt-more" onClick={() => { onOpenChange(false); onShowEvidence(); }}>
@@ -119,6 +122,15 @@ export function ReaderTrustBadge({
   );
 }
 
+/** The warning next to Certified on a tile: "Differs from the old report since it was certified". */
+export function TrustWarning({ warning, detail }: { warning: string; detail?: string }): JSX.Element {
+  return (
+    <span className="dql-trust-warning" role="status" title={`${warning}${detail ? `: ${detail}` : ''}. The receipt keeps what was true when it was certified.`}>
+      <AlertTriangle size={11} strokeWidth={2.2} aria-hidden="true" /> {warning}
+    </span>
+  );
+}
+
 /**
  * Page-level trust summary for readers, with the Trust Lens switch. With the
  * lens on, every tile is outlined in its trust colour, so anything not
@@ -127,6 +139,7 @@ export function ReaderTrustBadge({
 export function TrustLensBar({
   counts,
   summary,
+  warning,
   on,
   onToggle,
   actions,
@@ -134,6 +147,8 @@ export function TrustLensBar({
   counts: Array<{ state: ReaderTrustState; label: string; count: number }>;
   /** The page's aggregate trust sentence (`appTrustSummary().text`); derived from counts when absent. */
   summary?: string;
+  /** Certified tiles the old report differs from since (`appTrustSummary().warningText`), said next to the count. */
+  warning?: string;
   on: boolean;
   onToggle: () => void;
   /** Page actions shown at the end of the bar, such as Export. */
@@ -147,6 +162,11 @@ export function TrustLensBar({
       <span className="dql-trust-summary">
         {summary || tileTrustCountText(certified, total)}
       </span>
+      {warning ? (
+        <span className="dql-trust-warning" role="status" title="The old report was compared again after these tiles were certified, and it differs. Each tile says so next to Certified.">
+          <AlertTriangle size={11} strokeWidth={2.2} aria-hidden="true" /> {warning}
+        </span>
+      ) : null}
       {on ? counts.map((entry) => (
         <span key={entry.state} className={`dql-trust-count ${entry.state}`}>
           <TrustStateIcon state={entry.state} size={11} /> {entry.count} {entry.label.toLowerCase()}

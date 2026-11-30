@@ -30,6 +30,14 @@ export interface ReaderTrust {
   byline?: string;
   /** The checks that passed when it was certified, in plain words. */
   checks?: string[];
+  /**
+   * A certified tile that a later check contradicts: "Differs from the old
+   * report since it was certified". It stays Certified (the receipt keeps
+   * what was true then), with this warning next to it.
+   */
+  warning?: string;
+  /** What the warning rests on, for the receipt: "Differs from X (Power BI), 2026-11-30: 25 of 25 values differ …". */
+  warningDetail?: string;
 }
 
 /**
@@ -49,7 +57,18 @@ export interface CertificationByline {
    * everywhere): "Certified by you · 22 Oct".
    */
   byYou?: boolean | null;
+  /**
+   * A comparison with the old report made after it was certified that
+   * differs: its words ("Differs from X, 2026-11-30: 25 of 25 values
+   * differ …") and when it was made. The saved query's page puts "Differs
+   * from the old report since it was certified" next to Certified; so does
+   * every tile that shows it.
+   */
+  reportDiffersSince?: { words: string; at?: string | null } | null;
 }
+
+/** The warning next to Certified when the old report differs since (the saved query's page says the same). */
+export const DIFFERS_SINCE_CERTIFIED = 'Differs from the old report since it was certified';
 
 /** The parts of a layout item trust depends on. */
 export interface ReaderTrustItem {
@@ -236,7 +255,7 @@ export function certifiedByAcross(receipts: ReadonlyArray<CertificationByline | 
   return [who ? `Certified by ${who}` : 'Certified', when].filter(Boolean).join(' · ');
 }
 
-/** A certified trust with who certified it and the checks that passed. */
+/** A certified trust with who certified it, the checks that passed, and a later Differs as a warning. */
 function certifiedTrust(detail: string, receipt: CertificationByline | null | undefined): ReaderTrust {
   const base = trust('certified', detail);
   const checks = plainCertificationChecks(receipt?.checks);
@@ -244,7 +263,19 @@ function certifiedTrust(detail: string, receipt: CertificationByline | null | un
     ...base,
     byline: certifiedByLabel(receipt),
     ...(checks.length ? { checks } : {}),
+    ...(receipt?.reportDiffersSince?.words ? { warning: DIFFERS_SINCE_CERTIFIED, warningDetail: receipt.reportDiffersSince.words } : {}),
   };
+}
+
+/**
+ * Certified tiles a later check contradicts, as a page says it next to its
+ * count: "1 tile differs from its old report since it was certified".
+ */
+export function trustWarningText(warnings: number): string {
+  if (warnings <= 0) return '';
+  return warnings === 1
+    ? '1 tile differs from its old report since it was certified'
+    : `${warnings} tiles differ from their old reports since they were certified`;
 }
 
 /** Text and heading tiles carry no data, so they carry no trust label. */
@@ -342,11 +373,16 @@ export function tileTrustCountText(certified: number, total: number): string {
     : `${certified} of ${total} ${total === 1 ? 'tile' : 'tiles'} certified`;
 }
 
-/** "All tiles certified" or "4 of 6 tiles certified"; empty when no data tile ran. */
-export function readerTrustSummary(trusts: Array<ReaderTrust | null>): { certified: number; total: number; text: string } {
+/**
+ * "All tiles certified" or "4 of 6 tiles certified"; empty when no data tile
+ * ran. A certified tile the old report differs from since is still counted
+ * certified; `warnings` counts those, for the words next to the count.
+ */
+export function readerTrustSummary(trusts: Array<ReaderTrust | null>): { certified: number; total: number; warnings: number; text: string } {
   const total = trusts.filter(Boolean).length;
   const certified = trusts.filter((entry) => entry?.state === 'certified').length;
-  return { certified, total, text: tileTrustCountText(certified, total) };
+  const warnings = trusts.filter((entry) => entry?.state === 'certified' && entry.warning).length;
+  return { certified, total, warnings, text: tileTrustCountText(certified, total) };
 }
 
 /**
@@ -374,6 +410,14 @@ export interface AppTrustSummary {
   /** Sentence form for summaries; empty when no data tile ran. */
   text: string;
   /**
+   * Certified tiles a later check contradicts (the old report differs since
+   * it was certified). They still count as certified; each shows the warning,
+   * and every page-level label shows `warningText` next to the count.
+   */
+  warnings: number;
+  /** "1 tile differs from its old report since it was certified"; empty with none. */
+  warningText: string;
+  /**
    * Who certified the page's certified tiles, and the latest date (D5):
    * "Certified by Kranthi · 21 Oct". Absent when no tile is certified.
    */
@@ -394,10 +438,10 @@ export function appTrustSummary<Item extends ReaderTrustItem & { i: string }>(
   const dataItems = (items ?? []).filter((item) => isDataTileForTrust(item, tileFor(item.i)));
   const total = dataItems.length;
   if (total === 0) {
-    return { state: 'empty', certified: 0, total: 0, allCertified: false, label: 'No data tiles', text: '' };
+    return { state: 'empty', certified: 0, total: 0, allCertified: false, label: 'No data tiles', text: '', warnings: 0, warningText: '' };
   }
   if (!runTiles) {
-    return { state: 'pending', certified: 0, total, allCertified: false, label: 'Trust not checked yet', text: '' };
+    return { state: 'pending', certified: 0, total, allCertified: false, label: 'Trust not checked yet', text: '', warnings: 0, warningText: '' };
   }
   // A tile with no run evidence counts as not certified, never as certified.
   const trusts = dataItems.map((item) => readerTileTrust(item, tileFor(item.i)));
@@ -412,6 +456,7 @@ export function appTrustSummary<Item extends ReaderTrustItem & { i: string }>(
   const drafts = options.pendingDrafts ?? 0;
   const allCertified = certified === total && drafts === 0;
   const text = tileTrustCountText(certified, total);
+  const warnings = trusts.filter((entry) => entry?.state === 'certified' && entry.warning).length;
   return {
     state: allCertified ? 'certified' : certified > 0 ? 'partial' : 'review',
     certified,
@@ -419,6 +464,8 @@ export function appTrustSummary<Item extends ReaderTrustItem & { i: string }>(
     allCertified,
     label: text,
     text,
+    warnings,
+    warningText: trustWarningText(warnings),
     ...(byline ? { byline } : {}),
   };
 }

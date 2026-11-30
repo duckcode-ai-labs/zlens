@@ -4749,6 +4749,10 @@ export const APP_STYLES = `
 .dql-receipt-more:hover { background: var(--dql-app-accent-soft); }
 .dql-trust-lens-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0 0 10px; color: var(--dql-app-muted); font: 400 12px var(--font-ui); font-variant-numeric: tabular-nums; }
 .dql-trust-summary { color: var(--dql-app-ink); font-weight: 500; }
+.dql-trust-warning { display: inline-flex; align-items: center; gap: 4px; min-height: 22px; padding: 1px 8px; border: 1px solid var(--status-warning-border, rgba(178, 107, 31, 0.35)); border-radius: 999px; background: var(--status-warning-bg, rgba(178, 107, 31, 0.08)); color: var(--status-warning, #b26b1f); font: 600 11px var(--font-ui); white-space: normal; }
+.dql-trust-warning svg { flex: none; }
+.dql-receipt-warning { display: flex; gap: 6px; align-items: flex-start; color: var(--status-warning, #b26b1f); }
+.dql-receipt-warning svg { flex: none; margin-top: 2px; }
 .dql-trust-count { display: inline-flex; align-items: center; gap: 4px; }
 .dql-trust-lens-toggle { margin-left: auto; height: 26px; padding: 0 10px; border: 1px solid var(--dql-app-line-2); border-radius: 999px; background: var(--dql-app-surface); color: var(--dql-app-ink); font: 500 12px var(--font-ui); cursor: pointer; }
 .dql-trust-lens-toggle.on { border-color: var(--dql-app-accent); background: var(--dql-app-accent-soft); color: var(--dql-app-accent); }

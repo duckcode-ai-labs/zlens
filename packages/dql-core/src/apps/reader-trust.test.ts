@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { NOT_CERTIFIED_YET, READER_TRUST_LABELS, appTrustSummary, certifiedByAcross, changedSinceCertifiedDetail, checkedNotCertifiedDetail, readerTrustCounts, certifiedByLabel, certifiedDateLabel, certifierDisplayName, plainCertificationChecks, readerTileTrust, readerTrustSummary } from './reader-trust.js';
+import { DIFFERS_SINCE_CERTIFIED, NOT_CERTIFIED_YET, READER_TRUST_LABELS, appTrustSummary, certifiedByAcross, changedSinceCertifiedDetail, checkedNotCertifiedDetail, readerTrustCounts, certifiedByLabel, certifiedDateLabel, certifierDisplayName, plainCertificationChecks, readerTileTrust, readerTrustSummary } from './reader-trust.js';
 
 describe('shared reader trust (RFC 0008 steps 6 and 10)', () => {
   it('gives the server and the reader one answer for the same run tile', () => {
@@ -33,7 +33,7 @@ describe('shared reader trust (RFC 0008 steps 6 and 10)', () => {
   it('summarises a page', () => {
     const certified = readerTileTrust({ block: {} }, { status: 'ok', certificationStatus: 'certified' });
     const review = readerTileTrust({ block: {} }, { status: 'ok' });
-    expect(readerTrustSummary([certified, certified, null])).toEqual({ certified: 2, total: 2, text: 'All tiles certified' });
+    expect(readerTrustSummary([certified, certified, null])).toEqual({ certified: 2, total: 2, warnings: 0, text: 'All tiles certified' });
     expect(readerTrustSummary([certified, review]).text).toBe('1 of 2 tiles certified');
     expect(readerTrustSummary([null]).text).toBe('');
   });
@@ -139,5 +139,30 @@ describe('shared reader trust (RFC 0008 steps 6 and 10)', () => {
   it('a calculation over certified data is certified (T2)', () => {
     const calc = readerTileTrust({ query: { calculations: [{}] } }, { status: 'ok', dataset: { trust: 'certified' } });
     expect(calc).toMatchObject({ state: 'certified', label: 'Certified' });
+  });
+
+  it('keeps a tile Certified with a warning when the old report differs since it was certified, and says so on the page', () => {
+    const words = 'Differs from powerbi-export-v2-with-tax (Power BI), 2026-11-30: 25 of 25 values differ (first in Net revenue) at the full value, 1 filter waived';
+    const certification = { by: 'DATA_LEAD', at: '2026-11-30T18:13:00.000Z', reportDiffersSince: { words, at: '2026-11-30T18:16:00.000Z' } };
+    // A Dataset tile on the certified saved query, and a saved query tile: both say it next to Certified.
+    const dataset = readerTileTrust({ query: {} }, { status: 'ok', dataset: { trust: 'certified' }, certification });
+    expect(dataset).toMatchObject({ state: 'certified', label: 'Certified', byline: 'Certified by DATA_LEAD · 30 Nov', warning: DIFFERS_SINCE_CERTIFIED, warningDetail: words });
+    const block = readerTileTrust({ block: {} }, { status: 'ok', certificationStatus: 'certified', certification });
+    expect(block?.warning).toBe('Differs from the old report since it was certified');
+    // No later Differs, no warning.
+    expect(readerTileTrust({ block: {} }, { status: 'ok', certificationStatus: 'certified', certification: { by: 'DATA_LEAD' } })).not.toHaveProperty('warning');
+
+    // The page still counts it certified ("All tiles certified") and says the warning next to the count.
+    const items = [{ i: 'a', query: {} }, { i: 'b', block: {} }];
+    const page = appTrustSummary(items, [
+      { tileId: 'a', status: 'ok', dataset: { trust: 'certified' }, certification },
+      { tileId: 'b', status: 'ok', certificationStatus: 'certified' },
+    ]);
+    expect(page).toMatchObject({ state: 'certified', allCertified: true, text: 'All tiles certified', warnings: 1, warningText: '1 tile differs from its old report since it was certified' });
+    expect(appTrustSummary(items, [
+      { tileId: 'a', status: 'ok', dataset: { trust: 'certified' }, certification },
+      { tileId: 'b', status: 'ok', certificationStatus: 'certified', certification },
+    ]).warningText).toBe('2 tiles differ from their old reports since they were certified');
+    expect(readerTrustSummary([dataset, block]).warnings).toBe(2);
   });
 });

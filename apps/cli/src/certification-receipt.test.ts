@@ -20,6 +20,8 @@ import {
   personDisplayName,
   readCompanionCertification,
 } from './certification-receipt.js';
+import { writeMatchRecords } from './report-match/record.js';
+import { runComparison } from './report-match/run.js';
 
 /**
  * D5: every certification records who certified and when, with the person's
@@ -82,6 +84,36 @@ describe('certification receipts record the certifier (D5)', () => {
     expect(blockCertificationByline(root, 'blocks/commerce/orders.dql')).toBeNull();
     expect(blockCertificationByline(root, 'blocks/commerce/missing.dql')).toBeNull();
     expect(blockCertificationByline(root, undefined)).toBeNull();
+  });
+
+  it('carries a Differs with the old report made since it was certified, as the saved query\'s page shows it', async () => {
+    const root = project();
+    mkdirSync(join(root, 'blocks/commerce'), { recursive: true });
+    mkdirSync(join(root, 'semantic-layer/blocks/commerce'), { recursive: true });
+    writeFileSync(join(root, 'blocks/commerce/orders.dql'), SOURCE);
+    const receipt = buildCertificationReceipt({ source: SOURCE, certifiedBy: 'maria@acme.com', via: 'block-studio', now: new Date('2026-10-21T00:00:00.000Z') });
+    writeFileSync(join(root, 'semantic-layer/blocks/commerce/orders.yaml'), applyCompanionCertification('name: Orders\n', 'certified', receipt));
+    const compare = async (text: string, at: string) => {
+      const outcome = await runComparison({ file: { name: 'orders-report.csv', bytes: Buffer.from(text) }, query: 'Orders' }, {
+        catalog: { metrics: [], dimensions: [] },
+        driver: 'duckdb',
+        connection: { driver: 'duckdb' },
+        worksheet: () => undefined,
+        run: async () => ({ rows: [{ n: 1 }], truncated: false }),
+        savedQuery: async (name) => ({ name, sql: 'SELECT 1 AS n' }),
+        now: new Date(at),
+      });
+      writeMatchRecords(root, outcome, { comparedBy: 'maria@acme.com', via: 'screen' });
+    };
+    // Compared before it was certified, and it differed: that is history, not a warning.
+    await compare('n\n2\n', '2026-10-20T00:00:00.000Z');
+    expect(blockCertificationByline(root, 'blocks/commerce/orders.dql')).not.toHaveProperty('reportDiffersSince');
+    // Compared after, with a changed export: it differs since it was certified.
+    await compare('n\n2\n', '2026-10-22T00:00:00.000Z');
+    expect(blockCertificationByline(root, 'blocks/commerce/orders.dql')?.reportDiffersSince).toEqual({ words: expect.stringMatching(/^Differs from orders-report, 2026-10-2\d: 1 of 1 value differs/), at: '2026-10-22T00:00:00.000Z' });
+    // Compared again and it matches: no warning.
+    await compare('n\n1\n', '2026-10-23T00:00:00.000Z');
+    expect(blockCertificationByline(root, 'blocks/commerce/orders.dql')).not.toHaveProperty('reportDiffersSince');
   });
 
   it('takes the display name from git user.name', () => {

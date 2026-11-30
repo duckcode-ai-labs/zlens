@@ -3,6 +3,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { blockCompanionRelativePath, certifiedSourceSha256, certifiedSourceState, type BlockCheckRecord } from '@zlens/core';
 import { dump as dumpYaml, load as loadYaml } from 'js-yaml';
+import { queryDiffersSinceCertified } from './report-match/status.js';
 import { snowflakeSignedInUser } from './snowflake-ingress.js';
 
 /**
@@ -504,6 +505,11 @@ export interface CertificationByline {
   checks?: string[];
   /** The person viewing is the person recorded: "Certified by you" (design Q1). */
   byYou?: boolean;
+  /**
+   * A comparison with the old report since it was certified that differs, as
+   * the saved query's page shows it next to Certified; tiles show it too.
+   */
+  reportDiffersSince?: { words: string; at: string };
 }
 
 /**
@@ -627,11 +633,16 @@ export function blockCertificationByline(projectRoot: string, blockPath: string 
   try {
     const absolute = join(projectRoot, blockPath);
     if (!existsSync(absolute)) return null;
-    if (blockSourceStatus(readFileSync(absolute, 'utf-8')) !== 'certified') return null;
+    const source = readFileSync(absolute, 'utf-8');
+    if (blockSourceStatus(source) !== 'certified') return null;
     const companionPath = blockCompanionRelativePath(projectRoot, blockPath);
     const companion = companionPath && existsSync(join(projectRoot, companionPath)) ? readFileSync(join(projectRoot, companionPath), 'utf-8') : null;
     const receipt = readCompanionCertification(companion);
-    return receipt ? certificationByline(receipt) : {};
+    if (!receipt) return {};
+    // Compared with the old report since, and it differs: a warning next to Certified wherever it shows.
+    const name = /block\s+"([^"]+)"/.exec(source)?.[1];
+    const differs = name ? queryDiffersSinceCertified(projectRoot, name, receipt.certifiedAt) : undefined;
+    return { ...certificationByline(receipt), ...(differs ? { reportDiffersSince: differs } : {}) };
   } catch {
     return null;
   }

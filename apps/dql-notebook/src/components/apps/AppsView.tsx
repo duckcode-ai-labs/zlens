@@ -2140,6 +2140,12 @@ function AppWorkspaceSurface({
             {certification.label}
           </StatusSeal>
         ) : null}
+        {/* "A later Differs puts a warning next to Certified" on the App too, not only on the saved query's page. */}
+        {onDashboards && pageTrust?.warnings ? (
+          <StatusSeal tone="draft" title="The old report was compared again after these tiles were certified, and it differs. Each tile says so next to Certified.">
+            {pageTrust.warningText}
+          </StatusSeal>
+        ) : null}
         {draftCount > 0 ? <StatusSeal tone="draft" title="Changes to this App that are not published yet">{unpublishedChangesText(draftCount)}</StatusSeal> : null}
 
         {readerOnly ? null : <span className="dql-app-topbar-divider" aria-hidden="true" />}
