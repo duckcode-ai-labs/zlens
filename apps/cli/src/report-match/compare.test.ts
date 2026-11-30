@@ -268,6 +268,8 @@ describe('a value in the table of differences', () => {
     expect(shownValue(1427069103.68)).toBe('1,427,069,103.68');
     expect(shownValue('-0.30000000000000004')).toBe('-0.3');
     expect(shownValue('2014')).toBe('2,014');
+    expect(shownValue('12345678901234567890')).toBe('12,345,678,901,234,567,890');
+    expect(shownValue(-1234567.5)).toBe('-1,234,567.5');
     expect(shownValue('$1,234.50')).toBe('$1,234.50');
     expect(shownValue('14.9%')).toBe('14.9%');
     expect(shownValue('')).toBe('(empty)');

@@ -42,14 +42,23 @@ export function screenWords(text: string): string {
  */
 export function shownValue(value: string | number | null | undefined): string {
   if (value === null || value === undefined || value === '') return '(empty)';
-  if (typeof value === 'string') return /^\s*-?\d+(?:\.\d+)?(?:e[+-]?\d+)?\s*$/i.test(value) ? shownNumber(Number(value)) : value;
+  if (typeof value === 'string') {
+    const text = value.trim();
+    // A whole number is grouped digit for digit; only a fraction can carry float noise.
+    if (/^-?\d+$/.test(text)) return grouped(text);
+    return /^-?\d+(?:\.\d+)?(?:e[+-]?\d+)?$/i.test(text) ? shownNumber(Number(text)) : value;
+  }
   return shownNumber(value);
 }
 
 function shownNumber(value: number): string {
   if (!Number.isFinite(value)) return String(value);
-  const text = String(Number(value.toPrecision(15)));
-  if (/e/i.test(text)) return text;
+  const text = Number.isInteger(value) ? String(value) : String(Number(value.toPrecision(15)));
+  return /e/i.test(text) ? text : grouped(text);
+}
+
+/** `-1234567.5` as `-1,234,567.5`. */
+function grouped(text: string): string {
   const [whole = '', fraction] = text.split('.');
   const sign = whole.startsWith('-') ? '-' : '';
   return `${sign}${whole.slice(sign.length).replace(/\B(?=(\d{3})+(?!\d))/g, ',')}${fraction ? `.${fraction}` : ''}`;
