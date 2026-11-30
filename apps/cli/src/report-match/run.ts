@@ -174,7 +174,8 @@ export async function runComparison(request: CompareRequest, deps: CompareDeps):
   const worksheet = request.worksheet ? deps.worksheet(request.worksheet) : undefined;
   if (request.worksheet && !worksheet) throw new ComparisonStopped(`No imported workbook has a worksheet named ${request.worksheet}. Import the workbook first, or leave --worksheet out.`);
   const seen = [...(worksheet?.filters ?? []).map((filter) => filter.words), ...(table.appliedFilters ? [`Applied filters: ${table.appliedFilters}`] : []), ...(table.unread ?? [])];
-  const statedFields = stated.map((filter) => filter.field);
+  // The saved query's Power BI visual states its own filters' fields.
+  const statedFields = [...stated.map((filter) => filter.field), ...(visual?.filters ?? []).map((filter) => filter.column)];
   const unanswered = (worksheet?.filters ?? []).filter((filter) => !isFilterAnswered(filter.field, statedFields, waived)).map((filter) => filter.field);
   // Each filter line the file shows needs an answer: the saved query's Power BI visual keeps it, or the
   // person says it is answered (`Applied filters: …`).
