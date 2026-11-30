@@ -2,10 +2,10 @@ import {
   NodeKind,
   blockSemanticRuntimeBindings,
   parse,
+  readBlockVisualization,
   type BlockDeclNode,
   type DecoratorNode,
   type ExpressionNode,
-  type NamedArgNode,
   type SemanticLayer,
 } from '@zlens/core';
 import type { SQLParamSpec } from '@zlens/connectors';
@@ -100,7 +100,7 @@ export function buildExecutionPlan(
     block.decorators,
     processSQL(block.query.rawSQL, block.query.interpolations),
   );
-  const chartConfig = block.visualization ? lowerChartConfig(block.visualization.properties) : undefined;
+  const chartConfig = block.visualization ? lowerChartConfig(block.visualization) : undefined;
   const variables = Object.fromEntries(
     (block.params?.params ?? [])
       .filter((param) => param.initializer)
@@ -121,30 +121,14 @@ export function buildExecutionPlan(
   };
 }
 
-function lowerChartConfig(properties: NamedArgNode[]): NotebookChartConfig {
+/** The cell's chart settings from the block's `visualization { }` section, read by the one core reader. */
+function lowerChartConfig(section: NonNullable<BlockDeclNode['visualization']>): NotebookChartConfig {
+  const visualization = readBlockVisualization(section);
   const config: NotebookChartConfig = {};
-
-  for (const property of properties) {
-    const value = evaluateExpression(property.value);
-    switch (property.name) {
-      case 'chart':
-        config.chart = String(value);
-        break;
-      case 'x':
-        config.x = String(value);
-        break;
-      case 'y':
-        config.y = String(value);
-        break;
-      case 'y2':
-        config.y2 = String(value);
-        break;
-      case 'color':
-        config.color = String(value);
-        break;
-    }
+  for (const name of ['chart', 'x', 'y', 'y2', 'color', 'title'] as const) {
+    const value = visualization?.[name];
+    if (value !== undefined) config[name] = value;
   }
-
   return config;
 }
 
@@ -262,7 +246,7 @@ function buildSemanticPlan(
     );
   }
 
-  const chartConfig = block.visualization ? lowerChartConfig(block.visualization.properties) : undefined;
+  const chartConfig = block.visualization ? lowerChartConfig(block.visualization) : undefined;
   const variables = Object.fromEntries(
     (block.params?.params ?? [])
       .filter((param) => param.initializer)

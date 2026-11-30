@@ -1,4 +1,5 @@
 import type { CellChartConfig } from '../store/types';
+import { readBlockVisualizationSource } from '@zlens/core/blocks';
 
 export type VisualBlockParameterType = 'string' | 'number' | 'boolean' | 'date' | 'string[]' | 'number[]' | 'date[]';
 
@@ -464,20 +465,16 @@ function insertVisualField(content: string, field: string): string {
   return content.replace(/\n\}\s*$/, `\n${field}\n}\n`);
 }
 
+/** A cell's chart settings from its block's `visualization { }` section, read by the one core reader. */
 export function parseDqlChartConfig(content: string): CellChartConfig | undefined {
-  const vizMatch = content.match(/visualization\s*\{([^}]+)\}/is);
-  if (!vizMatch) return undefined;
-  const body = vizMatch[1];
-  const get = (key: string) =>
-    body.match(new RegExp(`\\b${key}\\s*=\\s*["']?([\\w-]+)["']?`, 'i'))?.[1];
-  const chart = get('chart');
-  if (!chart) return undefined;
+  const visualization = readBlockVisualizationSource(content);
+  if (!visualization?.chart) return undefined;
   return {
-    chart,
-    x: get('x'),
-    y: get('y'),
-    color: get('color'),
-    title: body.match(/\btitle\s*=\s*"([^"]+)"/i)?.[1],
+    chart: visualization.chart,
+    x: visualization.x,
+    y: visualization.y,
+    color: visualization.color,
+    title: visualization.title,
   };
 }
 

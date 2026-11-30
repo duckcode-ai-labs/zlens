@@ -17,6 +17,16 @@ describe('buildExecutionPlan', () => {
     expect(plan?.tests).toHaveLength(1);
   });
 
+  it('carries the chart title and colour from the visualization section, as Block Studio reads them', () => {
+    const plan = buildExecutionPlan({
+      id: 'cell-3',
+      type: 'dql',
+      title: 'Revenue',
+      source: `block "Revenue" {\n  type = "custom"\n  query = """SELECT segment, region, SUM(amount) AS revenue FROM revenue GROUP BY 1, 2"""\n  visualization {\n    chart = "bar"\n    x = segment\n    y = revenue\n    color = region\n    title = "Revenue by segment"\n  }\n}`,
+    });
+    expect(plan?.chartConfig).toEqual({ chart: 'bar', x: 'segment', y: 'revenue', color: 'region', title: 'Revenue by segment' });
+  });
+
   it('passes SQL cells through unchanged', () => {
     const plan = buildExecutionPlan({ id: 'cell-2', type: 'sql', title: 'Ad hoc', source: 'SELECT 1 AS ok' });
     expect(plan?.sql).toBe('SELECT 1 AS ok');

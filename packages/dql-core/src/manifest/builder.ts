@@ -12,6 +12,7 @@ import { readerTableName } from '../lineage/reader-functions.js';
 import { readdirSync, readFileSync, existsSync, statSync } from 'node:fs';
 import { join, extname, relative } from 'node:path';
 import { Parser } from '../parser/index.js';
+import { readBlockVisualization } from '../blocks/visualization.js';
 import { analyze, detectTrustConflicts } from '../semantic/index.js';
 import { extractTablesFromSql } from '../lineage/sql-parser.js';
 import { parseDatasetAggregateExpression } from '../datasets/aggregate-expression.node.js';
@@ -3008,7 +3009,7 @@ function blockDeclToManifestBlock(block: any, filePath: string): ManifestBlock {
       ...((block.metricsRef ?? (block.metricRef ? [block.metricRef] : [])).map((m: string) => `@metric(${m})`)),
       ...((block.dimensionsRef ?? []).map((d: string) => `@dim(${d})`)),
     ],
-    chartType: extractVisualizationChart(block),
+    chartType: readBlockVisualization(block.visualization)?.chart,
     displayHints: extractDisplayHints(block),
     metricRef: block.metricRef,
     metricsRef: block.metricsRef,
@@ -3441,29 +3442,13 @@ function extractProp(block: any, propName: string): string | undefined {
   return undefined;
 }
 
-function extractVisualizationChart(block: any): string | undefined {
-  if (!block.visualization) return undefined;
-  for (const prop of block.visualization.properties ?? []) {
-    if (prop.name === 'chart' && prop.value?.kind === 'StringLiteral') {
-      return String(prop.value.value);
-    }
-    if (prop.key === 'chart' && prop.value?.kind === 'Literal') {
-      return String(prop.value.value);
-    }
-  }
-  return undefined;
-}
-
 function extractDisplayHints(block: any): ManifestBlock['displayHints'] | undefined {
-  const chart = extractVisualizationChart(block);
+  const visualization = readBlockVisualization(block.visualization);
+  const chart = visualization?.chart;
   const fieldHints: Record<string, string> = {};
-  if (block.visualization) {
-    for (const prop of block.visualization.properties ?? []) {
-      const name = String(prop.name ?? prop.key ?? '');
-      if (!['x', 'y', 'color', 'time', 'label', 'value', 'rank'].includes(name)) continue;
-      const value = literalOrIdentifier(prop.value);
-      if (value) fieldHints[name] = value;
-    }
+  for (const name of ['x', 'y', 'color', 'time', 'label', 'value', 'rank']) {
+    const value = visualization?.properties[name];
+    if (value) fieldHints[name] = value;
   }
   if (!chart && Object.keys(fieldHints).length === 0) return undefined;
   const allowed = new Set<string>();
@@ -3481,15 +3466,6 @@ function extractDisplayHints(block: any): ManifestBlock['displayHints'] | undefi
     ...(Object.keys(fieldHints).length > 0 ? { fieldHints } : {}),
     source: 'block_visualization',
   };
-}
-
-function literalOrIdentifier(value: any): string | undefined {
-  if (!value) return undefined;
-  if (value.kind === 'StringLiteral' || value.kind === 'Literal') return String(value.value);
-  if (value.kind === 'Identifier') return String(value.name);
-  if (typeof value.name === 'string') return value.name;
-  if (typeof value.value === 'string' || typeof value.value === 'number') return String(value.value);
-  return undefined;
 }
 
 function extractTags(block: any): string[] | undefined {

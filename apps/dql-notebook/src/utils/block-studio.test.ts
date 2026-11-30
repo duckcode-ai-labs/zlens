@@ -3,6 +3,7 @@ import {
   ensureNotebookDqlBlockSource,
   hasCompleteBlockEnvelope,
   inferVisualParameterType,
+  parseDqlChartConfig,
   parseVisualBlockParameters,
   parseSemanticVisualFields,
   reconcileSemanticCompatibility,
@@ -214,5 +215,26 @@ describe('block name edits', () => {
     expect(setBlockName(headed, 'regional_revenue')).toBe(`// dql-format: 1\n\n${SOURCE.replace('Revenue by Region', 'regional_revenue')}`);
     const broken = SOURCE.replace('"Revenue by Region"', '""');
     expect(setBlockName(broken, 'revenue_by_region')).toContain('block "revenue_by_region" {');
+  });
+});
+
+describe('a cell\'s chart settings', () => {
+  it('reads the visualization section with the core parser, a dotted field and a brace in the title included', () => {
+    const source = `block "Revenue" {
+  type = "custom"
+  query = """SELECT o.region, SUM(o.amount) AS revenue FROM orders o GROUP BY 1"""
+  visualization {
+    chart = "bar"
+    x = "orders.region"
+    y = revenue
+    title = "Revenue { by region }"
+  }
+}`;
+    expect(parseDqlChartConfig(source)).toEqual({ chart: 'bar', x: 'orders.region', y: 'revenue', color: undefined, title: 'Revenue { by region }' });
+  });
+
+  it('has none without a chart', () => {
+    expect(parseDqlChartConfig('SELECT 1')).toBeUndefined();
+    expect(parseDqlChartConfig('block "A" {\n  type = "custom"\n  query = """SELECT 1"""\n  visualization {\n    title = "Only a title"\n  }\n}')).toBeUndefined();
   });
 });

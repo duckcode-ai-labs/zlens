@@ -4,3 +4,4 @@ export * from './certification-prefill.js';
 export * from './grouping-identity.js';
 export { contractGroupingColumns, readSelectList, type SelectItem } from './select-items.js';
 export { normalizeSqlText, lastSqlSegment, splitSqlTopLevel, sqlClause } from './select-items.js';
+export { readBlockVisualization, readBlockVisualizationSource, type BlockVisualization } from './visualization.js';
