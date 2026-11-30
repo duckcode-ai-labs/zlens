@@ -7,8 +7,11 @@ import { DataLexContractRegistry, resolveDataLexManifestPath } from '@zlens/core
 import type { CLIFlags } from '../args.js';
 import { assertLocalQueryRuntimeReady, findProjectRoot, loadProjectConfig, normalizeProjectConnection, startLocalServer } from '../local-runtime.js';
 import { maybeOpenBrowser } from '../open-browser.js';
+import { warnStaticDashboardCommand } from './static-dashboards-deprecated.js';
 
+/** Deprecated with static DQL dashboards: see `static-dashboards-deprecated.ts`. */
 export async function runPreview(filePath: string, flags: CLIFlags): Promise<void> {
+  warnStaticDashboardCommand('zlens preview');
   const absoluteFile = resolve(filePath);
   const projectRoot = findProjectRoot(dirname(absoluteFile));
   const config = loadProjectConfig(projectRoot);

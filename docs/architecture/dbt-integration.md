@@ -14,7 +14,7 @@ They share a single source of truth: `target/manifest.json`.
 | Lineage at the block / dashboard level | — | ✅ |
 | Notebook authoring | — | ✅ |
 | Certified reusable analytics blocks | — | ✅ |
-| Static HTML dashboards | — | ✅ |
+| Dashboards (Apps) | — | ✅ |
 | Governance (owner, certification, lint) | partial | ✅ |
 | BI-style exploration | — | ✅ |
 

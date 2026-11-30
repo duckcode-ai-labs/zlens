@@ -3,6 +3,7 @@ import { basename, join, resolve } from 'node:path';
 import { renderSemanticBlockSource, buildTermTemplate, modelingModeOf } from '@zlens/core';
 import type { CLIFlags } from '../args.js';
 import { findProjectRoot, loadProjectConfig } from '../local-runtime.js';
+import { warnStaticDashboardCommand } from './static-dashboards-deprecated.js';
 
 type ScaffoldKind = 'block' | 'dashboard' | 'workbook' | 'semantic-block' | 'notebook' | 'business-view' | 'term' | 'domain';
 
@@ -61,6 +62,7 @@ export async function runNew(subject: string | null, rest: string[], flags: CLIF
   });
 
   writeFileSync(filePath, content, 'utf-8');
+  if (kind === 'dashboard' || kind === 'workbook') warnStaticDashboardCommand(`zlens new ${kind}`);
 
   const relatedFiles = kind === 'semantic-block'
     ? writeSemanticCompanionFiles(projectRoot, slug, domain, owner, metricName, domainFirst)
@@ -636,9 +638,10 @@ function nextStepsFor(kind: ScaffoldKind, relativePath: string, usingStarterData
 
   const steps = [`zlens parse ${relativePath}`];
   if (kind === 'block') {
-    steps.push(queryOnly ? `zlens info ${relativePath}` : `zlens preview ${relativePath}`);
+    // A block's chart shows in the notebook (Saved queries), not in the deprecated static preview.
+    steps.push(queryOnly ? `zlens info ${relativePath}` : 'zlens notebook, then open it in Saved queries');
   } else {
-    steps.push(`zlens preview ${relativePath}`);
+    steps.push(`zlens preview ${relativePath} (deprecated: build an App instead)`);
   }
   return steps;
 }

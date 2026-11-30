@@ -4,12 +4,14 @@ import { QueryExecutor } from '@zlens/connectors';
 import { buildManifest } from '@zlens/core';
 import type { CLIFlags } from '../args.js';
 import { findProjectRoot, loadProjectConfig, normalizeProjectConnection } from '../local-runtime.js';
-import { discoverScheduledBlocks } from '../schedule/discovery.js';
+import { deriveBlockName, discoverScheduledBlocks } from '../schedule/discovery.js';
 import { runAppDashboard, runBlock } from '../schedule/runner.js';
 import { createRuntimePageRunner, type AppPageRunner } from '../schedule/app-page-run.js';
 import { findRunningNotebook, notebookPageRunner, serverTokenFor } from '../schedule/notebook-runtime.js';
 import { listRunRecords } from '../schedule/runs.js';
 import { startScheduleService } from '../schedule/service.js';
+import type { ScheduledBlock } from '../schedule/types.js';
+import { fileDeclaresStaticDashboard, printDeprecation, scheduledStaticDashboardLines } from './static-dashboards-deprecated.js';
 
 const PIDFILE_RELATIVE = '.dql/schedule.pid';
 
@@ -47,6 +49,15 @@ function isProcessAlive(pid: number): boolean {
   } catch {
     return false;
   }
+}
+
+/**
+ * Schedules on static DQL dashboard files keep running; say once, on stderr,
+ * that they are deprecated and where they go instead (App schedules).
+ */
+function warnScheduledStaticDashboards(blocks: ScheduledBlock[]): void {
+  const names = [...new Set(blocks.filter((block) => block.staticDashboard).map((block) => block.name))];
+  if (names.length > 0) printDeprecation(scheduledStaticDashboardLines(names));
 }
 
 export async function runSchedule(
@@ -110,6 +121,7 @@ async function runScheduleStop(flags: CLIFlags): Promise<void> {
 async function runScheduleList(flags: CLIFlags): Promise<void> {
   const projectRoot = findProjectRoot(process.cwd());
   const blocks = discoverScheduledBlocks(projectRoot);
+  warnScheduledStaticDashboards(blocks);
 
   if (flags.format === 'json') {
     console.log(JSON.stringify({ blocks }, null, 2));
@@ -150,6 +162,7 @@ async function runScheduleRun(rest: string[], flags: CLIFlags): Promise<void> {
     throw new Error(`File not found: ${target} (and no App has that id)`);
   }
 
+  if (fileDeclaresStaticDashboard(absPath)) printDeprecation(scheduledStaticDashboardLines([deriveBlockName(projectRoot, absPath)]));
   const projectConfig = loadProjectConfig(projectRoot);
   if (!projectConfig.defaultConnection) throw new Error(NO_CONNECTION_FOR_SCHEDULE_RUN);
   const connection = normalizeProjectConnection(projectConfig.defaultConnection, projectRoot);
@@ -229,6 +242,7 @@ async function runScheduleStart(flags: CLIFlags): Promise<void> {
 
   const service = await startScheduleService();
   writePidfile(projectRoot);
+  warnScheduledStaticDashboards(service.blocks);
   const notebook = await findRunningNotebook(projectRoot);
 
   if (flags.format === 'json') {

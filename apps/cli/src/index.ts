@@ -45,13 +45,10 @@ const HELP = `
 
   Usage:
     zlens init [directory]           Initialize ZLens in a project (auto-detects dbt, a DuckDB or SQLite file, or data files)
-    zlens new <type> <name>         Create a domain, block, semantic block, view, term, dashboard, or workbook
-    zlens build <file.dql>          Compile a DQL file to a static HTML bundle
+    zlens new <type> <name>         Create a domain, block, semantic block, view, or term
     zlens doctor [path]             Run local setup checks for a ZLens project
     zlens doctor scale [path]       Report enterprise-scale manifest/cache/index health
     zlens doctor git-hygiene [path] Flag tracked local/generated files that create noisy commits
-    zlens preview <file.dql>        Render a local browser preview for a DQL file
-    zlens serve [directory]         Serve a built DQL bundle locally
     zlens parse <file.dql>          Parse and analyze a DQL file
     zlens test <file.dql>           [deprecated] Use zlens certify --connection instead
     zlens validate [path]           Validate all DQL files and semantic references
@@ -136,7 +133,7 @@ const HELP = `
     zlens app diff [base] [head]    Review what a change does to every App page (git revisions)
     zlens app verify <snapshot.html>  Check a signed App snapshot offline (exits 1 if it fails)
     zlens app key                   Print this project's snapshot signing public key
-    zlens schedule list|run|start|status  Local scheduler for @schedule'd blocks (alerts + notifications)
+    zlens schedule list|run|start|status  Local scheduler for App schedules and @schedule'd blocks (alerts + notifications)
       zlens agent ask "<question>"    Block-first agent loop (certified blocks → fallback LLM SQL)
       zlens agent threads             List persisted conversation threads (resume with --thread)
       zlens agent trace list|show|export|validate|replay|compare
@@ -152,19 +149,26 @@ const HELP = `
     zlens --version                  Show version
     zlens --help                    Show this help
 
+  Deprecated (static DQL dashboards; build dashboards as Apps in zlens notebook instead):
+    zlens new dashboard|workbook <name>
+                                    Scaffold a static dashboard or workbook .dql file
+    zlens build <file.dql>          Compile a dashboard, workbook, digest or chart file to static HTML
+    zlens preview <file.dql>        Render that static HTML in a local browser preview
+    zlens serve [directory]         Serve a built static HTML bundle locally
+
   Options:
     --format json|text              Output format (default: text)
     --verbose                       Show detailed output
-    --open                          Open the preview or served bundle in a browser
+    --open                          Open the browser (notebook; deprecated preview and serve)
     --no-open                       Do not open the browser automatically
     --no-schedules                  For "notebook": do not run App schedules while it is open
     --yes, -y                       For "notebook": create a project in a folder without one, without asking
     --check                         For "fmt": check-only and exit 1 if changes needed
     --input <path>                  Source path for scaffold-style migration commands
-    --out-dir <path>                Output directory for "build"
+    --out-dir <path>                Output folder for "new"; for "build" (deprecated)
     --to <layout>                   Target layout for "migrate layout" (domain-first)
                                     For "promote": shared
-    --port <number>                 Preferred local port for "preview" or "serve"
+    --port <number>                 Preferred local port for "notebook" (and deprecated "preview", "serve")
     --ask-runtime-mode <mode>       Ask runtime: pipeline_v3 (the interpreter-first
                                     intent → prepare → execute pipeline; the only runtime).
                                     Overrides "agent.askRuntimeMode" in dql.config.json,

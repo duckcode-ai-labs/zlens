@@ -36,7 +36,7 @@ Decisions:
 | `guides/ask-trace-observability.md` | merge | `ask/how-it-answered.md` |
 | `guides/home-and-following.md` | merge | `apps/index.md`, `apps/ask-about-an-app.md` (Home is no longer reachable in the UI; see the PR's open questions) |
 | `guides/notebook-research.md` | archive | `archive/` nav entry; the Research panel is mentioned on `notebooks/index.md` only |
-| `guides/dashboards.md` | archive | static `.dql` dashboards built with `zlens build`; Apps are the current path (`apps/`) |
+| `guides/dashboards.md` | archive | static `.dql` dashboards built with `zlens build`, deprecated 30 Nov 2026; Apps are the current path (`apps/`) |
 | `guides/troubleshooting.md` | keep | Reference nav; commands checked; connection labels updated |
 | `guides/faq.md` | keep | Reference nav; commands checked; links and certification answer updated |
 | `guides/migrate.md` | rewrite in place | Reference nav. `zlens migrate looker/metabase/tableau` are scaffold-only and there is no `hex` source; the page now says so and points to Import SQL |

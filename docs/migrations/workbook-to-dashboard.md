@@ -2,6 +2,12 @@
 
 **Status:** `workbook` is deprecated in v1.2 and will be removed in v1.3.
 
+!!! warning "Static DQL dashboards are deprecated too"
+    Since 30 Nov 2026, `dashboard` files and `zlens build`, `preview` and
+    `serve` are deprecated as well. For a new dashboard, build an App instead:
+    see [Build an App](../apps/build.md). This page still applies if you keep
+    an existing workbook running until then.
+
 `workbook` has always been a tabbed-dashboard variant — the compiler has
 lowered both constructs through the same IR and HTML emitter path for several
 releases. v1.2 keeps the feature working but emits a deprecation warning at
