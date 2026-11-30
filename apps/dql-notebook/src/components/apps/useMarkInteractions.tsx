@@ -3,7 +3,7 @@ import type { TileQuery } from '@zlens/core/apps/tile-query';
 import type { DashboardDocumentResponse, DashboardDriverDefinitionV1, DashboardRunResponse } from '../../api/client';
 import type { ThemeMode } from '../../themes/notebook-theme';
 import type { MarkPointer } from '../output/echarts/EChartsChart';
-import { formatDisplayValue } from '../../utils/value-format';
+import { formatDisplayValue } from '@zlens/core/apps/value-format';
 import { MarkMenu } from './MarkMenu';
 import { ExplorePanel, type ExplainState, type ExploreMode } from './ExplorePanel';
 import {

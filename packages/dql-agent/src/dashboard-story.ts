@@ -6,7 +6,7 @@ import type {
   ResultOrdering,
   ResultSourceHint,
 } from '@zlens/core';
-import { columnNameTokens, rankResultRows, resultLeaderRow, selectResultMeasures } from '@zlens/core';
+import { columnNameTokens, formatNumber, rankResultRows, resultLeaderRow, selectResultMeasures } from '@zlens/core';
 import { computeResultStats } from './synthesize.js';
 
 export interface DashboardStoryTileResult {
@@ -181,7 +181,7 @@ export function buildDeterministicDashboardStory(input: DashboardStoryBuildInput
       // whole, so nothing is summed. Its story is who leads and on what.
       if (leaderLabel) {
         const leaderValue = selection.primary ? numericValue(leader![selection.primary]) : undefined;
-        const formattedLeader = leaderValue !== undefined ? formatValue(leaderValue, unitOf(selection.primary!)) : undefined;
+        const formattedLeader = leaderValue !== undefined ? formatStoryFactValue(leaderValue, unitOf(selection.primary!)) : undefined;
         const bottom = !selection.rankColumn && selection.ordering?.direction === 'asc';
         rankPhrases.set(`${tile.tileId}:rank:1`, formattedLeader !== undefined
           ? `${tile.title}: **${leaderLabel}** ${selection.rankColumn ? 'is ranked first, with' : bottom ? 'is lowest, with' : 'leads with'} **${formattedLeader}** ${humanize(selection.primary!)}`
@@ -194,7 +194,7 @@ export function buildDeterministicDashboardStory(input: DashboardStoryBuildInput
             ? `${tile.title} — ranked first by ${humanize(selection.primary)}`
             : `${tile.title} — ranked first`,
           value: leaderValue !== undefined
-            ? `${leaderLabel}: ${formatValue(leaderValue, unitOf(selection.primary!))}`
+            ? `${leaderLabel}: ${formatStoryFactValue(leaderValue, unitOf(selection.primary!))}`
             : leaderLabel,
           grain: tile.grain,
           filters: tileFilters,
@@ -230,7 +230,7 @@ export function buildDeterministicDashboardStory(input: DashboardStoryBuildInput
           tileId: tile.tileId,
           kind: 'rank',
           label: `${tile.title} leader by ${humanize(selection.primary)}`,
-          value: `${leaderLabel}: ${formatValue(leaderValue, unitOf(selection.primary))}`,
+          value: `${leaderLabel}: ${formatStoryFactValue(leaderValue, unitOf(selection.primary))}`,
           grain: tile.grain,
           filters: tileFilters,
           evidenceRef,
@@ -355,7 +355,7 @@ export function validateDashboardStoryBrief(
 ): { ok: boolean; errors: string[] } {
   const errors: string[] = [];
   const byId = new Map(facts.map((fact) => [fact.id, fact]));
-  const allowedNumbers = new Set(facts.flatMap((fact) => [fact.value, fact.comparison?.baseline, fact.comparison?.delta, formatValue(fact.value, fact.unit)])
+  const allowedNumbers = new Set(facts.flatMap((fact) => [fact.value, fact.comparison?.baseline, fact.comparison?.delta, formatStoryFactValue(fact.value, fact.unit)])
     .filter((value) => value !== undefined && value !== null)
     .flatMap((value) => String(value).match(/-?\d+(?:\.\d+)?/g) ?? []));
   // Group-qualified Dataset observations may carry dates or identifiers in
@@ -390,7 +390,7 @@ export function validateDashboardStoryBrief(
 
 function joinFacts(facts: DashboardStoryFact[], phrases?: ReadonlyMap<string, string>): string {
   return facts
-    .map((fact) => phrases?.get(fact.id) ?? `${fact.label} is **${formatValue(fact.value, fact.unit)}**`)
+    .map((fact) => phrases?.get(fact.id) ?? `${fact.label} is **${formatStoryFactValue(fact.value, fact.unit)}**`)
     .join(facts.length > 2 ? '; ' : ' and ');
 }
 
@@ -514,7 +514,7 @@ function storyFormatUnit(meta: { kind?: unknown; unit?: unknown; decimals?: unkn
   return decimals === undefined ? undefined : `number:${decimals}`;
 }
 
-function formatValue(value: unknown, unit?: string): string {
+export function formatStoryFactValue(value: unknown, unit?: string): string {
   if (typeof value === 'number') {
     const [kind, configuredUnit, configuredDecimals] = (unit ?? '').split(':');
     const parsedDecimals = configuredDecimals === undefined ? undefined : Number(configuredDecimals);
@@ -526,18 +526,18 @@ function formatValue(value: unknown, unit?: string): string {
       : undefined;
     if (kind === 'percent') {
       const percentDigits = Number.isInteger(Number(configuredUnit)) ? Number(configuredUnit) : fractionDigits;
-      return new Intl.NumberFormat('en-US', { style: 'percent', minimumFractionDigits: percentDigits ?? 0, maximumFractionDigits: percentDigits ?? 2 }).format(value);
+      return formatNumber(value, { style: 'percent', minDecimals: percentDigits ?? 0, maxDecimals: percentDigits ?? 2 });
     }
     if (kind === 'currency' && configuredUnit && /^[A-Z]{3}$/.test(configuredUnit)) {
-      return new Intl.NumberFormat('en-US', { style: 'currency', currency: configuredUnit, minimumFractionDigits: fractionDigits ?? 2, maximumFractionDigits: fractionDigits ?? 2 }).format(value);
+      return formatNumber(value, { style: 'currency', currency: configuredUnit, decimals: fractionDigits ?? 2 });
     }
     if (kind === 'number') {
       const numberDigits = Number.isInteger(Number(configuredUnit)) ? Number(configuredUnit) : fractionDigits;
       if (numberDigits !== undefined) {
-        return new Intl.NumberFormat('en-US', { minimumFractionDigits: numberDigits, maximumFractionDigits: numberDigits }).format(value);
+        return formatNumber(value, { decimals: numberDigits });
       }
     }
-    return new Intl.NumberFormat('en-US', { maximumFractionDigits: 2 }).format(value);
+    return formatNumber(value);
   }
   return String(value ?? 'not available');
 }

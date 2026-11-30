@@ -74,7 +74,7 @@ function normalizeChartType(value: unknown): ChartType {
   return normalizeDashboardChartType(value) as ChartType;
 }
 import { useOpenAnswerInNotebook } from '../../utils/answer-to-notebook';
-import { formatDisplayValue } from '../../utils/value-format';
+import { formatDisplayValue } from '@zlens/core/apps/value-format';
 import type { InsertDqlPayload } from '../agent/UnifiedAgentRunPanel';
 import {
   buildDatasetCrossFilter,
@@ -102,7 +102,7 @@ import { pivotLayout } from '@zlens/core/apps/pivot';
 import { encodingFromQuery } from '@zlens/core/apps/viz-encoding';
 import { PivotTable } from './PivotTable';
 import { dashboardPageRevision, dashboardRunKey, shouldRerunStaleDashboardRun } from './dashboard-run-key';
-import { KpiCard, usesKpiCard } from './KpiCard';
+import { KpiCard, usesKpiCard } from '../output/KpiCard';
 import { plainSourceText } from './source-names';
 import { dataSourceCountWords, describeDashboardFilterValues, formatDashboardFilterValue, runDataSourceCount } from './dashboard-filter-words';
 import { BarCapNote } from './builder/BarCapNote';

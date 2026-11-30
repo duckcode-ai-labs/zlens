@@ -4,7 +4,7 @@ import { conditionalCell, conditionalStats, CONDITIONAL_TONE_LABELS, type Dashbo
 import { escapeHtml } from '@zlens/core/apps/canvas-page';
 import type { QueryResult } from '../../store/types';
 import { themes, type ThemeMode } from '../../themes/notebook-theme';
-import { formatDisplayValue } from '../../utils/value-format';
+import { formatDisplayValue } from '@zlens/core/apps/value-format';
 import { ConditionalToneIcon } from '../output/TableOutput';
 
 type Meta = NonNullable<QueryResult['columnsMeta']>[number];

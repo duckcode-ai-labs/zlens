@@ -10,7 +10,7 @@ import { TrustBadge, DerivationWalkPanel, type TrustState } from '@zlens/ui';
 import type { Business360ResultV2 } from '@zlens/core/lineage';
 import { buildDerivationWalk, type DerivationWalk } from '@zlens/core/lineage/derivation';
 import { useNotebook } from '../../store/NotebookStore';
-import { formatDisplayValue, type DisplayColumnMeta } from '../../utils/value-format';
+import { formatDisplayValue, type DisplayColumnMeta } from '@zlens/core/apps/value-format';
 import { GuidedBySkills, RouteBadge } from './AiBuildResult';
 import { useSnowflakeApp } from '../../snowflake-app/snowflake-app-mode';
 import { axisOptionLabel } from '../../snowflake-app/snowflake-app-words';

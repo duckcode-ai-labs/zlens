@@ -14,11 +14,11 @@ import { formatDriverNumber } from './driver-probe';
 import { readerTileTrust } from './reader-trust';
 import { NumberReceiptPopover, type NumberReceiptInfo } from './NumberReceipt';
 import { CONDITIONAL_TONE_LABELS, conditionalCell, conditionalStats, type ConditionalTone, type DashboardConditionalFormat } from '@zlens/core/apps/conditional-format';
-import { formatDisplayValue } from '../../utils/value-format';
+import { formatDisplayValue } from '@zlens/core/apps/value-format';
 import { pivotLayout } from '@zlens/core/apps/pivot';
 import { encodingFromQuery } from '@zlens/core/apps/viz-encoding';
 import { pivotHtml } from './PivotTable';
-import { kpiHtml, usesKpiCard } from './KpiCard';
+import { kpiHtml } from '../output/KpiCard';
 
 type LayoutItem = DashboardDocumentResponse['dashboard']['layout']['items'][number];
 type RunTile = DashboardRunResponse['tiles'][number];
@@ -249,13 +249,10 @@ export function drawCanvasTile(item: LayoutItem | undefined, tile: RunTile | und
   const result = encodedTileResult(item as never, tile.result as QueryResult | undefined);
   if (!result || result.rows.length === 0) return `${title}<p class="muted">No rows.</p>`;
   const chartType = normalizeDashboardChartType(item.viz.type) as ChartType;
-  if (chartType === 'kpi' && item.query && usesKpiCard(item.query, item.viz.style)) {
-    const html = kpiHtml(result, item.query, item.viz.style, item.title ?? 'This KPI');
-    if (html) return `${title}${html}`;
-  }
+  // A KPI, or one number, reads as the App tile shows it: the one KPI view (R3).
   if (chartType === 'kpi' || (result.rows.length === 1 && result.columns.length <= 2)) {
-    const binding = Object.values(catalog).find((entry) => entry.tileId === item.i && entry.kind === 'number');
-    return `${title}<div class="dql-tile-kpi">${escapeHtml(binding?.display ?? '—')}</div>`;
+    const html = kpiHtml(result, item.query, item.viz.style, item.title ?? 'This KPI', mergeDashboardTileChartConfig(item, tile.chartConfig as CellChartConfig | undefined));
+    return `${title}${html ?? '<div class="dql-tile-kpi">—</div>'}`;
   }
   if (item.viz.type === 'pivot' && item.query && !item.query.detail) {
     return `${title}${pivotHtml(result, pivotLayout(item.viz.encoding ?? encodingFromQuery(item.query, 'pivot'), item.query), item.viz.style?.conditional)}`;

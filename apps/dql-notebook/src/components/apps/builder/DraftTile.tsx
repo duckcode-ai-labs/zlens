@@ -26,7 +26,7 @@ import { checkTileCalculations } from '@zlens/core/apps/tile-calcs';
 import { pivotLayout, withPivotRollups } from '@zlens/core/apps/pivot';
 import { encodingFromQuery } from '@zlens/core/apps/viz-encoding';
 import { PivotTable } from '../PivotTable';
-import { KpiCard, usesKpiCard } from '../KpiCard';
+import { KpiCard, usesKpiCard } from '../../output/KpiCard';
 import { BarCapNote } from './BarCapNote';
 import { barCategoryCap, sortTouched, withBarCategoryLimit, withDefaultBarSort } from './sort-top-n';
 import { tableRowsPerPage } from '@zlens/core/apps/viz-style';

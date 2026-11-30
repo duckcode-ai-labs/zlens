@@ -201,27 +201,6 @@ export function readDashboardVizStyle(
   return Object.keys(style).length > 0 ? style : undefined;
 }
 
-const UNIT_SCALE: Record<'thousands' | 'millions' | 'billions', { divisor: number; suffix: string }> = {
-  thousands: { divisor: 1e3, suffix: 'K' },
-  millions: { divisor: 1e6, suffix: 'M' },
-  billions: { divisor: 1e9, suffix: 'B' },
-};
-
-/**
- * A number in a fixed unit: `1,362.1M` for millions with one decimal, `1,362,123,458.19` for none.
- * Undefined for `auto` or no unit, so the caller keeps its own format. Units default to one decimal.
- */
-export function formatInUnits(value: number, units: DashboardNumberUnits | undefined, decimals?: number): string | undefined {
-  if (!units || units === 'auto' || !Number.isFinite(value)) return undefined;
-  const digits = decimals ?? (units === 'none' ? undefined : 1);
-  const options: Intl.NumberFormatOptions = digits === undefined
-    ? { maximumFractionDigits: 2 }
-    : { minimumFractionDigits: digits, maximumFractionDigits: digits };
-  if (units === 'none') return new Intl.NumberFormat('en-US', options).format(value);
-  const { divisor, suffix } = UNIT_SCALE[units];
-  return `${new Intl.NumberFormat('en-US', options).format(value / divisor)}${suffix}`;
-}
-
 /** Up to this many rows, a table shows them all on one page unless its style says otherwise. */
 export const ALL_ROWS_UP_TO = 50;
 

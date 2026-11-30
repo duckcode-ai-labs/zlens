@@ -1,5 +1,5 @@
 import type { QueryResult, CellChartConfig, ResultColumnMeta } from '../../store/types';
-import { formatChartValue } from '../../utils/value-format';
+import { formatChartValue } from '@zlens/core/apps/value-format';
 
 /**
  * Data-side chart helpers shared by the SVG charts in ChartOutput and the

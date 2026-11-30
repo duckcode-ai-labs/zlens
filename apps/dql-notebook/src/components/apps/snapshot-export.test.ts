@@ -40,7 +40,8 @@ describe('signed snapshot bodies (RFC 0008 step 10)', () => {
     expect(body).toContain('grid-column:7 / span 6');
     expect(body).toContain('<span class="snap-tile-trust certified">Certified</span>');
     expect(body).toContain('<span class="snap-tile-trust review">Not certified yet</span>');
-    expect(body).toContain('<div class="dql-tile-kpi">$145</div>');
+    // A KPI tile reads as the App tile shows it (R3); story prose keeps its own short form below.
+    expect(body).toContain('<div class="dql-tile-kpi">$145.00</div>');
     expect(body).toContain('<svg');
     expect(body).toContain('<h3>Notes &lt;b&gt;</h3><p>Checked <strong>weekly</strong>.</p>');
     expect(tileIds.sort()).toEqual(['revenue', 'trend']);

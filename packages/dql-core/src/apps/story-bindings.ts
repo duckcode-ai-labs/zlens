@@ -8,6 +8,9 @@
  * saved. Browser-safe: no Node imports.
  */
 import { rankResultRows } from './result-ranking.js';
+import { formatNumber, formatStoryValue } from './value-format.js';
+
+export { formatStoryValue };
 
 export interface StoryBinding {
   key: string;
@@ -206,32 +209,9 @@ export function storyBindingKeys(markdown: string): string[] {
   return Array.from(new Set(Array.from(markdown.matchAll(STORY_BINDING_PATTERN), (match) => slug(match[1] ?? '')).filter(Boolean)));
 }
 
-export function formatStoryValue(value: number | string | null, unit?: StoryBinding['unit']): string {
-  if (value === null || value === undefined) return '—';
-  if (typeof value === 'string') return value;
-  if (!Number.isFinite(value)) return '—';
-  if (unit?.kind === 'percent') {
-    // Ratios are stored 0..1; percent deltas arrive as percent points.
-    const points = Math.abs(value) <= 1.5 ? value * 100 : value;
-    return `${new Intl.NumberFormat('en-US', { maximumFractionDigits: 2 }).format(points)}%`;
-  }
-  const compact = Math.abs(value) >= 1_000_000;
-  if (unit?.kind === 'currency') {
-    return new Intl.NumberFormat('en-US', {
-      style: 'currency',
-      currency: unit.currency || 'USD',
-      notation: compact ? 'compact' : 'standard',
-      // Whole amounts read as "$70", not "$70.00".
-      minimumFractionDigits: compact || Number.isInteger(value) || Math.abs(value) >= 100 ? 0 : 2,
-      maximumFractionDigits: compact ? 1 : Math.abs(value) >= 100 ? 0 : 2,
-    }).format(value);
-  }
-  return new Intl.NumberFormat('en-US', { notation: compact ? 'compact' : 'standard', maximumFractionDigits: compact ? 1 : 2 }).format(value);
-}
-
 function formatSigned(value: number | null, suffix = '', unit?: StoryBinding['unit']): string {
   if (value === null || !Number.isFinite(value)) return '—';
-  const text = unit?.kind === 'currency' ? formatStoryValue(Math.abs(value), unit) : new Intl.NumberFormat('en-US', { maximumFractionDigits: 2 }).format(Math.abs(value));
+  const text = unit?.kind === 'currency' ? formatStoryValue(Math.abs(value), unit) : formatNumber(Math.abs(value));
   return `${value > 0 ? '+' : value < 0 ? '−' : ''}${text}${suffix}`;
 }
 

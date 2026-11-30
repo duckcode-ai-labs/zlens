@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { RefreshCw } from 'lucide-react';
 import type { TileQuery } from '@zlens/core/apps/tile-query';
 import { api, type DatasetTileQueryPreview } from '../../../api/client';
-import { formatYearValue } from '../../../utils/value-format';
+import { formatYearValue } from '@zlens/core/apps/value-format';
 
 type PreviewState =
   | { state: 'idle' }

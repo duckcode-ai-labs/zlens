@@ -34,7 +34,22 @@ export type {
   TakenAppIdentities,
 } from './app-document.js';
 
-export { readDashboardVizStyle, formatInUnits, tableRowsPerPage, ALL_ROWS_UP_TO } from './viz-style.js';
+export { readDashboardVizStyle, tableRowsPerPage, ALL_ROWS_UP_TO } from './viz-style.js';
+export {
+  formatNumber,
+  formatPlainNumber,
+  formatCompactNumber,
+  formatInUnits,
+  formatDuration,
+  formatDisplayValue,
+  formatChartValue,
+  inferDisplayValueKind,
+  isIdentifierColumn,
+  formatIdentifierValue,
+  type NumberFormatSpec,
+  type DisplayColumnMeta,
+  type DisplayValueKind,
+} from './value-format.js';
 export {
   clampGridBox,
   compactGridLayout,
@@ -95,6 +110,8 @@ export {
 } from './tile-query.js';
 export { isPartialPeriod, readKpiStyle, summarizeKpi } from './kpi.js';
 export type { DashboardKpiStyle, KpiPoint, KpiSummary } from './kpi.js';
+export { KPI_COMPACT_FROM, kpiColumns, usesKpiTrend, kpiHeroValue, kpiWords, kpiSparkline, kpiView, kpiHtml } from './kpi-view.js';
+export type { KpiResult, KpiWords, KpiView } from './kpi-view.js';
 export {
   MAX_PIVOT_COLUMNS,
   MAX_PIVOT_ROWS,

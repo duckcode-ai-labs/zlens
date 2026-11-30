@@ -2,7 +2,7 @@ import type { EChartsOption } from 'echarts';
 import type { DashboardVizStyle } from '@zlens/core/apps/viz-style';
 import type { CellChartConfig, QueryResult, ResultColumnMeta } from '../../../store/types';
 import type { ThemeMode } from '../../../themes/notebook-theme';
-import { formatChartValue, isYearLikeColumn } from '../../../utils/value-format';
+import { formatChartValue, formatCompactNumber, formatNumber, isYearLikeColumn } from '@zlens/core/apps/value-format';
 import {
   abbreviate,
   categoryColumns,
@@ -260,7 +260,7 @@ function cartesianOption(
   // labels keep their own.
   const units = colorCol ? [] : unique(series.map((entry) => { const meta = metaFor(result, entry.name); return meta ? `${meta.kind}:${meta.unit ?? ''}` : ''; }));
   const axisFormat = units.length > 1 && !style.format
-    ? (value: number) => new Intl.NumberFormat('en-US', { notation: 'compact', maximumFractionDigits: 2 }).format(value)
+    ? (value: number) => formatNumber(value, { notation: 'compact', maxDecimals: 2 })
     : format;
   const marks = markLayers(style, categories, labelCol, horizontal, tokens, axisFormat);
   if (seriesOptions[0]) Object.assign(seriesOptions[0], marks);
@@ -696,15 +696,13 @@ function numberFormatter(result: QueryResult, valueCol: string, style: Dashboard
     if (unitMeta) return formatChartValue(valueCol, value, undefined, unitMeta);
     switch (style.format) {
       case 'compact':
-        return new Intl.NumberFormat('en-US', { notation: 'compact', ...(decimals !== undefined ? { minimumFractionDigits: decimals, maximumFractionDigits: decimals } : { maximumFractionDigits: 1 }) }).format(value);
+        return formatCompactNumber(value, decimals);
       case 'currency':
       case 'percent':
       case 'number':
         return formatChartValue(valueCol, value, style.format, decimals !== undefined && meta ? { ...meta, fixedDecimals: decimals, notation: 'compact' } : meta);
       default:
-        return decimals !== undefined
-          ? new Intl.NumberFormat('en-US', { notation: 'compact', minimumFractionDigits: decimals, maximumFractionDigits: decimals }).format(value)
-          : abbreviate(value, valueCol, config?.format, meta);
+        return decimals !== undefined ? formatCompactNumber(value, decimals) : abbreviate(value, valueCol, config?.format, meta);
     }
   };
 }

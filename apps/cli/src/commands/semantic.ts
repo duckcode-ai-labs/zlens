@@ -17,6 +17,7 @@ import { resolveLocalOwner } from '@zlens/agent';
 import {
   resolveSemanticLayerWithDiagnostics,
   pullCachedRepo,
+  formatNumber,
 } from '@zlens/core';
 import { QueryExecutor } from '@zlens/connectors';
 import type { CLIFlags } from '../args.js';
@@ -187,7 +188,7 @@ function latestImportWithMetricDrafts(projectRoot: string): string | null {
 export function formatValue(value: number): string {
   const abs = Math.abs(value);
   const digits = abs !== 0 && abs < 1 ? 4 : Number.isInteger(value) ? 0 : 2;
-  return value.toLocaleString('en-US', { minimumFractionDigits: digits, maximumFractionDigits: digits });
+  return formatNumber(value, { decimals: digits });
 }
 
 // ── list ──────────────────────────────────────────────────────────────────────
