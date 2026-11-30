@@ -107,12 +107,18 @@ function tableFromRows(table: string[][], source: RowSource): ExportTable {
   // Lines Power BI adds around the table. The filters can follow their label, one to a row.
   let afterLabel = false;
   let labelled = false;
+  // A label whose own cell holds the filters (`Applied filters:\nSHIP_YEAR is 1997`) has none after it, and a blank
+  // row ends them: a card's export is one column, so its title and its value are one-cell rows too.
   const rowsWithin = table.filter((row) => {
     const cells = row.filter((cell) => cell.trim() !== '');
     if (/^applied filters:/i.test((row[0] ?? '').trim())) {
       addFilterLine(row.join(' '));
       labelled = true;
-      afterLabel = cells.length === 1;
+      afterLabel = cells.length === 1 && !row.join(' ').replace(/^\s*applied filters:\s*/i, '').trim();
+      return false;
+    }
+    if (!cells.length) {
+      afterLabel = false;
       return false;
     }
     if (saidOfExport(row.join(' '))) return false;
@@ -120,8 +126,8 @@ function tableFromRows(table: string[][], source: RowSource): ExportTable {
       addFilterLine(cells[0]!);
       return false;
     }
-    if (cells.length) afterLabel = false;
-    return cells.length > 0;
+    afterLabel = false;
+    return true;
   });
   // A label with nothing after it still says filters were applied.
   if (labelled && !filterLines.length) filterLines.push('filters the file does not name');

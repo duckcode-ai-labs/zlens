@@ -136,6 +136,18 @@ describe('a saved query as the target', () => {
     expect(mapping.Store).toBe('the column store');
   });
 
+  it('suggests the one number column left on each side, without comparing it', () => {
+    const rows = [{ NATION: 'FRANCE', TOTAL_NET_REVENUE: 1355461540.82 }];
+    const { plan, mapping } = resolveQueryTarget(file('Nation,Net revenue\nFRANCE,1362123458.19\n'), ['NATION', 'TOTAL_NET_REVENUE'], {}, rows);
+    expect(plan.numbers).toEqual([]);
+    expect(plan.notCompared).toEqual(['Net revenue']);
+    expect(plan.suggestedMap).toEqual({ 'Net revenue': 'TOTAL_NET_REVENUE' });
+    expect(mapping['Net revenue']).toContain('its TOTAL_NET_REVENUE may be the same number');
+    // Two candidates, or none: nothing is suggested.
+    expect(resolveQueryTarget(file('Nation,Net revenue\nFRANCE,1\n'), ['NATION', 'A', 'B'], {}, [{ NATION: 'FRANCE', A: 1, B: 2 }]).plan.suggestedMap).toBeUndefined();
+    expect(resolveQueryTarget(file('Nation,Net revenue\nFRANCE,1\n'), ['NATION', 'NOTE'], {}, [{ NATION: 'FRANCE', NOTE: 'x' }]).plan.suggestedMap).toBeUndefined();
+  });
+
   it('stops when a key column is not in the query', () => {
     expect(() => resolveQueryTarget(file('Segment,Revenue\nA,1.5\n'), ['revenue'])).toThrow('changes the rows');
   });

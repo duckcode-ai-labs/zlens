@@ -83,6 +83,20 @@ describe('reading an export', () => {
     expect(readExport(Buffer.from('Region,Sales\nEast,1\nWest Total,2\n'), 'a.csv').totals).toEqual([['West Total', '2']]);
   });
 
+  it('reads a Power BI card export: filters in the label\'s own cell, a blank row, then one column', () => {
+    const card = readExport(Buffer.from('"Applied filters:\nSHIP_YEAR is 1997"\n\n"Total net revenue, 1997"\n33116752392.0799\n'), 'data.csv');
+    expect(card.appliedFilters).toBe('SHIP_YEAR is 1997');
+    expect(card.headers).toEqual(['Total net revenue, 1997']);
+    expect(card.rows).toEqual([['33116752392.0799']]);
+    // Filters one to a row still end at the blank row, and a summarized export's header follows.
+    const bar = readExport(Buffer.from('Applied filters:\nSHIP_YEAR is 1997\n\nNATION,Sum of NET_REVENUE\nFRANCE,1362123458.1902\n'), 'Net revenue by nation, 1997.csv');
+    expect(bar.appliedFilters).toBe('SHIP_YEAR is 1997');
+    expect(bar.headers).toEqual(['NATION', 'Sum of NET_REVENUE']);
+    expect(bar.rows).toEqual([['FRANCE', '1362123458.1902']]);
+    const lineItems = readExport(Buffer.from('Applied filters:\nSHIP_YEAR is 1997\n\nLine items shipped\n911395\n'), 'data (1).csv');
+    expect(lineItems.rows).toEqual([['911395']]);
+  });
+
   it('keeps every Applied filters line', () => {
     const table = readExport(Buffer.from('Applied filters: Region is East\nApplied filters: Year is 2026\nRegion,Sales\nEast,1\n'), 'a.csv');
     expect(table.appliedFilters).toBe('Region is East; Year is 2026');
