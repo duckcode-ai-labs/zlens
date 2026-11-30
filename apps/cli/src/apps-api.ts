@@ -87,6 +87,7 @@ import {
   resolveBlockReplacement,
   notebookBlockPath,
   readBlockSource,
+  formatNumber,
 } from '@zlens/core';
 import {
   defaultPersonaRegistry,
@@ -12849,15 +12850,15 @@ function typeofNumber(value: unknown): number | null {
   return null;
 }
 
-function formatContribution(value: number): string {
-  const rounded = Math.abs(value) >= 100 ? Math.round(value).toLocaleString() : Number(value.toFixed(2)).toLocaleString();
+/** A driver's contribution with its sign: +1,235, -2,500. */
+export function formatContribution(value: number): string {
+  const rounded = formatMetricValue(value);
   return value >= 0 ? `+${rounded}` : `-${rounded.replace(/^-/, '')}`;
 }
 
-function formatMetricValue(value: number): string {
-  const absolute = Math.abs(value);
-  if (absolute >= 100) return Math.round(value).toLocaleString();
-  return Number(value.toFixed(2)).toLocaleString();
+/** A figure in a build note: whole from 100 up (rounding as Math.round does), else up to two decimals. */
+export function formatMetricValue(value: number): string {
+  return Math.abs(value) >= 100 ? formatNumber(value, { maxDecimals: 0, rounding: 'halfCeil' }) : formatNumber(value);
 }
 
 function asRecord(value: unknown): Record<string, unknown> | null {

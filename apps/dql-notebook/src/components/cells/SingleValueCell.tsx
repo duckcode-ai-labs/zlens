@@ -2,9 +2,11 @@ import React, { useMemo } from 'react';
 import { themes, type Theme } from '../../themes/notebook-theme';
 import type { Cell, QueryResult, SingleValueCellConfig, ThemeMode } from '../../store/types';
 import { aggregate } from '../../utils/aggregate';
+import { formatDuration, formatNumber, formatPlainNumber } from '@zlens/core/apps/value-format';
 import { classifyColumns } from '../../utils/semantic-fields';
 import { SemanticFieldPicker, NoSemanticBindingNote } from './SemanticFieldPicker';
 import { CellEmptyState } from './CellEmptyState';
+import { KpiCard } from '../output/KpiCard';
 
 interface SingleValueCellProps {
   cell: Cell;
@@ -41,23 +43,19 @@ function computeAggregate(result: QueryResult, column: string | undefined, aggre
   return aggregate(result.rows.map((r) => r[column]), aggregation);
 }
 
-function formatValue(n: number | null, format: Format): string {
+/** The card's figure in its chosen format, through the one core formatter (always en-US, like the rest of the app). */
+export function singleValueText(n: number | null, format: Format): string {
   if (n === null) return '—';
   switch (format) {
     case 'currency':
-      return n.toLocaleString(undefined, { style: 'currency', currency: 'USD', maximumFractionDigits: 2 });
+      return formatNumber(n, { style: 'currency', currency: 'USD' });
     case 'percent':
-      return `${(n * 100).toFixed(1)}%`;
-    case 'duration': {
-      if (n < 60) return `${n.toFixed(1)}s`;
-      if (n < 3600) return `${(n / 60).toFixed(1)}m`;
-      return `${(n / 3600).toFixed(1)}h`;
-    }
+      return `${formatPlainNumber(n * 100, 1)}%`;
+    case 'duration':
+      return formatDuration(n);
     case 'number':
     default:
-      return Math.abs(n) >= 1000
-        ? n.toLocaleString(undefined, { maximumFractionDigits: 2 })
-        : n.toFixed(Number.isInteger(n) ? 0 : 2);
+      return Math.abs(n) >= 1000 ? formatNumber(n) : formatPlainNumber(n, Number.isInteger(n) ? 0 : 2);
   }
 }
 
@@ -104,7 +102,7 @@ export function SingleValueCell({ cell, cells, index, themeMode, onUpdate }: Sin
     );
   }
 
-  const formatted = formatValue(value, format);
+  const formatted = singleValueText(value, format);
 
   const inputStyle: React.CSSProperties = {
     background: t.editorBg,
@@ -238,17 +236,9 @@ export function SingleValueCell({ cell, cells, index, themeMode, onUpdate }: Sin
           >
             {config.label ?? `${aggregation.toUpperCase()}${config.metric ? ` · ${config.metric}` : ''}`}
           </div>
-          <div
-            style={{
-              fontSize: 42,
-              fontWeight: 700,
-              fontFamily: t.font,
-              color: t.textPrimary,
-              lineHeight: 1.1,
-              letterSpacing: '-0.02em',
-            }}
-          >
-            {formatted}
+          <div style={{ minHeight: 54 }}>
+            {/* The one KPI component, with this card's own chosen format. */}
+            <KpiCard result={result} label={config.label ?? 'Single value'} value={formatted} themeMode={themeMode} />
           </div>
           <div style={{ fontSize: 10, color: t.textMuted, fontFamily: t.fontMono }}>
             from {result.rows.length.toLocaleString()} rows

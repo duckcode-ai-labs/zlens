@@ -16,6 +16,8 @@
  * points the user at re-asking as a fresh query for the exact full-set figure.
  */
 
+import { formatNumber as formatCoreNumber } from '@zlens/core';
+
 export type ResultSetAggregate = 'avg' | 'sum' | 'count' | 'min' | 'max' | 'median';
 
 export interface ResultSetOperation {
@@ -226,11 +228,11 @@ function resolveTargetColumn(op: ResultSetOperation, prior: PriorResultData): nu
   return -1;
 }
 
-function formatNumber(value: number): string {
+export function formatResultNumber(value: number): string {
   const rounded = Math.abs(value) >= 1000 || Number.isInteger(value)
     ? Math.round(value * 100) / 100
     : Math.round(value * 10000) / 10000;
-  return rounded.toLocaleString('en-US');
+  return formatCoreNumber(rounded, { maxDecimals: 3 });
 }
 
 /**
@@ -256,8 +258,8 @@ export function computeResultSetOperation(
     const total = ofRowCount ?? coveredRows;
     return {
       text: partial
-        ? `The result had ${formatNumber(total)} rows (${coveredRows} are shown above).`
-        : `There are ${formatNumber(total)} rows in the result above.`,
+        ? `The result had ${formatResultNumber(total)} rows (${coveredRows} are shown above).`
+        : `There are ${formatResultNumber(total)} rows in the result above.`,
       coveredRows,
       ofRowCount,
       partial,
@@ -305,7 +307,7 @@ export function computeResultSetOperation(
     default: return null;
   }
   return {
-    text: `The ${verb} of ${columnName} is ${formatNumber(computed)}${scopeNote}.`,
+    text: `The ${verb} of ${columnName} is ${formatResultNumber(computed)}${scopeNote}.`,
     targetColumn: columnName,
     coveredRows,
     ofRowCount,

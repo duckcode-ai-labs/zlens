@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { parseDashboardDocument } from './dashboard-document.js';
-import { formatInUnits, readDashboardVizStyle, tableRowsPerPage } from './viz-style.js';
+import { readDashboardVizStyle, tableRowsPerPage } from './viz-style.js';
+import { formatInUnits } from './value-format.js';
 
 const page = (style: unknown) => JSON.stringify({
   version: 1,

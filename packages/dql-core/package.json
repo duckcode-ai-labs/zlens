@@ -47,6 +47,14 @@
       "types": "./dist/apps/viz-style.d.ts",
       "import": "./dist/apps/viz-style.js"
     },
+    "./apps/kpi-view": {
+      "types": "./dist/apps/kpi-view.d.ts",
+      "import": "./dist/apps/kpi-view.js"
+    },
+    "./apps/value-format": {
+      "types": "./dist/apps/value-format.d.ts",
+      "import": "./dist/apps/value-format.js"
+    },
     "./apps/grid-layout": {
       "types": "./dist/apps/grid-layout.d.ts",
       "import": "./dist/apps/grid-layout.js"

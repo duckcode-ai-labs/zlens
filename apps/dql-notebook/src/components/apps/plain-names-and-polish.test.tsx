@@ -17,7 +17,7 @@ import { appHeaderTitle, formatBusinessLabel } from './app-text';
 import { proposeDatasetCrossFilterLinks } from './app-dataset-interactions';
 import { personaSwitcherUseful } from './PersonaSwitcher';
 import { tableRowCountLabel } from '../output/TableOutput';
-import { kpiValueFontSize } from '../output/ChartOutput';
+import { kpiValueFontSize } from '../output/KpiCard';
 import { appDataSameNameOrigins } from './builder/app-data-names';
 import { DataPanel } from './builder/DataPanel';
 import { AddDataBrowser } from './builder/AddDataBrowser';

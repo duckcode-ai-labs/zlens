@@ -1,7 +1,149 @@
-import { formatYearValue, isYearLikeColumn } from '@zlens/core/apps/year-values';
-import { formatInUnits } from '@zlens/core/apps/viz-style';
+/**
+ * The one number formatter (R3, 30 Nov 2026 dashboard review). Tables, charts,
+ * KPIs, exports, story values, Ask answers and the CLI all format numbers
+ * here, so a change to how a number reads lands everywhere at once.
+ *
+ * - `formatNumber` is the primitive: every other function, and every caller
+ *   that needs its own style (plain digits for answer prose, a fixed unit for
+ *   chart labels), goes through it.
+ * - `formatDisplayValue` is how a value reads in the product: it picks the
+ *   kind (currency, percent, year, date, identifier) from the column's units
+ *   contract, or else from its name and values.
+ *
+ * Browser-safe: no Node imports. Always en-US, so the server and every
+ * reader's browser show the same text.
+ */
+import { formatYearValue, isYearLikeColumn } from './year-values.js';
+import type { DashboardNumberUnits } from './viz-style.js';
 
 export { formatYearValue, isYearLikeColumn };
+
+/** How a number is written. Every field is optional; the default is up to two decimals, grouped. */
+export interface NumberFormatSpec {
+  /** Exactly this many decimals. */
+  decimals?: number;
+  /** At most this many decimals (default 2 when `decimals` is unset). */
+  maxDecimals?: number;
+  /** At least this many decimals. */
+  minDecimals?: number;
+  /** Thousands separators (default true). */
+  grouping?: boolean;
+  /** `compact` picks a unit per value: 1.4B, 911.4K. */
+  notation?: 'standard' | 'compact';
+  style?: 'decimal' | 'currency' | 'percent';
+  /** ISO currency for `style: 'currency'` (default USD). */
+  currency?: string;
+  /**
+   * How a value halfway between two results rounds. `halfExpand` (the
+   * default, and `toFixed`'s) goes away from zero; `halfCeil` goes up, as
+   * `Math.round` does.
+   */
+  rounding?: 'halfExpand' | 'halfCeil';
+}
+
+type IntlOptions = Intl.NumberFormatOptions & { roundingMode?: 'halfExpand' | 'halfCeil' };
+
+const NUMBER_FORMATS = new Map<string, Intl.NumberFormat>();
+
+/** A cached en-US formatter: building one per value was most of a large table's render time. */
+function numberFormat(options: IntlOptions): Intl.NumberFormat {
+  const key = JSON.stringify(options);
+  let format = NUMBER_FORMATS.get(key);
+  if (!format) {
+    format = new Intl.NumberFormat('en-US', options);
+    if (NUMBER_FORMATS.size < 500) NUMBER_FORMATS.set(key, format);
+  }
+  return format;
+}
+
+/** A number as text: the primitive every formatter here uses. */
+export function formatNumber(value: number, spec: NumberFormatSpec = {}): string {
+  const options: IntlOptions = {};
+  if (spec.style === 'currency') {
+    options.style = 'currency';
+    options.currency = spec.currency && /^[A-Z]{3}$/.test(spec.currency) ? spec.currency : 'USD';
+  } else if (spec.style === 'percent') {
+    options.style = 'percent';
+  }
+  if (spec.notation === 'compact') options.notation = 'compact';
+  if (spec.grouping === false) options.useGrouping = false;
+  if (spec.decimals !== undefined) {
+    options.minimumFractionDigits = spec.decimals;
+    options.maximumFractionDigits = spec.decimals;
+  } else {
+    if (spec.minDecimals !== undefined) options.minimumFractionDigits = spec.minDecimals;
+    options.maximumFractionDigits = Math.max(spec.maxDecimals ?? 2, spec.minDecimals ?? 0);
+  }
+  if (spec.rounding === 'halfCeil') options.roundingMode = 'halfCeil';
+  return numberFormat(options).format(value);
+}
+
+/**
+ * Digits only, no separators, as `String` and `toFixed` write them: for answer prose an AI checks number by
+ * number, and for text a machine reads. A whole number stays whole; any other value gets `decimals` (default 2).
+ */
+export function formatPlainNumber(value: number, decimals?: number): string {
+  if (!Number.isFinite(value)) return String(value);
+  // `|| 0`: a whole -0 reads "0", as String(-0) does.
+  if (decimals === undefined && Number.isInteger(value)) return formatNumber(value || 0, { grouping: false, maxDecimals: 0 });
+  return formatNumber(value, { decimals: decimals ?? 2, grouping: false });
+}
+
+/** Short numbers with a unit picked per value: 1.4B, 911.4K; `decimals` fixes the digits (33.12B). */
+export function formatCompactNumber(value: number, decimals?: number): string {
+  return formatNumber(value, decimals !== undefined ? { notation: 'compact', decimals } : { notation: 'compact', maxDecimals: 1 });
+}
+
+const UNIT_SCALE: Record<'thousands' | 'millions' | 'billions', { divisor: number; suffix: string }> = {
+  thousands: { divisor: 1e3, suffix: 'K' },
+  millions: { divisor: 1e6, suffix: 'M' },
+  billions: { divisor: 1e9, suffix: 'B' },
+};
+
+/**
+ * A number in a fixed unit: `1,362.1M` for millions with one decimal, `1,362,123,458.19` for none.
+ * Undefined for `auto` or no unit, so the caller keeps its own format. Units default to one decimal.
+ */
+export function formatInUnits(value: number, units: DashboardNumberUnits | undefined, decimals?: number, spec: Pick<NumberFormatSpec, 'grouping'> = {}): string | undefined {
+  if (!units || units === 'auto' || !Number.isFinite(value)) return undefined;
+  const digits = decimals ?? (units === 'none' ? undefined : 1);
+  const options: NumberFormatSpec = { ...spec, ...(digits === undefined ? { maxDecimals: 2 } : { decimals: digits }) };
+  if (units === 'none') return formatNumber(value, options);
+  const { divisor, suffix } = UNIT_SCALE[units];
+  return `${formatNumber(value / divisor, options)}${suffix}`;
+}
+
+/** A story or summary figure: short from a million up, whole amounts of money without cents. */
+export function formatStoryValue(value: number | string | null, unit?: { kind: 'currency' | 'percent' | 'number'; currency?: string }): string {
+  if (value === null || value === undefined) return '—';
+  if (typeof value === 'string') return value;
+  if (!Number.isFinite(value)) return '—';
+  if (unit?.kind === 'percent') {
+    // Ratios are stored 0..1; percent deltas arrive as percent points.
+    const points = Math.abs(value) <= 1.5 ? value * 100 : value;
+    return `${formatNumber(points)}%`;
+  }
+  const compact = Math.abs(value) >= 1_000_000;
+  if (unit?.kind === 'currency') {
+    return formatNumber(value, {
+      style: 'currency',
+      currency: unit.currency || 'USD',
+      notation: compact ? 'compact' : 'standard',
+      // Whole amounts read as "$70", not "$70.00".
+      minDecimals: compact || Number.isInteger(value) || Math.abs(value) >= 100 ? 0 : 2,
+      maxDecimals: compact ? 1 : Math.abs(value) >= 100 ? 0 : 2,
+    });
+  }
+  return formatNumber(value, { notation: compact ? 'compact' : 'standard', maxDecimals: compact ? 1 : 2 });
+}
+
+/** A length of time in seconds, in its largest unit: 42.0s, 3.5m, 2.1h. */
+export function formatDuration(seconds: number): string {
+  const one = (value: number) => formatNumber(value, { decimals: 1, grouping: false });
+  if (seconds < 60) return `${one(seconds)}s`;
+  if (seconds < 3600) return `${one(seconds / 60)}m`;
+  return `${one(seconds / 3600)}h`;
+}
 
 export type DisplayValueKind =
   | 'currency'
@@ -83,12 +225,8 @@ export function inferDisplayValueKind(column: string, values: unknown[] = [], fo
   return 'text';
 }
 
-function numberOptions(compact: boolean, integer = false): Intl.NumberFormatOptions {
-  return compact
-    ? { notation: 'compact', maximumFractionDigits: 1 }
-    : integer
-      ? { maximumFractionDigits: 0 }
-      : { maximumFractionDigits: 2 };
+function numberSpec(compact: boolean, integer = false): NumberFormatSpec {
+  return compact ? { notation: 'compact', maxDecimals: 1 } : { maxDecimals: integer ? 0 : 2 };
 }
 
 /** The units contract a result may carry per column; it wins over every name heuristic. */
@@ -132,7 +270,7 @@ export function formatDisplayValue(
   const numeric = numericValue(value);
   // Percentage points are a difference of two percentages, never re-scaled; a share is a percent (below).
   if (options.meta?.kind === 'percent' && options.meta.unit === 'percentage_points' && numeric !== undefined) {
-    return `${new Intl.NumberFormat('en-US', { maximumFractionDigits: options.meta.decimals ?? 1 }).format(numeric)} pp`;
+    return `${formatNumber(numeric, { maxDecimals: options.meta.decimals ?? 1 })} pp`;
   }
   const kind = options.meta ? kindFromMeta(options.meta) : inferDisplayValueKind(column, values, options.format);
   // A field's own format, set on the tile's shelves, wins over the view's.
@@ -144,7 +282,7 @@ export function formatDisplayValue(
       ? Number(value.slice(0, 4))
       : numeric;
     if (year !== undefined && Number.isInteger(year)) {
-      return new Intl.NumberFormat('en-US', { useGrouping: false, maximumFractionDigits: 0 }).format(year);
+      return formatNumber(year, { grouping: false, maxDecimals: 0 });
     }
   }
   if (kind === 'month') {
@@ -167,27 +305,27 @@ export function formatDisplayValue(
       // governed unit retain the established USD fallback.
       const currency = options.meta?.unit && /^[A-Z]{3}$/.test(options.meta.unit) ? options.meta.unit : 'USD';
       const compactDigits = fixed ?? 1;
-      return new Intl.NumberFormat('en-US', {
+      return formatNumber(numeric, {
         style: 'currency',
         currency,
         // Compact currency sets its minimum explicitly: Node 24's ICU changed
         // the implied minimum ($60 instead of $60.0). Keep the currency's own
         // digits, capped at the compact maximum, on every Node version.
         ...(compact
-          ? { notation: 'compact', minimumFractionDigits: Math.min(currencyFractionDigits(currency), compactDigits), maximumFractionDigits: compactDigits }
-          : { minimumFractionDigits: fixed ?? 2, maximumFractionDigits: fixed ?? 2 }),
-      }).format(numeric);
+          ? { notation: 'compact', minDecimals: Math.min(currencyFractionDigits(currency), compactDigits), maxDecimals: compactDigits }
+          : { decimals: fixed ?? 2 }),
+      });
     }
     if (kind === 'percent') {
       // A declared fraction is a fraction whatever its magnitude, a declared percent is already on the 0-100 scale
       // (58.8 is 58.8%, never "58.8 pp": V13, Q14); only an undeclared value is guessed.
       const normalized = options.meta?.unit === 'fraction' ? numeric : options.meta?.unit === 'percent' ? numeric / 100 : Math.abs(numeric) <= 1 ? numeric : numeric / 100;
-      return new Intl.NumberFormat('en-US', { style: 'percent', ...(fixed !== undefined ? { minimumFractionDigits: fixed } : {}), maximumFractionDigits: fixed ?? options.meta?.decimals ?? 2 }).format(normalized);
+      return formatNumber(normalized, { style: 'percent', ...(fixed !== undefined ? { minDecimals: fixed } : {}), maxDecimals: fixed ?? options.meta?.decimals ?? 2 });
     }
-    if (fixed !== undefined && !compact) return new Intl.NumberFormat('en-US', { minimumFractionDigits: fixed, maximumFractionDigits: fixed }).format(numeric);
+    if (fixed !== undefined && !compact) return formatNumber(numeric, { decimals: fixed });
     // Short numbers keep the decimals the author chose: 33.12B with two, not 33.1B.
-    if (fixed !== undefined && compact) return new Intl.NumberFormat('en-US', { notation: 'compact', minimumFractionDigits: fixed, maximumFractionDigits: fixed }).format(numeric);
-    return new Intl.NumberFormat('en-US', numberOptions(compact, kind === 'integer')).format(numeric);
+    if (fixed !== undefined && compact) return formatCompactNumber(numeric, fixed);
+    return formatNumber(numeric, numberSpec(compact, kind === 'integer'));
   }
   if (kind === 'boolean') return value ? 'Yes' : 'No';
   if (kind === 'json' || typeof value === 'object') return JSON.stringify(value);
@@ -196,11 +334,11 @@ export function formatDisplayValue(
 
 function currencySymbol(unit?: string): string {
   const currency = unit && /^[A-Z]{3}$/.test(unit) ? unit : 'USD';
-  return new Intl.NumberFormat('en-US', { style: 'currency', currency }).formatToParts(0).find((part) => part.type === 'currency')?.value ?? '';
+  return numberFormat({ style: 'currency', currency }).formatToParts(0).find((part) => part.type === 'currency')?.value ?? '';
 }
 
 function currencyFractionDigits(currency: string): number {
-  return new Intl.NumberFormat('en-US', { style: 'currency', currency }).resolvedOptions().minimumFractionDigits ?? 2;
+  return numberFormat({ style: 'currency', currency }).resolvedOptions().minimumFractionDigits ?? 2;
 }
 
 export function formatChartValue(column: string, value: number, format?: string, meta?: DisplayColumnMeta): string {

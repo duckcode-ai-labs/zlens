@@ -1,5 +1,5 @@
 import type { QueryResult } from '../../store/types';
-import { formatDisplayValue, type DisplayColumnMeta } from '../../utils/value-format';
+import { formatDisplayValue, type DisplayColumnMeta } from '@zlens/core/apps/value-format';
 
 /**
  * Value formatting and column heuristics shared by the dashboard renderer and

@@ -93,7 +93,7 @@ import type { DashboardVizEncoding } from '@zlens/core/apps/viz-encoding';
 import { applyShowMe, showMeFactsFromDescriptor, showMeFirstChoice, showMeInputFromQuery } from '@zlens/core/apps/show-me';
 import { pivotLayout, withPivotRollups, withoutRollups, type PivotTotals } from '@zlens/core/apps/pivot';
 import { PivotTable } from './PivotTable';
-import { KpiCard, usesKpiCard } from './KpiCard';
+import { KpiCard, usesKpiCard } from '../output/KpiCard';
 import { AddDataBrowser } from './builder/AddDataBrowser';
 import { DataStep } from './builder/DataStep';
 import { QuickStartStep, QuickTilesPanel } from './builder/QuickChoices';

@@ -3,7 +3,7 @@ import { Braces, CalendarDays, Hash, ToggleLeft, Type, type LucideIcon } from 'l
 import { themes, type Theme, type ThemeMode } from '../../themes/notebook-theme';
 import type { QueryResult } from '../../store/types';
 import { inferColumnKind, type ColumnKind } from '../../utils/column-kind';
-import { formatDisplayValue } from '../../utils/value-format';
+import { formatDisplayValue } from '@zlens/core/apps/value-format';
 import { readableColumnLabel } from '../../utils/column-label';
 import { useHostUi } from '../../host/host-ui';
 import { EXPORT_LABELS, type ExportFormat } from '../../api/exports';

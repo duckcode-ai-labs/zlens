@@ -81,7 +81,8 @@ const REQUIRED_TEST_FILES = [
 // 200 with a source's own words against a Describe with AI question (app-builder-source-match.test.ts, +1 file, +5 tests).
 // 201 with the V2 Ask answer fixes (ask-pipeline/v2-answers.test.ts, +1 file, +8 tests).
 // 202 with the Ask readiness check (providers/cortex-ask-readiness.test.ts, +1 file, +7 tests).
-const EXPECTED_TEST_FILES = 202;
+// 203 with R3, one number formatter (number-format-parity.test.ts, +1 file, +4 tests).
+const EXPECTED_TEST_FILES = 203;
 // Keep the aggregate receipt exact. The Ask pipeline suites (intent contract,
 // vocabulary, governed defaults and host proofs, prepare tiers), the engine,
 // observability, retrieval, semantic-proof, research-ledger, conversation and
@@ -241,10 +242,12 @@ const EXPECTED_TEST_FILES = 202;
 // read-only query, and read at once however long the reply (ask-pipeline/prepare/sql-checks.test.ts +6; V18 gate).
 // 2971 with "Not in this data" keeping the drafter's reason after what is missing (ask-pipeline/v2-answers.test.ts +1;
 // V18 test).
-const EXPECTED_TESTS = 2971;
+// 2975 with R3: answer prose, narration, follow-up and story figures pinned to their outputs on the one core
+// formatter (number-format-parity.test.ts +4).
+const EXPECTED_TESTS = 2975;
 // The heavy lane's share of EXPECTED_TESTS (catalog.test.ts 77 + project-state.test.ts 4), pinned so
 // a lane run on its own (CI runs the two lanes as separate steps) is audited as exactly as both together.
-// The ordinary lane's share is the difference: 2890.
+// The ordinary lane's share is the difference: 2894.
 const EXPECTED_HEAVY_TESTS = 81;
 
 const LANES = ['all', 'ordinary', 'heavy'];

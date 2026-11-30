@@ -11,7 +11,7 @@
  * only ever describes data the loop already executed against governed sources.
  */
 
-import { nonMeasureColumnRole } from '@zlens/core';
+import { formatInUnits, formatPlainNumber, nonMeasureColumnRole } from '@zlens/core';
 
 export interface NarrateResultData {
   columns: string[];
@@ -113,10 +113,10 @@ function deterministicNarrate(input: NarrateInput, maxFindings: number): Narrate
 
     let summary = `${rows.length} ${label ?? "row"}${rows.length === 1 ? "" : "s"} analyzed`;
     if (top) {
-      summary += `: ${top.label} leads ${value} at ${formatNumber(top.value)}`;
+      summary += `: ${top.label} leads ${value} at ${formatNarrationNumber(top.value)}`;
       if (total > 0) summary += ` (${formatPct(top.value / total)})`;
       summary += ".";
-      findings.push(`${top.label} is the largest ${label ?? "entry"} at ${formatNumber(top.value)}${total > 0 ? ` (${formatPct(top.value / total)} of ${value})` : ""}.`);
+      findings.push(`${top.label} is the largest ${label ?? "entry"} at ${formatNarrationNumber(top.value)}${total > 0 ? ` (${formatPct(top.value / total)} of ${value})` : ""}.`);
     }
     if (total > 0 && ranked.length >= 3) {
       const topThree = ranked.slice(0, 3).reduce((sum, entry) => sum + entry.value, 0);
@@ -124,7 +124,7 @@ function deterministicNarrate(input: NarrateInput, maxFindings: number): Narrate
     }
     const bottom = ranked[ranked.length - 1];
     if (bottom && ranked.length >= 4 && bottom.label !== top?.label) {
-      findings.push(`${bottom.label} is the smallest at ${formatNumber(bottom.value)}.`);
+      findings.push(`${bottom.label} is the smallest at ${formatNarrationNumber(bottom.value)}.`);
     }
   } else {
     findings.push(`${rows.length} rows returned across columns: ${(result?.columns ?? []).slice(0, 6).join(", ")}.`);
@@ -157,8 +157,8 @@ function buildPerItemInsight(items?: NarrateItem[]): Record<string, string> | un
     const top = ranked[0];
     if (!top) continue;
     out[item.id] = total > 0
-      ? `${top.label} leads at ${formatNumber(top.value)} (${formatPct(top.value / total)}).`
-      : `${top.label} leads at ${formatNumber(top.value)}.`;
+      ? `${top.label} leads at ${formatNarrationNumber(top.value)} (${formatPct(top.value / total)}).`
+      : `${top.label} leads at ${formatNarrationNumber(top.value)}.`;
   }
   return Object.keys(out).length > 0 ? out : undefined;
 }
@@ -282,11 +282,12 @@ function toNumber(value: unknown): number | undefined {
   return undefined;
 }
 
-function formatNumber(value: number): string {
+/** A finding's figure: 1.4M, 911.4K, 12.35, through the one core formatter. */
+export function formatNarrationNumber(value: number): string {
   const abs = Math.abs(value);
-  if (abs >= 1_000_000) return `${(value / 1_000_000).toFixed(1)}M`;
-  if (abs >= 1_000) return `${(value / 1_000).toFixed(1)}K`;
-  return Number.isInteger(value) ? String(value) : value.toFixed(2);
+  if (abs >= 1_000_000) return formatInUnits(value, 'millions', 1, { grouping: false }) ?? formatPlainNumber(value);
+  if (abs >= 1_000) return formatInUnits(value, 'thousands', 1, { grouping: false }) ?? formatPlainNumber(value);
+  return formatPlainNumber(value);
 }
 
 function formatPct(ratio: number): string {

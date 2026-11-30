@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { QueryResult } from '../../store/types';
 import { buildVizOption } from '../output/echarts/viz-option';
-import { formatDisplayValue } from '../../utils/value-format';
+import { formatDisplayValue } from '@zlens/core/apps/value-format';
 import { encodedTileResult, mergeDashboardTileChartConfig } from './dashboard-chart-config';
 
 const byRegion: QueryResult = {

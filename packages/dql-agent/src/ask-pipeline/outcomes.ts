@@ -1,3 +1,4 @@
+import { formatPlainNumber } from '@zlens/core';
 import { describeIntent, type AnalyticalIntentV1 } from './intent.js';
 import { withoutTrailing } from '../text-ends.js';
 import { relationName, type ExecutedRows, type ResultColumnMeta, type WarehouseFailure } from './execute.js';
@@ -176,13 +177,13 @@ export function formatValue(value: unknown, meta?: ResultColumnMeta): string {
     if (meta.kind === 'percent') {
       // `fraction` is 0.588; `percent` and `percentage_points` are already on the 0-100 scale.
       const points = meta.unit === 'percentage_points' || meta.unit === 'percent' ? value : value * 100;
-      return meta.unit === 'percentage_points' ? `${points.toFixed(meta.decimals ?? 1)} pp` : `${points.toFixed(meta.decimals ?? 1)}%`;
+      return meta.unit === 'percentage_points' ? `${formatPlainNumber(points, meta.decimals ?? 1)} pp` : `${formatPlainNumber(points, meta.decimals ?? 1)}%`;
     }
-    if (meta.kind === 'count') return String(Math.round(value));
-    if (meta.kind === 'currency') return value.toFixed(meta.decimals ?? 2);
-    if (meta.decimals !== undefined) return value.toFixed(meta.decimals);
+    if (meta.kind === 'count') return formatPlainNumber(Math.round(value));
+    if (meta.kind === 'currency') return formatPlainNumber(value, meta.decimals ?? 2);
+    if (meta.decimals !== undefined) return formatPlainNumber(value, meta.decimals);
   }
-  if (typeof value === 'number') return Number.isInteger(value) ? String(value) : value.toFixed(2);
+  if (typeof value === 'number') return formatPlainNumber(value);
   if (value instanceof Date) return Number.isFinite(value.getTime()) ? formatValue(value.toISOString()) : 'null';
   if (typeof value === 'string') {
     const date = UTC_MIDNIGHT.exec(value);

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { formatChartValue, formatDisplayValue, inferDisplayValueKind, isIdentifierColumn } from './value-format';
+import { formatChartValue, formatDisplayValue, inferDisplayValueKind, isIdentifierColumn } from './value-format.js';
 
 describe('semantic value formatting', () => {
   it('renders monetary measures consistently', () => {
