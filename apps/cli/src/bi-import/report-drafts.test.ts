@@ -2,7 +2,7 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { readPowerBiReportQuestions } from './powerbi-report.js';
-import { LEAVE_OUT, matchReportTables, reportDraftSources, reportQuestionSql, type ReportDatabaseTable } from './report-drafts.js';
+import { LEAVE_OUT, matchReportTables, reportDraftSources, reportQuestionKey, reportQuestionSql, type ReportDatabaseTable } from './report-drafts.js';
 import type { BiReportCondition, BiReportQuestion } from './types.js';
 
 const FIXTURE = join(__dirname, '..', '..', 'test', 'fixtures', 'powerbi-pbix', 'net-revenue-by-nation-1997', 'Report');
@@ -146,28 +146,58 @@ describe('a visual as SQL', () => {
 });
 
 describe("a report's visuals as query drafts", () => {
-  it('makes one SQL source per visual on a matched table, saying where it came from and its filters', () => {
+  it('makes one SQL source per question on a matched table, saying where it came from and its filters', () => {
     const drafted = reportDraftSources({ report: demoReport(), displayPath: 'reports/net-revenue-by-nation-1997.pbix', tables: [NATION, REVENUE], driver: 'snowflake' });
+    // The bar chart and the table ask the same (M7): one draft, named by the bar chart's title, its columns by the table's.
     expect(drafted.sources.map((source) => source.path)).toEqual([
       'reports/net-revenue-by-nation-1997.pbix#Page 1/Net revenue by nation, 1997',
       'reports/net-revenue-by-nation-1997.pbix#Page 1/Line items shipped, 1997',
       'reports/net-revenue-by-nation-1997.pbix#Page 1/Total net revenue, 1997',
-      'reports/net-revenue-by-nation-1997.pbix#Page 1/Net revenue by Nation',
     ]);
-    const content = drafted.sources[3]!.content;
-    expect(content).toMatch(/^-- name: Net revenue by Nation\n-- description: Sum of NET_REVENUE by NATION from 'TPCH revenue', where SHIP_YEAR is 1997\. The tableEx "Net revenue by Nation" on page Page 1 of the Power BI report net-revenue-by-nation-1997\.pbix, with 'TPCH revenue' read from TPCH\.TPCH_REVENUE\.\n/);
+    const content = drafted.sources[0]!.content;
+    expect(content).toMatch(/^-- name: Net revenue by nation, 1997\n-- description: Sum of NET_REVENUE by NATION from 'TPCH revenue', where SHIP_YEAR is 1997\. The clusteredBarChart "Net revenue by nation, 1997" and the tableEx "Net revenue by Nation" on page Page 1 of the Power BI report net-revenue-by-nation-1997\.pbix, with 'TPCH revenue' read from TPCH\.TPCH_REVENUE\.\n/);
+    expect(content).toContain('-- zlens-note: "Net revenue by nation, 1997" asks the same as "Net revenue by Nation", so they share this draft: one query to check and certify, 2 tiles.');
     expect(content).toContain("-- zlens-note: The visual's filters, kept in the SQL: SHIP_YEAR is 1997. Compared with the visual's export, they count as stated filters.");
+    expect(content).toContain('NATION AS "Nation"');
     expect(content.endsWith('ORDER BY "Net revenue" DESC\n')).toBe(true);
     expect(drafted.sources.every((source) => source.sourceKind === 'powerbi-project')).toBe(true);
     expect(drafted.skipped).toEqual([]);
-    expect(drafted.drafts[3]).toEqual({
+    expect(drafted.drafts[0]).toEqual({
       fingerprints: ['select nation as "Nation",sum(net_revenue)as "Net revenue" from analytics.tpch.tpch_revenue where ship_year=1997 group by nation order by "Net revenue" desc'],
-      name: 'Net revenue by Nation',
-      sourcePath: 'reports/net-revenue-by-nation-1997.pbix#Page 1/Net revenue by Nation',
+      name: 'Net revenue by nation, 1997',
+      sourcePath: 'reports/net-revenue-by-nation-1997.pbix#Page 1/Net revenue by nation, 1997',
       report: 'net-revenue-by-nation-1997.pbix',
       visual: 'Net revenue by Nation',
+      visuals: ['Net revenue by nation, 1997', 'Net revenue by Nation'],
       filters: [{ column: 'SHIP_YEAR', words: 'SHIP_YEAR is 1997', level: 'page' }],
     });
+    expect(drafted.drafts[1]).not.toHaveProperty('visuals');
+    // Both visuals' tiles read the one draft, by the draft's column names.
+    const visuals = drafted.pages[0]!.visuals;
+    expect(visuals.map((visual) => [visual.visualType, visual.draft, visual.groupBy, visual.values])).toEqual([
+      ['clusteredBarChart', 'reports/net-revenue-by-nation-1997.pbix#Page 1/Net revenue by nation, 1997', ['Nation'], ['Net revenue']],
+      ['cardVisual', 'reports/net-revenue-by-nation-1997.pbix#Page 1/Line items shipped, 1997', [], ['Line items shipped, 1997']],
+      ['cardVisual', 'reports/net-revenue-by-nation-1997.pbix#Page 1/Total net revenue, 1997', [], ['Total net revenue, 1997']],
+      ['tableEx', 'reports/net-revenue-by-nation-1997.pbix#Page 1/Net revenue by nation, 1997', ['Nation'], ['Net revenue']],
+    ]);
+  });
+
+  it('shares a draft only between visuals that ask the same: same table, groups, sums and filters', () => {
+    const base: Pick<BiReportQuestion, 'entity' | 'groupBy' | 'values' | 'filters'> = {
+      entity: 'TPCH revenue',
+      groupBy: [{ column: 'NATION', label: 'Nation' }],
+      values: [{ column: 'NET_REVENUE', aggregate: 'sum', label: 'Net revenue' }],
+      filters: [{ level: 'page', entity: 'TPCH revenue', column: 'SHIP_YEAR', words: 'SHIP_YEAR is 1997', condition: { kind: 'compare', column: 'SHIP_YEAR', operator: '=', value: { kind: 'number', value: 1997 } } }],
+    };
+    const key = reportQuestionKey(base);
+    // Names and case do not matter.
+    expect(reportQuestionKey({ ...base, groupBy: [{ column: 'nation', label: 'NATION' }], values: [{ column: 'net_revenue', aggregate: 'sum', label: 'Sum of NET_REVENUE' }] })).toBe(key);
+    // What it asks does.
+    expect(reportQuestionKey({ ...base, values: [{ column: 'NET_REVENUE', aggregate: 'avg', label: 'Net revenue' }] })).not.toBe(key);
+    expect(reportQuestionKey({ ...base, groupBy: [{ column: 'REGION', label: 'Region' }] })).not.toBe(key);
+    expect(reportQuestionKey({ ...base, filters: [] })).not.toBe(key);
+    expect(reportQuestionKey({ ...base, filters: [{ ...base.filters[0]!, condition: { kind: 'compare', column: 'SHIP_YEAR', operator: '=', value: { kind: 'number', value: 1996 } } }] })).not.toBe(key);
+    expect(reportQuestionKey({ ...base, entity: 'Other' })).not.toBe(key);
   });
 
   it('lists each visual of a table not matched, or left out, with why', () => {

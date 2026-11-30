@@ -56,7 +56,10 @@ export interface ReportDraftRecord {
   name: string;
   sourcePath: string;
   report: string;
+  /** The visual whose columns the draft is named after. */
   visual: string;
+  /** Every visual that shares this draft (M7), when more than one does. */
+  visuals?: string[];
   filters: Array<{ column: string; words: string; level: string }>;
 }
 
@@ -302,40 +305,101 @@ export function reportDraftSources(input: {
   const result: ReportDrafts = { sources: [], skipped: [], tables: matches, drafts: [], pages: reportPages(report, fileName) };
   const byEntity = new Map(matches.map((match) => [match.entity, match]));
   const pageVisual = (question: BiReportQuestion) => result.pages.find((page) => page.page === question.page)?.visuals.find((visual) => visual.id === question.id);
-  for (const question of report.questions) {
-    if (question.leftOut) continue;
-    const path = reportQuestionPath(displayPath, question);
-    const match = byEntity.get(question.entity);
+  const usedPaths = new Set<string>();
+  // Visuals left out are listed in report order.
+  const skipped: Array<{ order: number; item: ReportDrafts['skipped'][number] }> = [];
+  for (const group of sharedQuestions(report.questions.filter((question) => !question.leftOut))) {
+    const primary = group.primary;
+    const match = byEntity.get(primary.entity);
     const table = match?.table ? input.tables?.find((candidate) => candidate.id === match.table!.id) : undefined;
     if (!match || !table) {
-      const reason = match?.status === 'left-out' ? match.reason! : `'${question.entity}' is not matched to a table yet.${match?.reason ? ` ${match.reason}` : ''}`;
-      result.skipped.push({ sourcePath: path, kind: 'visual', reason, sql: questionWords(question) });
-      const visual = pageVisual(question);
-      if (visual) visual.leftOut = reason;
+      const reason = match?.status === 'left-out' ? match.reason! : `'${primary.entity}' is not matched to a table yet.${match?.reason ? ` ${match.reason}` : ''}`;
+      for (const question of group.visuals) {
+        skipped.push({ order: report.questions.indexOf(question), item: { sourcePath: reportQuestionPath(displayPath, question), kind: 'visual', reason, sql: questionWords(question) } });
+        const visual = pageVisual(question);
+        if (visual) visual.leftOut = reason;
+      }
       continue;
     }
-    const visual = pageVisual(question);
-    if (visual) visual.draft = path;
-    const { sql, notes } = reportQuestionSql(question, table, input.driver);
-    const stated = question.filters.map((filter) => filter.words);
+    // The draft is named as the visuals name it; two drafts never share a path, which is how a visual finds its draft.
+    const named = { ...primary, title: group.name };
+    let path = reportQuestionPath(displayPath, named);
+    for (let index = 2; usedPaths.has(path); index += 1) path = reportQuestionPath(displayPath, { ...named, title: `${group.name} (${index})` });
+    usedPaths.add(path);
+    // Each visual's tile reads the draft's columns, named as the draft names them.
+    const label = (column: string, aggregate?: string) => (aggregate
+      ? primary.values.find((field) => field.column.toLowerCase() === column.toLowerCase() && field.aggregate === aggregate)?.label
+      : primary.groupBy.find((field) => field.column.toLowerCase() === column.toLowerCase())?.label);
+    for (const question of group.visuals) {
+      const visual = pageVisual(question);
+      if (!visual) continue;
+      visual.draft = path;
+      visual.groupBy = question.groupBy.map((field) => label(field.column) ?? field.label);
+      visual.values = question.values.map((field) => label(field.column, field.aggregate) ?? field.label);
+    }
+    const { sql, notes } = reportQuestionSql(primary, table, input.driver);
+    const stated = primary.filters.map((filter) => filter.words);
+    const visualsWords = andNames(group.visuals.map((question, index) => `${index ? 'the ' : ''}${question.visualType} "${question.title}"`), 6);
+    const titles = andNames(group.visuals.map((question) => `"${question.title}"`), 6);
+    const others = group.visuals.filter((question) => question !== primary);
     const header = [
-      `-- name: ${question.title.replace(/[\r\n]+/g, ' ')}`,
-      `-- description: ${capitalize(questionWords(question))}. The ${question.visualType} "${question.title}" on page ${question.page} of the Power BI report ${fileName}, with '${question.entity}' read from ${match.table!.label}.`.replace(/[\r\n]+/g, ' '),
-      `-- zlens-note: From Power BI ${fileName}, page ${question.page}, visual "${question.title}". '${question.entity}' is ${match.status === 'picked' ? 'the table you picked' : match.how === 'name' ? 'matched by its name and columns' : 'matched by its columns'}, ${match.table!.label}.`.replace(/[\r\n]+/g, ' '),
+      `-- name: ${group.name.replace(/[\r\n]+/g, ' ')}`,
+      `-- description: ${capitalize(questionWords(primary))}. The ${visualsWords} on page ${primary.page} of the Power BI report ${fileName}, with '${primary.entity}' read from ${match.table!.label}.`.replace(/[\r\n]+/g, ' '),
+      `-- zlens-note: From Power BI ${fileName}, page ${primary.page}, ${group.visuals.length > 1 ? 'visuals' : 'visual'} ${titles}. '${primary.entity}' is ${match.status === 'picked' ? 'the table you picked' : match.how === 'name' ? 'matched by its name and columns' : 'matched by its columns'}, ${match.table!.label}.`.replace(/[\r\n]+/g, ' '),
+      ...(others.length ? [`-- zlens-note: ${andNames(others.map((question) => `"${question.title}"`), 6)} ${others.length === 1 ? 'asks' : 'ask'} the same as "${primary.title}", so they share this draft: one query to check and certify, ${group.visuals.length} tiles. Its columns are named as "${primary.title}" names them.`.replace(/[\r\n]+/g, ' ')] : []),
       ...(stated.length ? [`-- zlens-note: The visual's filters, kept in the SQL: ${stated.join('; ')}. Compared with the visual's export, they count as stated filters.`.replace(/[\r\n]+/g, ' ')] : []),
       ...notes.map((note) => `-- zlens-note: ${note}`),
     ];
     result.sources.push({ path, content: `${header.join('\n')}\n${sql}\n`, sourceKind: 'powerbi-project', parameters: [] });
     result.drafts.push({
       fingerprints: [sqlLogicFingerprint(sql)],
-      name: question.title,
+      name: group.name,
       sourcePath: path,
       report: fileName,
-      visual: question.title,
-      filters: question.filters.map((filter) => ({ column: filter.column, words: filter.words, level: filter.level })),
+      visual: primary.title,
+      ...(others.length ? { visuals: group.visuals.map((question) => question.title) } : {}),
+      filters: primary.filters.map((filter) => ({ column: filter.column, words: filter.words, level: filter.level })),
     });
   }
+  result.skipped.push(...skipped.sort((a, b) => a.order - b.order).map((entry) => entry.item));
   return result;
+}
+
+/**
+ * What a visual asks, whatever it names its columns or how it sorts: its
+ * table, the columns it groups by, what it adds up and its filters. Visuals
+ * of one import that ask the same share one draft (Migration v1, M7).
+ */
+export function reportQuestionKey(question: Pick<BiReportQuestion, 'entity' | 'groupBy' | 'values' | 'filters'>): string {
+  const lower = (text: string) => text.trim().toLowerCase();
+  const condition = (value: BiReportCondition) => JSON.stringify(value, (key, field) => (key === 'column' && typeof field === 'string' ? lower(field) : field));
+  return JSON.stringify({
+    entity: lower(question.entity),
+    groupBy: question.groupBy.map((field) => lower(field.column)).sort(),
+    values: question.values.map((field) => `${field.aggregate}:${lower(field.column)}`).sort(),
+    filters: question.filters.map((filter) => condition(filter.condition)).sort(),
+  });
+}
+
+const TABLE_VISUAL = /^(tableEx|table|pivotTable|matrix)$/i;
+
+/**
+ * The visuals grouped by what they ask, in report order. The draft takes its
+ * columns' names from a table among them (what a table's export calls its
+ * columns), else from the first; and its name from the first visual with a
+ * title of its own.
+ */
+function sharedQuestions(questions: BiReportQuestion[]): Array<{ primary: BiReportQuestion; name: string; visuals: BiReportQuestion[] }> {
+  const groups = new Map<string, BiReportQuestion[]>();
+  for (const question of questions) {
+    const key = reportQuestionKey(question);
+    groups.set(key, [...(groups.get(key) ?? []), question]);
+  }
+  return [...groups.values()].map((visuals) => {
+    const primary = visuals.find((question) => TABLE_VISUAL.test(question.visualType)) ?? visuals[0]!;
+    const name = primary.titled ? primary.title : visuals.find((question) => question.titled)?.title ?? primary.title;
+    return { primary, name, visuals };
+  });
 }
 
 /** Each page of the report with its visuals and text boxes; Build this page puts them in order. */

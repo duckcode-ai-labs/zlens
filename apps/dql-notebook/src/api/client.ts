@@ -6838,6 +6838,14 @@ export const api = {
       return request('/api/semantic-layer/metric-drafts/discard', { method: 'POST', body: JSON.stringify({ names }) });
     },
 
+    /** Reuse existing (bug 13): the draft reuses the saved query that already answers it; nothing new is saved. */
+    async reuseDqlGenerationCandidate(importId: string, candidateId: string): Promise<DqlGenerationCandidate> {
+      return request<DqlGenerationCandidate>(
+        `/api/block-studio/ai-imports/${encodeURIComponent(importId)}/candidates/${encodeURIComponent(candidateId)}/reuse`,
+        { method: 'POST', body: '{}' },
+      );
+    },
+
     async certifyDqlGenerationCandidate(importId: string, candidateId: string): Promise<{ candidate: DqlGenerationCandidate; block: BlockStudioOpenPayload }> {
       return request<{ candidate: DqlGenerationCandidate; block: BlockStudioOpenPayload }>(
         `/api/block-studio/ai-imports/${encodeURIComponent(importId)}/candidates/${encodeURIComponent(candidateId)}/certify`,
