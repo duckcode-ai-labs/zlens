@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { compareExport, ComparisonStopped, type ComparisonPlan, type CompareOptions } from './compare.js';
+import { compareExport, ComparisonStopped, shownValue, type ComparisonPlan, type CompareOptions } from './compare.js';
 import { readExport } from './read-export.js';
 
 const table = (text: string) => readExport(Buffer.from(text), 'export.csv');
@@ -262,3 +262,19 @@ describe('keys that look like something else', () => {
   });
 });
 
+describe('a value in the table of differences', () => {
+  it('shows a number grouped, without a spreadsheet\'s float noise, and a printed cell as printed', () => {
+    expect(shownValue('1362123458.1901999')).toBe('1,362,123,458.1902');
+    expect(shownValue(1427069103.68)).toBe('1,427,069,103.68');
+    expect(shownValue('-0.30000000000000004')).toBe('-0.3');
+    expect(shownValue('2014')).toBe('2,014');
+    expect(shownValue('12345678901234567890')).toBe('12,345,678,901,234,567,890');
+    expect(shownValue(-1234567.5)).toBe('-1,234,567.5');
+    expect(shownValue('$1,234.50')).toBe('$1,234.50');
+    expect(shownValue('14.9%')).toBe('14.9%');
+    expect(shownValue('')).toBe('(empty)');
+    expect(shownValue(null)).toBe('(empty)');
+    expect(shownValue(0)).toBe('0');
+    expect(shownValue(1e21)).toBe('1e+21');
+  });
+});

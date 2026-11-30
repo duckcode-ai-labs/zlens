@@ -22,4 +22,15 @@ describe('a saved Ask scope that no longer exists', () => {
     // No compiled manifest: nothing to check against, so nothing is refused.
     expect(askScopeProblem(undefined, { domain: 'finance' })).toBeUndefined();
   });
+
+  it('never refuses the saved query AI over the saved query\'s own domain', () => {
+    // A saved query with no domain carries the label "uncategorized"; no project declares it.
+    expect(askScopeProblem(manifest, { domain: 'uncategorized' })).toBeUndefined();
+    expect(askScopeProblem(manifest, { surface: 'block-studio', task: 'edit_block', domain: 'uncategorized', blockPath: 'blocks/net_revenue.dql' })).toBeUndefined();
+    // A saved query's domain that was renamed, or dropped when the database was read again: answer across every domain.
+    expect(askScopeProblem(manifest, { surface: 'block-studio', task: 'edit_block', domain: 'finance' })).toBeUndefined();
+    // A scope the person pinned on Home still stops with the message.
+    expect(askScopeProblem(manifest, { surface: 'home', domain: 'finance' })).toMatch(/no longer exists/);
+    expect(askScopeProblem(manifest, { surface: 'block-studio', domain: 'commerce', modelAreaId: 'commerce::model_area::gone' })).toMatch(/subject area that no longer exists/);
+  });
 });

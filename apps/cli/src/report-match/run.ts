@@ -3,7 +3,7 @@ import { SemanticLayer, type CubeDefinition, type DimensionDefinition, type Metr
 import type { BiWorksheet } from '../bi-import/types.js';
 import { compareExport, ComparisonStopped, type CompareOptions, type Comparison, type ComparisonPlan } from './compare.js';
 import { ExportRefused, MAX_EXPORT_BYTES, MAX_EXPORT_ROWS, readExport, type ExportTable } from './read-export.js';
-import { isFilterAnswered, parseStatedFilter, resolveFilterField, resolveMetricTarget, resolveQueryTarget, type TargetCatalog, type TargetChoices } from './resolve-target.js';
+import { isFilterAnswered, isShownFilterAnswered, parseStatedFilter, resolveFilterField, resolveMetricTarget, resolveQueryTarget, type TargetCatalog, type TargetChoices } from './resolve-target.js';
 
 /**
  * One comparison, start to finish: read the file, work out what it is
@@ -177,11 +177,12 @@ export async function runComparison(request: CompareRequest, deps: CompareDeps):
   // The saved query's Power BI visual states its own filters' fields.
   const statedFields = [...stated.map((filter) => filter.field), ...(visual?.filters ?? []).map((filter) => filter.column)];
   const unanswered = (worksheet?.filters ?? []).filter((filter) => !isFilterAnswered(filter.field, statedFields, waived)).map((filter) => filter.field);
-  // Each filter line the file shows needs an answer: the saved query's Power BI visual keeps it, or the
-  // person says it is answered (`Applied filters: …`).
+  // Each filter line the file shows is answered on its own: the saved query's Power BI visual keeps it,
+  // a waiver keyed on the field shown (`SHIP_YEAR: …`) or the words (`SHIP_YEAR is 1997: …`), a filter
+  // stated on every field a line names, or `Applied filters: …` for them all.
   const unseen = [...(table.appliedFilters ? table.appliedFilters.split(/;\s+|\s*\n\s*/).filter(Boolean) : []), ...(table.unread ?? [])]
     .filter((words) => !shownByVisual(words, visual));
-  if (unseen.length && !isFilterAnswered('Applied filters', [], waived)) unanswered.push(...unseen);
+  if (!isFilterAnswered('Applied filters', [], waived)) unanswered.push(...unseen.filter((words) => !isShownFilterAnswered(words, statedFields, waived)));
   const visualStated = (visual?.filters ?? []).map((filter) => ({ text: filter.words, shape: `${filter.column} (Power BI ${filter.level} filter)` }));
 
   const options: CompareOptions = {

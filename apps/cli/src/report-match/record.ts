@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, wri
 import { dirname, join } from 'node:path';
 import type { DimensionDefinition } from '@zlens/core';
 import * as yaml from 'js-yaml';
-import { keyWords, type Verdict } from './compare.js';
+import { keyWords, shownValue, type Verdict } from './compare.js';
 import { maskedFilters, type CompareOutcome } from './run.js';
 
 /**
@@ -315,7 +315,7 @@ export function matchReportMarkdown(outcomes: CompareOutcome[], stopped: Array<{
     if (comparison.missing.length || comparison.reasons.length) out.push('');
     if (comparison.differences.length) {
       out.push('| Row | Column | Old report | ZLens |', '|---|---|---:|---:|');
-      for (const item of comparison.differences.slice(0, 200)) out.push(`| ${cell(keyWords(item.key))} | ${cell(item.column)} | ${cell(item.old || '(empty)')} | ${item.zlens ?? '(empty)'} |`);
+      for (const item of comparison.differences.slice(0, 200)) out.push(`| ${cell(keyWords(item.key))} | ${cell(item.column)} | ${cell(shownValue(item.old))} | ${shownValue(item.zlens)} |`);
       if (comparison.differences.length > 200) out.push('', `…and ${comparison.differences.length - 200} more.`);
       out.push('');
     }

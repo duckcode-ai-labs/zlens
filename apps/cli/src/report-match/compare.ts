@@ -227,8 +227,33 @@ function sharedMissing(table: ExportTable, options: CompareOptions): string[] {
   return [
     ...(table.cutShort ? ['The export was cut short.'] : []),
     ...(options.resultIncomplete ? ["ZLens's result was cut by a row limit."] : []),
-    ...(options.unansweredFilters ?? []).map((filter) => `Nobody stated or waived the filter on ${filter}.`),
+    ...(options.unansweredFilters ?? []).map(unansweredFilterWords),
   ];
+}
+
+/**
+ * The one field a filter written in words is on: `SHIP_YEAR is 1997` is on
+ * SHIP_YEAR, and so is `Date is on or after 1/1/1997 and is before 1/1/1998`.
+ * Undefined when the words name no field, or might name several
+ * (`Region is East, Year is 2026`): one field can't answer those.
+ */
+export function shownFilterField(words: string): string | undefined {
+  const first = /^\s*(.+?)\s+is\s/i.exec(words);
+  if (!first) return undefined;
+  for (const other of words.slice(first[0].length).matchAll(/(\S+)\s+is\s/gi)) {
+    if (!/^(?:and|or)$/i.test(other[1]!)) return undefined;
+  }
+  return first[1]!.trim();
+}
+
+/**
+ * A field (`Order Date`) reads "the filter on Order Date". Words an export
+ * shows (`SHIP_YEAR is 1997`) are the filter itself, and the message names the
+ * waiver that answers it, so nobody has to guess its key.
+ */
+function unansweredFilterWords(filter: string): string {
+  if (!/\sis\s/i.test(filter)) return `Nobody stated or waived the filter on ${filter}.`;
+  return `Nobody stated or waived the filter ${filter}. Waive it with --waive "${shownFilterField(filter) ?? filter}: reason".`;
 }
 
 function compareColumn(
@@ -398,6 +423,37 @@ function describeKey(key: string[]): string {
 /** A key as a person reads it. */
 export function keyWords(key: string[]): string {
   return describeKey(key);
+}
+
+/**
+ * A value in the table of differences, as a person reads it: a number grouped,
+ * at most 15 significant digits (as a spreadsheet shows it), so a file's
+ * `1362123458.1901999` reads 1,362,123,458.1902, like ZLens's side. Cells the
+ * report printed its own way (`$1,234.50`, `14.9%`) are shown as printed.
+ * Display only: the comparison itself keeps every digit.
+ */
+export function shownValue(value: string | number | null | undefined): string {
+  if (value === null || value === undefined || value === '') return '(empty)';
+  if (typeof value === 'string') {
+    const text = value.trim();
+    // A whole number is grouped digit for digit; only a fraction can carry float noise.
+    if (/^-?\d+$/.test(text)) return grouped(text);
+    return /^-?\d+(?:\.\d+)?(?:e[+-]?\d+)?$/i.test(text) ? shownNumber(Number(text)) : value;
+  }
+  return shownNumber(value);
+}
+
+function shownNumber(value: number): string {
+  if (!Number.isFinite(value)) return String(value);
+  const text = Number.isInteger(value) ? String(value) : String(Number(value.toPrecision(15)));
+  return /e/i.test(text) ? text : grouped(text);
+}
+
+/** `-1234567.5` as `-1,234,567.5`. */
+function grouped(text: string): string {
+  const [whole = '', fraction] = text.split('.');
+  const sign = whole.startsWith('-') ? '-' : '';
+  return `${sign}${whole.slice(sign.length).replace(/\B(?=(\d{3})+(?!\d))/g, ',')}${fraction ? `.${fraction}` : ''}`;
 }
 
 /** Why it might differ: only from evidence. */

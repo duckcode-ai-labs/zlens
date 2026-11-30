@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { ImportMetricDraftsSection } from './BlockStudio';
-import { ComparisonResult, comparisonVerdictLine, screenWords } from './ReportComparePanel';
+import { ComparisonResult, comparisonVerdictLine, screenWords, shownValue } from './ReportComparePanel';
 import { themes } from '../../themes/notebook-theme';
 import type { ImportMetricDrafts, ReportComparison } from '../../store/types';
 
@@ -67,6 +67,23 @@ describe('reading a comparison on the screen', () => {
     expect(refused).toContain('this result is yours and is not recorded');
     expect(refused).not.toContain('Record this result');
     expect(result(comparison(), 'with-compare')).not.toContain('Record this result');
+  });
+
+  it('shows an old report\'s raw float like the ZLens column, and a printed cell as printed', () => {
+    // A Power BI .xlsx holds 1362123458.1901999 for 1,362,123,458.19.
+    const html = result(comparison({ differences: [{ key: ['FRANCE'], column: 'Net revenue', old: '1362123458.1901999', zlens: 1427069103.68 }] }), null);
+    expect(html).toContain('1,362,123,458.1902');
+    expect(html).toContain('1,427,069,103.68');
+    expect(html).not.toContain('1362123458.1901999');
+    expect(shownValue('$20.25')).toBe('$20.25');
+    expect(shownValue('14.9%')).toBe('14.9%');
+    expect(shownValue('')).toBe('(empty)');
+    expect(shownValue(null)).toBe('(empty)');
+  });
+
+  it('names the waiver that answers a filter the export shows, in this panel\'s words', () => {
+    const html = result(comparison({ verdict: 'not-proven', differences: [], missing: ['Nobody stated or waived the filter SHIP_YEAR is 1997. Waive it with --waive "SHIP_YEAR: reason".'] }), null);
+    expect(html).toContain('Nobody stated or waived the filter SHIP_YEAR is 1997. To waive it, write &quot;SHIP_YEAR: reason&quot; in Waived filters.');
   });
 
   it('shows only so many differences, and says how many more', () => {

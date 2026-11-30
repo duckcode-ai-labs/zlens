@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import type { DimensionDefinition, MetricDefinition } from '@zlens/core';
-import { ComparisonStopped } from './compare.js';
+import { ComparisonStopped, shownFilterField } from './compare.js';
 import { readExport } from './read-export.js';
-import { columnShape, isFilterAnswered, parseStatedFilter, proposeKeyColumns, resolveFilterField, resolveMetricTarget, resolveQueryTarget, type TargetCatalog } from './resolve-target.js';
+import { columnShape, isFilterAnswered, isShownFilterAnswered, parseStatedFilter, proposeKeyColumns, resolveFilterField, resolveMetricTarget, resolveQueryTarget, type TargetCatalog } from './resolve-target.js';
 
 const metric = (name: string, label: string, extra: Partial<MetricDefinition> = {}): MetricDefinition => ({ name, label, description: '', domain: 'sales', type: 'sum', sql: name, table: 'analytics.orders', ...extra });
 const dimension = (name: string, label: string, extra: Partial<DimensionDefinition> = {}): DimensionDefinition => ({ name, label, description: '', sql: name, type: 'string', table: 'analytics.orders', ...extra });
@@ -209,5 +209,18 @@ describe('stating a filter', () => {
     expect(isFilterAnswered('Order Date', ['order_date'], [])).toBe(true);
     expect(isFilterAnswered('Order Date', [], ['Order Date: covers every row'])).toBe(true);
     expect(isFilterAnswered('Order Date', ['region'], ['Region: x'])).toBe(false);
+  });
+
+  it('answers a filter an export shows in words by its field, or by the words', () => {
+    expect(shownFilterField('SHIP_YEAR is 1997')).toBe('SHIP_YEAR');
+    expect(shownFilterField('Date is on or after 1/1/1997 and is before 1/1/1998')).toBe('Date');
+    expect(shownFilterField('Region is East, Year is 2026')).toBeUndefined();
+    expect(shownFilterField('the hidden sheet Old')).toBeUndefined();
+    expect(isShownFilterAnswered('SHIP_YEAR is 1997', [], ['SHIP_YEAR: the query keeps 1997'])).toBe(true);
+    expect(isShownFilterAnswered('SHIP_YEAR is 1997', [], ['SHIP_YEAR is 1997: the query keeps 1997'])).toBe(true);
+    expect(isShownFilterAnswered('SHIP_YEAR is 1997', ['ship_year'], [])).toBe(true);
+    expect(isShownFilterAnswered('SHIP_YEAR is 1997', [], ['SHIP_MONTH: x', 'Applied: x'])).toBe(false);
+    expect(isShownFilterAnswered('Region is East, Year is 2026', [], ['Region: x', 'Year: x'])).toBe(false);
+    expect(isShownFilterAnswered('the hidden sheet Old', [], ['the hidden sheet Old: an old copy'])).toBe(true);
   });
 });

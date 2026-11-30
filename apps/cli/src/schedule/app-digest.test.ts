@@ -86,6 +86,14 @@ describe('rendered App digests and monitors (RFC 0008 step 10)', () => {
     expect(digest.nextState.firingSince).toEqual({ low: '2026-09-22T08:00:00.000Z' });
   });
 
+  it('says a certified tile differs from its old report since it was certified, as the page does', () => {
+    const tiles = [runTile('revenue', [{ revenue: 1 }], { certification: { by: 'maria@acme.com', at: '2026-09-20T08:00:00.000Z', reportDiffersSince: { words: 'Differs from Finance, 2026-09-21: 1 of 1 value differs', at: '2026-09-21T08:00:00.000Z' } } })];
+    const catalog = buildStoryBindingCatalog(tiles as StoryBindingTileInput[], { revenue: 'Revenue' });
+    const digest = buildAppDigest({ appTitle: 'Commerce', pageTitle: 'Overview', items: [{ i: 'revenue', title: 'Revenue', viz: { type: 'kpi' }, query: {} }], tiles: asRunTiles(tiles), catalog, monitors: [], previous: null, runAt: '2026-09-22T08:00:00.000Z' });
+    expect(digest.trust).toEqual({ certified: 1, total: 1, text: 'All tiles certified · 1 tile differs from its old report since it was certified' });
+    expect(digest.markdown).toContain('· All tiles certified · 1 tile differs from its old report since it was certified');
+  });
+
   it('escapes page text in the email body', () => {
     const tiles = [runTile('revenue', [{ revenue: 1 }])];
     const catalog = buildStoryBindingCatalog(tiles as StoryBindingTileInput[], { revenue: '<b>Revenue</b>' });

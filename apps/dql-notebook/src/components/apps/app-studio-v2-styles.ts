@@ -125,6 +125,9 @@ export const APP_STUDIO_V2_STYLES = `
 .studio-actions { position:relative; display:flex; align-items:center; gap:6px; padding-right:12px; }
 .studio-trust-count { display:inline-flex; align-items:center; gap:5px; padding:4px 9px; border:1px solid var(--border-subtle); border-radius:999px; background:var(--bg-1); color:var(--status-warning); font-size:12px; font-weight:600; white-space:nowrap; }
 .studio-trust-count.certified { color:var(--status-success); }
+.studio-trust-count.studio-trust-warning { border-color:var(--status-warning-border, var(--border-subtle)); background:var(--status-warning-bg, var(--bg-1)); color:var(--status-warning); white-space:normal; }
+.tile-trust-warning { display:inline-flex; align-items:center; gap:4px; min-width:0; max-width:100%; padding:1px 7px; border:1px solid var(--status-warning-border, var(--border-subtle)); border-radius:999px; background:var(--status-warning-bg, var(--bg-1)); color:var(--status-warning); font-size:11px; font-weight:600; line-height:1.3; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.tile-trust-warning svg { flex:none; }
 .breakpoints { display:flex; background:var(--bg-0); border-radius:8px; padding:3px; }
 .breakpoints button { width:29px; height:27px; border:0; border-radius:8px; background:transparent; display:flex; align-items:center; justify-content:center; color:var(--text-tertiary); }
 .breakpoints button.on { background:var(--bg-2); color:var(--accent); box-shadow:0 1px 4px color-mix(in srgb,var(--text-primary) 10%,transparent); }

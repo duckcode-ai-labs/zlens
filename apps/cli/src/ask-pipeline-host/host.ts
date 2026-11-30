@@ -4469,7 +4469,13 @@ const sha = (value: string) => `sha256:${createHash('sha256').update(value).dige
  */
 export function askScopeProblem(manifest: DQLManifest | undefined, workspaceContext: unknown, snapshotId = ''): string | undefined {
   const scope = askScopeFromWorkspace(workspaceContext);
+  // "uncategorized" is how a saved query says it has no domain; no project declares it.
+  if (scope.domain && /^_?uncategorized$/i.test(scope.domain)) delete scope.domain;
   if (!manifest || (!scope.domain && !scope.modelAreaId && !scope.skillRefs?.length)) return undefined;
+  // The saved query AI sends the saved query's own domain, not a scope the
+  // person pinned. When that domain is gone (renamed, or the project was read
+  // again) its AI answers across every domain instead of refusing.
+  if (scope.domain && !scope.modelAreaId && !scope.skillRefs?.length && workspaceSurface(workspaceContext) === 'block-studio') return undefined;
   try {
     resolveDomainContextEnvelope({ manifest, activeDomain: scope.domain ?? null, purpose: scope.purpose, modelAreaId: scope.modelAreaId, skillRefs: scope.skillRefs, source: scope.domain ? 'explicit_ui' : 'inferred', snapshotId });
     return undefined;
@@ -4480,6 +4486,11 @@ export function askScopeProblem(manifest: DQLManifest | undefined, workspaceCont
     if (/skill/i.test(message)) return 'Ask is pinned to a skill that no longer exists. Clear the scope, then ask again.';
     return undefined;
   }
+}
+
+function workspaceSurface(workspaceContext: unknown): string | undefined {
+  const surface = workspaceContext && typeof workspaceContext === 'object' ? (workspaceContext as Record<string, unknown>).surface : undefined;
+  return typeof surface === 'string' ? surface : undefined;
 }
 
 function scopeFailure(runId: string, message: string, startedAt: number): AgentRouteExecutorResult {

@@ -303,6 +303,26 @@ describe('who a name belongs to (new-user round 3, problem 4)', () => {
     expect(datasetNameIdentity(customers, 'customer_id')).toBeUndefined();
   });
 
+  it('reads a table-prefixed name by its prefixed key (TPC-H N_NAME beside N_NATIONKEY), and never makes up an "n"', () => {
+    const field = (name: string, role: 'key' | 'dimension' | 'measure' = 'dimension', type: 'string' | 'number' = 'string') => ({ kind: 'physical' as const, name, qualifiedId: `q::${name}`, type, role, status: 'approved' as const });
+    const nations = (fields: ReturnType<typeof field>[], keyFields: string[] = []) => ordersDescriptor({
+      label: 'Net revenue by nation 1997',
+      grain: { entityIds: ['net_revenue_by_nation_1997'], keyFields, keyEvidence: 'proof.x' },
+      fields,
+    });
+    // The saved query in the 30 Nov demo: N_NATIONKEY, N_NAME, NET_REVENUE.
+    const demo = nations([field('N_NATIONKEY', 'dimension', 'number'), field('N_NAME'), field('NET_REVENUE', 'measure', 'number')]);
+    expect(datasetNameIdentity(demo, 'N_NAME')).toEqual({ field: 'N_NAME', entity: 'nation', key: 'N_NATIONKEY' });
+    // Two prefixed keys and nothing says which is the row's own: no key, and no made-up thing to name.
+    const both = nations([field('C_CUSTKEY', 'dimension', 'number'), field('C_NATIONKEY', 'dimension', 'number'), field('C_NAME')]);
+    expect(datasetNameIdentity(both, 'C_NAME')).toEqual({ field: 'C_NAME', entity: '' });
+    // A declared key says which.
+    expect(datasetNameIdentity(nations([field('C_CUSTKEY', 'key', 'number'), field('C_NATIONKEY', 'dimension', 'number'), field('C_NAME')]), 'C_NAME')).toEqual({ field: 'C_NAME', entity: 'cust', key: 'C_CUSTKEY' });
+    expect(datasetNameIdentity(nations([field('C_CUSTKEY', 'dimension', 'number'), field('C_NATIONKEY', 'dimension', 'number'), field('C_NAME')], ['C_CUSTKEY']), 'C_NAME')?.key).toBe('C_CUSTKEY');
+    // A prefix with no key column at all.
+    expect(datasetNameIdentity(nations([field('N_NAME'), field('NET_REVENUE', 'measure', 'number')]), 'N_NAME')).toEqual({ field: 'N_NAME', entity: '' });
+  });
+
   it('leaves summaries and semantic data alone, and knows a name when it sees one', () => {
     expect(datasetNameIdentity(joined(), 'order_total')).toBeUndefined();
     expect(datasetNameIdentity(ordersDescriptor({ kind: 'semantic' }), 'customer_name')).toBeUndefined();
