@@ -4,8 +4,11 @@ import { QueryExecutor } from '@zlens/connectors';
 import type { CLIFlags } from '../args.js';
 import { assertLocalQueryRuntimeReady, findProjectRoot, loadProjectConfig, normalizeProjectConnection, startLocalServer } from '../local-runtime.js';
 import { maybeOpenBrowser } from '../open-browser.js';
+import { warnStaticDashboardCommand } from './static-dashboards-deprecated.js';
 
+/** Deprecated with static DQL dashboards: see `static-dashboards-deprecated.ts`. */
 export async function runServe(targetDir: string | null, flags: CLIFlags): Promise<void> {
+  warnStaticDashboardCommand('zlens serve');
   const rootDir = resolve(targetDir || 'dist');
   if (!existsSync(join(rootDir, 'index.html'))) {
     throw new Error(`No built DQL bundle found at ${rootDir}. Run "zlens build <file.dql>" first or pass a directory containing index.html.`);

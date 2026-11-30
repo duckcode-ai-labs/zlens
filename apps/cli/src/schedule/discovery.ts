@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { relative } from 'node:path';
 import { compile } from '@zlens/dql-compiler';
 import { collectInputFiles } from '@zlens/core';
+import { declaresStaticDashboard } from '../commands/static-dashboards-deprecated.js';
 import type { ScheduledBlock } from './types.js';
 
 export function discoverScheduledBlocks(projectRoot: string): ScheduledBlock[] {
@@ -17,6 +18,8 @@ export function discoverScheduledBlocks(projectRoot: string): ScheduledBlock[] {
     }
 
     const result = compile(source, { file: path });
+    const staticDashboard = result.dashboards.some((dashboard) => dashboard.metadata.schedule?.cron)
+      && declaresStaticDashboard(source);
     for (const dashboard of result.dashboards) {
       const meta = dashboard.metadata;
       if (!meta.schedule?.cron) continue;
@@ -26,6 +29,7 @@ export function discoverScheduledBlocks(projectRoot: string): ScheduledBlock[] {
         schedule: meta.schedule,
         notifications: meta.notifications ?? [],
         alerts: meta.alerts ?? [],
+        ...(staticDashboard ? { staticDashboard: true } : {}),
       });
     }
   }

@@ -5,8 +5,11 @@ import { DataLexContractRegistry, resolveDataLexManifestPath } from '@zlens/core
 import type { CLIFlags } from '../args.js';
 import { findProjectRoot, loadProjectConfig } from '../local-runtime.js';
 import { isDigestOutput, runDigestBuild } from '../digest.js';
+import { warnStaticDashboardCommand } from './static-dashboards-deprecated.js';
 
+/** Deprecated with static DQL dashboards: see `static-dashboards-deprecated.ts`. */
 export async function runBuild(filePath: string, flags: CLIFlags): Promise<void> {
+  warnStaticDashboardCommand('zlens build');
   const absoluteFile = resolve(filePath);
   const projectRoot = findProjectRoot(dirname(absoluteFile));
   const config = loadProjectConfig(projectRoot);
@@ -79,7 +82,7 @@ export async function runBuild(filePath: string, flags: CLIFlags): Promise<void>
     }
   }
   console.log('');
-  console.log('  Next step:');
+  console.log('  Next step (deprecated, see the note above):');
   console.log(`    zlens serve ${outDir}`);
   console.log('');
 }

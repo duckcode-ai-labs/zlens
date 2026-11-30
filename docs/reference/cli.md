@@ -67,7 +67,7 @@ local databases, data files, AI pins, saved views, and layout overrides.
 
 | Command | What it does |
 | --- | --- |
-| `zlens new <type> <name>` | Create a domain, block, semantic block, term, business view, dashboard, workbook, or notebook |
+| `zlens new <type> <name>` | Create a domain, block, semantic block, term, business view, or notebook. (`dashboard` and `workbook` still work but are deprecated: see [Deprecated: static DQL dashboards](#deprecated-static-dql-dashboards)) |
 | `zlens new domain <name>` | Create `domains/<domain>/domain.dql` plus domain-local `terms/`, `blocks/`, `views/`, and `apps/` folders |
 | `zlens new block --domain <domain> --pattern <pattern> <name>` | Create a draft block scaffold with enterprise contract metadata |
 | `zlens new view --domain <domain> <name>` | Create a domain-local business view scaffold |
@@ -101,13 +101,10 @@ invalidates a certified downstream item that `--write-recertification` did not
 mark for recertification; otherwise it exits 0, including when there is no
 `dql-manifest.json` to read lineage from.
 
-### Build & preview
+### Notebook
 
 | Command | What it does |
 | --- | --- |
-| `zlens build <file.dql>` | Compile to a static HTML bundle |
-| `zlens preview <file.dql>` | Local browser preview |
-| `zlens serve [dir]` | Serve a built bundle |
 | `zlens notebook [path]` | Launch the browser-first notebook. In a folder with no ZLens project it asks "No ZLens project here. Create one? [Y/n]" and creates it as `zlens init` would; `--yes` creates it without asking; without a terminal it prints the one command to run |
 
 ### Data & semantic
@@ -210,7 +207,7 @@ zlens lineage --dashboard daily_ops      # consumption lineage
 
 | Command | What it does |
 | --- | --- |
-| `zlens schedule list [path]` | List local schedules declared by DQL blocks |
+| `zlens schedule list [path]` | List local schedules declared by DQL blocks. A schedule on a static dashboard file is listed with a deprecation note |
 | `zlens schedule run [path]` | Run due local schedules once; `zlens schedule run <appId> [scheduleId]` runs one App schedule (through a running `zlens notebook` when there is one) |
 | `zlens schedule start [path]` | Start the local scheduler (App schedules are left to a running `zlens notebook`, which runs them itself) |
 | `zlens schedule status [path]` | Show local scheduler status |
@@ -240,18 +237,40 @@ zlens lineage --dashboard daily_ops      # consumption lineage
 | `zlens migrate modeling --to dbt-first --dry-run` | Preview manifest-v3/dbt-first modeling adoption |
 | `zlens migrate modeling --to dbt-first --apply` | Apply the reviewed dbt-first modeling migration |
 
+### Deprecated: static DQL dashboards
+
+Static DQL dashboards are `dashboard`, `workbook`, `digest` and standalone
+`chart` files compiled to HTML. They are deprecated and will be removed in a
+later release. Build dashboards as Apps instead: see
+[Build an App](../apps/build.md). DQL blocks and saved queries are not
+affected.
+
+The commands below still work. Each prints a deprecation note on stderr, so
+`--format json` output is unchanged.
+
+| Command | What it does |
+| --- | --- |
+| `zlens new dashboard\|workbook <name>` | Scaffold a static dashboard or workbook `.dql` file |
+| `zlens build <file.dql>` | Compile a dashboard, workbook, digest or chart file to a static HTML bundle |
+| `zlens preview <file.dql>` | Render that HTML in a local browser preview |
+| `zlens serve [dir]` | Serve a built bundle |
+
+`zlens schedule` keeps running `@schedule`s on these files, digests and
+emails included, and names each one with a deprecation note. Move them to an
+App with a schedule. Schedules on blocks and on Apps are not deprecated.
+
 ## Shared and command-specific flags
 
 | Flag | Meaning |
 | --- | --- |
 | `--format json\|text` | Output format (default: text) |
 | `--verbose` | Detailed output |
-| `--open` / `--no-open` | Auto-open the browser on `preview`/`serve` |
+| `--open` / `--no-open` | Auto-open the browser on `notebook` (and the deprecated `preview`/`serve`) |
 | `--no-schedules` | `zlens notebook` does not run the project's App schedules |
 | `--yes`, `-y` | `zlens notebook` creates a project in a folder that has none, without asking |
 | `--check` | For `fmt`: non-zero exit if changes needed |
 | `--input <path>` | Source for scaffold-style migrations |
-| `--out-dir <path>` | Output directory for `build` |
+| `--out-dir <path>` | Output folder for `new` (and the deprecated `build`) |
 | `--host <host>` | Bind host for local HTTP commands; defaults to loopback |
 | `--to domain-first` | Target for `zlens migrate layout` |
 | `--dry-run` | Preview layout moves without writing |
@@ -260,7 +279,7 @@ zlens lineage --dashboard daily_ops      # consumption lineage
 | `--plan` | Print a deterministic proposal plan without writing |
 | `--force` / `-f` | Apply supported overwrites or file moves |
 | `--to shared` | Target for `zlens promote` |
-| `--port <n>` | Preferred local port for `preview`/`serve` |
+| `--port <n>` | Preferred local port for `notebook` (and the deprecated `preview`/`serve`) |
 | `--chart <type>` | Primary chart type for `new` scaffolds |
 | `--domain <name>` | Domain for new block scaffolds; required for `zlens app new` |
 | `--owner <name>` | Owner for new block scaffolds and `zlens app new` |

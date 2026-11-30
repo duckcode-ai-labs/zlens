@@ -20,7 +20,7 @@ It is written as a practical maintainer checklist, not a marketing document.
 - `[ ]` starter project includes local sample data (it does not: the starter has a
   welcome notebook and config only; try the sample dbt project in the README)
 - `[x]` users can create new assets with `dql new block`
-- `[x]` users can create dashboards and workbooks with `dql new dashboard` and `dql new workbook`
+- `[x]` users can create dashboards as Apps in the notebook (`dql new dashboard` and `dql new workbook` make static DQL dashboards, deprecated 30 Nov 2026)
 - `[x]` users can create semantic scaffolds with `dql new semantic-block`
 - `[x]` published npm install path validated in a network-enabled environment
 - `[x]` `npx @duckcodeailabs/dql-cli --help` validated against the published latest package

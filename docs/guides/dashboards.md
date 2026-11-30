@@ -4,6 +4,11 @@
     This page was written for an earlier version of ZLens and may not match the
     current product. See [About the archive](../archive.md) for the current page.
 
+!!! warning "Deprecated"
+    Static DQL dashboards (`zlens build`, `preview` and `serve`) are deprecated
+    and will be removed in a later release. Build dashboards as Apps instead:
+    see [Build an App](../apps/build.md).
+
 > ~3 minutes · ends with an HTML file you can host anywhere
 
 ZLens dashboards are **compiled static HTML**. No SaaS DB, no login, no

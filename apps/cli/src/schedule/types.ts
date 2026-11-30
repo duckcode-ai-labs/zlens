@@ -9,6 +9,12 @@ export interface ScheduledBlock {
   schedule: ScheduleIR;
   notifications: NotificationIR[];
   alerts: AlertIR[];
+  /**
+   * The file is a static DQL dashboard (a `dashboard`, `workbook`, `digest` or
+   * standalone `chart`), deprecated since 30 Nov 2026: it still runs, and the
+   * scheduler says to move it to an App. Absent for a file of blocks.
+   */
+  staticDashboard?: boolean;
 }
 
 export interface ScheduledAppDashboard {
