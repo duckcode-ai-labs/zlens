@@ -108,6 +108,20 @@ export function latestMatch(projectRoot: string, kind: 'metric' | 'query', name:
   }
 }
 
+/**
+ * A comparison made after a saved query was certified that differs: the one
+ * in effect (queryStandingRecord), as the saved query's own page reads it, so a
+ * tile and the page say the same thing. Undefined when none, or none since.
+ */
+export function queryDiffersSinceCertified(projectRoot: string, name: string, certifiedAt: string | undefined): { words: string; at: string } | undefined {
+  const certified = certifiedAt ? Date.parse(certifiedAt) : Number.NaN;
+  if (!name.trim() || !Number.isFinite(certified)) return undefined;
+  const record = queryMatchFor(projectRoot, [name]);
+  if (!record || record === 'unreadable' || record.verdict !== 'differs') return undefined;
+  const compared = Date.parse(record.comparedAt);
+  return Number.isFinite(compared) && compared > certified ? { words: receiptMatchWords(record), at: record.comparedAt } : undefined;
+}
+
 export const UNREADABLE_RECORD = 'The record of its comparison with the old report can\'t be read.';
 
 /**

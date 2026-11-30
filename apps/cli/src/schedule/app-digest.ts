@@ -20,6 +20,7 @@ import {
   figureLabel,
   readerTileTrust,
   readerTrustSummary,
+  trustWarningText,
   type AppMonitor,
   type MonitorEvaluation,
   type ReaderTrustItem,
@@ -171,7 +172,9 @@ export function buildAppDigest(input: DigestInput): AppDigest {
 
   const dataTiles = input.tiles.filter((tile) => tile.tileType !== 'text' && !byId.get(tile.tileId)?.text);
   const trusts = dataTiles.map((tile) => readerTileTrust(byId.get(tile.tileId) ?? {}, (tile.raw ?? { status: tile.status, certificationStatus: tile.certificationStatus }) as unknown as ReaderTrustTile));
-  const trust = readerTrustSummary(trusts);
+  // A certified tile the old report differs from since says so here too, as on the page.
+  const summary = readerTrustSummary(trusts);
+  const trust = { certified: summary.certified, total: summary.total, text: summary.warnings && summary.text ? `${summary.text} · ${trustWarningText(summary.warnings)}` : summary.text };
   const failed = dataTiles.filter((tile) => tile.status !== 'ok');
   const drivers = dataTiles
     .filter((tile) => tile.status === 'ok' && byId.get(tile.tileId)?.driver)

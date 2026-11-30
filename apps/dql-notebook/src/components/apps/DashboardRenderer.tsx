@@ -1357,6 +1357,7 @@ export function DashboardRenderer({
         <TrustLensBar
           counts={trustCounts}
           summary={pageTrust?.text}
+          warning={pageTrust?.warningText}
           on={trustLens}
           onToggle={() => setTrustLens((current) => !current)}
           actions={(
@@ -2004,7 +2005,8 @@ function DashboardTile({
         background: isGeneratedUi
           ? tileSurfaceForGenUi(generatedComponent)
           : 'var(--dql-app-surface, var(--surface, rgba(0,0,0,0.02)))',
-        outline: readerTrust && reader?.trustLens ? `2px ${readerTrust.state === 'certified' || readerTrust.state === 'governed' ? 'solid' : 'dashed'} var(--trust-${readerTrust.state})` : undefined,
+        // A certified tile with a warning (the old report differs since) is outlined in the warning colour.
+        outline: readerTrust && reader?.trustLens ? `2px ${readerTrust.state === 'certified' || readerTrust.state === 'governed' ? 'solid' : 'dashed'} ${readerTrust.warning ? 'var(--status-warning, #b26b1f)' : `var(--trust-${readerTrust.state})`}` : undefined,
         outlineOffset: readerTrust && reader?.trustLens ? 2 : undefined,
         border: selected || dragOffset
           ? '1.5px solid var(--dql-app-accent, var(--accent, #4f46e5))'

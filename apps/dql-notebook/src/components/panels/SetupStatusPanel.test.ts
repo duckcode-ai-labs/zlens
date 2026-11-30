@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { WarehouseSetupStatus } from '../../api/client';
-import { checkEstimates, setupStageLines, shortDuration } from './SetupStatusPanel';
+import { CHECK_AGAIN_HINT, checkEstimates, setupStageLines, shortDuration } from './SetupStatusPanel';
 
 const base = (setup: Partial<NonNullable<WarehouseSetupStatus['setup']>>, stage: WarehouseSetupStatus['stage'], operation: WarehouseSetupStatus['operation'] = null): WarehouseSetupStatus => ({
   stage,
@@ -49,5 +49,11 @@ describe('the Setup page (onboarding design P5)', () => {
     expect(checkEstimates({ detail: { ...detail, elapsedMs: 4_000, checks: { ...detail.checks, tablesChecked: 1 } } }, true)).toBe('4 s so far · under 0.01 credits (estimate)');
     expect(checkEstimates(null, true)).toBeNull();
     expect(shortDuration(5_400_000)).toBe('1.5 h');
+  });
+});
+
+describe('Check again and a table granted after setup (30 Nov demo)', () => {
+  it('says a newly granted table needs Read again', () => {
+    expect(CHECK_AGAIN_HINT).toBe('Check again checks the tables ZLens has read. A table granted since then needs Read again first.');
   });
 });

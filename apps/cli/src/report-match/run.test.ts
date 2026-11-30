@@ -1,6 +1,7 @@
 import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { DimensionDefinition, MetricDefinition } from '@zlens/core';
 import { extractTableauWorkbook } from '../bi-import/tableau.js';
@@ -101,6 +102,63 @@ describe('a comparison from start to finish', () => {
     const text = `Applied filters: Region is East, Year is 2026\n${byRegion}`;
     expect((await runComparison(request(text, { waive: ['Colour: x'] }), deps(rows))).comparison.verdict).toBe('not-proven');
     expect((await runComparison(request(text, { filters: ['region = East'] }), deps(rows))).comparison.verdict).toBe('not-proven');
+    // A line that may name several filters is not answered by one field, or two: the words or Applied filters answer it.
+    expect((await runComparison(request(text, { waive: ['Region: x', 'Year: x'] }), deps(rows))).comparison.verdict).toBe('not-proven');
+    expect((await runComparison(request(text, { waive: ['Region is East, Year is 2026: x'] }), deps(rows))).comparison.verdict).toBe('matches');
+  });
+
+  it('answers each filter line on its own, by the field or the words it shows', async () => {
+    const text = `${byRegion}Applied filters:\nRegion is East\nYear is 2026\n`;
+    const one = await runComparison(request(text, { waive: ['Region: x'] }), deps(rows));
+    expect(one.comparison).toMatchObject({ verdict: 'not-proven', missing: ['Nobody stated or waived the filter Year is 2026. Waive it with --waive "Year: reason".'] });
+    expect((await runComparison(request(text, { waive: ['Region: x', 'Year is 2026: x'] }), deps(rows))).comparison.verdict).toBe('matches');
+    // A time in the filter's words has a colon of its own.
+    const timed = `${byRegion}Applied filters:\nShipped is on or after 1/1/1997 12:00:00 AM\n`;
+    expect((await runComparison(request(timed, { waive: ['Shipped is on or after 1/1/1997 12:00:00 AM: the query keeps 1997'] }), deps(rows))).comparison.verdict).toBe('matches');
+  });
+
+  it('checks a real Power BI export: the total and the filter footer set aside, the field shown answers its filter', async () => {
+    // Exported from Power BI (Data with current layout), TPC-H sample data: one
+    // sheet `Export`, 25 nations, a Total row, a blank row, then
+    // "Applied filters:\nSHIP_YEAR is 1997" in one cell.
+    const bytes = readFileSync(fileURLToPath(new URL('../../test/fixtures/report-match/powerbi-net-revenue-by-nation-1997.xlsx', import.meta.url)));
+    const file = { name: 'powerbi-export-v1-net-shipped.xlsx', bytes };
+    const nations: Array<[string, number]> = [
+      ['FRANCE', 1362123458.1902], ['INDONESIA', 1360964193.1151], ['JORDAN', 1359041606.2513], ['UNITED STATES', 1356842072.7208], ['MOZAMBIQUE', 1351463324.2464],
+      ['ROMANIA', 1351171436.0398], ['BRAZIL', 1344884040.1444], ['JAPAN', 1341314013.516], ['ALGERIA', 1333634105.612], ['ARGENTINA', 1329226030.4045],
+      ['RUSSIA', 1326577064.2772], ['CHINA', 1326055451.9954], ['IRAQ', 1324179555.8599], ['IRAN', 1322333608.6218], ['ETHIOPIA', 1315021779.3587],
+      ['KENYA', 1313941093.6608], ['VIETNAM', 1313330864.5224], ['CANADA', 1310323690.3948], ['GERMANY', 1308605234.8591], ['MOROCCO', 1303133296.0938],
+      ['PERU', 1302841526.6095], ['INDIA', 1297948964.4636], ['SAUDI ARABIA', 1294808824.7239], ['EGYPT', 1288653002.6225], ['UNITED KINGDOM', 1278334153.776],
+    ];
+    const result = nations.map(([name, revenue], index) => ({ N_NATIONKEY: index, N_NAME: name, NET_REVENUE: revenue }));
+    const context = deps(result, { savedQuery: async (name) => ({ name, sql: 'select n_nationkey, n_name, net_revenue from net_revenue_by_nation_1997' }) });
+    const compare = (extra: Partial<CompareRequest>) => runComparison({ file, query: 'net_revenue_by_nation_1997', map: { Nation: 'N_NAME', 'Net revenue': 'NET_REVENUE' }, ...extra }, context);
+
+    const unanswered = await compare({});
+    expect(unanswered.tool).toBe('powerbi');
+    expect(unanswered.filters.seen).toEqual(['Applied filters: SHIP_YEAR is 1997']);
+    expect(unanswered.comparison).toMatchObject({
+      verdict: 'not-proven',
+      rows: { inFile: 25, inBoth: 25, totalsSetAside: 1 },
+      values: { compared: 25, equal: 25 },
+      missing: ['Nobody stated or waived the filter SHIP_YEAR is 1997. Waive it with --waive "SHIP_YEAR: reason".'],
+    });
+
+    // The waiver the message names, the words shown, and the whole footer each answer it, with no message left.
+    for (const waive of ['SHIP_YEAR: the saved query keeps L_SHIPDATE in 1997', 'SHIP_YEAR is 1997: the saved query keeps L_SHIPDATE in 1997', 'Applied filters: SHIP_YEAR is 1997 in the report']) {
+      const waived = await compare({ waive: [waive] });
+      expect(waived.comparison.verdict, waive).toBe('matches');
+      expect(waived.comparison.missing, waive).toEqual([]);
+      expect(waived.filters.waived).toEqual([waive]);
+    }
+    // A waiver on another field leaves it unanswered.
+    expect((await compare({ waive: ['SHIP_MONTH: x'] })).comparison.verdict).toBe('not-proven');
+
+    // The file holds 1362123458.1901999: compared at every digit, shown like ZLens's side.
+    const ordered = deps(result.map((row) => (row.N_NAME === 'FRANCE' ? { ...row, NET_REVENUE: 1427069103.68 } : row)), { savedQuery: context.savedQuery });
+    const differs = await runComparison({ file, query: 'net_revenue_by_nation_1997', map: { Nation: 'N_NAME', 'Net revenue': 'NET_REVENUE' }, waive: ['SHIP_YEAR: x'] }, ordered);
+    expect(differs.comparison.differences).toEqual([expect.objectContaining({ key: ['FRANCE'], old: '1362123458.1901999', zlens: 1427069103.68 })]);
+    expect(matchReportMarkdown([differs], [], '2026-11-30T00:00:00Z')).toContain('| FRANCE | Net revenue | 1,362,123,458.1902 | 1,427,069,103.68 |');
   });
 
   it('tries a percent at 100 times only for a definition that multiplies by 100', async () => {

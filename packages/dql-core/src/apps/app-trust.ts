@@ -77,6 +77,10 @@ export interface AppTrustAnswer {
   label: string;
   /** "All tiles certified", "3 of 4 tiles certified"; empty with no data tiles. */
   text: string;
+  /** Certified tiles the old report differs from since they were certified (still counted certified). */
+  warnings: number;
+  /** "1 tile differs from its old report since it was certified"; empty with none. */
+  warningText: string;
 }
 
 export interface AppTrustInput {
@@ -210,6 +214,8 @@ export function appTrustAnswer(input: AppTrustInput): AppTrustAnswer {
     allCertified: summary.allCertified,
     label: summary.label,
     text: summary.text,
+    warnings: summary.warnings,
+    warningText: summary.warningText,
   };
 }
 

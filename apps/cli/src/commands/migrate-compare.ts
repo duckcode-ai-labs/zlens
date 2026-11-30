@@ -3,7 +3,7 @@ import { basename, join, resolve } from 'node:path';
 import * as yaml from 'js-yaml';
 import type { CLIFlags } from '../args.js';
 import { withImportRuntime, type ImportRuntimeCall } from '../import-runtime.js';
-import { keyWords, type Verdict } from '../report-match/compare.js';
+import { keyWords, shownValue, type Verdict } from '../report-match/compare.js';
 import { DEFAULT_MATCH_REPORT, matchReportMarkdown, verdictWords } from '../report-match/record.js';
 import { COMPARE_OPTIONS, compareOptionProblem, MAX_EXPORT_BYTES, type CompareOutcome } from '../report-match/run.js';
 
@@ -203,7 +203,7 @@ function printOutcome(outcome: CompareOutcome, recorded: string[]): void {
   for (const missing of comparison.missing) console.log(`    ${missing}`);
   const shown = comparison.differences.slice(0, 8);
   if (shown.length) console.log('');
-  for (const item of shown) console.log(`    ${keyWords(item.key)}  ${item.column}  old report ${item.old || '(empty)'}  ZLens ${item.zlens ?? '(empty)'}${item.kind === 'empty-vs-zero' ? '  (empty against 0)' : ''}`);
+  for (const item of shown) console.log(`    ${keyWords(item.key)}  ${item.column}  old report ${shownValue(item.old)}  ZLens ${shownValue(item.zlens)}${item.kind === 'empty-vs-zero' ? '  (empty against 0)' : ''}`);
   if (comparison.differences.length > shown.length) console.log(`    …and ${comparison.differences.length - shown.length} more.`);
   if (comparison.onlyInFile.length) console.log(`    Only in the export: ${comparison.onlyInFile.slice(0, 6).map(keyWords).join(', ')}${comparison.onlyInFile.length > 6 ? ', …' : ''}`);
   if (comparison.onlyInZLens.length) console.log(`    Only in ZLens: ${comparison.onlyInZLens.slice(0, 6).map(keyWords).join(', ')}${comparison.onlyInZLens.length > 6 ? ', …' : ''}`);

@@ -14,6 +14,7 @@ const MAX_FILE_BYTES = 50 * 1024 * 1024;
 const MAX_SHOWN_DIFFERENCES = 50;
 
 const OPTION_WORDS: Array<[RegExp, string]> = [
+  [/Waive it with --waive ("[^"]*")/g, 'To waive it, write $1 in Waived filters'],
   [/name it with --key\b/g, 'name it under More options, in Keys'],
   [/--filter\b/g, 'Filters'],
   [/--waive\b/g, 'Waived filters'],
@@ -30,6 +31,37 @@ const OPTION_WORDS: Array<[RegExp, string]> = [
 /** A message written for the terminal, in the words of this panel. */
 export function screenWords(text: string): string {
   return OPTION_WORDS.reduce((words, [flag, label]) => words.replace(flag, label), text);
+}
+
+/**
+ * A value in the table of differences: a number grouped, at most 15 significant
+ * digits (as a spreadsheet shows it), so a file's `1362123458.1901999` reads
+ * 1,362,123,458.1902, like the ZLens column. A cell the report printed its own
+ * way (`$1,234.50`, `14.9%`) is shown as printed. The same as `shownValue` in
+ * the CLI's report check; display only, the comparison keeps every digit.
+ */
+export function shownValue(value: string | number | null | undefined): string {
+  if (value === null || value === undefined || value === '') return '(empty)';
+  if (typeof value === 'string') {
+    const text = value.trim();
+    // A whole number is grouped digit for digit; only a fraction can carry float noise.
+    if (/^-?\d+$/.test(text)) return grouped(text);
+    return /^-?\d+(?:\.\d+)?(?:e[+-]?\d+)?$/i.test(text) ? shownNumber(Number(text)) : value;
+  }
+  return shownNumber(value);
+}
+
+function shownNumber(value: number): string {
+  if (!Number.isFinite(value)) return String(value);
+  const text = Number.isInteger(value) ? String(value) : String(Number(value.toPrecision(15)));
+  return /e/i.test(text) ? text : grouped(text);
+}
+
+/** `-1234567.5` as `-1,234,567.5`. */
+function grouped(text: string): string {
+  const [whole = '', fraction] = text.split('.');
+  const sign = whole.startsWith('-') ? '-' : '';
+  return `${sign}${whole.slice(sign.length).replace(/\B(?=(\d{3})+(?!\d))/g, ',')}${fraction ? `.${fraction}` : ''}`;
 }
 
 export function verdictTone(verdict: ReportVerdict): 'ok' | 'warn' | 'info' {
@@ -320,8 +352,8 @@ export function ComparisonResult({ result, recording, recorded, certified = fals
                 <tr key={`${item.key.join('|')}-${item.column}-${index}`}>
                   <td style={cell}>{item.key.join(' · ') || 'The total'}</td>
                   <td style={cell}>{item.column}</td>
-                  <td style={cell}>{item.old || '(empty)'}</td>
-                  <td style={cell}>{item.zlens ?? '(empty)'}</td>
+                  <td style={cell}>{shownValue(item.old)}</td>
+                  <td style={cell}>{shownValue(item.zlens)}</td>
                 </tr>
               ))}
             </tbody>

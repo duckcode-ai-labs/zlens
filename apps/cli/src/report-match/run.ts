@@ -3,7 +3,7 @@ import { SemanticLayer, type CubeDefinition, type DimensionDefinition, type Metr
 import type { BiWorksheet } from '../bi-import/types.js';
 import { compareExport, ComparisonStopped, type CompareOptions, type Comparison, type ComparisonPlan } from './compare.js';
 import { ExportRefused, MAX_EXPORT_BYTES, MAX_EXPORT_ROWS, readExport, type ExportTable } from './read-export.js';
-import { isFilterAnswered, parseStatedFilter, resolveFilterField, resolveMetricTarget, resolveQueryTarget, type TargetCatalog, type TargetChoices } from './resolve-target.js';
+import { isFilterAnswered, isShownFilterAnswered, parseStatedFilter, resolveFilterField, resolveMetricTarget, resolveQueryTarget, type TargetCatalog, type TargetChoices } from './resolve-target.js';
 
 /**
  * One comparison, start to finish: read the file, work out what it is
@@ -149,9 +149,11 @@ export async function runComparison(request: CompareRequest, deps: CompareDeps):
   const seen = [...(worksheet?.filters ?? []).map((filter) => filter.words), ...(table.appliedFilters ? [`Applied filters: ${table.appliedFilters}`] : []), ...(table.unread ?? [])];
   const statedFields = stated.map((filter) => filter.field);
   const unanswered = (worksheet?.filters ?? []).filter((filter) => !isFilterAnswered(filter.field, statedFields, waived)).map((filter) => filter.field);
-  // The line can name several filters, so stating one does not answer it: the person says it is answered.
-  const unseen = [...(table.appliedFilters ? [table.appliedFilters] : []), ...(table.unread ?? [])];
-  if (unseen.length && !isFilterAnswered('Applied filters', [], waived)) unanswered.push(...unseen);
+  // Each filter line the file shows is answered on its own: a waiver keyed on the
+  // field shown (`SHIP_YEAR: …`) or the words (`SHIP_YEAR is 1997: …`), a filter
+  // stated on every field a line names, or `Applied filters: …` for them all.
+  const unseen = [...(table.appliedFilters ? table.appliedFilters.split(/;\s+|\s*\n\s*/).filter(Boolean) : []), ...(table.unread ?? [])];
+  if (!isFilterAnswered('Applied filters', [], waived)) unanswered.push(...unseen.filter((words) => !isShownFilterAnswered(words, statedFields, waived)));
 
   const options: CompareOptions = {
     fileRowsOnly: Boolean(request.fileRows),

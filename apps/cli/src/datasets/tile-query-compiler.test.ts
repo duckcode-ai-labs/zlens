@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { savedQueryResultDescriptor, type DatasetAggregateComponentProofV1, type DatasetDescriptor, type TileQuery } from '@zlens/core';
-import { DATASET_TILE_DIALECTS, TileQueryCompilationError, compileDatasetTileQuery, datasetTileRowsAsTheyAre } from './tile-query-compiler.js';
+import { DATASET_TILE_DIALECTS, TileQueryCompilationError, compileDatasetTileQuery, datasetTileRowsAsTheyAre, nameWarning } from './tile-query-compiler.js';
 
 /**
  * Golden SQL for every dialect Dataset tiles accept. A change to any of these
@@ -447,6 +447,24 @@ describe('names grouped by their key (new-user round 3, problem 4)', () => {
     expect(compiled.sql.endsWith('GROUP BY ds."store_name"')).toBe(true);
     expect(compiled.nameKeys).toEqual([]);
     expect(compiled.nameWarnings).toEqual([{ field: 'store_name', entity: 'store', message: 'Store Name may not be unique: different stores with the same name are shown as one, and this data has no store key to tell them apart.' }]);
+    // A name whose column doesn't say what it names (a table prefix, N_NAME) is worded without one: no "ns", no "n key".
+    expect(nameWarning('N_NAME', '')).toBe('N NAME may not be unique: rows with the same name are shown as one, and this data has no key column to tell them apart.');
+  });
+
+  it('groups TPC-H\'s N_NAME by N_NATIONKEY and does not warn when that key is in the data (30 Nov demo)', () => {
+    const nations = orderLines({
+      label: 'Net Revenue By Nation 1997',
+      grain: { entityIds: ['net_revenue_by_nation_1997'], keyFields: [], keyEvidence: 'proof.nations' },
+      fields: [
+        { kind: 'physical', name: 'N_NATIONKEY', qualifiedId: 'q.N_NATIONKEY', type: 'number', role: 'dimension', status: 'approved' },
+        { kind: 'physical', name: 'N_NAME', qualifiedId: 'q.N_NAME', type: 'string', role: 'dimension', status: 'approved' },
+        { kind: 'physical', name: 'NET_REVENUE', qualifiedId: 'q.NET_REVENUE', type: 'number', role: 'attribute', status: 'approved' },
+        { kind: 'measure', name: 'net_revenue', qualifiedId: 'q.m.net_revenue', aggregation: 'sum', from: 'NET_REVENUE', dependsOn: ['NET_REVENUE'], additivity: { entities: 'additive', time: 'additive' }, allowedAggs: ['sum'], status: 'approved' },
+      ],
+    });
+    const compiled = compile('snowflake', { dimensions: [{ field: 'N_NAME' }], measures: [{ measure: 'net_revenue' }] }, nations);
+    expect(compiled.nameWarnings).toEqual([]);
+    expect(compiled.nameKeys).toEqual([{ field: 'N_NAME', key: 'N_NATIONKEY', alias: 'N_NAME' }]);
   });
 
   it('is off for a filter value list and a period comparison, and in pivot totals the key is grouped with the name', () => {
