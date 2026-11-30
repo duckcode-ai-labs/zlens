@@ -2283,10 +2283,12 @@ async function withCurrentTileTrust(projectRoot: string, apps: AppListEntry[]): 
     return apps;
   }
   const blocks = collectBlockCandidates(projectRoot);
+  // One receipt read per saved query for the whole list, however many Apps show it.
+  const differsByPath = new Map<string, boolean>();
   return apps.map((app) => {
     if (app.dashboards.length === 0) return app;
     catalogUnreadable = false;
-    const tileTrust = currentPublishedAppTileTrust(join(projectRoot, app.filePath), options, blocks, projectRoot);
+    const tileTrust = currentPublishedAppTileTrust(join(projectRoot, app.filePath), options, blocks, { projectRoot, differsByPath });
     return tileTrust && !catalogUnreadable ? { ...app, tileTrust } : app;
   });
 }
@@ -2304,7 +2306,7 @@ function currentPublishedAppTileTrust(
   appDir: string,
   options: CreateStoredAppBuildDraftOptions,
   blocks: ReturnType<typeof collectBlockCandidates>,
-  projectRoot?: string,
+  drift?: { projectRoot: string; differsByPath: Map<string, boolean> },
 ): { certified: number; total: number; differing?: number } | undefined {
   const pages = findDashboardsForApp(appDir)
     .map((path) => loadDashboardDocument(path).document)
@@ -2321,7 +2323,7 @@ function currentPublishedAppTileTrust(
   if (fieldsUnknown) return undefined;
   const trust = appBuildDraftTrust({ pages: restored.pages, sources: restored.sources }, { blocks });
   if (trust.total === 0) return undefined;
-  const differing = projectRoot ? tilesDifferingSinceCertified(projectRoot, restored.pages, sources, blocks) : 0;
+  const differing = drift ? tilesDifferingSinceCertified(drift.projectRoot, restored.pages, sources, blocks, drift.differsByPath) : 0;
   return { ...publishedAppTileTrust(trust), ...(differing > 0 ? { differing } : {}) };
 }
 
@@ -2332,14 +2334,14 @@ function currentPublishedAppTileTrust(
  * was certified". Read from each tile's saved query receipt, as the page's
  * run reads it.
  */
-function tilesDifferingSinceCertified(
+export function tilesDifferingSinceCertified(
   projectRoot: string,
   pages: Array<Pick<DashboardDocument, 'layout'>>,
   sources: Map<string, { sourcePath?: string }>,
   blocks: ReturnType<typeof collectBlockCandidates>,
+  differs: Map<string, boolean> = new Map(),
 ): number {
   const pathByName = new Map(blocks.map((block) => [block.name, block.path]));
-  const differs = new Map<string, boolean>();
   let count = 0;
   for (const page of pages) {
     for (const tile of page.layout.items) {
