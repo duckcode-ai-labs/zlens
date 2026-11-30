@@ -99,7 +99,7 @@ export type DashboardBlockRef =
   | { ref: string; version?: string };
 
 export type DashboardVizConfig = {
-  /** Chart kind. The renderer picks the matching @zlens/charts component. */
+  /** Chart kind. The App renderer (ECharts, in the notebook app) draws the matching chart. */
   type:
     | 'single_value'
     | 'grouped_bar'

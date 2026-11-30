@@ -713,9 +713,9 @@ export function emitDashboardHTML(
       evaluateConditions();
     })();
   </script>
-  ${runtimeJS === '__EXTERNAL__'
-    ? '<script src="/dql-runtime.js"></script>'
-    : `<script>\n    ${runtimeJS}\n  </script>`}
+  <script>
+    ${runtimeJS}
+  </script>
 </body>
 </html>`;
 }
@@ -1138,9 +1138,9 @@ export function emitWorkbookHTML(
       if (typeof initDashboard === 'function') initDashboard();
     }
   </script>
-  ${runtimeJS === '__EXTERNAL__'
-    ? '<script src="/dql-runtime.js"></script>'
-    : `<script>\n    ${runtimeJS}\n  </script>`}
+  <script>
+    ${runtimeJS}
+  </script>
 </body>
 </html>`;
 }

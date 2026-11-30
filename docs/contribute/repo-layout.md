@@ -19,18 +19,15 @@ dql/
 ├── apps/
 │   ├── cli/              # zlens CLI entry
 │   ├── dql-notebook/     # Vite + React notebook
-│   ├── notebook-browser/ # browser notebook build
 │   ├── desktop/          # Tauri desktop shell
 │   └── vscode-extension/ # VS Code extension
 ├── packages/
 │   ├── dql-core/         # parser + AST + semantic + lineage
 │   ├── dql-compiler/     # IR + emitters
-│   ├── dql-runtime/      # query execution
 │   ├── dql-connectors/   # active Databricks, DuckDB/file, and Snowflake drivers
 │   ├── dql-governance/   # lint + certification
 │   ├── dql-project/      # SQLite registry
 │   ├── dql-lsp/          # language server
-│   ├── dql-charts/       # chart specs
 │   └── dql-ui/           # shared tokens + primitives
 └── docs/                 # documentation (built with MkDocs, see mkdocs.yml)
 ```

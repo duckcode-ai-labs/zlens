@@ -73,7 +73,6 @@ Yes. The useful entry points:
 
 - `@zlens/core` — parser, AST, formatter, semantic analysis
 - `@zlens/dql-compiler` — IR lowering, codegen
-- `@zlens/runtime` — browser runtime
 - `@zlens/connectors` — database drivers
 
 ## Does certification hit a real database?
