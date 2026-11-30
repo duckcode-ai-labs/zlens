@@ -1,5 +1,5 @@
 import type { DimensionDefinition, MetricDefinition } from '@zlens/core';
-import { ComparisonStopped, type ComparisonPlan, type KeyColumn, type NumberColumn } from './compare.js';
+import { ComparisonStopped, shownFilterField, type ComparisonPlan, type KeyColumn, type NumberColumn } from './compare.js';
 import { decimalStyleOf, isEmptyCell, parseDateCell, parseNumberCell, type DateGrain, type ExportTable } from './read-export.js';
 
 /**
@@ -426,4 +426,19 @@ export function resolveFilterField(field: string, catalog: TargetCatalog, target
 export function isFilterAnswered(known: string, stated: string[], waived: string[]): boolean {
   const wanted = normalize(known);
   return stated.some((field) => normalize(field) === wanted) || waived.some((text) => normalize(text.split(':')[0] ?? '') === wanted);
+}
+
+/**
+ * Whether one filter an export shows in words (Power BI's `SHIP_YEAR is 1997`,
+ * a hidden sheet) was answered: by a waiver keyed on those words, or, when the
+ * words are on one field, by a waiver keyed on that field or a filter stated on
+ * it. `Applied filters: …` still answers every line at once.
+ */
+export function isShownFilterAnswered(words: string, stated: string[], waived: string[]): boolean {
+  const wanted = normalize(words);
+  const lower = words.trim().toLowerCase();
+  // Keyed on the words themselves, which may hold a colon of their own (a time).
+  if (waived.some((text) => normalize(text.split(':')[0] ?? '') === wanted || (text.trim().toLowerCase().startsWith(lower) && /^\s*:\s*\S/.test(text.trim().slice(lower.length))))) return true;
+  const field = shownFilterField(words);
+  return field !== undefined && isFilterAnswered(field, stated, waived);
 }
