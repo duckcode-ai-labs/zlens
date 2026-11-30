@@ -37,7 +37,19 @@ export interface DashboardVizStyle {
   totals?: PivotTotals;
   /** KPIs: a target and which direction is better. */
   kpi?: DashboardKpiStyle;
+  /**
+   * The unit numbers are shown in. `auto` (or unset) picks one per value, so 1,362,123,458 and
+   * 1,278,334,154 both read "1.3B"; a fixed unit reads like the report did: 1,362.1M and 1,278.3M.
+   */
+  units?: DashboardNumberUnits;
+  /** Decimals shown, 0 to 6, with the units or the number format. */
+  decimals?: number;
+  /** Tables and pivots: rows per page. Unset shows every row up to 50, then 25 a page. */
+  rowsPerPage?: DashboardRowsPerPage;
 }
+
+export type DashboardNumberUnits = 'auto' | 'none' | 'thousands' | 'millions' | 'billions';
+export type DashboardRowsPerPage = 10 | 25 | 50 | 100 | 500 | 'all';
 
 export interface DashboardVizReferenceLine { value: number; label?: string }
 export interface DashboardVizBand { from: number; to: number; label?: string }
@@ -48,6 +60,9 @@ const FORMATS = ['number', 'compact', 'currency', 'percent'] as const;
 const PALETTES = ['dql', 'warm', 'cool', 'mono', 'pastel'] as const;
 const LEGENDS = ['top', 'right', 'bottom', 'none'] as const;
 const SORTS = ['none', 'asc', 'desc'] as const;
+const UNITS = ['auto', 'none', 'thousands', 'millions', 'billions'] as const;
+const ROWS_PER_PAGE = [10, 25, 50, 100, 500, 'all'] as const;
+const MAX_DECIMALS = 6;
 const MAX_MARKS = 20;
 const MAX_TEXT = 120;
 
@@ -86,6 +101,18 @@ export function readDashboardVizStyle(
   if (legend) style.legend = legend;
   const sort = pick('sort', SORTS);
   if (sort) style.sort = sort;
+  const units = pick('units', UNITS);
+  if (units) style.units = units;
+  if (record.decimals !== undefined) {
+    const decimals = record.decimals;
+    if (typeof decimals === 'number' && Number.isInteger(decimals) && decimals >= 0 && decimals <= MAX_DECIMALS) style.decimals = decimals;
+    else err(`${path}.decimals must be a whole number from 0 to ${MAX_DECIMALS}`);
+  }
+  if (record.rowsPerPage !== undefined) {
+    const rows = record.rowsPerPage;
+    if ((ROWS_PER_PAGE as readonly unknown[]).includes(rows)) style.rowsPerPage = rows as DashboardRowsPerPage;
+    else err(`${path}.rowsPerPage must be one of ${ROWS_PER_PAGE.join('|')}`);
+  }
   if (record.stack !== undefined) {
     if (typeof record.stack === 'boolean') style.stack = record.stack;
     else err(`${path}.stack must be true or false`);
@@ -172,4 +199,36 @@ export function readDashboardVizStyle(
   }
 
   return Object.keys(style).length > 0 ? style : undefined;
+}
+
+const UNIT_SCALE: Record<'thousands' | 'millions' | 'billions', { divisor: number; suffix: string }> = {
+  thousands: { divisor: 1e3, suffix: 'K' },
+  millions: { divisor: 1e6, suffix: 'M' },
+  billions: { divisor: 1e9, suffix: 'B' },
+};
+
+/**
+ * A number in a fixed unit: `1,362.1M` for millions with one decimal, `1,362,123,458.19` for none.
+ * Undefined for `auto` or no unit, so the caller keeps its own format. Units default to one decimal.
+ */
+export function formatInUnits(value: number, units: DashboardNumberUnits | undefined, decimals?: number): string | undefined {
+  if (!units || units === 'auto' || !Number.isFinite(value)) return undefined;
+  const digits = decimals ?? (units === 'none' ? undefined : 1);
+  const options: Intl.NumberFormatOptions = digits === undefined
+    ? { maximumFractionDigits: 2 }
+    : { minimumFractionDigits: digits, maximumFractionDigits: digits };
+  if (units === 'none') return new Intl.NumberFormat('en-US', options).format(value);
+  const { divisor, suffix } = UNIT_SCALE[units];
+  return `${new Intl.NumberFormat('en-US', options).format(value / divisor)}${suffix}`;
+}
+
+/** Up to this many rows, a table shows them all on one page unless its style says otherwise. */
+export const ALL_ROWS_UP_TO = 50;
+
+/** Rows per page for a table or pivot tile: its style's choice, else every row up to 50, else 25. */
+export function tableRowsPerPage(style: Pick<DashboardVizStyle, 'rowsPerPage'> | undefined, rowCount: number): number {
+  const chosen = style?.rowsPerPage;
+  if (chosen === 'all') return Math.max(1, rowCount);
+  if (typeof chosen === 'number') return chosen;
+  return rowCount <= ALL_ROWS_UP_TO ? Math.max(1, rowCount) : 25;
 }

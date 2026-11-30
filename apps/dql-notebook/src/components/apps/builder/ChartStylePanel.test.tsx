@@ -34,4 +34,18 @@ describe('ChartStylePanel (RFC 0008 step 4)', () => {
     const markup = renderToStaticMarkup(<ChartStylePanel vizType="bar" legacyFormat="currency" disabled={false} onChange={() => undefined} />);
     expect(markup).toMatch(/<option value="currency" selected="">/);
   });
+
+  it('offers units, decimals, and rows per page for tables only', () => {
+    const bar = renderToStaticMarkup(<ChartStylePanel vizType="bar" style={{ units: 'millions', decimals: 1 }} disabled={false} onChange={() => undefined} />);
+    expect(bar).toContain('Millions (1,362.1M)');
+    expect(bar).toMatch(/id="chart-style-units"[^>]*>.*value="millions" selected=""/s);
+    expect(bar).toContain('id="chart-style-decimals"');
+    expect(bar).not.toContain('Rows per page');
+    const table = renderToStaticMarkup(<ChartStylePanel vizType="table" style={{ rowsPerPage: 'all' }} disabled={false} onChange={() => undefined} />);
+    expect(table).toContain('Rows per page');
+    expect(table).toContain('All up to 50');
+    const percent = renderToStaticMarkup(<ChartStylePanel vizType="bar" style={{ format: 'percent' }} disabled={false} onChange={() => undefined} />);
+    expect(percent).not.toContain('id="chart-style-units"');
+  });
 });
+

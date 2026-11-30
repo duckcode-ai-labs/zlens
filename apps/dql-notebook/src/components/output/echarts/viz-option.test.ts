@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { QueryResult } from '../../../store/types';
 import { DQL_SERIES_DARK, DQL_SERIES_LIGHT } from '../chart-palettes';
-import { axisTickLabel, buildVizOption, chronological, chronologicalOrder, MAX_SERIES } from './viz-option';
+import { axisTickLabel, buildVizOption, chronological, chronologicalOrder, fitBarRows, MAX_SERIES, MIN_BAR_ROW_PX } from './viz-option';
 import { renderOptionToSvg } from './EChartsChart';
 
 const monthly: QueryResult = {
@@ -167,6 +167,40 @@ describe('buildVizOption (RFC 0008 step 4)', () => {
     const big: QueryResult = { ...regions, rows: [{ region: 'US', revenue: 1_860_000 }] };
     const built = buildVizOption({ chartType: 'bar', result: big, themeMode: 'paper', config: { chart: 'bar', style: { format: 'compact' } } })!;
     expect((built.option.xAxis as any).axisLabel.formatter(1_860_000)).toBe('1.9M');
+  });
+
+  it('writes every bar in the unit the tile chose, like the report: 1,362.1M, not 1.4B', () => {
+    const nations: QueryResult = { columns: ['nation', 'net_revenue'], rows: [{ nation: 'FRANCE', net_revenue: 1362123458.19 }, { nation: 'UNITED KINGDOM', net_revenue: 1278334153.78 }], rowCount: 2, executionTime: 1 };
+    const label = (style: Record<string, unknown>) => series(buildVizOption({ chartType: 'bar', result: nations, themeMode: 'paper', config: { chart: 'bar', style } as never })!.option)[0].label.formatter({ value: 1362123458.19 });
+    expect(label({ units: 'millions' })).toBe('1,362.1M');
+    expect(label({ units: 'millions', decimals: 0 })).toBe('1,362M');
+    expect(label({ units: 'none', decimals: 2 })).toBe('1,362,123,458.19');
+    expect(label({ format: 'compact', decimals: 2 })).toBe('1.36B');
+    expect(label({ decimals: 2 })).toBe('1.36B');
+    expect(label({ format: 'currency', units: 'millions' })).toBe('$1,362.1M');
+    expect(label({ units: 'auto' })).toBe(label({}));
+  });
+
+  it('draws 25 bars inside a 320 px tile with a smaller label, and scrolls only when a row would be too small', () => {
+    const nations: QueryResult = { columns: ['nation', 'net_revenue'], rows: Array.from({ length: 25 }, (_, index) => ({ nation: `NATION ${index}`, net_revenue: 1000 - index })), rowCount: 25, executionTime: 1 };
+    const built = buildVizOption({ chartType: 'bar', result: nations, themeMode: 'paper', config: { chart: 'bar', orientation: 'horizontal', maxItems: 25 } as never })!;
+    expect(built.minHeight).toBe(25 * 18 + 32);
+    const fitted = fitBarRows(built, 320)!;
+    expect(fitted.minHeight).toBeUndefined();
+    expect((fitted.option.yAxis as any).axisLabel.fontSize).toBe(9);
+    expect(fitted.categories).toHaveLength(25);
+    expect(fitBarRows(built, 25 * 18 + 40)).toBeUndefined();
+    expect(fitBarRows(built, 25 * (MIN_BAR_ROW_PX - 1) + 32)).toBeUndefined();
+  });
+
+  it('names the axes and places the legend as a notebook chart\'s settings say', () => {
+    const two: QueryResult = { columns: ['region', 'revenue', 'cost'], rows: [{ region: 'US', revenue: 2, cost: 1 }, { region: 'EU', revenue: 3, cost: 2 }], rowCount: 2, executionTime: 1 };
+    const option = buildVizOption({ chartType: 'bar', result: two, themeMode: 'paper', config: { chart: 'bar', orientation: 'vertical', metrics: ['revenue', 'cost'], xLabel: 'Region', yLabel: 'Dollars', legendPosition: 'left' } as never })!.option as any;
+    expect(option.xAxis.name).toBe('Region');
+    expect(option.yAxis.name).toBe('Dollars');
+    expect(option.legend).toMatchObject({ show: true, orient: 'vertical', left: 0 });
+    const tileWins = buildVizOption({ chartType: 'bar', result: two, themeMode: 'paper', config: { chart: 'bar', orientation: 'vertical', metrics: ['revenue', 'cost'], legendPosition: 'left', style: { legend: 'bottom' } } as never })!.option as any;
+    expect(tileWins.legend).toMatchObject({ bottom: 0 });
   });
 
   it('keeps value-axis ticks apart and drops a round tick\'s ".0" (bar axis read "$500.0$1.0K$1.5K")', () => {

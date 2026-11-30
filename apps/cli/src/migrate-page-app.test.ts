@@ -5,7 +5,7 @@ import { parseDashboardDocument, writeWarehouseCatalog } from '@zlens/core';
 import { afterEach, describe, expect, it } from 'vitest';
 import { demoPbix } from './bi-import/demo-pbix.test-helper.js';
 import { createBlockStudioImportSession, readBlockStudioImportCandidate, writeBlockStudioImportCandidate, type BlockStudioImportCandidate } from './block-studio-import.js';
-import { buildReportPageApp, reportAppName, reportPageSavedQuery, reuseImportCandidate, REPORT_VISUAL_EVIDENCE } from './migrate-page-app.js';
+import { buildReportPageApp, labelStyle, reportAppName, reportPageSavedQuery, reuseImportCandidate, REPORT_VISUAL_EVIDENCE } from './migrate-page-app.js';
 
 /**
  * Build this page (Migration v1, M1): the demo .pbix (five visuals: a bar
@@ -67,7 +67,7 @@ describe('Build this page', () => {
     expect(items[0]!.block).toEqual({ blockId: 'Net Revenue By Nation, 1997' });
     expect(items[1]!.block).toEqual({ blockId: 'Net Revenue By Nation, 1997' });
     expect(items[0]!).not.toHaveProperty('sourceRevision');
-    expect(items[0]!.viz).toMatchObject({ options: { x: 'Nation', y: 'Net revenue', orientation: 'horizontal' }, style: { format: 'compact' } });
+    expect(items[0]!.viz).toMatchObject({ options: { x: 'Nation', y: 'Net revenue', orientation: 'horizontal' }, style: { units: 'millions', decimals: 1, labels: 'all' } });
     expect(items[2]!.viz).toEqual({ type: 'kpi', options: { valueField: 'Total net revenue, 1997', format: 'number' } });
     expect(items[0]!.sourceEvidence).toEqual([expect.objectContaining({ kind: REPORT_VISUAL_EVIDENCE, source: 'net-revenue-by-nation-1997.pbix', path: 'net-revenue-by-nation-1997.pbix#Page 1/Net revenue by nation, 1997' })]);
     expect(items[0]!).toMatchObject({ trustState: 'review_required', sourceClass: 'exploratory_analysis' });
@@ -144,3 +144,13 @@ describe('Build this page', () => {
     expect(reportAppName('.pbix')).toBe('Power BI report');
   });
 });
+
+describe('a visual\'s data labels as the tile\'s style', () => {
+  it('keeps Power BI\'s unit and decimals, and falls back to short numbers for a unit ZLens does not name', () => {
+    expect(labelStyle({ displayUnits: 1000000, precision: 1 })).toEqual({ units: 'millions', decimals: 1, labels: 'all' });
+    expect(labelStyle({ displayUnits: 1000 })).toEqual({ units: 'thousands', labels: 'all' });
+    expect(labelStyle({ displayUnits: 1, precision: 2 })).toEqual({ units: 'none', decimals: 2, labels: 'all' });
+    expect(labelStyle({ displayUnits: 1000000000000, precision: 9 })).toEqual({ format: 'compact', labels: 'all' });
+  });
+});
+

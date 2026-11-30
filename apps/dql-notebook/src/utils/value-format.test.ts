@@ -82,3 +82,17 @@ describe('a declared units contract wins over the column name', () => {
     expect(formatDisplayValue('total_value', 42, [])).toBe('$42.00');
   });
 });
+
+describe('a unit chosen on the tile', () => {
+  it('reads every value in it, money with its symbol and a minus before it', () => {
+    expect(formatDisplayValue('net_revenue', 1362123458.19, [], { meta: { kind: 'number', units: 'millions' } })).toBe('1,362.1M');
+    expect(formatDisplayValue('line_items', 911395, [], { meta: { kind: 'count', units: 'thousands', fixedDecimals: 0 } })).toBe('911K');
+    expect(formatDisplayValue('revenue', -2500000, [], { meta: { kind: 'currency', unit: 'EUR', units: 'millions' } })).toBe('-€2.5M');
+    expect(formatDisplayValue('share', 0.25, [], { meta: { kind: 'percent', units: 'millions' } })).toBe('25%');
+  });
+
+  it('keeps the chosen decimals on short numbers', () => {
+    expect(formatDisplayValue('total', 33116752392.08, [], { meta: { kind: 'number', notation: 'compact', fixedDecimals: 2 } })).toBe('33.12B');
+  });
+});
+

@@ -1,6 +1,6 @@
 import type { EChartsOption } from 'echarts';
 import type { DashboardVizStyle } from '@zlens/core/apps/viz-style';
-import type { CellChartConfig, QueryResult } from '../../../store/types';
+import type { CellChartConfig, QueryResult, ResultColumnMeta } from '../../../store/types';
 import type { ThemeMode } from '../../../themes/notebook-theme';
 import { formatChartValue, isYearLikeColumn } from '../../../utils/value-format';
 import {
@@ -295,11 +295,24 @@ function cartesianOption(
     axisLabel: { color: tokens.muted, fontSize: 11, hideOverlap: true, formatter: (value: number) => axisTickLabel(axisFormat(value)) },
     splitLine: { lineStyle: { color: tokens.grid } },
   };
-  const showLegend = series.length > 1 && style.legend !== 'none';
+  // A tile's style wins; a notebook chart's own settings (axis names, legend place) come next.
+  const legendAt = style.legend ?? config?.legendPosition ?? 'top';
+  const showLegend = series.length > 1 && legendAt !== 'none';
+  const axisName = (axis: Record<string, unknown>, name: string | undefined, vertical: boolean) => (name
+    ? { ...axis, name, nameLocation: 'middle', nameGap: vertical ? 44 : 28, nameTextStyle: { color: tokens.muted, fontSize: 11 } }
+    : axis);
+  const xAxis = axisName(horizontal ? valueAxis : categoryAxis, config?.xLabel, false);
+  const yAxis = axisName(horizontal ? categoryAxis : valueAxis, config?.yLabel, true);
   const option: EChartsOption = {
     ...base,
-    grid: { left: 8, right: 24, top: showLegend && (style.legend ?? 'top') === 'top' ? 36 : 16, bottom: 8, containLabel: true },
-    legend: showLegend ? legendOption(style.legend ?? 'top', tokens) : { show: false },
+    grid: {
+      left: config?.yLabel ? 28 : 8,
+      right: 24,
+      top: showLegend && legendAt === 'top' ? 36 : 16,
+      bottom: config?.xLabel ? 28 : 8,
+      containLabel: true,
+    },
+    legend: showLegend ? legendOption(legendAt, tokens) : { show: false },
     tooltip: {
       ...(base.tooltip as object),
       trigger: 'axis',
@@ -312,8 +325,8 @@ function cartesianOption(
         formatter: (params: unknown) => axisTooltip(params, categories, rowForCategory, series.map((entry) => entry.name), colorCol, result, style, config, rowsByColour, stacked),
       } : {}),
     },
-    xAxis: horizontal ? valueAxis : categoryAxis,
-    yAxis: horizontal ? categoryAxis : valueAxis,
+    xAxis: xAxis as EChartsOption['xAxis'],
+    yAxis: yAxis as EChartsOption['yAxis'],
     series: seriesOptions as EChartsOption['series'],
   };
   const rowAt = (seriesIndex: number, dataIndex: number) => {
@@ -329,6 +342,39 @@ function cartesianOption(
 
 /** The height one labelled horizontal bar needs. */
 const BAR_ROW_PX = 18;
+
+/** The smallest bar row that still reads: below it, the chart keeps every bar by scrolling instead. */
+export const MIN_BAR_ROW_PX = 10;
+
+/**
+ * Bars that need more height than the tile has, drawn in the tile when each row can still be read:
+ * 25 nations in a 320 px tile get 11.5 px rows and a 9 px label, all on screen, rather than 16 shown
+ * and the rest behind a scroll. Undefined when the bars already fit or a row would be too small.
+ */
+export function fitBarRows(built: VizOptionOutput, height: number): VizOptionOutput | undefined {
+  if (!built.minHeight || built.minHeight <= height || !built.categories.length) return undefined;
+  const rowPx = (height - 32) / built.categories.length;
+  if (rowPx < MIN_BAR_ROW_PX) return undefined;
+  const fontSize = rowPx >= 16 ? 11 : rowPx >= 12 ? 10 : 9;
+  type Axis = { type?: string; axisLabel?: Record<string, unknown> };
+  const shrink = (axis: unknown) => {
+    const one = axis as Axis | undefined;
+    return one && one.type === 'category' ? { ...one, axisLabel: { ...one.axisLabel, fontSize } } : axis;
+  };
+  const option = built.option as Record<string, unknown>;
+  const series = Array.isArray(option.series) ? option.series : [];
+  const fitted = {
+    ...option,
+    xAxis: shrink(option.xAxis),
+    yAxis: shrink(option.yAxis),
+    series: series.map((entry) => {
+      const one = entry as { label?: Record<string, unknown> };
+      return { ...one, ...(one.label ? { label: { ...one.label, fontSize } } : {}), barCategoryGap: '20%' };
+    }),
+  } as EChartsOption;
+  const { minHeight: _drawnInTile, ...rest } = built;
+  return { ...rest, option: fitted };
+}
 
 /** Reference lines, target bands and dated notes, drawn on the first series. */
 function markLayers(
@@ -639,24 +685,34 @@ function seriesMeasures(result: QueryResult, labelCol: string, valueCol: string,
 
 function numberFormatter(result: QueryResult, valueCol: string, style: DashboardVizStyle, config?: CellChartConfig): (value: number) => string {
   const meta = metaFor(result, valueCol);
+  const units = style.units && style.units !== 'auto' ? style.units : undefined;
+  const decimals = style.decimals;
+  // A unit the tile chose: every label in it (1,362.1M), whatever the format, except a percent.
+  const unitMeta: ResultColumnMeta | undefined = units && style.format !== 'percent' && meta?.kind !== 'percent'
+    ? { ...(meta ?? { name: valueCol, kind: 'number' }), ...(style.format === 'currency' ? { kind: 'currency' as const } : meta?.kind === 'text' ? { kind: 'number' as const } : {}), units, ...(decimals !== undefined ? { fixedDecimals: decimals } : {}) }
+    : undefined;
   return (value: number) => {
     if (!Number.isFinite(value)) return UNAVAILABLE;
+    if (unitMeta) return formatChartValue(valueCol, value, undefined, unitMeta);
     switch (style.format) {
       case 'compact':
-        return new Intl.NumberFormat('en-US', { notation: 'compact', maximumFractionDigits: 1 }).format(value);
+        return new Intl.NumberFormat('en-US', { notation: 'compact', ...(decimals !== undefined ? { minimumFractionDigits: decimals, maximumFractionDigits: decimals } : { maximumFractionDigits: 1 }) }).format(value);
       case 'currency':
       case 'percent':
       case 'number':
-        return formatChartValue(valueCol, value, style.format, meta);
+        return formatChartValue(valueCol, value, style.format, decimals !== undefined && meta ? { ...meta, fixedDecimals: decimals, notation: 'compact' } : meta);
       default:
-        return abbreviate(value, valueCol, config?.format, meta);
+        return decimals !== undefined
+          ? new Intl.NumberFormat('en-US', { notation: 'compact', minimumFractionDigits: decimals, maximumFractionDigits: decimals }).format(value)
+          : abbreviate(value, valueCol, config?.format, meta);
     }
   };
 }
 
-function legendOption(position: 'top' | 'right' | 'bottom' | 'none', tokens: Tokens): EChartsOption['legend'] {
+function legendOption(position: 'top' | 'right' | 'bottom' | 'left' | 'none', tokens: Tokens): EChartsOption['legend'] {
   const common = { show: true, icon: 'roundRect', itemWidth: 10, itemHeight: 10, textStyle: { color: tokens.muted, fontSize: 11 } };
   if (position === 'right') return { ...common, orient: 'vertical', right: 0, top: 'middle' };
+  if (position === 'left') return { ...common, orient: 'vertical', left: 0, top: 'middle' };
   if (position === 'bottom') return { ...common, bottom: 0, left: 'center' };
   return { ...common, top: 0, left: 0 };
 }

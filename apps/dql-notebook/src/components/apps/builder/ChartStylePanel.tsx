@@ -144,6 +144,32 @@ export function ChartStylePanel({ vizType, style, legacyFormat, disabled, onChan
         <option value="currency">Currency</option>
         <option value="percent">Percent</option>
       </select>
+      {format !== 'percent' ? <>
+        <label htmlFor="chart-style-units">Units</label>
+        <select id="chart-style-units" disabled={disabled} value={current.units ?? 'auto'} onChange={(event) => set({ units: event.target.value === 'auto' ? undefined : event.target.value as DashboardVizStyle['units'] })}>
+          <option value="auto">Auto (1.4B)</option>
+          <option value="none">None (1,362,123,458)</option>
+          <option value="thousands">Thousands (K)</option>
+          <option value="millions">Millions (1,362.1M)</option>
+          <option value="billions">Billions (B)</option>
+        </select>
+      </> : null}
+      <label htmlFor="chart-style-decimals">Decimals</label>
+      <select id="chart-style-decimals" disabled={disabled} value={current.decimals ?? 'auto'} onChange={(event) => set({ decimals: event.target.value === 'auto' ? undefined : Number(event.target.value) })}>
+        <option value="auto">Auto</option>
+        {[0, 1, 2, 3, 4].map((digits) => <option key={digits} value={digits}>{digits}</option>)}
+      </select>
+      {vizType === 'table' || vizType === 'pivot' ? <>
+        <label htmlFor="chart-style-rows">Rows per page</label>
+        <select id="chart-style-rows" disabled={disabled} value={String(current.rowsPerPage ?? 'auto')} onChange={(event) => {
+          const value = event.target.value;
+          set({ rowsPerPage: value === 'auto' ? undefined : value === 'all' ? 'all' : Number(value) as DashboardVizStyle['rowsPerPage'] });
+        }}>
+          <option value="auto">All up to 50</option>
+          {[10, 25, 50, 100, 500].map((rows) => <option key={rows} value={rows}>{rows}</option>)}
+          <option value="all">All</option>
+        </select>
+      </> : null}
       <label htmlFor="chart-style-palette">Colours</label>
       <select id="chart-style-palette" disabled={disabled} value={current.palette ?? 'dql'} onChange={(event) => set({ palette: event.target.value === 'dql' ? undefined : event.target.value as DashboardVizStyle['palette'] })}>
         <option value="dql">ZLens</option>

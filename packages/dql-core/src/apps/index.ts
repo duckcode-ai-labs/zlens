@@ -34,7 +34,7 @@ export type {
   TakenAppIdentities,
 } from './app-document.js';
 
-export { readDashboardVizStyle } from './viz-style.js';
+export { readDashboardVizStyle, formatInUnits, tableRowsPerPage, ALL_ROWS_UP_TO } from './viz-style.js';
 export {
   clampGridBox,
   compactGridLayout,
@@ -53,6 +53,8 @@ export type {
   DashboardVizReferenceLine,
   DashboardVizBand,
   DashboardVizAnnotation,
+  DashboardNumberUnits,
+  DashboardRowsPerPage,
 } from './viz-style.js';
 
 export {

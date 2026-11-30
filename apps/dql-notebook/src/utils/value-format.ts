@@ -1,4 +1,5 @@
 import { formatYearValue, isYearLikeColumn } from '@zlens/core/apps/year-values';
+import { formatInUnits } from '@zlens/core/apps/viz-style';
 
 export { formatYearValue, isYearLikeColumn };
 
@@ -100,6 +101,8 @@ export interface DisplayColumnMeta {
   notation?: 'compact';
   /** Author's choice for this field: exactly this many decimals. */
   fixedDecimals?: number;
+  /** A fixed unit chosen on the tile (1,362.1M), which wins over compact notation. */
+  units?: 'none' | 'thousands' | 'millions' | 'billions';
 }
 
 function kindFromMeta(meta: DisplayColumnMeta): DisplayValueKind {
@@ -153,6 +156,12 @@ export function formatDisplayValue(
     if (formattedDate) return formattedDate;
   }
   if (numeric !== undefined) {
+    // A unit the tile chose reads the same on every value: 1,362.1M and 1,278.3M, not 1.4B and 1.3B.
+    const units = options.meta?.units;
+    if (units && (kind === 'number' || kind === 'integer' || kind === 'currency')) {
+      const shown = formatInUnits(Math.abs(numeric), units, fixed);
+      if (shown !== undefined) return `${numeric < 0 ? '-' : ''}${kind === 'currency' ? currencySymbol(options.meta?.unit) : ''}${shown}`;
+    }
     if (kind === 'currency') {
       // A Dataset measure owns its currency. Legacy results without a
       // governed unit retain the established USD fallback.
@@ -176,11 +185,18 @@ export function formatDisplayValue(
       return new Intl.NumberFormat('en-US', { style: 'percent', ...(fixed !== undefined ? { minimumFractionDigits: fixed } : {}), maximumFractionDigits: fixed ?? options.meta?.decimals ?? 2 }).format(normalized);
     }
     if (fixed !== undefined && !compact) return new Intl.NumberFormat('en-US', { minimumFractionDigits: fixed, maximumFractionDigits: fixed }).format(numeric);
+    // Short numbers keep the decimals the author chose: 33.12B with two, not 33.1B.
+    if (fixed !== undefined && compact) return new Intl.NumberFormat('en-US', { notation: 'compact', minimumFractionDigits: fixed, maximumFractionDigits: fixed }).format(numeric);
     return new Intl.NumberFormat('en-US', numberOptions(compact, kind === 'integer')).format(numeric);
   }
   if (kind === 'boolean') return value ? 'Yes' : 'No';
   if (kind === 'json' || typeof value === 'object') return JSON.stringify(value);
   return String(value);
+}
+
+function currencySymbol(unit?: string): string {
+  const currency = unit && /^[A-Z]{3}$/.test(unit) ? unit : 'USD';
+  return new Intl.NumberFormat('en-US', { style: 'currency', currency }).formatToParts(0).find((part) => part.type === 'currency')?.value ?? '';
 }
 
 function currencyFractionDigits(currency: string): number {

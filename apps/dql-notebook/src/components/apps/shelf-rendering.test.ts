@@ -125,3 +125,25 @@ describe('charts drawn from shelves (RFC 0009 step 1)', () => {
     expect(mergeDashboardTileChartConfig(item).chart).toBe('table');
   });
 });
+
+describe('a tile\'s own units and decimals', () => {
+  const nations: QueryResult = { columns: ['NATION', 'NET_REVENUE'], rows: [{ NATION: 'FRANCE', NET_REVENUE: 1362123458.19 }], rowCount: 1, executionTime: 1 };
+  const total: QueryResult = { columns: ['Total net revenue, 1997'], rows: [{ 'Total net revenue, 1997': 33116752392.08 }], rowCount: 1, executionTime: 1 };
+  const meta = (result: QueryResult, name: string) => result.columnsMeta?.find((column) => column.name === name);
+
+  it('reach every number column without a format of its own: the KPI reads 33.12B, the bar 1,362.1M', () => {
+    const kpi = encodedTileResult({ viz: { type: 'single_value', style: { decimals: 2 } } }, total);
+    expect(formatDisplayValue('Total net revenue, 1997', 33116752392.08, [], { meta: meta(kpi, 'Total net revenue, 1997') as never })).toBe('33.12B');
+    const bar = encodedTileResult({ viz: { type: 'bar', style: { units: 'millions' } } }, nations);
+    expect(meta(bar, 'NET_REVENUE')).toMatchObject({ kind: 'number', units: 'millions' });
+    expect(meta(bar, 'NATION')).toBeUndefined();
+    expect(formatDisplayValue('NET_REVENUE', 1362123458.19, [], { meta: meta(bar, 'NET_REVENUE') as never })).toBe('1,362.1M');
+  });
+
+  it('leave a table\'s numbers in full when only decimals are set, and change nothing when unset', () => {
+    const table = encodedTileResult({ viz: { type: 'table', style: { decimals: 1 } } }, nations);
+    expect(formatDisplayValue('NET_REVENUE', 1362123458.19, [], { meta: meta(table, 'NET_REVENUE') as never })).toBe('1,362,123,458.2');
+    expect(encodedTileResult({ viz: { type: 'bar', style: { units: 'auto' } } }, nations)).toBe(nations);
+  });
+});
+

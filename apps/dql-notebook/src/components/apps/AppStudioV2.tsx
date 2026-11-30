@@ -83,6 +83,7 @@ import {
   type CanvasShortcut,
   type StudioAddOrigin,
 } from './builder/canvas-interactions';
+import { tableRowsPerPage } from '@zlens/core/apps/viz-style';
 import { firstFreeGridCell, moveGridItem, nudgeGridItem, placeGridCopy, resizeGridItem, settleGridLayout } from '@zlens/core/apps/grid-layout';
 import { projectProposal, type ProposedPage } from './builder/proposal-preview';
 import { EMPTY_TILE_QUERY, autoTileView, defaultTileTitle, descriptorTimeField, descriptorTimeGrain, isTimeField, tileVisualization, toggleFieldInQuery, vizTypeForEncoding } from './builder/field-query';
@@ -5497,7 +5498,7 @@ export function StudioTilePreview({
           : chart === 'pivot' && tile.query && !tile.query.detail
           ? <PivotTable result={shownResult} layout={pivotLayout(tile.viz.encoding ?? encodingFromQuery(tile.query, 'pivot'), tile.query)} themeMode={themeMode} conditionalFormats={tile.viz.style?.conditional} maxHeight={placed ? chartHeight : height} {...(onRowSelect ? { onCellClick: onRowSelect } : {})} />
           : chart === 'table' || chart === 'pivot'
-          ? <TableOutput result={shownResult} themeMode={themeMode} maxHeight={placed ? chartHeight : height} initialPageSize={10} onRowClick={onRowSelect} conditionalFormats={tile.viz.style?.conditional} />
+          ? <TableOutput result={shownResult} themeMode={themeMode} maxHeight={placed ? chartHeight : height} key={`rows-${tile.viz.style?.rowsPerPage ?? 'auto'}`} initialPageSize={tableRowsPerPage(tile.viz.style, shownResult.rows.length)} onRowClick={onRowSelect} conditionalFormats={tile.viz.style?.conditional} />
           : <>
             <BarCapNote cap={barCap} showAll={barShowAll} onShowAll={setBarShowAll} />
             <ChartOutput result={barCap?.result ?? shownResult} themeMode={themeMode} chartConfig={withBarCategoryLimit({ ...chartConfig, title: undefined }, barCap)} availableHeight={barCap?.cappable ? Math.max(96, chartHeight - 24) : chartHeight} availableWidth={width} onMarkSelect={onRowSelect} />

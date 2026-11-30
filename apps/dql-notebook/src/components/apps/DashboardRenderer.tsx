@@ -87,6 +87,7 @@ import {
   removeDatasetCrossFilter,
   replaceDatasetCrossFilter,
 } from './app-dataset-interactions';
+import { tableRowsPerPage } from '@zlens/core/apps/viz-style';
 import { formatDatasetGrainEvidenceDetail } from './dataset-grain-evidence';
 import {
   datasetTileNotices,
@@ -3013,7 +3014,7 @@ export function TileBody({
     dataView = (
       <div style={{ width: '100%', alignSelf: 'stretch', display: 'grid', gap: 6 }}>
         <small style={{ color: 'var(--text-secondary)', lineHeight: 1.35 }}>{averagedKpi ? KPI_AVERAGE_ROWS_NOTE : 'This tile is grouped. Its values are shown at the selected grain instead of being summed into a KPI.'}</small>
-        <TableOutput result={displayResult} themeMode={themeMode} initialPageSize={10} onRowClick={selectResultRow} emptyMessage={emptyMessage} />
+        <TableOutput key={`rows-${item.viz.style?.rowsPerPage ?? 'auto'}`} result={displayResult} themeMode={themeMode} initialPageSize={tableRowsPerPage(item.viz.style, displayResult.rows.length)} onRowClick={selectResultRow} emptyMessage={emptyMessage} />
       </div>
     );
   } else if (item.viz.type === 'pivot' && item.query && !item.query.detail) {
@@ -3024,7 +3025,7 @@ export function TileBody({
     if (tile.tileType !== 'aiPin' && (genUi?.component === 'EvidenceTable' || genUi?.component === 'PivotTable')) {
       dataView = <GeneratedEvidenceTable result={displayResult} genUi={genUi} themeMode={themeMode} />;
     } else {
-      dataView = <div style={{ width: '100%', alignSelf: 'stretch' }}><TableOutput result={displayResult} themeMode={themeMode} initialPageSize={10} onRowClick={selectResultRow} conditionalFormats={item.viz.style?.conditional} emptyMessage={emptyMessage} /></div>;
+      dataView = <div style={{ width: '100%', alignSelf: 'stretch' }}><TableOutput key={`rows-${item.viz.style?.rowsPerPage ?? 'auto'}`} result={displayResult} themeMode={themeMode} initialPageSize={tableRowsPerPage(item.viz.style, displayResult.rows.length)} onRowClick={selectResultRow} conditionalFormats={item.viz.style?.conditional} emptyMessage={emptyMessage} /></div>;
     }
   } else {
     // Above 50 categories a bar chart draws the top 25 until the reader asks for all.
