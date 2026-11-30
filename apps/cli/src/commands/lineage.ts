@@ -29,6 +29,7 @@ import { readdirSync, readFileSync, existsSync } from 'node:fs';
 import { join, extname, resolve } from 'node:path';
 import {
   Parser,
+  readBlockVisualization,
   loadSemanticLayerFromDir,
   buildLineageGraph,
   buildManifest,
@@ -263,7 +264,7 @@ function buildProjectLineage(projectRoot: string): LineageGraph {
               status: extractBlockProperty(block, 'status') as any,
               blockType: block.blockType,
               metricRef: block.metricRef,
-              chartType: extractVisualizationChart(block),
+              chartType: readBlockVisualization(block.visualization)?.chart,
             });
           }
         } catch {
@@ -314,17 +315,6 @@ function extractBlockProperty(block: any, propName: string): string | undefined 
   if (!block.properties) return undefined;
   for (const prop of block.properties) {
     if (prop.key === propName && prop.value?.kind === 'Literal') {
-      return String(prop.value.value);
-    }
-  }
-  return undefined;
-}
-
-/** Extract chart type from a block's visualization config. */
-function extractVisualizationChart(block: any): string | undefined {
-  if (!block.visualization) return undefined;
-  for (const prop of block.visualization.properties ?? []) {
-    if (prop.key === 'chart' && prop.value?.kind === 'Literal') {
       return String(prop.value.value);
     }
   }

@@ -364,8 +364,10 @@ export class Lexer {
         this.advance();
         this.advance();
         this.advance();
-        // Trim trailing whitespace/newline from value
-        value = value.replace(/\n\s*$/, '');
+        // Trim trailing whitespace/newline from value: from the first newline
+        // that only whitespace follows. Linear, unlike /\n\s*$/, which
+        // backtracks on a long run of newlines (CodeQL js/polynomial-redos).
+        value = trimClosingNewline(value);
         return this.makeToken(TokenType.TripleQuoteString, value, start);
       }
       value += this.advance();
@@ -386,4 +388,11 @@ export class Lexer {
       span: { start, end: this.location() },
     };
   }
+}
+
+/** `value` cut at the first line break after its last non-space character: what `value.replace(/\n\s*$/, '')` did, in linear time. */
+export function trimClosingNewline(value: string): string {
+  const kept = value.trimEnd().length;
+  const newline = value.indexOf('\n', kept);
+  return newline === -1 ? value : value.slice(0, newline);
 }

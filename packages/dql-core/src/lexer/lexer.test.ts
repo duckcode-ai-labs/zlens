@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { Lexer } from './lexer.js';
+import { Lexer, trimClosingNewline } from './lexer.js';
 import { TokenType } from './token.js';
 
 describe('Lexer', () => {
@@ -194,5 +194,19 @@ describe('Lexer.scanSQLBoundary', () => {
     const source = "SELECT * FROM orders WHERE status = 'active', x = status)";
     const result = Lexer.scanSQLBoundary(source, 0, 1);
     expect(result.sql).toBe("SELECT * FROM orders WHERE status = 'active'");
+  });
+});
+
+describe('the closing newline of a triple-quoted string', () => {
+  it('is trimmed as the old regex trimmed it', () => {
+    const cases = ['SELECT 1', 'SELECT 1\n', 'SELECT 1\n  ', 'SELECT 1 \n\t\n ', '\n', '', '  \n', 'a\nb', 'a\n b\n', 'a \t', 'a\r\n'];
+    for (const value of cases) expect(trimClosingNewline(value), JSON.stringify(value)).toBe(value.replace(/\n\s*$/, ''));
+  });
+
+  it('stays fast on a long run of newlines', () => {
+    const value = `SELECT 1${'\n'.repeat(50_000)}x`;
+    const started = Date.now();
+    new Lexer(`"""${value}"""`).tokenize();
+    expect(Date.now() - started).toBeLessThan(1000);
   });
 });

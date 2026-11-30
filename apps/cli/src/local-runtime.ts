@@ -321,6 +321,8 @@ import {
   dbtExternalSources,
   dbtPhysicalRelation,
   isDbtExternalRelationName,
+  readBlockVisualization,
+  readBlockVisualizationSource,
 } from '@zlens/core';
 import {
   dashboardSemanticFiltersForTile,
@@ -50085,6 +50087,7 @@ function buildDeterministicAiAssistSummary(
   return `This is a deterministic review note for ${candidate.name}. Tables: ${tables}. Parameters: ${params}. DQL wraps the SQL into a custom block and defaults visualization to table.`;
 }
 
+/** The chart settings Block Studio shows, from the block's `visualization { }` section (the one core reader). */
 function extractBlockStudioChartConfig(source: string): {
   chart?: string;
   x?: string;
@@ -50092,19 +50095,14 @@ function extractBlockStudioChartConfig(source: string): {
   color?: string;
   title?: string;
 } | null {
-  const vizMatch = source.match(/visualization\s*\{([^}]+)\}/is);
-  if (!vizMatch) return null;
-  const body = vizMatch[1];
-  const get = (key: string) => body.match(new RegExp(`\\b${key}\\s*=\\s*["']?([\\w-]+)["']?`, 'i'))?.[1];
-  const chart = get('chart');
-  if (!chart) return null;
-  const title = body.match(/\btitle\s*=\s*"([^"]+)"/i)?.[1];
+  const visualization = readBlockVisualizationSource(source);
+  if (!visualization?.chart) return null;
   return {
-    chart,
-    x: get('x'),
-    y: get('y'),
-    color: get('color'),
-    title,
+    chart: visualization.chart,
+    x: visualization.x,
+    y: visualization.y,
+    color: visualization.color,
+    title: visualization.title,
   };
 }
 
@@ -51164,7 +51162,7 @@ function buildProjectLineageGraphUncached(
               status: extractProp(block, 'status') as any,
               blockType: block.blockType,
               metricRef: block.metricRef,
-              chartType: extractVizChart(block),
+              chartType: readBlockVisualization(block.visualization)?.chart,
             });
           }
         } catch { /* skip unparseable */ }
@@ -52341,12 +52339,6 @@ function extractProp(block: any, key: string): string | undefined {
   return undefined;
 }
 
-function extractVizChart(block: any): string | undefined {
-  for (const prop of block.visualization?.properties ?? []) {
-    if (prop.key === 'chart' && prop.value?.kind === 'Literal') return String(prop.value.value);
-  }
-  return undefined;
-}
 
 // ── Git read-only helpers (v0.11) ──────────────────────────────────────────
 // Shell out to the system `git` binary rather than embed isomorphic-git.
