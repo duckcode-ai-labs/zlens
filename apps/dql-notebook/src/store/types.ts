@@ -598,6 +598,8 @@ export interface ResultColumnMeta {
   notation?: 'compact';
   /** Exact decimals chosen by the author for this field. */
   fixedDecimals?: number;
+  /** A fixed unit chosen on the tile: 1,362.1M rather than 1.4B. */
+  units?: 'none' | 'thousands' | 'millions' | 'billions';
 }
 
 export interface QueryResult {

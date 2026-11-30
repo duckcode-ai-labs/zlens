@@ -14,7 +14,7 @@ import { SVGRenderer } from 'echarts/renderers';
 import type { CellChartConfig, QueryResult } from '../../../store/types';
 import type { ThemeMode } from '../../../themes/notebook-theme';
 import type { ChartType } from '../chart-helpers';
-import { buildVizOption, type VizOptionOutput } from './viz-option';
+import { buildVizOption, fitBarRows, type VizOptionOutput } from './viz-option';
 
 /** Where a mark was clicked, in viewport pixels, so a menu can open there. */
 export interface MarkPointer { x: number; y: number }
@@ -56,26 +56,29 @@ export function EChartsChart(props: EChartsChartProps): JSX.Element | null {
     () => buildVizOption({ chartType, result, themeMode, config, animate: !serverRender }),
     [chartType, result, themeMode, config, serverRender],
   );
-  if (!built) return fallback;
   // Callers pass a height that does not depend on the chart's own size (a
   // fixed tile frame, or the tile's grid rows), so the chart cannot grow the
   // box it was measured from.
   const height = echartsHeight(availableHeight);
-  // Every bar keeps its label: when a tile is shorter than the bars need, the
-  // chart keeps its full height and scrolls inside the tile.
-  const chartHeight = built.minHeight && built.minHeight > height ? built.minHeight : height;
+  // Bars that need more room than the tile are drawn in it with smaller labels
+  // while each row still reads; only beyond that does the chart scroll.
+  const shown = useMemo(() => (built ? fitBarRows(built, height) ?? built : null), [built, height]);
+  if (!built || !shown) return fallback;
+  // Every bar keeps its label: when a tile is far shorter than the bars need,
+  // the chart keeps its full height and scrolls inside the tile.
+  const chartHeight = shown.minHeight && shown.minHeight > height ? shown.minHeight : height;
   const chart = serverRender
-    ? <div className="dql-echart" style={{ height: chartHeight }} dangerouslySetInnerHTML={{ __html: renderOptionToSvg(built, availableWidth ?? 600, chartHeight) }} />
-    : <InteractiveChart built={built} height={chartHeight} onMarkSelect={onMarkSelect} />;
+    ? <div className="dql-echart" style={{ height: chartHeight }} dangerouslySetInnerHTML={{ __html: renderOptionToSvg(shown, availableWidth ?? 600, chartHeight) }} />
+    : <InteractiveChart built={shown} height={chartHeight} onMarkSelect={onMarkSelect} />;
   return (
     <div style={{ position: 'relative' }}>
       {chartHeight > height
         ? <div className="dql-echart-scroll" style={{ height, overflowY: 'auto', overflowX: 'hidden' }}>{chart}</div>
         : chart}
-      {onMarkSelect ? <MarkButtons built={built} onMarkSelect={onMarkSelect} /> : null}
-      {built.droppedSeries > 0
+      {onMarkSelect ? <MarkButtons built={shown} onMarkSelect={onMarkSelect} /> : null}
+      {shown.droppedSeries > 0
         ? <p style={{ margin: '4px 8px 0', fontSize: 11, color: 'var(--text-tertiary, #6b6e76)' }}>
-          {built.droppedSeries} more {built.droppedSeries === 1 ? 'series is' : 'series are'} not shown; a chart shows at most eight.
+          {shown.droppedSeries} more {shown.droppedSeries === 1 ? 'series is' : 'series are'} not shown; a chart shows at most eight.
         </p>
         : null}
     </div>

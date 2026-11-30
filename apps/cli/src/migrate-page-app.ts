@@ -105,8 +105,8 @@ function dataViz(tile: ReportTilePlan): DashboardGridItem['viz'] {
       ...(y ? { y } : {}),
       ...(kind === 'bar' ? { orientation: 'horizontal' } : kind === 'column' ? { orientation: 'vertical' } : {}),
     },
-    // Power BI's own label units (labelDisplayUnits): in thousands, millions or billions, numbers read short.
-    ...(tile.format?.displayUnits ? { style: { format: 'compact' as const, labels: 'all' as const } } : {}),
+    // Power BI's own label units and decimals (labelDisplayUnits, labelPrecision): every bar reads like the report, 1,362.1M.
+    ...(tile.format?.displayUnits ? { style: labelStyle(tile.format) } : {}),
   };
 }
 
@@ -320,3 +320,13 @@ function mostCommon(values: string[]): string | undefined {
   for (const value of values) counts.set(value, (counts.get(value) ?? 0) + 1);
   return [...counts.entries()].sort((a, b) => b[1] - a[1])[0]?.[0];
 }
+
+const POWER_BI_UNITS: Record<number, 'none' | 'thousands' | 'millions' | 'billions'> = { 1: 'none', 1000: 'thousands', 1000000: 'millions', 1000000000: 'billions' };
+
+/** A visual's data labels as the tile's style: Power BI's unit and decimals, or short numbers for a unit ZLens has no name for. */
+export function labelStyle(format: { displayUnits?: number; precision?: number }): { units?: 'none' | 'thousands' | 'millions' | 'billions'; format?: 'compact'; decimals?: number; labels: 'all' } {
+  const units = format.displayUnits !== undefined ? POWER_BI_UNITS[format.displayUnits] : undefined;
+  const decimals = format.precision !== undefined && Number.isInteger(format.precision) && format.precision >= 0 && format.precision <= 6 ? format.precision : undefined;
+  return { ...(units ? { units } : { format: 'compact' as const }), ...(decimals !== undefined ? { decimals } : {}), labels: 'all' };
+}
+

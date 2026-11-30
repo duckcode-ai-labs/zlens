@@ -65,6 +65,11 @@ export function ConditionalToneIcon({ tone }: { tone: ConditionalTone }): JSX.El
 
 const PAGE_SIZES = [10, 25, 50, 100, 500] as const;
 
+/** The sizes offered: the list, plus the size the table opened with when it is not on it. */
+export function pageSizeChoices(current: number): number[] {
+  return (PAGE_SIZES as readonly number[]).includes(current) ? [...PAGE_SIZES] : [...PAGE_SIZES, current].sort((a, b) => a - b);
+}
+
 type SortDir = 'asc' | 'desc' | null;
 
 function isNumeric(value: unknown): boolean {
@@ -180,7 +185,11 @@ export function TableOutput({ result, themeMode, maxHeight = 440, initialPageSiz
   const [sortCol, setSortCol] = useState<string | null>(null);
   const [sortDir, setSortDir] = useState<SortDir>(null);
   const [filterText, setFilterText] = useState('');
-  const [pageSize, setPageSize] = useState<number>(PAGE_SIZES.includes(initialPageSize as (typeof PAGE_SIZES)[number]) ? initialPageSize : 50);
+  // An App tile may ask for every row (25 nations on one page), not only a size from the list. Until the reader
+  // picks a size, the table follows the tile's: a filter that brings back 261 rows pages at 25, not at the 3 it
+  // opened with.
+  const [chosenPageSize, setPageSize] = useState<number | null>(null);
+  const pageSize = chosenPageSize ?? (Number.isInteger(initialPageSize) && initialPageSize > 0 ? initialPageSize : 50);
   const [page, setPage] = useState(0);
 
   const handleSort = useCallback((col: string) => {
@@ -314,7 +323,7 @@ export function TableOutput({ result, themeMode, maxHeight = 440, initialPageSiz
             color: t.textSecondary, fontSize: 11, fontFamily: t.font, padding: '2px 4px', outline: 'none',
           }}
         >
-          {PAGE_SIZES.map((s) => (
+          {pageSizeChoices(pageSize).map((s) => (
             <option key={s} value={s}>{s} / page</option>
           ))}
         </select>

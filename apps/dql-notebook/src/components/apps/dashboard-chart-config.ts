@@ -43,15 +43,32 @@ export function encodedChartConfig(item: DashboardTileChartInput): Partial<CellC
  * tooltip and exports all show them.
  */
 export function encodedTileResult<T extends QueryResult | undefined>(item: DashboardTileChartInput, result: T): T {
+  if (!result) return result;
   const encoding = item.viz.encoding;
-  if (!result || !encoding?.fields || !item.query) return result;
-  const { columnSettings } = encodingChartColumns(encoding, item.query, timeDimension(item.query));
-  if (!Object.keys(columnSettings).length) return result;
+  const columnSettings = encoding?.fields && item.query ? encodingChartColumns(encoding, item.query, timeDimension(item.query)).columnSettings : {};
+  // The tile's own units and decimals (its style) apply to every number column without a format of its own.
+  const style = item.viz.style;
+  const tileUnits = style?.units && style.units !== 'auto' ? style.units : undefined;
+  const tileDecimals = style?.decimals;
+  if (!Object.keys(columnSettings).length && !tileUnits && tileDecimals === undefined) return result;
   const existing = new Map((result.columnsMeta ?? []).map((meta) => [meta.name, meta]));
   const columnsMeta: ResultColumnMeta[] = result.columns.map((name) => {
     const meta: ResultColumnMeta = existing.get(name) ?? { name, kind: 'text' };
     const settings = columnSettings[name];
-    if (!settings) return meta;
+    if (!settings) {
+      const numeric = meta.kind === 'number' || meta.kind === 'count' || meta.kind === 'currency'
+        || (meta.kind === 'text' && !existing.has(name) && result.rows.length > 0 && result.rows.every((row) => row[name] === null || row[name] === undefined || typeof row[name] === 'number'));
+      if (!numeric || (!tileUnits && tileDecimals === undefined)) return meta;
+      // Decimals without a unit keep a chart's or KPI's short numbers (33.12B); a table shows the full number.
+      const shortNumbers = !tileUnits && item.viz.type !== 'table' && item.viz.type !== 'pivot';
+      return {
+        ...meta,
+        ...(meta.kind === 'text' ? { kind: 'number' as const } : {}),
+        ...(tileUnits ? { units: tileUnits } : {}),
+        ...(tileDecimals !== undefined ? { fixedDecimals: tileDecimals } : {}),
+        ...(shortNumbers ? { notation: 'compact' as const } : {}),
+      };
+    }
     const format = settings.format;
     return {
       ...meta,

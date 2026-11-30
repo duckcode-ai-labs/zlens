@@ -1,7 +1,7 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import { HostUiProvider, type HostUi } from '../../host/host-ui';
-import { TableOutput } from './TableOutput';
+import { pageSizeChoices, TableOutput } from './TableOutput';
 
 /**
  * RFC 0010 HH-17: with a host, a download is a file made on the server under
@@ -22,3 +22,14 @@ describe('table downloads (HH-17)', () => {
     expect(buttons(withRoute)).toEqual(['CSV', 'JSON', 'Excel']);
   });
 });
+
+describe('rows per page an App tile asks for', () => {
+  it('opens on every row when asked (25 nations on one page), and offers that size beside the list', () => {
+    const rows = Array.from({ length: 25 }, (_, index) => ({ nation: `N${index}`, revenue: index }));
+    const markup = renderToStaticMarkup(<TableOutput result={{ columns: ['nation', 'revenue'], rows, rowCount: 25 }} themeMode="paper" initialPageSize={25} />);
+    expect(markup).toContain('N24');
+    expect(pageSizeChoices(25)).toEqual([10, 25, 50, 100, 500]);
+    expect(pageSizeChoices(31)).toEqual([10, 25, 31, 50, 100, 500]);
+  });
+});
+

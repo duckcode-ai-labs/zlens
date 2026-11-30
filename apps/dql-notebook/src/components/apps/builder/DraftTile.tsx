@@ -29,6 +29,7 @@ import { PivotTable } from '../PivotTable';
 import { KpiCard, usesKpiCard } from '../KpiCard';
 import { BarCapNote } from './BarCapNote';
 import { barCategoryCap, sortTouched, withBarCategoryLimit, withDefaultBarSort } from './sort-top-n';
+import { tableRowsPerPage } from '@zlens/core/apps/viz-style';
 
 export type DraftTileState = {
   /** Catalog item id of the Dataset the tile is built from. */
@@ -230,7 +231,7 @@ export function DatasetQueryPreview({
   const shelved = { query, viz: { type: visualization, ...(encoding ? { encoding } : {}) } };
   const shown = encodedTileResult(shelved, current.result);
   if (visualization === 'pivot' && !query.detail) return <PivotTable result={shown} layout={pivotLayout(encoding ?? encodingFromQuery(query, 'pivot'), query)} themeMode={themeMode} maxHeight={height + 20} />;
-  if (visualization === 'table' || visualization === 'pivot') return <TableOutput result={shown} themeMode={themeMode} maxHeight={height + 20} initialPageSize={10} />;
+  if (visualization === 'table' || visualization === 'pivot') return <TableOutput result={shown} themeMode={themeMode} maxHeight={height + 20} initialPageSize={tableRowsPerPage(undefined, shown.rows.length)} />;
   if ((visualization === 'single_value' || visualization === 'kpi') && usesKpiCard(query, undefined)) return <KpiCard result={shown} query={query} label="This KPI" />;
   const chartConfig = { ...encodedChartConfig(shelved), chart: visualization === 'single_value' || visualization === 'kpi' ? 'kpi' : visualization.replace(/_/g, '-') } as CellChartConfig;
   // Above 50 categories a bar chart draws the top 25, as the added tile will.
