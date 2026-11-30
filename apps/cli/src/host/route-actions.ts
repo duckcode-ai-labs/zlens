@@ -153,6 +153,8 @@ function actionFor(method: string, path: string): DqlAction {
     if (read || /^\/api\/apps\/[^/]+\/dashboards\/[^/]+\/(run|story)$/.test(path)) return 'app.view';
     return 'app.author';
   }
+  // Build this page writes a new App from an import's report pages (Migration v1, M1): building an App.
+  if (!read && /^\/api\/block-studio\/(?:ai-)?imports\/[^/]+\/build-page$/.test(path)) return 'app.author';
   if (under(path, '/api/app-builds')) {
     if (!read && /\/(publish-to-project|commit)$/.test(path)) return 'app.publish';
     return read ? 'project.read' : 'app.author';

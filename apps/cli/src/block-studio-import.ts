@@ -4,7 +4,7 @@ import { basename, dirname, extname, join, relative, resolve, sep } from 'node:p
 import { readWarehouseCatalog } from '@zlens/core';
 import { biSourceKind, isBiImportFile, readBiFile, readTmdlFolder, unreadableBiFile, type ExtractedBiFile } from './bi-import/index.js';
 import { classifyCalculations, type BiCalculation } from './bi-import/calculations.js';
-import { reportDraftSources, type ReportDatabaseTable, type ReportDraftRecord, type ReportTableMatch } from './bi-import/report-drafts.js';
+import { reportDraftSources, type ReportDatabaseTable, type ReportDraftRecord, type ReportPageRecord, type ReportTableMatch } from './bi-import/report-drafts.js';
 import type { BiCalculationModel, BiWorksheet } from './bi-import/types.js';
 import { currentRecordOwner, ownedBy } from './host/record-owner.js';
 import {
@@ -204,6 +204,17 @@ export interface BlockStudioImportManifest {
   ownerId?: string;
   /** Power BI tables a report's visuals read (.pbix), each matched to a table ZLens has read, or why not. */
   reportTables?: ImportReportTable[];
+  /** A report's pages (.pbix), for Build this page: how many visuals got a draft, and the text boxes. */
+  reportPages?: ImportReportPage[];
+}
+
+/** One page of an imported report, counted. */
+export interface ImportReportPage {
+  report: string;
+  page: string;
+  /** Visuals that became a draft. */
+  drafted: number;
+  textBoxes: number;
 }
 
 /** A Power BI table of one imported report, matched to a database table or not. */
@@ -369,6 +380,8 @@ export interface ImportCalculations {
   reportDrafts?: ReportDraftRecord[];
   /** The report's Power BI tables and what each was matched to. */
   reportTables?: ImportReportTable[];
+  /** The report's pages: each visual where it sat and the draft it became, and its text boxes (Build this page). */
+  reportPages?: ReportPageRecord[];
 }
 
 /** The newest imported worksheet of this name, for the filters an export of it does not show. */
@@ -412,6 +425,34 @@ function hasMetricCalculations(calculations: ImportCalculations): boolean {
   return classifyCalculations(calculations.calculations).some((calculation) => calculation.kind === 'simple' || calculation.kind === 'filtered' || calculation.kind === 'ratio');
 }
 
+function countReportPage(page: ReportPageRecord): ImportReportPage {
+  return { report: page.report, page: page.page, drafted: page.visuals.filter((visual) => visual.draft).length, textBoxes: page.texts.length };
+}
+
+/** The App that Build this page made from an import, so building again opens it. */
+export interface ImportBuiltApp {
+  appId: string;
+  dashboardId: string;
+  builtAt: string;
+}
+
+export function readImportBuiltApp(projectRoot: string, importId: string): ImportBuiltApp | undefined {
+  ownImportManifest(projectRoot, importId);
+  const file = join(importRoot(projectRoot, importId), 'built-app.json');
+  if (!existsSync(file)) return undefined;
+  try {
+    const built = JSON.parse(readFileSync(file, 'utf-8')) as Partial<ImportBuiltApp>;
+    return typeof built.appId === 'string' && typeof built.dashboardId === 'string' ? { appId: built.appId, dashboardId: built.dashboardId, builtAt: String(built.builtAt ?? '') } : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+export function writeImportBuiltApp(projectRoot: string, importId: string, built: ImportBuiltApp): void {
+  ownImportManifest(projectRoot, importId);
+  writeFileSync(join(importRoot(projectRoot, importId), 'built-app.json'), JSON.stringify(built, null, 2) + '\n', 'utf-8');
+}
+
 export function readBlockStudioImportCalculations(projectRoot: string, importId: string): ImportCalculations {
   ownImportManifest(projectRoot, importId);
   const file = join(importRoot(projectRoot, importId), 'calculations.json');
@@ -443,10 +484,11 @@ export function createBlockStudioImportSession(
     candidateIds: candidates.map((candidate) => candidate.id),
     ...(skippedStatements.length ? { skippedStatements } : {}),
     ...(calculations.reportTables?.length ? { reportTables: calculations.reportTables } : {}),
+    ...(calculations.reportPages?.length ? { reportPages: calculations.reportPages.map(countReportPage) } : {}),
   };
   const session = { ...manifest, candidates };
   writeBlockStudioImportSession(projectRoot, session);
-  if (calculations.calculations.length || calculations.worksheets?.length || calculations.reportDrafts?.length) writeFileSync(join(importRoot(projectRoot, importId), 'calculations.json'), JSON.stringify(calculations) + '\n', 'utf-8');
+  if (calculations.calculations.length || calculations.worksheets?.length || calculations.reportDrafts?.length || calculations.reportPages?.length) writeFileSync(join(importRoot(projectRoot, importId), 'calculations.json'), JSON.stringify(calculations) + '\n', 'utf-8');
   return session;
 }
 
@@ -537,6 +579,7 @@ export function writeBlockStudioImportSession(projectRoot: string, session: Bloc
     candidateIds: session.candidates.map((candidate) => candidate.id),
     ...(session.skippedStatements?.length ? { skippedStatements: session.skippedStatements } : {}),
     ...(session.reportTables?.length ? { reportTables: session.reportTables } : {}),
+    ...(session.reportPages?.length ? { reportPages: session.reportPages } : {}),
     ...(existing?.ownerId ? { ownerId: existing.ownerId } : typeof owner === 'string' ? { ownerId: owner } : {}),
   };
   writeFileSync(join(root, 'manifest.json'), JSON.stringify(manifest, null, 2) + '\n', 'utf-8');
@@ -1796,7 +1839,7 @@ function collectSqlSources(projectRoot: string, options: CreateBlockStudioImport
 } {
   const sources: SqlSource[] = [];
   const skipped: SkippedSqlStatement[] = [];
-  const calculations: ImportCalculations = { calculations: [], models: [], worksheets: [], reportDrafts: [], reportTables: [] };
+  const calculations: ImportCalculations = { calculations: [], models: [], worksheets: [], reportDrafts: [], reportTables: [], reportPages: [] };
   const add = (extracted: ExtractedBiFile) => {
     sources.push(...extracted.sources);
     skipped.push(...extracted.skipped);
@@ -1813,6 +1856,7 @@ function collectSqlSources(projectRoot: string, options: CreateBlockStudioImport
     const { tables, driver } = reportTables();
     const drafted = reportDraftSources({ report: extracted.report, displayPath: displayName, tables, picks: options.reportPicks ?? {}, driver });
     calculations.reportTables!.push(...drafted.tables.map((table) => ({ ...table, file: displayName })));
+    calculations.reportPages!.push(...drafted.pages);
     // The import makes literals parameters (`SHIP_YEAR = ${ship_year}`): the saved query is found either way.
     calculations.reportDrafts!.push(...drafted.drafts.map((draft, index) => {
       const sql = drafted.sources[index]!.content;

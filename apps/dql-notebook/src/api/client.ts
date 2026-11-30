@@ -191,6 +191,7 @@ import type {
   BlockStudioValidation,
   BlockStudioDiagnostic,
   BlockStudioImportSession,
+  BuildReportPageResult,
   BlockStudioImportSessionSummary,
   ImportMetricDrafts,
   ReportCompareRecording,
@@ -6727,6 +6728,11 @@ export const api = {
 
     async getDqlGenerationSession(importId: string): Promise<DqlGenerationSession> {
       return request<DqlGenerationSession>(`/api/block-studio/ai-imports/${encodeURIComponent(importId)}`);
+    },
+
+    /** Build this page: an imported Power BI report's pages as a new App, one tile per visual. */
+    async buildReportPage(importId: string): Promise<BuildReportPageResult> {
+      return request<BuildReportPageResult>(`/api/block-studio/ai-imports/${encodeURIComponent(importId)}/build-page`, { method: 'POST', body: '{}' });
     },
 
   async getBlockStudioImport(importId: string): Promise<BlockStudioImportSession> {

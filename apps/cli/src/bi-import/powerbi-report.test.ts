@@ -1,92 +1,12 @@
-import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, relative } from 'node:path';
+import { join } from 'node:path';
 import { writeWarehouseCatalog } from '@zlens/core';
 import { afterEach, describe, expect, it } from 'vitest';
 import { blockQueryText, candidateToDqlSource, createBlockStudioImportSession, findImportedReportDraft, loadBlockStudioImportSession, parameterizeSqlForDqlImport, readBlockStudioImportCalculations } from '../block-studio-import.js';
+import { demoPbix, utf16, zip } from './demo-pbix.test-helper.js';
 import { readBiFile } from './index.js';
-import { readPowerBiLayoutQuestions, readPowerBiLiteral, readPowerBiReportQuestions } from './powerbi-report.js';
-
-/**
- * The fixture is the report part of a .pbix the Power BI service downloaded
- * (30 Nov 2026 demo: TPC-H data typed in, one page filtered on SHIP_YEAR is
- * 1997): its PBIR JSON with neutral page, visual and filter names, and no
- * Connections, DataModel or theme. The test packs it as a .pbix again.
- */
-const FIXTURE = join(__dirname, '..', '..', 'test', 'fixtures', 'powerbi-pbix', 'net-revenue-by-nation-1997');
-
-function crc32(data: Buffer): number {
-  let crc = 0xffffffff;
-  for (const byte of data) {
-    crc ^= byte;
-    for (let bit = 0; bit < 8; bit += 1) crc = (crc >>> 1) ^ (0xedb88320 & -(crc & 1));
-  }
-  return (crc ^ 0xffffffff) >>> 0;
-}
-
-/** A stored zip, as a .pbix is. */
-function zip(entries: Array<{ name: string; data: Buffer }>): Buffer {
-  const locals: Buffer[] = [];
-  const centrals: Buffer[] = [];
-  let offset = 0;
-  for (const entry of entries) {
-    const name = Buffer.from(entry.name, 'utf8');
-    const local = Buffer.alloc(30);
-    local.writeUInt32LE(0x04034b50, 0);
-    local.writeUInt16LE(20, 4);
-    local.writeUInt16LE(0x800, 6);
-    local.writeUInt32LE(crc32(entry.data), 14);
-    local.writeUInt32LE(entry.data.length, 18);
-    local.writeUInt32LE(entry.data.length, 22);
-    local.writeUInt16LE(name.length, 26);
-    const central = Buffer.alloc(46);
-    central.writeUInt32LE(0x02014b50, 0);
-    central.writeUInt16LE(20, 4);
-    central.writeUInt16LE(20, 6);
-    central.writeUInt16LE(0x800, 8);
-    central.writeUInt32LE(crc32(entry.data), 16);
-    central.writeUInt32LE(entry.data.length, 20);
-    central.writeUInt32LE(entry.data.length, 24);
-    central.writeUInt16LE(name.length, 28);
-    central.writeUInt32LE(offset, 42);
-    locals.push(local, name, entry.data);
-    centrals.push(central, name);
-    offset += local.length + name.length + entry.data.length;
-  }
-  const directory = Buffer.concat(centrals);
-  const end = Buffer.alloc(22);
-  end.writeUInt32LE(0x06054b50, 0);
-  end.writeUInt16LE(entries.length, 8);
-  end.writeUInt16LE(entries.length, 10);
-  end.writeUInt32LE(directory.length, 12);
-  end.writeUInt32LE(offset, 16);
-  return Buffer.concat([...locals, directory, end]);
-}
-
-const utf16 = (text: string) => Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(text, 'utf16le')]);
-
-function fixtureFiles(): Array<{ name: string; data: Buffer }> {
-  const files: Array<{ name: string; data: Buffer }> = [];
-  const walk = (dir: string) => {
-    for (const entry of readdirSync(dir, { withFileTypes: true })) {
-      const path = join(dir, entry.name);
-      if (entry.isDirectory()) walk(path);
-      else files.push({ name: relative(FIXTURE, path).split('\\').join('/'), data: readFileSync(path) });
-    }
-  };
-  walk(FIXTURE);
-  return files.sort((a, b) => a.name.localeCompare(b.name));
-}
-
-/** The demo .pbix: its report, a stand-in for the compressed model, and the parts around them. */
-function demoPbix(withModel = true): Buffer {
-  return zip([
-    { name: 'Version', data: Buffer.from('1.32', 'utf16le') },
-    { name: '[Content_Types].xml', data: Buffer.from('<?xml version="1.0" encoding="utf-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="json" ContentType="" /></Types>') },
-    ...(withModel ? [{ name: 'DataModel', data: utf16('STREAM_STORAGE_SIGNATURE_)!@#$%^&*(not a real model') }] : []),
-    ...fixtureFiles(),
-  ]);
-}
+import { readPowerBiLayoutQuestions, readPowerBiLiteral, readPowerBiReportQuestions, readVisualFormat, textBoxMarkdown } from './powerbi-report.js';
 
 const column = (entity: string, property: string) => ({ Column: { Expression: { SourceRef: { Entity: entity } }, Property: property } });
 const sum = (entity: string, property: string, fn = 0) => ({ Aggregation: { Expression: column(entity, property), Function: fn } });
@@ -218,6 +138,55 @@ describe('the report part of a .pbix (PBIR)', () => {
     expect(elsewhere.questions[0]!.leftOut).toContain("page filter Name is East on 'Region' reaches it through a relationship");
   });
 
+  it("reads where each visual sits, its label format, and the text box's paragraphs as Markdown (Build this page)", () => {
+    const report = readBiFile(demoPbix(), 'net-revenue-by-nation-1997.pbix').report!;
+    const byType = Object.fromEntries(report.questions.map((question) => [question.title, question]));
+    expect(byType['Net revenue by nation, 1997']).toMatchObject({
+      titled: true,
+      position: { x: expect.closeTo(9.36, 1), y: 0, width: expect.closeTo(911.4, 1), height: expect.closeTo(1047.2, 1), tabOrder: 0 },
+      // Power BI showed 1362.1M: labels in millions, 1 decimal.
+      format: { displayUnits: 1_000_000, precision: 1 },
+    });
+    // The table has no title of its own: its title says what it shows.
+    expect(byType['Net revenue by Nation']!.titled).toBeUndefined();
+    expect(byType['Net revenue by Nation']!.position).toMatchObject({ x: expect.closeTo(930.2, 1), tabOrder: 1000 });
+    expect(byType['Total net revenue, 1997']!.format).toBeUndefined();
+    expect(report.pages).toEqual([{ name: 'Page 1', width: 1920, height: 1080 }]);
+    expect(report.texts).toEqual([{
+      id: 'page1/note',
+      page: 'Page 1',
+      markdown: '**How this report counts revenue**\n\nNet revenue = extended price × (1 − discount), before tax.\n\n1997 means the year each item shipped, not the year it was ordered.',
+      position: { x: 1369, y: 579, width: 429, height: 468, tabOrder: 4000 },
+    }]);
+  });
+
+  it('writes a text box as Markdown: bold, italic, links and lists kept, Markdown characters escaped', () => {
+    const run = (value: string, textStyle: Record<string, unknown> = {}, extra: Record<string, unknown> = {}) => ({ value, textStyle, ...extra });
+    const markdown = textBoxMarkdown({ general: [{ properties: { paragraphs: [
+      { textRuns: [run('Revenue '), run('net', { fontWeight: 'bold' }), run(' of '), run('discount', { fontStyle: 'italic' }), run('.')] },
+      { textRuns: [run('   ')] },
+      { textRuns: [run('Source', {}, { url: 'https://example.com/tpch' }), run(' and '), run('a link', {}, { url: 'javascript:alert(1)' })] },
+      { listType: 'bullet', textRuns: [run('price * (1 - discount) for item_id <5>')] },
+    ] } }] });
+    expect(markdown).toBe([
+      'Revenue **net** of _discount_.',
+      '[Source](https://example.com/tpch) and a link',
+      '- price \\* (1 - discount) for item\\_id \\<5\\>',
+    ].join('\n\n'));
+    expect(textBoxMarkdown(undefined)).toBe('');
+    expect(textBoxMarkdown({ general: [{ properties: {} }] })).toBe('');
+  });
+
+  it("reads a visual's number format only where the report sets it, never for one series alone", () => {
+    const literalProperty = (value: string) => ({ expr: { Literal: { Value: value } } });
+    expect(readVisualFormat({ labels: [{ properties: { labelDisplayUnits: literalProperty('1000D'), labelPrecision: literalProperty('2L') } }] })).toEqual({ displayUnits: 1000, precision: 2 });
+    // Auto (0) and None (1) are no unit.
+    expect(readVisualFormat({ labels: [{ properties: { labelDisplayUnits: literalProperty('0D') } }] })).toBeUndefined();
+    expect(readVisualFormat({ labels: [{ selector: { metadata: 'Sum(x)' }, properties: { labelDisplayUnits: literalProperty('1000D') } }] })).toBeUndefined();
+    expect(readVisualFormat({ calloutValue: [{ properties: { displayUnits: literalProperty('1000000000D') } }] })).toEqual({ displayUnits: 1_000_000_000 });
+    expect(readVisualFormat(undefined)).toBeUndefined();
+  });
+
   it('reads literals as Power BI writes them', () => {
     expect(readPowerBiLiteral("'O''Brien'")).toEqual({ kind: 'string', value: "O'Brien" });
     expect(readPowerBiLiteral('1997L')).toEqual({ kind: 'number', value: 1997 });
@@ -281,6 +250,25 @@ describe('the report part of an older .pbix (Report/Layout)', () => {
     expect(report.otherVisuals).toBe(1);
   });
 
+  it('reads where each visual sits and the text box of the older format', () => {
+    const withBoxes = {
+      ...layout,
+      sections: [{
+        ...layout.sections[0]!,
+        width: 1280,
+        height: 720,
+        visualContainers: [
+          { ...layout.sections[0]!.visualContainers[0]!, x: 10, y: 20, width: 600, height: 400, config: JSON.stringify({ ...JSON.parse(layout.sections[0]!.visualContainers[0]!.config), layouts: [{ position: { x: 10, y: 20, width: 600, height: 400, tabOrder: 5 } }] }) },
+          { x: 620, y: 20, width: 300, height: 100, config: JSON.stringify({ name: 'v2', singleVisual: { visualType: 'textbox', objects: { general: [{ properties: { paragraphs: [{ textRuns: [{ value: 'Ship year', textStyle: { fontWeight: 'bold' } }] }] } }] } } }) },
+        ],
+      }],
+    };
+    const report = readPowerBiLayoutQuestions(JSON.stringify(withBoxes));
+    expect(report.questions[0]!.position).toEqual({ x: 10, y: 20, width: 600, height: 400, tabOrder: 5 });
+    expect(report.texts).toEqual([{ id: 'ReportSection/v2', page: 'Revenue', markdown: '**Ship year**', position: { x: 620, y: 20, width: 300, height: 100 } }]);
+    expect(report.pages).toEqual([{ name: 'Revenue', width: 1280, height: 720 }]);
+  });
+
   it('reads a .pbix whose report is a UTF-16 Layout', () => {
     const read = readBiFile(zip([{ name: 'Report/Layout', data: utf16(JSON.stringify(layout)) }, { name: 'DataModel', data: Buffer.from('x') }]), 'old.pbix');
     expect(read.report?.questions[0]?.title).toBe('Net revenue by nation');
@@ -315,6 +303,18 @@ describe('importing a .pbix', () => {
     // The model is still listed as not read.
     expect(session.skippedStatements).toEqual([expect.objectContaining({ kind: 'unreadable', sql: 'net-revenue-by-nation-1997.pbix (DataModel)' })]);
     expect(readBlockStudioImportCalculations(root, session.id).reportDrafts).toHaveLength(4);
+    // The page, for Build this page: each visual with the draft it became, and the text box.
+    const [page] = readBlockStudioImportCalculations(root, session.id).reportPages!;
+    expect(page).toMatchObject({ report: 'net-revenue-by-nation-1997.pbix', page: 'Page 1', width: 1920, height: 1080 });
+    expect(page!.visuals.map((visual) => [visual.visualType, visual.draft])).toEqual([
+      ['clusteredBarChart', 'net-revenue-by-nation-1997.pbix#Page 1/Net revenue by nation, 1997'],
+      ['cardVisual', 'net-revenue-by-nation-1997.pbix#Page 1/Line items shipped, 1997'],
+      ['cardVisual', 'net-revenue-by-nation-1997.pbix#Page 1/Total net revenue, 1997'],
+      ['tableEx', 'net-revenue-by-nation-1997.pbix#Page 1/Net revenue by Nation'],
+    ]);
+    expect(page!.visuals.map((visual) => visual.draft)).toEqual(session.candidates.map((candidate) => candidate.sourcePath));
+    expect(page!.visuals[3]).toMatchObject({ groupBy: ['Nation'], values: ['Net revenue'] });
+    expect(page!.texts).toHaveLength(1);
 
     // The saved query: as drafted, or with its literal made a parameter as the import does.
     const candidate = session.candidates[3]!;
@@ -335,6 +335,7 @@ describe('importing a .pbix', () => {
     expect(first.candidates).toEqual([]);
     expect(first.reportTables![0]).toMatchObject({ status: 'not-matched', reason: expect.stringContaining('2 tables have every column') });
     expect(first.skippedStatements!.filter((item) => item.kind === 'visual')).toHaveLength(4);
+    expect(readBlockStudioImportCalculations(root, first.id).reportPages![0]!.visuals.every((visual) => !visual.draft && visual.leftOut)).toBe(true);
     // Read back as the Import screen reads it, to show the tables to pick from.
     expect(loadBlockStudioImportSession(root, first.id).reportTables).toEqual(first.reportTables);
     const picked = createBlockStudioImportSession(root, { ...upload, reportTables: tables, reportPicks: { 'TPCH revenue': 'TPCH.REVENUE_COPY' } });

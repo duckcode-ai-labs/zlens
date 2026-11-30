@@ -69,6 +69,38 @@ export interface BiReportQuestion {
   orderBy: Array<{ label: string; descending: boolean }>;
   /** Why no query can be drafted from it: a DAX measure, two tables, a filter ZLens can't read. */
   leftOut?: string;
+  /** The report gives it a title of its own (else the title says what it shows). */
+  titled?: boolean;
+  /** Where it sits on its page. */
+  position?: BiVisualPosition;
+  /** How it shows its numbers, where the report says so. */
+  format?: BiVisualFormat;
+}
+
+/** Where a visual sits on its page, in the report's own units (PBIR `position`, a Layout container's box). */
+export interface BiVisualPosition {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  /** The order a keyboard moves through the page's visuals. */
+  tabOrder?: number;
+}
+
+/** How a visual shows its numbers: its data labels in millions (`displayUnits` 1000000) with 1 decimal (`precision` 1). */
+export interface BiVisualFormat {
+  /** 1000, 1000000, 1000000000 or 1000000000000; none when the report leaves it to Power BI (Auto). */
+  displayUnits?: number;
+  precision?: number;
+}
+
+/** A text box of the report, its paragraphs as Markdown. */
+export interface BiReportText {
+  /** `<page>/<visual>`, as a question's id. */
+  id: string;
+  page: string;
+  markdown: string;
+  position?: BiVisualPosition;
 }
 
 export interface BiReport {
@@ -77,6 +109,10 @@ export interface BiReport {
   tables: Array<{ entity: string; columns: string[] }>;
   /** Visuals that show no data (text boxes, images, buttons) or only filter (slicers), counted. */
   otherVisuals: number;
+  /** The report's text boxes, for its pages. */
+  texts?: BiReportText[];
+  /** Each page by its name, with its size in the units of its visuals' positions. */
+  pages?: Array<{ name: string; width?: number; height?: number }>;
 }
 
 export interface BiWorksheet {

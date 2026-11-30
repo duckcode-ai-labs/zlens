@@ -37,6 +37,8 @@ import type { AppSummary } from '../../store/types';
 import type { CellChartConfig, QueryResult } from '../../store/types';
 import type { ThemeMode } from '../../themes/notebook-theme';
 import { themes } from '../../themes/notebook-theme';
+import { renderInlineMarkdown } from '../cells/MarkdownCellEditor';
+import { studioTextTileLines } from './builder/text-tile-lines';
 import { AiSidePanel } from '../agent/AiSidePanel';
 import { AppHistoryDialog, AppHistoryMenuItem } from '../history/AppHistory';
 import { appHistoryPath, openHistory } from '../history/history-navigation';
@@ -401,19 +403,7 @@ const TEMPLATE_OPTIONS: Array<{ id: StudioTemplate; title: string; description: 
   { id: 'blank', title: 'Blank page', description: 'One empty page.' },
 ];
 
-/**
- * A text tile's words as the editor canvas shows them: a markdown heading is
- * its own bold line, never run into the sentence after it ("Sales Manager
- * Overview Monitor current…").
- */
-export function studioTextTileLines(markdown: string): Array<{ text: string; heading: boolean }> {
-  return markdown.split(/\n\s*\n|\n(?=#)/).flatMap((block) => {
-    const text = block.replace(/\s*\n\s*/g, ' ').trim();
-    if (!text) return [];
-    const heading = /^#{1,6}\s+/.test(text);
-    return [{ text: text.replace(/^#{1,6}\s+/, ''), heading }];
-  });
-}
+export { studioTextTileLines } from './builder/text-tile-lines';
 
 /**
  * The manual start button says where it goes: the Data step comes first, so
@@ -4120,7 +4110,7 @@ export function AppStudioV2({
                   })() : null}
                   {(() => { const retired = retiredTileNotice(previewRun?.tiles.find((item) => item.tileId === tile.i)); return retired ? <div className="tile-filter-notice retired" role="note" title={retired.detail}><Archive size={11} /><span><strong>{retired.label}</strong></span></div> : null; })()}
                   {dqlTileId === tile.i ? <div className="studio-tile-dql" onClick={(event) => event.stopPropagation()}>{(() => { const runTile = previewRun?.tiles.find((item) => item.tileId === tile.i); const evidence = runTile && tile.query && isCurrentDatasetTileEvidence(tile, runTile) ? presentDatasetTileEvidence(runTile) : undefined; return evidence ? <DatasetTileExecutionEvidence presentation={evidence} /> : <p>Run a preview to see the field query and the SQL it compiled to.</p>; })()}</div> : null}
-                  {tile.text ? <div className={tile.viz.type === 'heading' ? 'tile-heading' : 'tile-text'}>{studioTextTileLines(tile.text.markdown).map((line, index) => line.heading ? <strong key={index} className="tile-text-title">{line.text}</strong> : <p key={index}>{line.text}</p>)}</div> : <div className="studio-tile-preview-interactions" onClick={(event) => event.stopPropagation()}><MemoStudioTilePreview tile={tile} run={previewRun?.tiles.find((item) => item.tileId === tile.i)} loading={previewing} themeMode={themeMode} chartHeight={placed ? tileBodyHeight(tile.h, rowPx) : undefined} crossFilterFields={datasetCrossFilterFields(activePage!, tile)} activeCrossFilters={previewCrossFilters} onSelectDatasetMark={(field, values) => tileHandlers().applyDatasetCrossFilter(tile, field, values)} onDrillDatasetMark={(candidate, row) => tileHandlers().exploreDatasetHierarchy(tile, candidate, row)} onDrillBack={() => tileHandlers().returnFromDatasetHierarchy(tile.i)} onNavigate={() => tileHandlers().navigateFromDatasetTile(tile)} hasNavigation={Boolean(activePage!.interactions?.navigate?.some((interaction) => interaction.fromTile === tile.i))} linkProposal={editing ? datasetLinkProposal(activePage!, tile) : undefined} sourceLabel={draft.sources.find((source) => source.id === tile.sourceId)?.capabilities?.dataset?.label} onLinkField={() => tileHandlers().linkDatasetTileField(tile)} onMark={(row, at, candidates) => tileHandlers().openMarkMenu(tile, tileHandlers().previewRun?.tiles.find((item) => item.tileId === tile.i), row, at, candidates)} /></div>}
+                  {tile.text ? <div className={tile.viz.type === 'heading' ? 'tile-heading' : 'tile-text'}>{studioTextTileLines(tile.text.markdown).map((line, index) => line.heading ? <strong key={index} className="tile-text-title">{renderInlineMarkdown(line.text, themes[themeMode])}</strong> : <p key={index}>{renderInlineMarkdown(line.text, themes[themeMode])}</p>)}</div> : <div className="studio-tile-preview-interactions" onClick={(event) => event.stopPropagation()}><MemoStudioTilePreview tile={tile} run={previewRun?.tiles.find((item) => item.tileId === tile.i)} loading={previewing} themeMode={themeMode} chartHeight={placed ? tileBodyHeight(tile.h, rowPx) : undefined} crossFilterFields={datasetCrossFilterFields(activePage!, tile)} activeCrossFilters={previewCrossFilters} onSelectDatasetMark={(field, values) => tileHandlers().applyDatasetCrossFilter(tile, field, values)} onDrillDatasetMark={(candidate, row) => tileHandlers().exploreDatasetHierarchy(tile, candidate, row)} onDrillBack={() => tileHandlers().returnFromDatasetHierarchy(tile.i)} onNavigate={() => tileHandlers().navigateFromDatasetTile(tile)} hasNavigation={Boolean(activePage!.interactions?.navigate?.some((interaction) => interaction.fromTile === tile.i))} linkProposal={editing ? datasetLinkProposal(activePage!, tile) : undefined} sourceLabel={draft.sources.find((source) => source.id === tile.sourceId)?.capabilities?.dataset?.label} onLinkField={() => tileHandlers().linkDatasetTileField(tile)} onMark={(row, at, candidates) => tileHandlers().openMarkMenu(tile, tileHandlers().previewRun?.tiles.find((item) => item.tileId === tile.i), row, at, candidates)} /></div>}
                   {placed && canArrange ? <>
                     <span className="tile-resize-handle e" aria-hidden="true" onPointerDown={(event) => { event.stopPropagation(); startGesture(event, tile, 'resize-e'); }} />
                     <span className="tile-resize-handle s" aria-hidden="true" onPointerDown={(event) => { event.stopPropagation(); startGesture(event, tile, 'resize-s'); }} />

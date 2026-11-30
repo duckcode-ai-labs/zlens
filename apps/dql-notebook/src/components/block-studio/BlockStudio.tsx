@@ -74,6 +74,7 @@ function selectedTimeGrains(
 import { themes } from '../../themes/notebook-theme';
 import type { Theme, ThemeMode } from '../../themes/notebook-theme';
 import { PowerBiTablesSection } from './PowerBiTables';
+import { POWERBI_MIGRATION_EVENT, POWERBI_MIGRATION_WORDS, powerBiMigrationRequested } from './migration-start';
 import { ReportComparePanel, verdictTone } from './ReportComparePanel';
 import { CertificationReportLines, certificationReportView, DiffersSinceCertifiedBadge, reportMatchReceipt, SavedQueryReportCheck, useQueryReportMatch } from './SavedQueryReportCheck';
 import { isSnowflakeApp, useSnowflakeApp } from '../../snowflake-app/snowflake-app-mode';
@@ -553,15 +554,17 @@ export function BlockStudio() {
   }, [state.activeBlockPath, state.blockStudioMetadata?.domain]);
 
   useEffect(() => {
+    setWorkspaceMode(hasBlockStudioWorkspaceContent(state) ? 'manual' : 'start');
+    setEditorMode(parseBlockFields(state.blockStudioDraft)?.blockType === 'semantic' ? 'visual' : 'source');
+  }, [state.activeBlockPath]);
+
+  // After the effect above: opened from elsewhere for Import ("Migrate a Power BI report", Home's Import), Saved
+  // queries opens on Import, not on its list. Declared first, the list's reset ran last and won.
+  useEffect(() => {
     if (!state.blockStudioImportOpen) return;
     if (!readOnlyBlocks) setWorkspaceMode('import');
     dispatch({ type: 'CLOSE_BLOCK_IMPORT' });
   }, [dispatch, readOnlyBlocks, state.blockStudioImportOpen]);
-
-  useEffect(() => {
-    setWorkspaceMode(hasBlockStudioWorkspaceContent(state) ? 'manual' : 'start');
-    setEditorMode(parseBlockFields(state.blockStudioDraft)?.blockType === 'semantic' ? 'visual' : 'source');
-  }, [state.activeBlockPath]);
 
   const draftMetadata = useMemo(() => {
     const parsed = parseBlockFields(state.blockStudioDraft);
@@ -4363,7 +4366,12 @@ export function BlockStudioImportWorkspace({
   inline?: boolean;
 }) {
   const snowflakeApp = useSnowflakeApp();
-  const [mode, setMode] = useState<ImportSourceMode>('paste');
+  const dispatchApp = useDispatch();
+  // "Migrate a Power BI report" (M8) opens Import on Upload files, ready for a .pbix.
+  const [migrating, setMigrating] = useState(() => powerBiMigrationRequested({ consume: true }));
+  const [mode, setMode] = useState<ImportSourceMode>(() => (migrating ? 'upload' : 'paste'));
+  const [buildingPage, setBuildingPage] = useState(false);
+  const [buildPageError, setBuildPageError] = useState<string | null>(null);
   const [path, setPath] = useState('');
   const [pasteSql, setPasteSql] = useState('');
   const [uploadSources, setUploadSources] = useState<Array<{ path: string; content: string; encoding?: 'base64' }>>([]);
@@ -4393,6 +4401,35 @@ export function BlockStudioImportWorkspace({
   const [metricDraftsBusy, setMetricDraftsBusy] = useState<string | null>(null);
   const [metricDraftsMessage, setMetricDraftsMessage] = useState<string | null>(null);
   const [metricDraftsDone, setMetricDraftsDone] = useState<Record<string, 'approved' | 'discarded'>>({});
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return undefined;
+    const onMigrate = () => {
+      if (!powerBiMigrationRequested({ consume: true })) return;
+      setMigrating(true);
+      setMode('upload');
+      setSourceOpen(true);
+    };
+    window.addEventListener(POWERBI_MIGRATION_EVENT, onMigrate);
+    return () => window.removeEventListener(POWERBI_MIGRATION_EVENT, onMigrate);
+  }, []);
+
+  useEffect(() => { setBuildPageError(null); }, [session?.id]);
+
+  /** Build this page (M1): the report's pages as a new App, then open it. */
+  const buildReportPage = async () => {
+    if (!session) return;
+    setBuildingPage(true);
+    setBuildPageError(null);
+    try {
+      const built = await api.buildReportPage(session.id);
+      dispatchApp({ type: 'OPEN_APP', appId: built.appId, dashboardId: built.dashboardId, experience: 'view', section: 'dashboards' });
+    } catch (err: any) {
+      setBuildPageError(err?.message ?? 'The page could not be built.');
+    } finally {
+      setBuildingPage(false);
+    }
+  };
 
   // The owner is the person importing, as in Ask's "Save as a draft": filled in from who is signed in, never guessed.
   useEffect(() => {
@@ -5008,6 +5045,11 @@ export function BlockStudioImportWorkspace({
                       />
                     </FieldLabel>
                 )}
+                {mode === 'upload' && migrating && (
+                  <div role="status" data-testid="migrate-powerbi-hint" style={{ fontSize: 12, color: t.textSecondary, background: `${t.accent}10`, border: `1px solid ${t.accent}40`, borderRadius: 8, padding: '8px 10px', lineHeight: 1.45, fontFamily: t.font }}>
+                    <strong style={{ color: t.textPrimary }}>{POWERBI_MIGRATION_WORDS.title}.</strong> {POWERBI_MIGRATION_WORDS.uploadHint}
+                  </div>
+                )}
                 {mode === 'upload' && (
                     <FieldLabel label="Upload SQL, Tableau or Power BI files" t={t}>
                       <input type="file" multiple accept=".sql,.twb,.twbx,.pbit,.pbix,.tmdl,.bim,text/sql,text/plain" onChange={(event) => void handleFiles(event.target.files)} style={importInputStyle(t)} />
@@ -5073,6 +5115,14 @@ export function BlockStudioImportWorkspace({
                     const first = visibleCandidates[0] ?? session.candidates[0];
                     if (first) setSelectedId(first.id);
                   }}
+                  {...(reportPagesToBuild(session) ? {
+                    buildPage: {
+                      pages: reportPagesToBuild(session),
+                      busy: buildingPage,
+                      error: buildPageError,
+                      onBuild: () => void buildReportPage(),
+                    },
+                  } : {})}
                   t={t}
                 />
                 {(session.reportTables?.length ?? 0) > 0 && (
@@ -5944,7 +5994,30 @@ export const IMPORT_PBIX_NOTE = 'From a .pbix, each visual becomes a draft once 
  * What an import made, at the top of its list: query drafts, metric drafts, and what was left out (each with its
  * reason, below). Each draft waits for review; none answers until it is certified.
  */
-export function ImportResult({ queryDrafts, metricDrafts, leftOut, onReview, t }: { queryDrafts: number; metricDrafts: number; leftOut: number; onReview: () => void; t: Theme }) {
+/** How many pages of an imported report have a drafted visual: Build this page offers to build them. */
+export function reportPagesToBuild(session: Pick<BlockStudioImportSession, 'reportPages' | 'candidates'>): number {
+  if (!session.candidates.length) return 0;
+  return (session.reportPages ?? []).filter((page) => page.drafted > 0).length;
+}
+
+/** Build this page's words: one page, or the report's pages, each visual a tile. */
+export function buildPageWords(pages: number): { button: string; busy: string; note: string } {
+  return {
+    button: pages > 1 ? `Build these ${pages} pages` : 'Build this page',
+    busy: pages > 1 ? 'Building the pages…' : 'Building the page…',
+    note: `One App ${pages > 1 ? 'page per report page' : 'page'}, one tile per visual, where it sat in the report. Each tile says Draft, not checked until you certify its query.`,
+  };
+}
+
+export function ImportResult({ queryDrafts, metricDrafts, leftOut, onReview, buildPage, t }: {
+  queryDrafts: number;
+  metricDrafts: number;
+  leftOut: number;
+  onReview: () => void;
+  /** A .pbix import: build its pages as an App (M1). */
+  buildPage?: { pages: number; busy: boolean; error?: string | null; onBuild: () => void };
+  t: Theme;
+}) {
   const plural = (count: number, one: string, many: string) => `${count} ${count === 1 ? one : many}`;
   const parts = [
     plural(queryDrafts, 'query draft', 'query drafts'),
@@ -5959,10 +6032,19 @@ export function ImportResult({ queryDrafts, metricDrafts, leftOut, onReview, t }
         Each draft waits for your review; none answers questions until you certify it.{leftOut > 0 ? ' What was left out, and why, is listed below.' : ''}
       </span>
       {queryDrafts > 0 ? (
-        <button type="button" onClick={onReview} style={{ ...primaryImportButtonStyle(t), justifySelf: 'start' }}>
-          {drafts === 1 ? 'Review the draft' : `Review the ${drafts} drafts`}
-        </button>
+        <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+          <button type="button" onClick={onReview} style={{ ...(buildPage ? secondaryImportButtonStyle(t) : primaryImportButtonStyle(t)), justifySelf: 'start' }}>
+            {drafts === 1 ? 'Review the draft' : `Review the ${drafts} drafts`}
+          </button>
+          {buildPage ? (
+            <button type="button" data-testid="build-report-page" onClick={buildPage.onBuild} disabled={buildPage.busy} style={{ ...primaryImportButtonStyle(t), opacity: buildPage.busy ? 0.65 : 1 }}>
+              {buildPage.busy ? buildPageWords(buildPage.pages).busy : buildPageWords(buildPage.pages).button}
+            </button>
+          ) : null}
+        </div>
       ) : null}
+      {buildPage ? <span style={{ fontSize: 11, color: t.textMuted, fontFamily: t.font, lineHeight: 1.4 }}>{buildPageWords(buildPage.pages).note}</span> : null}
+      {buildPage?.error ? <span role="alert" style={{ fontSize: 11.5, color: '#f85149', fontFamily: t.font, lineHeight: 1.4 }}>{buildPage.error}</span> : null}
     </div>
   );
 }

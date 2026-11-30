@@ -117,6 +117,18 @@ When you compare a draft with that visual's **Export data** file, the visual's
 filters count as stated: a matching export says **Matches** without a waiver.
 Edit the draft's SQL and they no longer do: state or waive them again.
 
+4. **Build this page.** After the drafts, **Build this page** makes a new App
+   with one page for the report's page and one tile per visual, where the
+   visual sat: a bar or column chart becomes a bar tile, a table or matrix a
+   table, a card a number, and a text box a text tile with its bold and
+   italic kept. Each data tile reads the query drafted from its visual and
+   says **Draft, not checked** until that query is certified. Once you
+   certify it, the tile says **Certified**, with no other step. Clicking the
+   button again opens the same App.
+
+To start a migration from scratch, choose **Migrate a Power BI report** on the
+welcome screen or in **Apps**: Import opens on **Upload files**.
+
 Upload is fine for workbooks without extracts. For a large `.twbx`, point the
 **Local path** at it instead.
 

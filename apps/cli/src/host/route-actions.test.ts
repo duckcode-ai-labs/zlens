@@ -23,6 +23,9 @@ describe('what each API request does (RFC 0010 HH-2)', () => {
     ['POST', '/api/report-match/record', 'dataset.author', 'project'],
     ['POST', '/api/semantic-layer/metric-drafts/discard', 'dataset.author', 'project'],
     ['POST', '/api/block-studio/ai-imports/imp_abc/metric-drafts', 'dataset.author', 'project'],
+    // Build this page writes a new App (Migration v1, M1).
+    ['POST', '/api/block-studio/ai-imports/imp_abc/build-page', 'app.author', 'project'],
+    ['POST', '/api/block-studio/imports/imp_abc/build-page', 'app.author', 'project'],
     ['POST', '/api/block-studio/certification-check', 'dataset.author', 'project'],
     // "Check and use" leaves data Checked · Needs certifying; certifying is its own route (design Q1).
     ['POST', '/api/app-datasets/tables/create', 'dataset.author', 'project'],

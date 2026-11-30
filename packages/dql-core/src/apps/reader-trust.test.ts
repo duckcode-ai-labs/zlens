@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { DIFFERS_SINCE_CERTIFIED, NOT_CERTIFIED_YET, READER_TRUST_LABELS, appTrustSummary, certifiedByAcross, changedSinceCertifiedDetail, checkedNotCertifiedDetail, readerTrustCounts, certifiedByLabel, certifiedDateLabel, certifierDisplayName, plainCertificationChecks, readerTileTrust, readerTrustSummary } from './reader-trust.js';
+import { DIFFERS_SINCE_CERTIFIED, DRAFT_NOT_CHECKED, NOT_CERTIFIED_YET, isReportVisualTile, READER_TRUST_LABELS, appTrustSummary, certifiedByAcross, changedSinceCertifiedDetail, checkedNotCertifiedDetail, readerTrustCounts, certifiedByLabel, certifiedDateLabel, certifierDisplayName, plainCertificationChecks, readerTileTrust, readerTrustSummary } from './reader-trust.js';
 
 describe('shared reader trust (RFC 0008 steps 6 and 10)', () => {
   it('gives the server and the reader one answer for the same run tile', () => {
@@ -164,5 +164,21 @@ describe('shared reader trust (RFC 0008 steps 6 and 10)', () => {
       { tileId: 'b', status: 'ok', certificationStatus: 'certified', certification },
     ]).warningText).toBe('2 tiles differ from their old reports since they were certified');
     expect(readerTrustSummary([dataset, block]).warnings).toBe(2);
+  });
+
+  it('says Draft, not checked on a tile Build this page made from a Power BI visual, until its query is certified', () => {
+    const fromReport = { block: { blockId: 'Net Revenue By Nation' }, sourceEvidence: [{ kind: 'report_visual' }] };
+    expect(isReportVisualTile(fromReport)).toBe(true);
+    const draft = readerTileTrust(fromReport, { status: 'ok', certificationStatus: 'draft' });
+    expect(draft).toMatchObject({ state: 'review', label: DRAFT_NOT_CHECKED, detail: expect.stringContaining("Compare it with the visual's export, then certify it.") });
+    // Counted with every tile nobody vouched for yet.
+    expect(readerTrustCounts([draft])).toEqual([{ state: 'review', label: NOT_CERTIFIED_YET, count: 1 }]);
+    // Certified: no further step.
+    expect(readerTileTrust(fromReport, { status: 'ok', certificationStatus: 'certified' })).toMatchObject({ state: 'certified', label: 'Certified' });
+    // Changed since it was certified says so, not Draft.
+    expect(readerTileTrust(fromReport, { status: 'ok', certificationStatus: 'draft', certification: { at: '2026-11-30T18:13:00.000Z' } })?.label).toBe(NOT_CERTIFIED_YET);
+    // Any other draft saved query keeps the two trust words.
+    expect(readerTileTrust({ block: {} }, { status: 'ok', certificationStatus: 'draft' })?.label).toBe(NOT_CERTIFIED_YET);
+    expect(isReportVisualTile({ sourceEvidence: [{ kind: 'planner_rationale' }] })).toBe(false);
   });
 });

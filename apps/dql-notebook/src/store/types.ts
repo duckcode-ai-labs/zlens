@@ -1347,7 +1347,31 @@ export interface BlockStudioImportSession {
   skippedStatements?: BlockStudioImportSkippedStatement[];
   /** A Power BI report's tables (.pbix), each matched to a table ZLens has read, or why not. */
   reportTables?: ImportReportTable[];
+  /** A report's pages (.pbix), counted, for Build this page. */
+  reportPages?: ImportReportPage[];
   candidates: BlockStudioImportCandidate[];
+}
+
+/** One page of an imported Power BI report (the CLI's `ImportReportPage`). */
+export interface ImportReportPage {
+  report: string;
+  page: string;
+  /** Visuals that became a draft. */
+  drafted: number;
+  textBoxes: number;
+}
+
+/** What Build this page made: a new App, or the one already built from this import. */
+export interface BuildReportPageResult {
+  ok: true;
+  appId: string;
+  dashboardId: string;
+  name: string;
+  existing: boolean;
+  tiles: number;
+  /** Data tiles whose saved query is not certified yet. */
+  drafts: number;
+  leftOut: Array<{ visual: string; reason: string }>;
 }
 
 /** A Power BI table of an imported report, and the database table its visuals read (the CLI's `ImportReportTable`). */

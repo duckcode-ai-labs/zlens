@@ -1,0 +1,115 @@
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { parseDashboardDocument, writeWarehouseCatalog } from '@zlens/core';
+import { afterEach, describe, expect, it } from 'vitest';
+import { demoPbix } from './bi-import/demo-pbix.test-helper.js';
+import { createBlockStudioImportSession, type BlockStudioImportCandidate } from './block-studio-import.js';
+import { buildReportPageApp, reportAppName, reportPageSavedQuery, REPORT_VISUAL_EVIDENCE } from './migrate-page-app.js';
+
+/**
+ * Build this page (Migration v1, M1): the demo .pbix (five visuals: a bar
+ * chart, a table, two cards and a text box) imported, then built as an App.
+ */
+describe('Build this page', () => {
+  const roots: string[] = [];
+  afterEach(() => {
+    for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
+  });
+
+  const revenue = { id: 'warehouse.analytics.tpch.tpch_revenue', name: 'TPCH_REVENUE', schema: 'TPCH', relation: 'ANALYTICS.TPCH.TPCH_REVENUE', kind: 'table' as const, columns: ['NATION', 'SHIP_YEAR', 'LINE_ITEMS', 'NET_REVENUE'].map((name) => ({ name })) };
+
+  const imported = () => {
+    const root = mkdtempSync(join(tmpdir(), 'zlens-build-page-'));
+    roots.push(root);
+    writeWarehouseCatalog(root, { version: 1, driver: 'duckdb', connectionId: 'test', scopes: [], capturedAt: '2026-11-30T00:00:00Z', relations: [revenue] });
+    const session = createBlockStudioImportSession(root, {
+      inputMode: 'upload',
+      sources: [{ path: 'net-revenue-by-nation-1997.pbix', content: demoPbix().toString('base64'), encoding: 'base64' }],
+    });
+    return { root, session };
+  };
+
+  /** What the import screen's draft save does, as far as a tile needs: the draft's DQL, in `blocks/_drafts`. */
+  const saved: string[] = [];
+  const saveDraft = (root: string) => (candidate: BlockStudioImportCandidate): BlockStudioImportCandidate => {
+    const path = `blocks/_drafts/${candidate.id}.dql`;
+    mkdirSync(dirname(join(root, path)), { recursive: true });
+    writeFileSync(join(root, path), candidate.dqlSource, 'utf-8');
+    saved.push(path);
+    return { ...candidate, savedPath: path };
+  };
+
+  it("makes one tile per visual and a text tile, each data tile on its visual's saved query by name", () => {
+    const { root, session } = imported();
+    expect(session.reportPages).toEqual([{ report: 'net-revenue-by-nation-1997.pbix', page: 'Page 1', drafted: 4, textBoxes: 1 }]);
+    const built = buildReportPageApp(root, session.id, { savedQuery: (candidate) => reportPageSavedQuery(root, candidate, saveDraft(root)) });
+    expect(built).toMatchObject({ ok: true, existing: false, name: 'Net revenue by nation 1997', tiles: 5, drafts: 4, leftOut: [] });
+    if (!built.ok) throw new Error(built.error);
+
+    const app = JSON.parse(readFileSync(join(root, 'apps', built.appId, 'dql.app.json'), 'utf-8'));
+    expect(app).toMatchObject({ name: 'Net revenue by nation 1997', visibility: 'private', lifecycle: 'draft', homepage: { type: 'dashboard', id: 'page-1' } });
+    const text = readFileSync(join(root, 'apps', built.appId, 'dashboards', 'page-1.dqld'), 'utf-8');
+    const parsed = parseDashboardDocument(text);
+    expect(parsed.errors ?? []).toEqual([]);
+    const items = JSON.parse(text).layout.items as Array<Record<string, any>>;
+    expect(items.map((item) => [item.title, item.viz.type, item.x, item.y, item.w, item.h])).toEqual([
+      ['Net revenue by nation, 1997', 'bar', 0, 0, 6, 10],
+      ['Net revenue by Nation', 'table', 6, 0, 3, 10],
+      ['Total net revenue, 1997', 'kpi', 9, 0, 3, 3],
+      ['Line items shipped, 1997', 'kpi', 9, 3, 3, 3],
+      ['Note', 'text', 9, 6, 3, 4],
+    ]);
+    // Bound by name with no pinned revision: a later certification shows on the tile with no further step.
+    const names = Object.fromEntries(session.candidates.map((candidate) => [candidate.sourcePath.split('/').pop(), candidate.name]));
+    expect(items[0]!.block).toEqual({ blockId: names['Net revenue by nation, 1997'] });
+    expect(items[0]!).not.toHaveProperty('sourceRevision');
+    expect(items[0]!.viz).toMatchObject({ options: { x: 'NATION', y: 'Sum of NET_REVENUE', orientation: 'horizontal' }, style: { format: 'compact' } });
+    expect(items[2]!.viz).toEqual({ type: 'kpi', options: { valueField: 'Total net revenue, 1997', format: 'number' } });
+    expect(items[0]!.sourceEvidence).toEqual([expect.objectContaining({ kind: REPORT_VISUAL_EVIDENCE, source: 'net-revenue-by-nation-1997.pbix', path: 'net-revenue-by-nation-1997.pbix#Page 1/Net revenue by nation, 1997' })]);
+    expect(items[0]!).toMatchObject({ trustState: 'review_required', sourceClass: 'exploratory_analysis' });
+    expect(items[4]!.text.markdown).toContain('**How this report counts revenue**');
+    // The four drafts were saved for their tiles.
+    expect(saved).toHaveLength(4);
+
+    // Building again opens the same App.
+    const again = buildReportPageApp(root, session.id, { savedQuery: () => { throw new Error('not asked'); } });
+    expect(again).toMatchObject({ ok: true, existing: true, appId: built.appId, dashboardId: 'page-1' });
+    saved.length = 0;
+  });
+
+  it('finds a draft certified since under its name, never saving a second copy, and takes a recommended reuse', () => {
+    const { root, session } = imported();
+    const candidate = session.candidates[3]!;
+    const draft = saveDraft(root)(candidate);
+    // Certified: moved out of _drafts, status certified, same name and SQL.
+    const certifiedPath = 'blocks/revenue/net_revenue_by_nation.dql';
+    mkdirSync(join(root, 'blocks', 'revenue'), { recursive: true });
+    writeFileSync(join(root, certifiedPath), candidate.dqlSource.replace(/status\s*=\s*"[^"]+"/, 'status = "certified"'), 'utf-8');
+    rmSync(join(root, draft.savedPath!));
+    const noSave = () => { throw new Error('saved a second copy'); };
+    expect(reportPageSavedQuery(root, draft, noSave)).toEqual({ name: candidate.name, path: certifiedPath, certified: true });
+    // A query of the same name whose SQL is not the draft's is someone else's: the draft is saved.
+    writeFileSync(join(root, certifiedPath), candidate.dqlSource.replace('SHIP_YEAR = 1997', 'SHIP_YEAR = 1996'), 'utf-8');
+    expect(reportPageSavedQuery(root, draft, saveDraft(root))).toMatchObject({ path: `blocks/_drafts/${candidate.id}.dql`, certified: false });
+
+    const reuse = { ...session.candidates[0]!, recommendedAction: 'reuse_existing' as const, similarityMatches: [{ kind: 'business_duplicate' as const, name: candidate.name, source: certifiedPath, score: 0.9, reason: 'same shape', recommendedAction: 'reuse_existing' as const }] };
+    expect(reportPageSavedQuery(root, reuse, noSave)).toMatchObject({ name: candidate.name, path: certifiedPath });
+    saved.length = 0;
+  });
+
+  it('says so when the import has no page to build', () => {
+    const root = mkdtempSync(join(tmpdir(), 'zlens-build-page-'));
+    roots.push(root);
+    const session = createBlockStudioImportSession(root, { inputMode: 'paste', sources: [{ path: 'pasted.sql', content: 'SELECT 1 AS one' }] });
+    const built = buildReportPageApp(root, session.id, { savedQuery: () => null });
+    expect(built).toEqual({ ok: false, error: expect.stringContaining('no Power BI page') });
+    expect(existsSync(join(root, 'apps'))).toBe(false);
+  });
+
+  it('names the App after the report file', () => {
+    expect(reportAppName('reports/net-revenue-by-nation-1997.pbix')).toBe('Net revenue by nation 1997');
+    expect(reportAppName('Sales_Q4.pbit')).toBe('Sales Q4');
+    expect(reportAppName('.pbix')).toBe('Power BI report');
+  });
+});

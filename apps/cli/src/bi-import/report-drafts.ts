@@ -2,7 +2,7 @@ import { getDialect } from '@zlens/core';
 import { sqlNamer } from '../import-metric-drafts.js';
 import { sqlLogicFingerprint } from '../sql-import-script.js';
 import { conditionColumns, questionWords, reportQuestionPath } from './powerbi-report.js';
-import type { BiLiteral, BiReport, BiReportCondition, BiReportQuestion, ExtractedSqlSource } from './types.js';
+import type { BiLiteral, BiReport, BiReportCondition, BiReportQuestion, BiReportText, BiVisualFormat, BiVisualPosition, ExtractedSqlSource } from './types.js';
 import { andNames } from './types.js';
 
 /**
@@ -58,6 +58,36 @@ export interface ReportDraftRecord {
   report: string;
   visual: string;
   filters: Array<{ column: string; words: string; level: string }>;
+}
+
+/**
+ * A page of an imported report as Build this page reads it: each visual where
+ * it sat, its kind, how it showed its numbers and the draft it became, and
+ * each text box. Nothing here is a value from the report's data.
+ */
+export interface ReportPageRecord {
+  /** The report's file name. */
+  report: string;
+  page: string;
+  width?: number;
+  height?: number;
+  visuals: ReportPageVisual[];
+  texts: BiReportText[];
+}
+
+export interface ReportPageVisual {
+  id: string;
+  title: string;
+  visualType: string;
+  position?: BiVisualPosition;
+  format?: BiVisualFormat;
+  /** The source path of the draft it became (`report.pbix#Page 1/Title`), the key to its import candidate. */
+  draft?: string;
+  /** The draft's columns: what the visual groups by, then what it adds up, as the draft names them. */
+  groupBy: string[];
+  values: string[];
+  /** Why it has no draft. */
+  leftOut?: string;
 }
 
 const MAX_OPTIONS = 8;
@@ -249,6 +279,8 @@ export interface ReportDrafts {
   skipped: Array<{ sourcePath: string; kind: 'visual'; reason: string; sql: string }>;
   tables: ReportTableMatch[];
   drafts: ReportDraftRecord[];
+  /** The report's pages, for Build this page. */
+  pages: ReportPageRecord[];
 }
 
 /**
@@ -267,8 +299,9 @@ export function reportDraftSources(input: {
   const { report, displayPath } = input;
   const fileName = displayPath.split('/').pop() ?? displayPath;
   const matches = matchReportTables(report, input.tables, input.picks ?? {}, input.driver);
-  const result: ReportDrafts = { sources: [], skipped: [], tables: matches, drafts: [] };
+  const result: ReportDrafts = { sources: [], skipped: [], tables: matches, drafts: [], pages: reportPages(report, fileName) };
   const byEntity = new Map(matches.map((match) => [match.entity, match]));
+  const pageVisual = (question: BiReportQuestion) => result.pages.find((page) => page.page === question.page)?.visuals.find((visual) => visual.id === question.id);
   for (const question of report.questions) {
     if (question.leftOut) continue;
     const path = reportQuestionPath(displayPath, question);
@@ -277,8 +310,12 @@ export function reportDraftSources(input: {
     if (!match || !table) {
       const reason = match?.status === 'left-out' ? match.reason! : `'${question.entity}' is not matched to a table yet.${match?.reason ? ` ${match.reason}` : ''}`;
       result.skipped.push({ sourcePath: path, kind: 'visual', reason, sql: questionWords(question) });
+      const visual = pageVisual(question);
+      if (visual) visual.leftOut = reason;
       continue;
     }
+    const visual = pageVisual(question);
+    if (visual) visual.draft = path;
     const { sql, notes } = reportQuestionSql(question, table, input.driver);
     const stated = question.filters.map((filter) => filter.words);
     const header = [
@@ -299,6 +336,31 @@ export function reportDraftSources(input: {
     });
   }
   return result;
+}
+
+/** Each page of the report with its visuals and text boxes; Build this page puts them in order. */
+function reportPages(report: BiReport, fileName: string): ReportPageRecord[] {
+  const names = [...(report.pages ?? []).map((page) => page.name), ...report.questions.map((question) => question.page), ...(report.texts ?? []).map((text) => text.page)];
+  return Array.from(new Set(names)).map((name) => {
+    const size = report.pages?.find((page) => page.name === name);
+    return {
+      report: fileName,
+      page: name,
+      ...(size?.width ? { width: size.width } : {}),
+      ...(size?.height ? { height: size.height } : {}),
+      visuals: report.questions.filter((question) => question.page === name).map((question) => ({
+        id: question.id,
+        title: question.title,
+        visualType: question.visualType,
+        ...(question.position ? { position: question.position } : {}),
+        ...(question.format ? { format: question.format } : {}),
+        groupBy: question.groupBy.map((field) => field.label),
+        values: question.values.map((field) => field.label),
+        ...(question.leftOut ? { leftOut: question.leftOut } : {}),
+      })),
+      texts: (report.texts ?? []).filter((text) => text.page === name),
+    };
+  });
 }
 
 function capitalize(text: string): string {
