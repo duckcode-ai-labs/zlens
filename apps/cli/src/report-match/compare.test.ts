@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { compareExport, ComparisonStopped, shownValue, type ComparisonPlan, type CompareOptions } from './compare.js';
+import { compareExport, ComparisonStopped, shownValue, sqlFilterColumns, type ComparisonPlan, type CompareOptions } from './compare.js';
 import { readExport } from './read-export.js';
 
 const table = (text: string) => readExport(Buffer.from(text), 'export.csv');
@@ -167,6 +167,11 @@ describe('verdicts', () => {
     expect(compare('Region,Sales\nEast,10\n', [{ region: 'East', sales: 10 }], byRegion, { resultIncomplete: true }).verdict).toBe('not-proven');
   });
 
+  it('says which column may be the one left out', () => {
+    const suggested = compare('Region,Sales,Net revenue\nEast,10,5\n', [{ region: 'East', sales: 10, total_net_revenue: 5 }], { ...byRegion, notCompared: ['Net revenue'], suggestedMap: { 'Net revenue': 'total_net_revenue' } });
+    expect(suggested.missing).toEqual(['Net revenue was not compared. The saved query\'s total_net_revenue may be the same number: map it with --map "Net revenue=total_net_revenue".']);
+  });
+
   it('lets a difference win over anything missing', () => {
     expect(compare('Region,Sales\nEast,10\n', [{ region: 'East', sales: 11 }], byRegion, { unansweredFilters: ['Order Date'] }).verdict).toBe('differs');
   });
@@ -215,6 +220,24 @@ describe('dates as keys', () => {
 });
 
 describe('possible reasons, only from evidence', () => {
+  it('names the column the saved query filters, when it is not the report\'s', () => {
+    const run = (queryFilters?: string[]) => compare('Region,Sales\nEast,1\n', [{ region: 'East', sales: 2 }], byRegion, { unansweredFilters: ['SHIP_YEAR is 1997'], ...(queryFilters ? { queryFilters } : {}) }).reasons[0];
+    expect(run(['ORDER_YEAR'])).toBe('The report filters SHIP_YEAR is 1997; the saved query filters ORDER_YEAR instead, so they may count different rows.');
+    expect(run(['SHIP_YEAR'])).toBe('The report filters SHIP_YEAR is 1997, and the saved query filters SHIP_YEAR too: if it keeps the same rows, waive the filter.');
+    expect(run([])).toBe('The report filters SHIP_YEAR is 1997, and the saved query has no filter, so it counts every row.');
+    expect(run()).toContain('no filter was stated');
+    // A line that names no field is not set against the query's filters.
+    expect(compare('Region,Sales\nEast,1\n', [{ region: 'East', sales: 2 }], byRegion, { unansweredFilters: ['filters the file does not name'], queryFilters: ['ORDER_YEAR'] }).reasons[0]).toContain('no filter was stated');
+  });
+
+  it('reads the columns a WHERE keeps rows by, and says nothing from a guess', () => {
+    expect(sqlFilterColumns('SELECT "NATION", SUM("NET_REVENUE") FROM t WHERE "ORDER_YEAR" = 1997 GROUP BY "NATION" LIMIT 501')).toEqual(['ORDER_YEAR']);
+    expect(sqlFilterColumns('select n from t where ship_year = ${ship_year} and t.region in (\'East\', \'West\') order by 1')).toEqual(['ship_year', 'region']);
+    expect(sqlFilterColumns("select 1 from o where year(o.o_orderdate) = 1997 -- where note = 'x'")).toEqual(['o_orderdate']);
+    expect(sqlFilterColumns('select n from t group by n')).toEqual([]);
+    expect(sqlFilterColumns('select n from t where exists (select 1)')).toBeUndefined();
+  });
+
   it('sees one factor across every value', () => {
     const result = compare('Region,Sales\nEast,10\nWest,20\n', [{ region: 'East', sales: 30 }, { region: 'West', sales: 60 }]);
     expect(result.reasons[0]).toBe("Every ZLens value is 3× the old report's: a join or a filter.");

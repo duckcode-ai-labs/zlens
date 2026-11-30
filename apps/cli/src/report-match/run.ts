@@ -1,7 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { SemanticLayer, type CubeDefinition, type DimensionDefinition, type MetricDefinition } from '@zlens/core';
 import type { BiWorksheet } from '../bi-import/types.js';
-import { compareExport, ComparisonStopped, type CompareOptions, type Comparison, type ComparisonPlan } from './compare.js';
+import { compareExport, ComparisonStopped, sqlFilterColumns, type CompareOptions, type Comparison, type ComparisonPlan } from './compare.js';
 import { ExportRefused, MAX_EXPORT_BYTES, MAX_EXPORT_ROWS, readExport, type ExportTable } from './read-export.js';
 import { isFilterAnswered, isShownFilterAnswered, parseStatedFilter, resolveFilterField, resolveMetricTarget, resolveQueryTarget, type TargetCatalog, type TargetChoices } from './resolve-target.js';
 
@@ -185,11 +185,14 @@ export async function runComparison(request: CompareRequest, deps: CompareDeps):
   if (!isFilterAnswered('Applied filters', [], waived)) unanswered.push(...unseen.filter((words) => !isShownFilterAnswered(words, statedFields, waived)));
   const visualStated = (visual?.filters ?? []).map((filter) => ({ text: filter.words, shape: `${filter.column} (Power BI ${filter.level} filter)` }));
 
+  // What the saved query keeps rows by, so an unanswered filter can be set against it.
+  const queryFilters = saved ? sqlFilterColumns(saved.sql) : undefined;
   const options: CompareOptions = {
     fileRowsOnly: Boolean(request.fileRows),
     ...(request.tolerance ? { tolerance: parseTolerance(request.tolerance) } : {}),
     unansweredFilters: unanswered,
     filtersStated: stated.length > 0 || waived.length > 0 || visualStated.length > 0,
+    ...(queryFilters ? { queryFilters } : {}),
     ...(request.dates ? { dateOrder: request.dates } : {}),
   };
   const base = {

@@ -59,6 +59,8 @@ describe('reading a comparison on the screen', () => {
   it('names the fields of this panel, not the flags of the terminal', () => {
     expect(result(comparison(), null)).toContain('Use Filters or Waived filters.');
     expect(screenWords('Use --map, --key, --ignore, --file-rows, --dates dmy or --query.')).toBe("Use Column names, Keys, Ignore, Only the file's rows, Dates day first or a saved query.");
+    expect(screenWords('Net revenue was not compared. The saved query\'s total_net_revenue may be the same number: map it with --map "Net revenue=total_net_revenue".'))
+      .toBe('Net revenue was not compared. The saved query\'s total_net_revenue may be the same number: write "Net revenue=total_net_revenue" in Column names, under More options.');
   });
 
   it('offers recording as a second step on a server, and says why not when it is refused', () => {

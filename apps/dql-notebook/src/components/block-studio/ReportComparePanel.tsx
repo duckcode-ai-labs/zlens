@@ -16,6 +16,7 @@ const MAX_SHOWN_DIFFERENCES = 50;
 const OPTION_WORDS: Array<[RegExp, string]> = [
   [/Waive it with --waive ("[^"]*")/g, 'To waive it, write $1 in Waived filters'],
   [/name it with --key\b/g, 'name it under More options, in Keys'],
+  [/map it with --map ("[^"]*")/g, 'write $1 in Column names, under More options'],
   [/--filter\b/g, 'Filters'],
   [/--waive\b/g, 'Waived filters'],
   [/--map\b/g, 'Column names'],

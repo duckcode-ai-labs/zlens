@@ -359,7 +359,31 @@ export function resolveQueryTarget(table: ExportTable, resultColumns: string[], 
     keys.push({ header: column.header, output: column.output, kind: 'text' });
     mapping[column.header] = `the column ${column.output}, as the key`;
   }
-  return { plan: { keys, numbers, notCompared }, mapping, ...(proposed.length ? { proposedKeys: proposed.map((column) => column.header) } : {}) };
+  const suggestedMap = suggestedPair(notCompared, resultColumns, [...keys, ...numbers].map((column) => column.output), resultRows);
+  if (suggestedMap) {
+    const [header, column] = Object.entries(suggestedMap)[0]!;
+    mapping[header] = `not compared: the saved query has no such column; its ${column} may be the same number`;
+  }
+  return {
+    plan: { keys, numbers, notCompared, ...(suggestedMap ? { suggestedMap } : {}) },
+    mapping,
+    ...(proposed.length ? { proposedKeys: proposed.map((column) => column.header) } : {}),
+  };
+}
+
+/**
+ * One number column left on each side (the export's `Net revenue`, ZLens's `total_net_revenue`):
+ * probably the same number under another name. Said, never applied: names decide.
+ */
+export function suggestedPair(notCompared: string[], resultColumns: string[], used: string[], resultRows?: Array<Record<string, unknown>>): Record<string, string> | undefined {
+  if (notCompared.length !== 1 || !resultRows?.length) return undefined;
+  const taken = new Set(used.map(normalize));
+  const isNumber = (value: unknown) => value === null || value === undefined || typeof value === 'number' || typeof value === 'bigint'
+    || (typeof value === 'string' && /^-?\d+(?:\.\d+)?(?:e[+-]?\d+)?$/i.test(value.trim()));
+  const left = resultColumns.filter((column) => !taken.has(normalize(column))
+    && resultRows.every((row) => isNumber(row[column]))
+    && resultRows.some((row) => row[column] !== null && row[column] !== undefined));
+  return left.length === 1 ? { [notCompared[0]!]: left[0]! } : undefined;
 }
 
 // ── Filters a person states ─────────────────────────────────────────────────

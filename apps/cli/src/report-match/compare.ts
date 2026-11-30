@@ -35,6 +35,8 @@ export interface ComparisonPlan {
   numbers: NumberColumn[];
   /** Number columns with nothing to compare with. */
   notCompared: string[];
+  /** A file column to the one result column it may be: suggested, not applied. */
+  suggestedMap?: Record<string, string>;
 }
 
 export interface CompareOptions {
@@ -48,6 +50,8 @@ export interface CompareOptions {
   unansweredFilters?: string[];
   /** Filters were stated or waived. */
   filtersStated?: boolean;
+  /** The columns a saved query's own SQL keeps rows by, when ZLens could read them: [] for none. */
+  queryFilters?: string[];
   /** Read the file's dates as day first, when the person said so. */
   dateOrder?: DateOrder;
   /** Notes on the metrics compared, shown as possible reasons. */
@@ -200,7 +204,12 @@ export function compareExport(table: ExportTable, plan: ComparisonPlan, rows: Ar
     return compareColumn(number, pairs, headerAt.get(number.header)!, (cell) => (full ? fullNumberCell(cell, full) : parseNumberCell(cell, style)), options, differences, rowsDiffer, shared);
   });
 
-  const missing = [...shared, ...plan.notCompared.map((column) => `${column} was not compared.`)];
+  const missing = [...shared, ...plan.notCompared.map((column) => {
+    const maybe = plan.suggestedMap?.[column];
+    return maybe
+      ? `${column} was not compared. The saved query's ${maybe} may be the same number: map it with --map "${column}=${maybe}".`
+      : `${column} was not compared.`;
+  })];
   if (!plan.numbers.length) missing.push('No number column was compared.');
   const anyDiffers = rowsDiffer || numbers.some((number) => number.verdict === 'differs');
   const anyUnproven = missing.length > 0 || numbers.some((number) => number.verdict === 'not-proven');
@@ -456,6 +465,47 @@ function grouped(text: string): string {
   return `${sign}${whole.slice(sign.length).replace(/\B(?=(\d{3})+(?!\d))/g, ',')}${fraction ? `.${fraction}` : ''}`;
 }
 
+/** A filter the report shows and nobody answered, against what the saved query itself filters, when known. */
+function filterReason(filter: string, queryFilters: string[] | undefined): string {
+  // Only a line that names its field (`SHIP_YEAR is 1997`) can be set against the query's own filters.
+  const field = shownFilterField(filter);
+  if (!queryFilters || !field) return `The report filters ${filter}, and no filter was stated. Filters are not in an export, so this run read every row.`;
+  if (!queryFilters.length) return `The report filters ${filter}, and the saved query has no filter, so it counts every row.`;
+  const squash = (text: string) => text.toLowerCase().replace(/[^a-z0-9]/g, '');
+  if (queryFilters.some((column) => squash(column) === squash(field))) {
+    return `The report filters ${filter}, and the saved query filters ${field} too: if it keeps the same rows, waive the filter.`;
+  }
+  return `The report filters ${filter}; the saved query filters ${queryFilters.join(', ')} instead, so they may count different rows.`;
+}
+
+const NOT_COLUMNS = new Set(['and', 'or', 'not', 'null', 'true', 'false', 'case', 'when', 'then', 'else', 'end', 'exists', 'select', 'from', 'where', 'on']);
+
+/**
+ * The columns a statement's WHERE keeps rows by: `"ORDER_YEAR" = 1997`, `YEAR(o_orderdate) = 1997`,
+ * `t.region IN (...)`, `ship_year = ${ship_year}`. [] when it has no WHERE; undefined when it has one
+ * this can't read, so nothing is said from a guess.
+ */
+export function sqlFilterColumns(sql: string): string[] | undefined {
+  const text = sql
+    .replace(/--[^\n]*/g, ' ')
+    .replace(/\/\*[\s\S]*?\*\//g, ' ')
+    .replace(/'(?:[^']|'')*'/g, "''")
+    .replace(/\$\{[^}]*\}/g, '0');
+  const wheres = [...text.matchAll(/\bwhere\b([\s\S]*?)(?=\bgroup\s+by\b|\border\s+by\b|\bhaving\b|\bqualify\b|\blimit\b|\bunion\b|$)/gi)].map((match) => match[1]!);
+  if (!wheres.length) return [];
+  const operator = String.raw`\s*(?:\)\s*)?(?:=|<>|!=|<=|>=|<|>|\bnot\s+in\b|\bin\b|\bnot\s+between\b|\bbetween\b|\bnot\s+i?like\b|\bi?like\b|\bis\b)`;
+  const column = new RegExp(String.raw`(?:(?:"[^"]+"|[A-Za-z_][\w$]*)\.)*(?:"([^"]+)"|([A-Za-z_][\w$]*))${operator}`, 'gi');
+  const found: string[] = [];
+  for (const where of wheres) {
+    for (const match of where.matchAll(column)) {
+      const name = (match[1] ?? match[2])!;
+      if (NOT_COLUMNS.has(name.toLowerCase())) continue;
+      if (!found.some((seen) => seen.toLowerCase() === name.toLowerCase())) found.push(name);
+    }
+  }
+  return found.length ? found : undefined;
+}
+
 /** Why it might differ: only from evidence. */
 function possibleReasons(input: {
   table: ExportTable;
@@ -471,9 +521,7 @@ function possibleReasons(input: {
 }): string[] {
   const { table, plan, pairs, differences, onlyInFile, onlyInZLens, options, headerAt, styles, verdict } = input;
   const reasons: string[] = [];
-  for (const filter of options.unansweredFilters ?? []) {
-    reasons.push(`The report filters ${filter}, and no filter was stated. Filters are not in an export, so this run read every row.`);
-  }
+  for (const filter of options.unansweredFilters ?? []) reasons.push(filterReason(filter, options.queryFilters));
   if (table.cutShort) reasons.push('The export says it was cut short, so some rows are missing from it.');
   if (verdict !== 'differs') return reasons;
 
