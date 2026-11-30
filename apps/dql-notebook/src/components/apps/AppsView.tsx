@@ -39,6 +39,7 @@ import {
   X,
   History as HistoryIcon,
   FileInput,
+  AlertTriangle,
 } from 'lucide-react';
 import { useDispatch, useNotebookStore } from '../../store/NotebookStore';
 import { POWERBI_MIGRATION_WORDS, requestPowerBiMigration } from '../block-studio/migration-start';
@@ -1548,6 +1549,11 @@ function AppCard({
         <StatusSeal tone={certified ? 'certified' : draftCount > 0 ? 'draft' : 'agentic'} title="App lifecycle (draft, in review, certified). Data trust is shown on each tile inside the App.">
           {seal.label}
         </StatusSeal>
+        {seal.warning ? (
+          <span className="dql-app-card-warning" role="status" title="A certified tile's old report changed since it was certified. Open the App to see which.">
+            <AlertTriangle size={12} aria-hidden="true" /> {seal.warning}
+          </span>
+        ) : null}
         <h3>
           <a
             className="dql-app-card-link"
@@ -1780,7 +1786,7 @@ function AppWorkspaceSurface({
     if (!onPageRunTrust || !settledPageTrustAppId || !settledPageTrustPageId) return;
     if (!dashboardRun || dashboardRun.stale || dashboardRun.partial) return;
     if (!pageTrust || pageTrust.state === 'pending' || pageTrust.state === 'empty') return;
-    onPageRunTrust(settledPageTrustAppId, settledPageTrustPageId, { certified: pageTrust.certified, total: pageTrust.total });
+    onPageRunTrust(settledPageTrustAppId, settledPageTrustPageId, { certified: pageTrust.certified, total: pageTrust.total, differing: pageTrust.warnings });
   }, [dashboardRun, onPageRunTrust, pageTrust, settledPageTrustAppId, settledPageTrustPageId]);
   const certification = pageTrust && pageTrust.state !== 'pending' && pageTrust.state !== 'empty'
     ? {
@@ -2278,7 +2284,11 @@ function AppWorkspaceSurface({
             ) : (
               <h1>{tidyTitle(onDashboards ? dashboardDoc?.dashboard.metadata.title : workspaceAppName) || 'App'}</h1>
             )}
-            <p>{cleanStakeholderCopy((onDashboards ? dashboardDoc?.dashboard.metadata.description : metadataApp?.description) ?? (hostReader(hostUi) ? '' : 'Local ZLens App'))}</p>
+            {/* No filler line ("Local ZLens App") under a page with no description: its tiles start sooner (R2). */}
+            {(() => {
+              const description = (onDashboards ? dashboardDoc?.dashboard.metadata.description : metadataApp?.description)?.trim();
+              return description ? <p>{cleanStakeholderCopy(description)}</p> : null;
+            })()}
           </div>
           <div className="dql-app-nav-row">
             <AppWorkspaceTabs

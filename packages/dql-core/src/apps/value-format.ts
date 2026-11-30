@@ -399,3 +399,26 @@ function formatDate(value: string): string | undefined {
     timeZone: 'UTC',
   }).format(date);
 }
+
+/**
+ * The units contract a table column's numbers share, so they line up: when a
+ * plain number column has decimals, every row shows as many (up to two), and
+ * 1,329,226,030.40 sits under 1,362,123,458.19 instead of 1,329,226,030.4.
+ * Money already keeps its cents; a column with units, decimals or short
+ * numbers chosen by its author is left as it is. Undefined when nothing changes.
+ */
+export function alignedColumnMeta<Meta extends DisplayColumnMeta>(column: string, values: unknown[], meta?: Meta): Meta | DisplayColumnMeta | undefined {
+  if (meta && (meta.fixedDecimals !== undefined || meta.units || meta.notation)) return undefined;
+  const kind = meta ? kindFromMeta(meta) : inferDisplayValueKind(column, values);
+  if (kind !== 'number' || isIdentifierColumn(column) || isYearLikeColumn(column)) return undefined;
+  let decimals = 0;
+  for (const value of values) {
+    const numeric = numericValue(value);
+    if (numeric === undefined || Number.isInteger(numeric)) continue;
+    const fraction = formatNumber(Math.abs(numeric) % 1, { maxDecimals: 2, grouping: false }).split('.')[1] ?? '';
+    decimals = Math.max(decimals, fraction.length);
+    if (decimals >= 2) break;
+  }
+  if (decimals === 0) return undefined;
+  return { ...(meta ?? { kind: 'number' as const }), fixedDecimals: decimals };
+}

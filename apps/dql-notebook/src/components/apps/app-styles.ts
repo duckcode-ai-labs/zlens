@@ -440,6 +440,7 @@ export const APP_STYLES = `
 }
 
 .dql-app-card-labels { min-width: 0; display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
+.dql-app-card-warning { display: inline-flex; align-items: center; gap: 5px; align-self: flex-start; margin-top: 6px; padding: 2px 8px; border: 1px solid color-mix(in srgb, var(--status-warning, #b26b1f) 45%, transparent); border-radius: 999px; background: color-mix(in srgb, var(--status-warning, #b26b1f) 10%, transparent); color: var(--status-warning, #b26b1f); font-size: 11px; font-weight: 600; }
 .dql-app-visibility { display: inline-flex; align-items: center; gap: 4px; min-height: 22px; padding: 0 7px; border: 1px solid var(--border-subtle); border-radius: 999px; font-size: 11px; font-weight: 600; white-space: nowrap; }
 .dql-app-visibility.private { color: var(--text-secondary); background: var(--bg-2); }
 .dql-app-visibility.shared { color: color-mix(in srgb, var(--accent) 80%, var(--text-primary)); border-color: color-mix(in srgb,var(--accent) 25%,var(--border-subtle)); background: var(--accent-dim); }

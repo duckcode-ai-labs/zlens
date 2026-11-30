@@ -88,7 +88,10 @@ import {
   notebookBlockPath,
   readBlockSource,
   formatNumber,
+  flowGridLayout,
+  settleGridLayout,
 } from '@zlens/core';
+import { placePlannedItems, plannedPageDescription, withoutDescription, withoutRequestDescription } from './app-page-layout.js';
 import {
   defaultPersonaRegistry,
   defaultLocalAppsDbPath,
@@ -2135,7 +2138,8 @@ type AppListEntry = {
   certifiedBy?: string;
   certifiedAt?: string;
   /** How many data tiles were certified at publish (B6): the card never says "App certified" over them. */
-  tileTrust?: { certified: number; total: number };
+  /** `differing`: certified tiles whose old report differs since they were certified (bug 16). */
+  tileTrust?: { certified: number; total: number; differing?: number };
   /** When the App's document or pages last changed. */
   updatedAt?: string;
   status?: 'ready' | 'empty' | 'review';
@@ -2282,7 +2286,7 @@ async function withCurrentTileTrust(projectRoot: string, apps: AppListEntry[]): 
   return apps.map((app) => {
     if (app.dashboards.length === 0) return app;
     catalogUnreadable = false;
-    const tileTrust = currentPublishedAppTileTrust(join(projectRoot, app.filePath), options, blocks);
+    const tileTrust = currentPublishedAppTileTrust(join(projectRoot, app.filePath), options, blocks, projectRoot);
     return tileTrust && !catalogUnreadable ? { ...app, tileTrust } : app;
   });
 }
@@ -2300,7 +2304,8 @@ function currentPublishedAppTileTrust(
   appDir: string,
   options: CreateStoredAppBuildDraftOptions,
   blocks: ReturnType<typeof collectBlockCandidates>,
-): { certified: number; total: number } | undefined {
+  projectRoot?: string,
+): { certified: number; total: number; differing?: number } | undefined {
   const pages = findDashboardsForApp(appDir)
     .map((path) => loadDashboardDocument(path).document)
     .filter((page): page is DashboardDocument => Boolean(page));
@@ -2315,7 +2320,38 @@ function currentPublishedAppTileTrust(
   }));
   if (fieldsUnknown) return undefined;
   const trust = appBuildDraftTrust({ pages: restored.pages, sources: restored.sources }, { blocks });
-  return trust.total > 0 ? publishedAppTileTrust(trust) : undefined;
+  if (trust.total === 0) return undefined;
+  const differing = projectRoot ? tilesDifferingSinceCertified(projectRoot, restored.pages, sources, blocks) : 0;
+  return { ...publishedAppTileTrust(trust), ...(differing > 0 ? { differing } : {}) };
+}
+
+/**
+ * Certified tiles whose old report differs from them since they were
+ * certified (bug 16): the Apps card said "All tiles certified" with no
+ * warning while the page said "1 tile differs from its old report since it
+ * was certified". Read from each tile's saved query receipt, as the page's
+ * run reads it.
+ */
+function tilesDifferingSinceCertified(
+  projectRoot: string,
+  pages: Array<Pick<DashboardDocument, 'layout'>>,
+  sources: Map<string, { sourcePath?: string }>,
+  blocks: ReturnType<typeof collectBlockCandidates>,
+): number {
+  const pathByName = new Map(blocks.map((block) => [block.name, block.path]));
+  const differs = new Map<string, boolean>();
+  let count = 0;
+  for (const page of pages) {
+    for (const tile of page.layout.items) {
+      if (tile.text) continue;
+      const blockName = tile.block && 'blockId' in tile.block ? tile.block.blockId : undefined;
+      const path = (tile.sourceId ? sources.get(tile.sourceId)?.sourcePath : undefined) ?? (blockName ? pathByName.get(blockName) : undefined);
+      if (!path) continue;
+      if (!differs.has(path)) differs.set(path, Boolean(blockCertificationByline(projectRoot, path)?.reportDiffersSince));
+      if (differs.get(path)) count += 1;
+    }
+  }
+  return count;
 }
 
 function collectAppsList(projectRoot: string): AppListEntry[] {
@@ -4482,18 +4518,6 @@ export interface PlannedIntroSource {
   kind: 'saved query' | 'table' | 'Metrics';
 }
 
-/** A catalog source as a page intro names it. */
-function introSourceFromCatalog(source: AppSourceCatalogRecord, readable: (title: string) => string): PlannedIntroSource {
-  const dataset = source.capabilities.dataset;
-  return {
-    name: readable(source.title),
-    certified: source.trust === 'certified',
-    kind: source.kind === 'semantic' || dataset?.kind === 'semantic' || source.capabilities.semanticModelId
-      ? 'Metrics'
-      : dataset && !dataset.result && (source.tags ?? []).includes('from-table') ? 'table' : 'saved query',
-  };
-}
-
 /** A proposal's source as a page intro names it: its saved query or table name, read as words. */
 function introSourceFromDraft(source: AppBuildDraftSource): PlannedIntroSource {
   const identity = source.qualifiedIdentity?.split('::')[2] ?? source.sourceRef.split('/').pop()?.replace(/\.dql$/i, '') ?? source.id;
@@ -4698,7 +4722,7 @@ export async function proposeAppBuildDraftOperations(
       id: pageId,
       metadata: {
         title: plannedPage.title,
-        description: brief.frame.decision || brief.frame.goal,
+        ...plannedPageDescription(brief.frame),
         ...(initialPage.metadata.domain ? { domain: initialPage.metadata.domain } : {}),
         ...(brief.frame.audience ? { audience: brief.frame.audience } : {}),
       },
@@ -4719,7 +4743,7 @@ export async function proposeAppBuildDraftOperations(
         ...(datasetBindings.length > 0 ? { version: 3 as const, datasets: datasetBindings } : {}),
         metadata: keepMetadata
           ? base.metadata
-          : { ...base.metadata, title: plannedPage.title, description: brief.frame.decision || brief.frame.goal },
+          : { ...withoutDescription(base.metadata), title: plannedPage.title, ...plannedPageDescription(brief.frame) },
       },
       keepMetadata,
       structuralItems,
@@ -4853,14 +4877,14 @@ export async function proposeAppBuildDraftOperations(
   const planName = plannedAppName(projectRoot, draft, brief.appTitle, plannedSources.map((source) => readableSourceTitle(source.title)));
   const appName = planName ?? draft.name;
   const nextPages = pageStates.map((state) => {
-    // The template's intro says what the page shows, from its picks, not the App's name and its description again (V13).
-    const intro = state.plannedItems.length
-      ? plannedPageIntro(appName, state.plannedItems, new Map(plannedSources.map((source) => [source.sourceId, introSourceFromCatalog(source, readableSourceTitle)])))
-      : undefined;
-    const structural = intro
-      ? state.structuralItems.map((item) => item.text && isTemplateIntro(item.text.markdown ?? '', draft.frame.goal) ? { ...item, text: { ...item.text, markdown: intro } } : item)
+    // A planned page starts with its tiles (R2): the intro ZLens wrote (a stock sentence, the request again,
+    // or "This page shows" and the tiles' own titles under the App's name and its "(2)") only repeated the
+    // page. Text someone wrote stays.
+    const dropsIntro = state.plannedItems.length > 0;
+    const structural = dropsIntro
+      ? settleGridLayout(state.structuralItems.filter((item) => !(item.text && (isTemplateIntro(item.text.markdown ?? '', draft.frame.goal) || isPlannedPageIntro(item.text.markdown ?? '')))), 12)
       : state.structuralItems;
-    const items = [...structural, ...state.plannedItems];
+    const items = [...structural, ...placePlannedItems(state.plannedItems, structural)];
     const plannedPage = brief.pages.find((candidate) => candidate.id === state.planId)!;
     const plannedSections = plannedPage.sections.map((section, index) => ({
       id: section.id,
@@ -4888,8 +4912,8 @@ export async function proposeAppBuildDraftOperations(
       ...state.page,
       ...(state.datasetBindings.length > 0 ? { version: 3 as const, datasets: state.datasetBindings } : {}),
       metadata: state.keepMetadata
-        ? state.page.metadata
-        : { ...state.page.metadata, title: plannedPage.title, description: brief.frame.decision || brief.frame.goal },
+        ? withoutRequestDescription(state.page.metadata, [draft.frame.goal, brief.frame.goal])
+        : { ...withoutDescription(state.page.metadata), title: plannedPage.title, ...plannedPageDescription(brief.frame) },
       sections,
       story,
       layout: {
@@ -10578,23 +10602,8 @@ function dashboardFiltersForBlocks(blocks: BlockCandidate[]): DashboardFilter[] 
 }
 
 function responsiveLayoutsForDashboardItems(items: DashboardGridItem[]): NonNullable<DashboardDocument['layout']['responsive']> {
-  const project = (cols: number): DashboardGridItem[] => {
-    let x = 0;
-    let y = 0;
-    let rowHeight = 0;
-    return [...items].sort((left, right) => left.y - right.y || left.x - right.x).map((item) => {
-      const width = cols === 1 ? 1 : Math.min(cols, Math.max(2, Math.ceil(item.w / 2)));
-      if (x + width > cols) {
-        x = 0;
-        y += rowHeight || item.h;
-        rowHeight = 0;
-      }
-      const next = { ...item, x, y, w: width };
-      x += width;
-      rowHeight = Math.max(rowHeight, item.h);
-      return next;
-    });
-  };
+  // Tablet: each tile half as wide (at least 2 columns); phone: one column. The one row-flow packer (R2).
+  const project = (cols: number): DashboardGridItem[] => flowGridLayout(items, cols, (item) => ({ w: cols === 1 ? 1 : Math.min(cols, Math.max(2, Math.ceil(item.w / 2))) }));
   return {
     wide: { kind: 'grid', cols: 12, rowHeight: 80, items },
     medium: { kind: 'grid', cols: 6, rowHeight: 80, items: project(6) },

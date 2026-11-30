@@ -35,7 +35,11 @@ import {
   componentForDashboardViz, displayWithVisualization, getDashboardItemBlockId, getDqlGenUi, isRecord,
   normalizeViz, roleForDisplayComponent, textTileDisplay, uniqueStrings, type DqlGenUiMetadata,
 } from './dashboard-tile-model';
-import { autoLayoutDashboardItems, autoLayoutRank, layoutScore, packDashboardItems, reorderTileForDrop } from './dashboard-layout';
+import { autoLayoutDashboardItems } from './dashboard-layout';
+import { computeTileInsight } from './dashboard-insight';
+
+export { computeTileInsight };
+import { flowGridLayout, moveGridItem, settleGridLayout } from '@zlens/core/apps/grid-layout';
 import { READER_TRUST_LABELS, readerTileFreshness, readerTileReceipt, readerTileTrust, readerTrustCounts } from './reader-trust';
 import { pageShowsSummary } from './reader-page-structure';
 import { formatBusinessLabel } from './app-text';
@@ -984,7 +988,8 @@ export function DashboardRenderer({
     // content and must save even while a layout preview is pending.
     const geometryOnly = patch !== null
       && Object.keys(patch).every((key) => key === 'x' || key === 'y' || key === 'w' || key === 'h');
-    await stageOrSaveItems(packDashboardItems(items, cols), geometryOnly ? 'geometry' : 'content');
+    // The one placement engine (R2): the patched tile keeps its place and the others make room, as in App Studio.
+    await stageOrSaveItems(settleGridLayout(items, cols, patch === null ? undefined : tileId), geometryOnly ? 'geometry' : 'content');
   }, [cols, stageOrSaveItems, workingLayoutItems]);
 
   const moveTileToPoint = useCallback(async (tileId: string, point: { clientX: number; clientY: number }) => {
@@ -1004,8 +1009,7 @@ export function DashboardRenderer({
       y: Math.max(0, rawY),
     };
     setDragPreview(null);
-    const ordered = reorderTileForDrop(workingLayoutItems, moved, cols);
-    await stageOrSaveItems(packDashboardItems(ordered, cols));
+    await stageOrSaveItems(moveGridItem(workingLayoutItems, tileId, moved.x, moved.y, cols));
   }, [cols, rowHeight, stageOrSaveItems, workingLayoutItems]);
 
   const updateDragPreview = useCallback((tileId: string, point: { clientX: number; clientY: number }) => {
@@ -2354,86 +2358,6 @@ export function showTileSourceRef(input: { editable: boolean; compact: boolean; 
   return input.editable && !input.compact && input.blockRef !== 'text';
 }
 
-/** What one row of a grouping is, in words: "customer" for customer_name or customer__customer_name. */
-function insightNoun(column: string): string {
-  const own = column.includes('__') ? column.slice(column.lastIndexOf('__') + 2) : column;
-  const words = own.replace(/[_-]+/g, ' ').trim().toLowerCase().split(/\s+/).filter(Boolean);
-  const trimmed = words.length > 1 && /^(name|id|key|code|label|title)$/.test(words[words.length - 1]!) ? words.slice(0, -1) : words;
-  return trimmed.join(' ') || 'value';
-}
-
-export function computeTileInsight(tile?: DashboardRunResponse['tiles'][number], item?: DashboardLayoutItem): string | null {
-  // A driver tile's rows repeat the same periods once per breakdown, so no
-  // caption can be computed from them; its own checked summary is the caption.
-  if (tile?.driver || item?.driver) return tile?.driver?.summary ?? null;
-  const rows = tile?.result?.rows;
-  const columns = tile?.result?.columns;
-  if (!Array.isArray(rows) || rows.length === 0 || !Array.isArray(columns) || columns.length === 0) return null;
-  const toNum = (v: unknown): number | undefined => {
-    if (typeof v === 'number' && Number.isFinite(v)) return v;
-    if (typeof v === 'string') { const n = Number(v.replace(/[$,%\s]/g, '')); return Number.isFinite(n) && v.trim() ? n : undefined; }
-    return undefined;
-  };
-  // The measure is what the source declares, else a numeric column that is
-  // not a rank, an id, a year or a code: "Kevin Durant leads Rank at 5" read
-  // the fifth-ranked row as the leader of a ranking.
-  const typedRows = rows as Array<Record<string, unknown>>;
-  const selection = selectResultMeasures({
-    columns,
-    rows: typedRows,
-    columnsMeta: tile?.result?.columnsMeta,
-    declaredMeasures: tile?.declaredMeasures,
-    numericStrings: true,
-    // A top-N list (the source's ORDER BY … LIMIT, a "Top N" title) is led
-    // by its first row, on the measure it is ordered by.
-    ...(tile?.ordering ? { ordering: tile.ordering } : {}),
-    ...(item?.title ?? tile?.title ? { source: { title: String(item?.title ?? tile?.title) } } : {}),
-  });
-  const valueCol = selection.primary;
-  const labelCol = selection.labelColumn;
-  const labelSamples = labelCol ? typedRows.map((row) => row[labelCol]) : [];
-  const leader = resultLeaderRow({ rows: typedRows, numericStrings: true }, selection);
-  const leaderLabel = leader && labelCol && leader[labelCol] !== undefined && leader[labelCol] !== null
-    ? formatDashboardValue(labelCol, leader[labelCol], labelSamples)
-    : undefined;
-  if (!valueCol) {
-    return selection.rankColumn && leaderLabel && rows.length > 1 ? `${leaderLabel} is ranked first.` : null;
-  }
-  const valueSamples = typedRows.map((row) => row[valueCol]);
-  const metricLabel = formatGenUiLabel(valueCol);
-  const valueMeta = tile?.result?.columnsMeta?.find((meta) => meta.name === valueCol);
-  const formatMetric = (value: unknown, compact = true) => formatDisplayValue(valueCol, value, valueSamples, { compact, ...(valueMeta ? { meta: valueMeta } : {}) });
-  if (rows.length === 1) {
-    // A KPI already shows its number under the author's title ("Total
-    // revenue"); a caption repeating it under the raw field name
-    // ("Lifetime Spend: $671.4K.") only confuses (new-user round 3, problem 9).
-    if (item?.query && !item.query.dimensions?.length) return null;
-    const v = toNum(typedRows[0]![valueCol]);
-    return v !== undefined ? `${metricLabel}: ${formatMetric(v)}.` : null;
-  }
-  const leaderValue = leader ? toNum(leader[valueCol]) : undefined;
-  if (!leader || leaderValue === undefined) return null;
-  const label = leaderLabel ?? 'top';
-  const formattedTopValue = formatMetric(leaderValue);
-  // A ranking is led by the row ranked first, stated on the measure it ranks.
-  if (selection.rankColumn) return `${label} is ranked first, with ${metricLabel} at ${formattedTopValue}.`;
-  if (selection.ranked && selection.ordering?.direction === 'asc') return `${label} is lowest, with ${metricLabel} at ${formattedTopValue}.`;
-  // No share of a total: the visible rows are not known to add up (a COUNT
-  // DISTINCT or a ratio does not, a Top-N result is not the whole, and a row
-  // set may repeat a period per breakdown), so a percent would be made up.
-  // A field tile says it as a person would (new-user round 3, problem 9):
-  // "Top customer: Maria Lopez, $3.1K lifetime spend", "Highest month: Aug
-  // 2025, $94.2K order total", never "… reports Lifetime Spend at $3.1K".
-  if (item?.query?.dimensions?.length) {
-    const dimensions = item.query.dimensions;
-    const grouping = dimensions.find((dimension) => (dimension.alias ?? (dimension.timeGrain ? `${dimension.field}_${dimension.timeGrain}` : dimension.field)) === labelCol)
-      ?? (dimensions.length === 1 ? dimensions[0] : undefined);
-    const what = metricLabel.toLowerCase();
-    if (grouping?.timeGrain) return `Highest ${grouping.timeGrain.replace(/_/g, ' ')}: ${label}, ${formattedTopValue} ${what}.`;
-    return `Top ${insightNoun(labelCol ?? '')}: ${label}, ${formattedTopValue} ${what}.`;
-  }
-  return `${label} leads ${metricLabel} at ${formattedTopValue}.`;
-}
 
 /**
  * A narrative tile's words, edited in place.
@@ -3025,7 +2949,8 @@ export function TileBody({
     if (tile.tileType !== 'aiPin' && (genUi?.component === 'EvidenceTable' || genUi?.component === 'PivotTable')) {
       dataView = <GeneratedEvidenceTable result={displayResult} genUi={genUi} themeMode={themeMode} />;
     } else {
-      dataView = <div style={{ width: '100%', alignSelf: 'stretch' }}><TableOutput key={`rows-${item.viz.style?.rowsPerPage ?? 'auto'}`} result={displayResult} themeMode={themeMode} initialPageSize={tableRowsPerPage(item.viz.style, displayResult.rows.length)} onRowClick={selectResultRow} conditionalFormats={item.viz.style?.conditional} emptyMessage={emptyMessage} /></div>;
+      // The table fills its tile (R2): rows scroll inside the tile's own height, with no empty space under them.
+      dataView = <div style={{ width: '100%', alignSelf: 'stretch', height: '100%', minHeight: 0 }}><TableOutput fill key={`rows-${item.viz.style?.rowsPerPage ?? 'auto'}`} result={displayResult} themeMode={themeMode} initialPageSize={tableRowsPerPage(item.viz.style, displayResult.rows.length)} onRowClick={selectResultRow} conditionalFormats={item.viz.style?.conditional} emptyMessage={emptyMessage} /></div>;
     }
   } else {
     // Above 50 categories a bar chart draws the top 25 until the reader asks for all.
@@ -5001,28 +4926,12 @@ function nextTileId(dashboard: DashboardDocumentResponse['dashboard'], raw: stri
   return `${base}-${Date.now()}`;
 }
 
-/** Deterministic compatibility projection for v1 dashboards and v2 documents
- * that have not yet saved an explicit medium/narrow override. */
+/**
+ * A tablet (6 columns) or phone (1 column) layout from the desktop one, for v1
+ * dashboards and v2 documents with no saved medium/narrow override: the one
+ * row-flow packer (R2).
+ */
 export function projectDashboardItems(items: DashboardLayoutItem[], cols: number): DashboardLayoutItem[] {
-  let x = 0;
-  let y = 0;
-  let rowHeight = 0;
-  return [...items]
-    .sort((left, right) => left.y - right.y || left.x - right.x)
-    .map((item) => {
-      const width = cols === 1 ? 1 : Math.min(cols, Math.max(2, Math.ceil(item.w / 2)));
-      if (x + width > cols) {
-        x = 0;
-        y += rowHeight || item.h;
-        rowHeight = 0;
-      }
-      const projected = { ...item, x, y, w: width };
-      x += width;
-      rowHeight = Math.max(rowHeight, item.h);
-      return projected;
-    });
+  return flowGridLayout(items, cols, (item) => ({ w: cols === 1 ? 1 : Math.min(cols, Math.max(2, Math.ceil(item.w / 2))) }));
 }
 
-// Gap-free 2D first-fit packer: places each tile (in order) at the topmost,
-// then leftmost, free slot so later tiles backfill whitespace left by wider
-// tiles above them. Keeps a clean, dense enterprise grid.
