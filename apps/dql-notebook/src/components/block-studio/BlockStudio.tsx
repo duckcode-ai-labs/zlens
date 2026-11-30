@@ -6054,7 +6054,7 @@ export function ReuseNotice({ candidate, target, onOpen, t }: {
     <div role="status" data-testid="import-reuse-notice" style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', fontSize: 12, color: t.textSecondary, background: `${t.accent}10`, border: `1px solid ${t.accent}40`, borderRadius: 8, padding: '8px 10px', lineHeight: 1.45, fontFamily: t.font }}>
       <span style={{ flex: 1, minWidth: 200 }}>
         {reused ? (
-          <>Reusing <strong style={{ color: t.textPrimary }}>{reused.name}</strong> ({reused.certified ? 'certified' : 'a draft'}). No duplicate was saved. Build this page uses it.</>
+          <>Reusing <strong style={{ color: t.textPrimary }}>{reused.name}</strong> ({reused.status === 'certified' ? 'certified' : 'a draft'}). No duplicate was saved. Build this page uses it.</>
         ) : (
           <>{target ? <><strong style={{ color: t.textPrimary }}>{target}</strong> already answers this SQL.</> : 'A saved query already answers this SQL.'} Reuse it instead of saving a duplicate.</>
         )}

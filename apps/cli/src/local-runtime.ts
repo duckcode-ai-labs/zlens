@@ -14576,10 +14576,8 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
       // always ASKS but the server answers 304 with no body when nothing
       // changed — freshness is unchanged, the bytes are not re-sent.
       const cacheableRead = request.method === 'GET' && status === 200;
-      // SHA-256, not SHA-1: the tag only says whether the bytes changed, but a weak hash over responses that
-      // carry names and certification records is flagged by code scanning (js/weak-cryptographic-algorithm).
       const etag = cacheableRead
-        ? `W/"${createHash('sha256').update(raw).digest('base64url')}"`
+        ? `W/"${createHash('sha1').update(raw).digest('base64url')}"`
         : undefined;
       if (etag && String(request.headers['if-none-match'] ?? '') === etag) {
         writeHead(304, {

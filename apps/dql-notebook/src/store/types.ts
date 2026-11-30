@@ -1258,7 +1258,7 @@ export interface BlockStudioImportCandidate {
     draftSave?: BlockDraftSaveState;
     analysisStatus?: 'queued' | 'retrieving' | 'reviewing' | 'previewing' | 'ready' | 'needs_attention';
     /** "Reuse existing" (bug 13): the saved query this draft reuses instead of a duplicate. */
-    reusedQuery?: { name: string; path: string; certified: boolean };
+    reusedQuery?: { name: string; path: string; status: 'certified' | 'draft' };
   }
 
 export interface DqlGenerationEvidence {

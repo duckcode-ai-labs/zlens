@@ -91,10 +91,10 @@ describe('Build this page', () => {
     writeFileSync(join(root, certifiedPath), candidate.dqlSource.replace(/status\s*=\s*"[^"]+"/, 'status = "certified"'), 'utf-8');
     rmSync(join(root, draft.savedPath!));
     const noSave = () => { throw new Error('saved a second copy'); };
-    expect(reportPageSavedQuery(root, draft, noSave)).toEqual({ name: candidate.name, path: certifiedPath, certified: true });
+    expect(reportPageSavedQuery(root, draft, noSave)).toEqual({ name: candidate.name, path: certifiedPath, status: 'certified' });
     // A query of the same name whose SQL is not the draft's is someone else's: the draft is saved.
     writeFileSync(join(root, certifiedPath), candidate.dqlSource.replace('SHIP_YEAR = 1997', 'SHIP_YEAR = 1996'), 'utf-8');
-    expect(reportPageSavedQuery(root, draft, saveDraft(root))).toMatchObject({ path: `blocks/_drafts/${candidate.id}.dql`, certified: false });
+    expect(reportPageSavedQuery(root, draft, saveDraft(root))).toMatchObject({ path: `blocks/_drafts/${candidate.id}.dql`, status: 'draft' });
 
     const reuse = { ...session.candidates[1]!, recommendedAction: 'reuse_existing' as const, similarityMatches: [{ kind: 'business_duplicate' as const, name: candidate.name, source: certifiedPath, score: 0.9, reason: 'same shape', recommendedAction: 'reuse_existing' as const }] };
     expect(reportPageSavedQuery(root, reuse, noSave)).toMatchObject({ name: candidate.name, path: certifiedPath });
@@ -111,11 +111,11 @@ describe('Build this page', () => {
     writeBlockStudioImportCandidate(root, session.id, recommended);
 
     const reused = reuseImportCandidate(root, session.id, recommended.id);
-    expect(reused.reusedQuery).toEqual({ name: recommended.name, path: certifiedPath, certified: true });
+    expect(reused.reusedQuery).toEqual({ name: recommended.name, path: certifiedPath, status: 'certified' });
     expect(reused.draftSave).toEqual({ status: 'skipped', reason: `Reusing ${recommended.name}. No duplicate was saved.` });
     // The import remembers it, and nothing new is saved for the tile.
     expect(readBlockStudioImportCandidate(root, session.id, recommended.id).reusedQuery?.path).toBe(certifiedPath);
-    expect(reportPageSavedQuery(root, reused, () => { throw new Error('saved a duplicate'); })).toEqual({ name: recommended.name, path: certifiedPath, certified: true });
+    expect(reportPageSavedQuery(root, reused, () => { throw new Error('saved a duplicate'); })).toEqual({ name: recommended.name, path: certifiedPath, status: 'certified' });
 
     // Gone since: it says so and asks for a save instead.
     rmSync(join(root, certifiedPath));

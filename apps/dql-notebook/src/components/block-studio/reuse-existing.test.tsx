@@ -57,7 +57,7 @@ describe('Reuse existing', () => {
   });
 
   it('once clicked, says the draft reuses it and nothing new was saved, with a way to open it', () => {
-    const reused = { ...recommended, reusedQuery: { name: 'Net Revenue By Nation', path: 'domains/tpch/blocks/net-revenue-by-nation.dql', certified: true } };
+    const reused = { ...recommended, reusedQuery: { name: 'Net Revenue By Nation', path: 'domains/tpch/blocks/net-revenue-by-nation.dql', status: 'certified' as const } };
     const html = detail(reused, noop);
     expect(text(html)).toContain('Reusing Net Revenue By Nation (certified). No duplicate was saved.');
     expect(/<button[^>]*data-testid="import-reuse-existing"[^>]*>/.exec(html)?.[0]).toContain('disabled');
