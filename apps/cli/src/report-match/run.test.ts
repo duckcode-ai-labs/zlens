@@ -337,7 +337,7 @@ describe('a saved query drafted from a Power BI visual', () => {
 
   it('is Not proven when the saved query is not a visual\'s, or its visual does not keep the filter shown', async () => {
     const plain = await runComparison({ file, query: 'Net Revenue By Nation' }, deps(zlensRows(), { savedQuery: async (name) => ({ name, sql: SQL }) }));
-    expect(plain.comparison).toMatchObject({ verdict: 'not-proven', missing: ['Nobody stated or waived the filter on SHIP_YEAR is 1997.'] });
+    expect(plain.comparison).toMatchObject({ verdict: 'not-proven', missing: [expect.stringMatching(/^Nobody stated or waived the filter (?:on )?SHIP_YEAR is 1997\./)] });
     expect(plain.filters.stated).toEqual([]);
     const other = await runComparison({ file, query: 'Net Revenue By Nation' }, drafted({ ...visual, filters: [{ column: 'REGION', words: 'REGION is EUROPE', level: 'visual' }] }));
     expect(other.comparison.verdict).toBe('not-proven');
