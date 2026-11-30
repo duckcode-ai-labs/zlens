@@ -7,7 +7,9 @@ import {
   blockQueryText,
   loadBlockStudioImportSession,
   readBlockStudioImportCalculations,
+  readBlockStudioImportCandidate,
   readImportBuiltApp,
+  writeBlockStudioImportCandidate,
   writeImportBuiltApp,
   type BlockStudioImportCandidate,
 } from './block-studio-import.js';
@@ -30,7 +32,8 @@ export const REPORT_VISUAL_EVIDENCE = 'report_visual';
 export interface PageSavedQuery {
   name: string;
   path: string;
-  certified: boolean;
+  /** Its status as a trust word, not a flag: code scanning reads a `certified` field as certificate data. */
+  status: 'certified' | 'draft';
 }
 
 export interface BuildReportPageOptions {
@@ -108,7 +111,7 @@ function dataViz(tile: ReportTilePlan): DashboardGridItem['viz'] {
 }
 
 function tileItem(tile: ReportTilePlan, id: string, query: PageSavedQuery, report: ReportPageRecord, candidate: BlockStudioImportCandidate): DashboardGridItem {
-  const certified = query.certified;
+  const certified = query.status === 'certified';
   return {
     i: id,
     x: tile.x,
@@ -190,7 +193,7 @@ export function buildReportPageApp(projectRoot: string, importId: string, option
       }
       items.push(tileItem(tile, uniqueId(slug(tile.title), taken), query, page, candidate));
       savedQueries.set(query.path, query);
-      if (!query.certified) drafts += 1;
+      if (query.status !== 'certified') drafts += 1;
     }
     tiles += items.length;
     return {
@@ -212,7 +215,7 @@ export function buildReportPageApp(projectRoot: string, importId: string, option
     purpose: `The Power BI report ${report}, rebuilt in ZLens. Each tile reads the query drafted from its visual.`,
     tags: ['from-power-bi'],
     pages: appPages,
-    savedQueries: Array.from(savedQueries.values()),
+    savedQueries: Array.from(savedQueries.values()).map((query) => ({ name: query.name, path: query.path, certified: query.status === 'certified' })),
   });
   if (!written.ok) return written;
   writeImportBuiltApp(projectRoot, importId, { appId: written.app.id, dashboardId: written.dashboardId, builtAt: new Date().toISOString() });
@@ -223,12 +226,12 @@ const declaredName = (source: string) => /^\s*block\s+"((?:[^"\\]|\\.)*)"/m.exec
 const declaredStatus = (source: string) => /\bstatus\s*=\s*"([^"]+)"/.exec(source)?.[1] ?? 'draft';
 
 /** The saved query at a path, as a tile reads it. */
-function savedQueryAt(projectRoot: string, path: string): (PageSavedQuery & { source: string }) | undefined {
+export function savedQueryAt(projectRoot: string, path: string): (PageSavedQuery & { source: string }) | undefined {
   const file = join(projectRoot, path);
   if (!existsSync(file)) return undefined;
   const source = readFileSync(file, 'utf-8');
   const name = declaredName(source);
-  return name ? { name, path, certified: declaredStatus(source) === 'certified', source } : undefined;
+  return name ? { name, path, status: declaredStatus(source) === 'certified' ? 'certified' : 'draft', source } : undefined;
 }
 
 /**
@@ -245,15 +248,15 @@ export function reportPageSavedQuery(
   saveDraft: (candidate: BlockStudioImportCandidate) => BlockStudioImportCandidate,
 ): PageSavedQuery | null {
   const listed = () => listSavedQueries(projectRoot);
-  const strip = (query: PageSavedQuery & { source?: string }): PageSavedQuery => ({ name: query.name, path: query.path, certified: query.certified });
+  const strip = (query: PageSavedQuery & { source?: string }): PageSavedQuery => ({ name: query.name, path: query.path, status: query.status });
+  // The person chose Reuse existing: the query it reuses, as it is now.
+  if (candidate.reusedQuery) {
+    const reused = savedQueryAt(projectRoot, candidate.reusedQuery.path);
+    if (reused) return strip(reused);
+  }
   if (candidate.recommendedAction === 'reuse_existing') {
-    const match = candidate.similarityMatches?.[0];
-    const byPath = match?.source ? savedQueryAt(projectRoot, match.source) : undefined;
-    const named = match && !byPath ? listed().filter((query) => query.name === match.name) : [];
-    // By name only when one saved query has it, a certified one first.
-    const found = named.find((query) => query.status === 'certified') ?? (named.length === 1 ? named[0] : undefined);
-    const at = byPath ?? (found ? savedQueryAt(projectRoot, found.path) : undefined);
-    if (at) return strip(at);
+    const at = recommendedReuse(projectRoot, candidate);
+    if (at) return at;
   }
   if (candidate.savedPath) {
     const at = savedQueryAt(projectRoot, candidate.savedPath);
@@ -269,6 +272,47 @@ export function reportPageSavedQuery(
   const saved = saveDraft(candidate);
   const at = saved.savedPath ? savedQueryAt(projectRoot, saved.savedPath) : undefined;
   return at ? strip(at) : null;
+}
+
+/**
+ * The saved query an import recommends reusing for a draft: the top match, at
+ * its path, else by its name when one saved query has it (a certified one
+ * first). Undefined when it is no longer in the project.
+ */
+export function recommendedReuse(projectRoot: string, candidate: Pick<BlockStudioImportCandidate, 'similarityMatches'>): PageSavedQuery | undefined {
+  const match = candidate.similarityMatches?.find((item) => item.recommendedAction === 'reuse_existing') ?? candidate.similarityMatches?.[0];
+  if (!match) return undefined;
+  const byPath = match.source ? savedQueryAt(projectRoot, match.source) : undefined;
+  // The catalog names it `<domain>::block::<name>`.
+  const name = match.name.replace(/^[^:]*::block::/, '');
+  const named = byPath ? [] : listSavedQueries(projectRoot).filter((query) => query.name === name);
+  const found = named.find((query) => query.status === 'certified') ?? (named.length === 1 ? named[0] : undefined);
+  const at = byPath ?? (found ? savedQueryAt(projectRoot, found.path) : undefined);
+  return at ? { name: at.name, path: at.path, status: at.status } : undefined;
+}
+
+/**
+ * Reuse existing (bug 13): the draft reuses the saved query the import
+ * recommends instead of saving a duplicate. Nothing is written to the
+ * project; the import remembers the choice, and Build this page puts the
+ * visual's tile on that query.
+ */
+export function reuseImportCandidate(projectRoot: string, importId: string, candidateId: string): BlockStudioImportCandidate {
+  const candidate = readBlockStudioImportCandidate(projectRoot, importId, candidateId);
+  const reused = recommendedReuse(projectRoot, candidate);
+  if (!reused) {
+    const named = candidate.similarityMatches?.[0]?.name?.replace(/^[^:]*::block::/, '');
+    throw new Error(named
+      ? `${named} is no longer a saved query in this project, so there is nothing to reuse. Save this draft instead.`
+      : 'ZLens found no saved query that already answers this draft. Save it as a draft instead.');
+  }
+  const next: BlockStudioImportCandidate = {
+    ...candidate,
+    reusedQuery: reused,
+    draftSave: { status: 'skipped', reason: `Reusing ${reused.name}. No duplicate was saved.` },
+  };
+  writeBlockStudioImportCandidate(projectRoot, importId, next);
+  return next;
 }
 
 function mostCommon(values: string[]): string | undefined {

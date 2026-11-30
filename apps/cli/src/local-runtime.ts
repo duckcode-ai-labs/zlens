@@ -861,7 +861,7 @@ import {
   type DqlParameterDecision,
 } from './block-studio-import.js';
 import { blockQueryText, findImportedReportDraft, findImportedWorksheet, readBlockStudioImportCalculations } from './block-studio-import.js';
-import { buildReportPageApp, reportPageSavedQuery } from './migrate-page-app.js';
+import { buildReportPageApp, reportPageSavedQuery, reuseImportCandidate } from './migrate-page-app.js';
 import { comparisonLayer, compareOptionProblem, ComparisonStopped, ExportRefused, MAX_EXPORT_ROWS, queryFingerprint, runComparison } from './report-match/run.js';
 import { readExportAside } from './report-match/read-export-aside.js';
 import { moveMatchRecords, readComparisonDetail, readMatchRecords, receiptMatchWords, writeComparisonDetail, writeMatchRecords } from './report-match/record.js';
@@ -30004,7 +30004,7 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
       return;
     }
 
-    const aiImportPathMatch = path.match(/^\/api\/block-studio\/ai-imports\/([^/]+)(?:\/candidates\/([^/]+)(?:\/(preview|certify))?)?$/);
+    const aiImportPathMatch = path.match(/^\/api\/block-studio\/ai-imports\/([^/]+)(?:\/candidates\/([^/]+)(?:\/(preview|certify|reuse))?)?$/);
     if (aiImportPathMatch) {
       const importId = decodeURIComponent(aiImportPathMatch[1]);
       const candidateId = aiImportPathMatch[2] ? decodeURIComponent(aiImportPathMatch[2]) : null;
@@ -30056,6 +30056,14 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
           if (savedDraft.draftSave.status === 'saved') await refreshLocalMetadataCatalog(projectRoot);
           res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
           res.end(serializeJSON(savedDraft));
+          return;
+        }
+
+        // Reuse existing (bug 13): the draft reuses the saved query that already answers it; nothing new is saved.
+        if (req.method === 'POST' && candidateId && action === 'reuse') {
+          const candidate = reuseImportCandidate(projectRoot, importId, candidateId);
+          res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+          res.end(serializeJSON(candidate));
           return;
         }
 
@@ -46650,7 +46658,8 @@ export function saveBlockStudioArtifacts(
     provider: 'dql',
     content: source,
     lineage: options.lineage,
-    importMeta: options.importMeta,
+    // A draft moved to its certified place takes its import record with it (bug 10).
+    importMeta: options.importMeta ?? (previousPath ? blockCompanionImportMeta(projectRoot, previousPath) : undefined),
     ...(certification ? { certification } : {}),
     // Where the block's own path says its companion is (`blocks/<slug>.dql` → `semantic-layer/blocks/<slug>.yaml`).
     companionRelativePath: blockCompanionRelativePath(projectRoot, targetRelativePath) ?? undefined,
@@ -46882,7 +46891,8 @@ export function saveBlockStudioDraftArtifacts(
     provider: 'dql',
     content: draftSource,
     lineage: options.lineage,
-    importMeta: options.importMeta,
+    // A draft moved to its certified place takes its import record with it (bug 10).
+    importMeta: options.importMeta ?? (previousPath ? blockCompanionImportMeta(projectRoot, previousPath) : undefined),
     // The companion lives where the draft's own path says it does, the place
     // promotion and delete look for it. Deriving it from the block's current
     // domain instead stranded a YAML in semantic-layer/blocks/_drafts/<domain>/
@@ -47046,15 +47056,27 @@ function blockCompanionRelativePath(projectRoot: string, blockPath: string): str
 
 /** The file an import read a saved query from, as its companion YAML records it; none when it was not imported. */
 export function blockImportOrigin(projectRoot: string, blockPath: string): { kind: string; path?: string } | undefined {
+  const record = blockCompanionImportMeta(projectRoot, blockPath);
+  if (!record?.sourceKind && !record?.sourcePath) return undefined;
+  return { kind: record.sourceKind ?? 'sql', ...(record.sourcePath ? { path: record.sourcePath } : {}) };
+}
+
+type BlockImportMeta = { importId?: string; candidateId?: string; sourceKind?: string; sourcePath?: string };
+
+/** The `import:` record of a saved query's companion YAML: which import, candidate and file it came from. */
+export function blockCompanionImportMeta(projectRoot: string, blockPath: string): BlockImportMeta | undefined {
   const companion = blockCompanionRelativePath(projectRoot, blockPath);
   if (!companion) return undefined;
-  let yaml: string;
   try {
-    yaml = readFileSync(join(projectRoot, companion), 'utf-8');
+    return readCompanionImportMeta(readFileSync(join(projectRoot, companion), 'utf-8'));
   } catch {
     return undefined;
   }
-  // Read line by line: the indented lines under a top-level `import:` key.
+}
+
+/** A companion YAML's `import:` record, read line by line: the indented lines under that top-level key. */
+function readCompanionImportMeta(yaml: string | null | undefined): BlockImportMeta | undefined {
+  if (!yaml) return undefined;
   const fields = new Map<string, string>();
   let inImport = false;
   for (const line of yaml.split('\n')) {
@@ -47065,13 +47087,16 @@ export function blockImportOrigin(projectRoot: string, blockPath: string): { kin
     if (!/^[ \t]/.test(line)) break;
     const colon = line.indexOf(':');
     if (colon < 0) continue;
-    const value = line.slice(colon + 1).trim().replace(/^(['"])(.*)\1$/, '$2');
+    const value = line.slice(colon + 1).trim().replace(/^(['"])(.*)\1$/, '$2').replace(/\\(["\\])/g, '$1');
     if (value) fields.set(line.slice(0, colon).trim(), value);
   }
-  const kind = fields.get('sourceKind');
-  const path = fields.get('sourcePath');
-  if (!kind && !path) return undefined;
-  return { kind: kind ?? 'sql', ...(path ? { path } : {}) };
+  const record: BlockImportMeta = {
+    ...(fields.get('importId') ? { importId: fields.get('importId') } : {}),
+    ...(fields.get('candidateId') ? { candidateId: fields.get('candidateId') } : {}),
+    ...(fields.get('sourceKind') ? { sourceKind: fields.get('sourceKind') } : {}),
+    ...(fields.get('sourcePath') ? { sourcePath: fields.get('sourcePath') } : {}),
+  };
+  return Object.keys(record).length ? record : undefined;
 }
 
 function domainBlockPathParts(
@@ -50554,6 +50579,9 @@ function writeBlockCompanionFile(
   // A deprecated block keeps the receipt it was certified with, and its deprecation record.
   const receipt = status === 'certified' ? (options.certification ?? previousReceipt) : status === 'deprecated' ? previousReceipt : null;
   const deprecation = status === 'deprecated' ? readCompanionDeprecation(previousCompanion) : null;
+  // Where it was imported from stays with it through every save and certification (bug 10: certifying dropped
+  // "From Power BI · <file>").
+  const importMeta = options.importMeta ?? readCompanionImportMeta(previousCompanion);
   const lines = [
     `name: ${options.slug}`,
     `block: ${options.slug}`,
@@ -50600,12 +50628,12 @@ function writeBlockCompanionFile(
     if (options.gitMetadata?.branch) lines.push(`  branch: ${yamlScalar(options.gitMetadata.branch)}`);
     if (options.gitPath) lines.push(`  path: ${yamlScalar(options.gitPath)}`);
   }
-  if (options.importMeta) {
+  if (importMeta) {
     lines.push('import:');
-    if (options.importMeta.importId) lines.push(`  importId: ${yamlScalar(options.importMeta.importId)}`);
-    if (options.importMeta.candidateId) lines.push(`  candidateId: ${yamlScalar(options.importMeta.candidateId)}`);
-    if (options.importMeta.sourceKind) lines.push(`  sourceKind: ${yamlScalar(options.importMeta.sourceKind)}`);
-    if (options.importMeta.sourcePath) lines.push(`  sourcePath: ${yamlScalar(options.importMeta.sourcePath)}`);
+    if (importMeta.importId) lines.push(`  importId: ${yamlScalar(importMeta.importId)}`);
+    if (importMeta.candidateId) lines.push(`  candidateId: ${yamlScalar(importMeta.candidateId)}`);
+    if (importMeta.sourceKind) lines.push(`  sourceKind: ${yamlScalar(importMeta.sourceKind)}`);
+    if (importMeta.sourcePath) lines.push(`  sourcePath: ${yamlScalar(importMeta.sourcePath)}`);
   }
   writeFileSync(companionPath, applyCompanionCertification(lines.join('\n'), status, receipt, deprecation), 'utf-8');
   return relative(projectRoot, companionPath).replaceAll('\\', '/');

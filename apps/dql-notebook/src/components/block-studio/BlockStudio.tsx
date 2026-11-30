@@ -1840,6 +1840,7 @@ export function BlockStudio() {
               onRefreshSessions={refreshImportSessions}
               onSelectCandidate={handleImportCandidateSelect}
               onSavedCandidate={handleImportCandidateSaved}
+              onOpenSavedQuery={(path, name) => void openSavedBlock({ name, path } as BlockEntry)}
               defaultDomain={state.blockStudioMetadata?.domain ?? domainFilter}
               defaultOwner={state.blockStudioMetadata?.owner ?? ''}
               themeMode={state.themeMode}
@@ -4345,6 +4346,7 @@ export function BlockStudioImportWorkspace({
   onRefreshSessions,
   onSelectCandidate,
   onSavedCandidate,
+  onOpenSavedQuery,
   defaultDomain,
   defaultOwner,
   themeMode,
@@ -4359,6 +4361,8 @@ export function BlockStudioImportWorkspace({
   onRefreshSessions: () => Promise<void>;
   onSelectCandidate: (candidate: BlockStudioImportCandidate) => void;
   onSavedCandidate: (candidate: BlockStudioImportCandidate, block: BlockStudioOpenPayload) => void;
+  /** Opens a saved query: the one a draft reuses. */
+  onOpenSavedQuery?: (path: string, name: string) => void;
   defaultDomain: string;
   defaultOwner: string;
   themeMode: ThemeMode;
@@ -4808,6 +4812,22 @@ export function BlockStudioImportWorkspace({
       setError(message.includes('409') || message.includes('already exists')
         ? 'A saved query with this name already exists. Rename this candidate, then save again.'
         : message);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  // Reuse existing (bug 13): the draft reuses the saved query that already answers it; nothing new is saved.
+  const reuseCandidate = async (candidate: BlockStudioImportCandidate) => {
+    if (!session) return;
+    setLoading(true);
+    setError(null);
+    try {
+      const next = await api.reuseDqlGenerationCandidate(session.id, candidate.id);
+      updateCandidate(next);
+      await onRefreshSessions();
+    } catch (err: any) {
+      setError(err?.message ?? 'The saved query could not be reused.');
     } finally {
       setLoading(false);
     }
@@ -5325,6 +5345,8 @@ export function BlockStudioImportWorkspace({
               onCandidateUpdated={updateCandidate}
               onRun={runCandidate}
               onSave={saveCandidate}
+              onReuse={reuseCandidate}
+              {...(onOpenSavedQuery ? { onOpenSavedQuery } : {})}
               onCertify={certifyCandidate}
               onReject={rejectCandidate}
               onReviewInEditor={onSelectCandidate}
@@ -5539,6 +5561,8 @@ export function ImportCandidateDetail({
   onCandidateUpdated,
   onRun,
   onSave,
+  onReuse,
+  onOpenSavedQuery,
   onCertify,
   onReject,
   onReviewInEditor,
@@ -5553,6 +5577,9 @@ export function ImportCandidateDetail({
   onCandidateUpdated: (candidate: BlockStudioImportCandidate) => void;
   onRun: (candidate: BlockStudioImportCandidate) => Promise<void>;
   onSave: (candidate: BlockStudioImportCandidate) => Promise<void>;
+  /** Reuse existing (bug 13). */
+  onReuse?: (candidate: BlockStudioImportCandidate) => Promise<void>;
+  onOpenSavedQuery?: (path: string, name: string) => void;
   onCertify: (candidate: BlockStudioImportCandidate) => Promise<void>;
   onReject: (candidate: BlockStudioImportCandidate) => Promise<void>;
   onReviewInEditor: (candidate: BlockStudioImportCandidate) => void;
@@ -5687,6 +5714,8 @@ export function ImportCandidateDetail({
     const previewRowCount = candidate.preview?.result?.rowCount ?? candidate.preview?.result?.rows?.length;
     const draftPath = candidate.draftSave?.path ?? (isDraftBlockPath(candidate.savedPath) ? candidate.savedPath : undefined);
     const reuseRecommended = candidate.recommendedAction === 'reuse_existing' || candidate.draftSave?.status === 'skipped';
+    const reuseMatch = candidate.similarityMatches?.find((match) => match.recommendedAction === 'reuse_existing') ?? candidate.similarityMatches?.[0];
+    const reuseTarget = candidate.reusedQuery?.name ?? (reuseMatch ? plainSavedQueryName(reuseMatch.name) : undefined);
     const trust = importCandidateTrust(candidate);
     const contextCount = candidate.lineage.sourceTables.length + (candidate.evidence?.length ?? 0) + candidate.lineage.parameters.length + warnings.length;
 
@@ -5703,7 +5732,20 @@ export function ImportCandidateDetail({
         </button>
         <button onClick={() => void withEditsApplied(onReviewInEditor)} style={primaryImportButtonStyle(t)}>{importDraftWords(snowflakeApp).editFull}</button>
         {/* Save writes a draft; Certify is the separate, explicit trust action. */}
-        <button onClick={() => void withEditsApplied(onSave)} disabled={loading || trust === 'certified' || reuseRecommended} style={trust === 'draft_saved' && !editsPending ? secondaryImportButtonStyle(t) : primaryImportButtonStyle(t)}>{reuseRecommended ? 'Reuse existing' : trust === 'certified' ? 'Saved' : trust === 'draft_saved' ? 'Save draft again' : 'Save draft'}</button>
+        {reuseRecommended ? (
+          // Reuse existing (bug 13): it was a disabled Save, so clicking it did nothing.
+          <button
+            onClick={() => { if (onReuse) void onReuse(candidate); }}
+            disabled={loading || !onReuse || Boolean(candidate.reusedQuery)}
+            title={reuseTarget ? `Use ${reuseTarget} instead of saving a duplicate.` : 'Use the saved query that already answers this SQL instead of saving a duplicate.'}
+            data-testid="import-reuse-existing"
+            style={candidate.reusedQuery ? secondaryImportButtonStyle(t) : primaryImportButtonStyle(t)}
+          >
+            {candidate.reusedQuery ? 'Reusing' : 'Reuse existing'}
+          </button>
+        ) : (
+          <button onClick={() => void withEditsApplied(onSave)} disabled={loading || trust === 'certified'} style={trust === 'draft_saved' && !editsPending ? secondaryImportButtonStyle(t) : primaryImportButtonStyle(t)}>{trust === 'certified' ? 'Saved' : trust === 'draft_saved' ? 'Save draft again' : 'Save draft'}</button>
+        )}
         {isAiGeneratedCandidate(candidate) && !reuseRecommended && (
           <button
             onClick={() => void withEditsApplied(onCertify)}
@@ -5720,6 +5762,9 @@ export function ImportCandidateDetail({
         <div role="status" style={{ fontSize: 12, color: t.textSecondary, background: `${t.accent}10`, border: `1px solid ${t.accent}40`, borderRadius: 8, padding: '8px 10px', lineHeight: 1.45 }}>
           {importDraftWords(snowflakeApp).editsPending}
         </div>
+      )}
+      {reuseRecommended && (
+        <ReuseNotice candidate={candidate} target={reuseTarget} {...(onOpenSavedQuery ? { onOpen: onOpenSavedQuery } : {})} t={t} />
       )}
       {candidate.savedPath && (
         <details open style={{ border: `1px solid ${t.headerBorder}`, borderRadius: 8, padding: '8px 10px' }}>
@@ -5745,7 +5790,7 @@ export function ImportCandidateDetail({
       )}
 
       <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-        <ImportPill label={candidate.draftSave?.status === 'skipped' ? 'reuse recommended' : trust === 'certified' ? 'certified' : trust === 'draft_saved' ? 'draft saved · needs review' : candidate.reviewStatus} tone={candidate.reviewStatus === 'rejected' ? 'warn' : candidate.draftSave?.status === 'skipped' || trust === 'certified' ? 'ok' : 'info'} t={t} />
+        <ImportPill label={candidate.reusedQuery ? 'reusing' : candidate.draftSave?.status === 'skipped' ? 'reuse recommended' : trust === 'certified' ? 'certified' : trust === 'draft_saved' ? 'draft saved · needs review' : candidate.reviewStatus} tone={candidate.reviewStatus === 'rejected' ? 'warn' : candidate.draftSave?.status === 'skipped' || trust === 'certified' ? 'ok' : 'info'} t={t} />
         <ImportPill label={`${Math.round(candidate.confidence * 100)}% confidence`} tone="info" t={t} />
         <ImportPill label={candidate.validation?.valid === false ? 'needs fixes' : 'valid'} tone={candidate.validation?.valid === false ? 'warn' : 'ok'} t={t} />
         {typeof previewRowCount === 'number' && <ImportPill label={`${previewRowCount} rows`} tone="ok" t={t} />}
@@ -5994,6 +6039,38 @@ export const IMPORT_PBIX_NOTE = 'From a .pbix, each visual becomes a draft once 
  * What an import made, at the top of its list: query drafts, metric drafts, and what was left out (each with its
  * reason, below). Each draft waits for review; none answers until it is certified.
  */
+/**
+ * What Reuse existing does, before and after the click (bug 13): which saved query already answers this SQL, then
+ * that the draft reuses it and nothing new was saved, with a way to open it.
+ */
+export function ReuseNotice({ candidate, target, onOpen, t }: {
+  candidate: Pick<BlockStudioImportCandidate, 'reusedQuery'>;
+  target?: string;
+  onOpen?: (path: string, name: string) => void;
+  t: Theme;
+}) {
+  const reused = candidate.reusedQuery;
+  return (
+    <div role="status" data-testid="import-reuse-notice" style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', fontSize: 12, color: t.textSecondary, background: `${t.accent}10`, border: `1px solid ${t.accent}40`, borderRadius: 8, padding: '8px 10px', lineHeight: 1.45, fontFamily: t.font }}>
+      <span style={{ flex: 1, minWidth: 200 }}>
+        {reused ? (
+          <>Reusing <strong style={{ color: t.textPrimary }}>{reused.name}</strong> ({reused.status === 'certified' ? 'certified' : 'a draft'}). No duplicate was saved. Build this page uses it.</>
+        ) : (
+          <>{target ? <><strong style={{ color: t.textPrimary }}>{target}</strong> already answers this SQL.</> : 'A saved query already answers this SQL.'} Reuse it instead of saving a duplicate.</>
+        )}
+      </span>
+      {reused && onOpen ? (
+        <button type="button" onClick={() => onOpen(reused.path, reused.name)} style={secondaryImportButtonStyle(t)}>Open {reused.name}</button>
+      ) : null}
+    </div>
+  );
+}
+
+/** A saved query's name as people read it: the catalog's `tpch::block::Net Revenue By Nation` is `Net Revenue By Nation`. */
+export function plainSavedQueryName(name: string): string {
+  return name.replace(/^[^:]*::block::/, '');
+}
+
 /** How many pages of an imported report have a drafted visual: Build this page offers to build them. */
 export function reportPagesToBuild(session: Pick<BlockStudioImportSession, 'reportPages' | 'candidates'>): number {
   if (!session.candidates.length) return 0;

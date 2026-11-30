@@ -295,14 +295,16 @@ describe('importing a .pbix', () => {
     writeWarehouseCatalog(root, { version: 1, driver: 'snowflake', connectionId: 'test', scopes: [], capturedAt: '2026-11-30T00:00:00Z', relations: [nation, revenue] });
     const session = createBlockStudioImportSession(root, upload);
     expect(session.sourceKind).toBe('powerbi-project');
-    // Named after each visual's title, titled as the import titles a name someone wrote.
-    expect(session.candidates.map((candidate) => candidate.name)).toEqual(['Net Revenue By Nation, 1997', 'Line Items Shipped, 1997', 'Total Net Revenue, 1997', 'Net Revenue By Nation']);
-    expect(session.candidates[3]!.sql).toContain('WHERE SHIP_YEAR = 1997');
-    expect(session.candidates[3]!.description).toMatch(/^Sum of NET_REVENUE by NATION from 'TPCH revenue', where SHIP_YEAR is 1997\./);
+    // Named after each visual's title, titled as the import titles a name someone wrote. The bar chart and the
+    // table ask the same, so they share one draft (M7): three drafts for four visuals.
+    expect(session.candidates.map((candidate) => candidate.name)).toEqual(['Net Revenue By Nation, 1997', 'Line Items Shipped, 1997', 'Total Net Revenue, 1997']);
+    expect(session.candidates[0]!.sql).toContain('WHERE SHIP_YEAR = 1997');
+    expect(session.candidates[0]!.sql).toContain('AS "Net revenue"');
+    expect(session.candidates[0]!.description).toMatch(/^Sum of NET_REVENUE by NATION from 'TPCH revenue', where SHIP_YEAR is 1997\./);
     expect(session.reportTables).toEqual([expect.objectContaining({ file: 'net-revenue-by-nation-1997.pbix', entity: 'TPCH revenue', status: 'matched', table: { id: revenue.id, label: 'TPCH.TPCH_REVENUE' } })]);
     // The model is still listed as not read.
     expect(session.skippedStatements).toEqual([expect.objectContaining({ kind: 'unreadable', sql: 'net-revenue-by-nation-1997.pbix (DataModel)' })]);
-    expect(readBlockStudioImportCalculations(root, session.id).reportDrafts).toHaveLength(4);
+    expect(readBlockStudioImportCalculations(root, session.id).reportDrafts).toHaveLength(3);
     // The page, for Build this page: each visual with the draft it became, and the text box.
     const [page] = readBlockStudioImportCalculations(root, session.id).reportPages!;
     expect(page).toMatchObject({ report: 'net-revenue-by-nation-1997.pbix', page: 'Page 1', width: 1920, height: 1080 });
@@ -310,19 +312,20 @@ describe('importing a .pbix', () => {
       ['clusteredBarChart', 'net-revenue-by-nation-1997.pbix#Page 1/Net revenue by nation, 1997'],
       ['cardVisual', 'net-revenue-by-nation-1997.pbix#Page 1/Line items shipped, 1997'],
       ['cardVisual', 'net-revenue-by-nation-1997.pbix#Page 1/Total net revenue, 1997'],
-      ['tableEx', 'net-revenue-by-nation-1997.pbix#Page 1/Net revenue by Nation'],
+      ['tableEx', 'net-revenue-by-nation-1997.pbix#Page 1/Net revenue by nation, 1997'],
     ]);
-    expect(page!.visuals.map((visual) => visual.draft)).toEqual(session.candidates.map((candidate) => candidate.sourcePath));
+    expect(new Set(page!.visuals.map((visual) => visual.draft))).toEqual(new Set(session.candidates.map((candidate) => candidate.sourcePath)));
     expect(page!.visuals[3]).toMatchObject({ groupBy: ['Nation'], values: ['Net revenue'] });
+    expect(page!.visuals[0]).toMatchObject({ groupBy: ['Nation'], values: ['Net revenue'] });
     expect(page!.texts).toHaveLength(1);
 
     // The saved query: as drafted, or with its literal made a parameter as the import does.
-    const candidate = session.candidates[3]!;
+    const candidate = session.candidates[0]!;
     const asDrafted = blockQueryText(candidateToDqlSource(candidate))!;
     const parameterized = blockQueryText(candidateToDqlSource({ ...candidate, sql: parameterizeSqlForDqlImport(candidate.sql).sql }))!;
     expect(parameterized).toContain('SHIP_YEAR = ${ship_year}');
     for (const sql of [asDrafted, parameterized]) {
-      expect(findImportedReportDraft(root, sql)).toMatchObject({ visual: 'Net revenue by Nation', report: 'net-revenue-by-nation-1997.pbix', filters: [{ column: 'SHIP_YEAR', words: 'SHIP_YEAR is 1997', level: 'page' }] });
+      expect(findImportedReportDraft(root, sql)).toMatchObject({ visual: 'Net revenue by Nation', visuals: ['Net revenue by nation, 1997', 'Net revenue by Nation'], report: 'net-revenue-by-nation-1997.pbix', filters: [{ column: 'SHIP_YEAR', words: 'SHIP_YEAR is 1997', level: 'page' }] });
     }
     // Edited, it is no longer the visual's query.
     expect(findImportedReportDraft(root, asDrafted.replace('SHIP_YEAR = 1997', 'SHIP_YEAR = 1996'))).toBeUndefined();
@@ -339,7 +342,7 @@ describe('importing a .pbix', () => {
     // Read back as the Import screen reads it, to show the tables to pick from.
     expect(loadBlockStudioImportSession(root, first.id).reportTables).toEqual(first.reportTables);
     const picked = createBlockStudioImportSession(root, { ...upload, reportTables: tables, reportPicks: { 'TPCH revenue': 'TPCH.REVENUE_COPY' } });
-    expect(picked.candidates).toHaveLength(4);
+    expect(picked.candidates).toHaveLength(3);
     expect(picked.candidates[0]!.sql).toContain('FROM ANALYTICS.TPCH.TPCH_REVENUE');
     expect(picked.reportTables![0]).toMatchObject({ status: 'picked', table: { id: 'warehouse.x.revenue_copy' } });
   });

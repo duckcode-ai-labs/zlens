@@ -4,8 +4,8 @@ import { dirname, join } from 'node:path';
 import { parseDashboardDocument, writeWarehouseCatalog } from '@zlens/core';
 import { afterEach, describe, expect, it } from 'vitest';
 import { demoPbix } from './bi-import/demo-pbix.test-helper.js';
-import { createBlockStudioImportSession, type BlockStudioImportCandidate } from './block-studio-import.js';
-import { buildReportPageApp, reportAppName, reportPageSavedQuery, REPORT_VISUAL_EVIDENCE } from './migrate-page-app.js';
+import { createBlockStudioImportSession, readBlockStudioImportCandidate, writeBlockStudioImportCandidate, type BlockStudioImportCandidate } from './block-studio-import.js';
+import { buildReportPageApp, reportAppName, reportPageSavedQuery, reuseImportCandidate, REPORT_VISUAL_EVIDENCE } from './migrate-page-app.js';
 
 /**
  * Build this page (Migration v1, M1): the demo .pbix (five visuals: a bar
@@ -45,6 +45,8 @@ describe('Build this page', () => {
     expect(session.reportPages).toEqual([{ report: 'net-revenue-by-nation-1997.pbix', page: 'Page 1', drafted: 4, textBoxes: 1 }]);
     const built = buildReportPageApp(root, session.id, { savedQuery: (candidate) => reportPageSavedQuery(root, candidate, saveDraft(root)) });
     expect(built).toMatchObject({ ok: true, existing: false, name: 'Net revenue by nation 1997', tiles: 5, drafts: 4, leftOut: [] });
+    // The bar chart and the table ask the same (M7): three queries for four data tiles.
+    expect(session.candidates).toHaveLength(3);
     if (!built.ok) throw new Error(built.error);
 
     const app = JSON.parse(readFileSync(join(root, 'apps', built.appId, 'dql.app.json'), 'utf-8'));
@@ -61,16 +63,17 @@ describe('Build this page', () => {
       ['Note', 'text', 9, 6, 3, 4],
     ]);
     // Bound by name with no pinned revision: a later certification shows on the tile with no further step.
-    const names = Object.fromEntries(session.candidates.map((candidate) => [candidate.sourcePath.split('/').pop(), candidate.name]));
-    expect(items[0]!.block).toEqual({ blockId: names['Net revenue by nation, 1997'] });
+    // The bar chart and the table read the same query, by its column names.
+    expect(items[0]!.block).toEqual({ blockId: 'Net Revenue By Nation, 1997' });
+    expect(items[1]!.block).toEqual({ blockId: 'Net Revenue By Nation, 1997' });
     expect(items[0]!).not.toHaveProperty('sourceRevision');
-    expect(items[0]!.viz).toMatchObject({ options: { x: 'NATION', y: 'Sum of NET_REVENUE', orientation: 'horizontal' }, style: { format: 'compact' } });
+    expect(items[0]!.viz).toMatchObject({ options: { x: 'Nation', y: 'Net revenue', orientation: 'horizontal' }, style: { format: 'compact' } });
     expect(items[2]!.viz).toEqual({ type: 'kpi', options: { valueField: 'Total net revenue, 1997', format: 'number' } });
     expect(items[0]!.sourceEvidence).toEqual([expect.objectContaining({ kind: REPORT_VISUAL_EVIDENCE, source: 'net-revenue-by-nation-1997.pbix', path: 'net-revenue-by-nation-1997.pbix#Page 1/Net revenue by nation, 1997' })]);
     expect(items[0]!).toMatchObject({ trustState: 'review_required', sourceClass: 'exploratory_analysis' });
     expect(items[4]!.text.markdown).toContain('**How this report counts revenue**');
-    // The four drafts were saved for their tiles.
-    expect(saved).toHaveLength(4);
+    // The three drafts were saved for their tiles, once each.
+    expect(saved).toHaveLength(3);
 
     // Building again opens the same App.
     const again = buildReportPageApp(root, session.id, { savedQuery: () => { throw new Error('not asked'); } });
@@ -80,7 +83,7 @@ describe('Build this page', () => {
 
   it('finds a draft certified since under its name, never saving a second copy, and takes a recommended reuse', () => {
     const { root, session } = imported();
-    const candidate = session.candidates[3]!;
+    const candidate = session.candidates[0]!;
     const draft = saveDraft(root)(candidate);
     // Certified: moved out of _drafts, status certified, same name and SQL.
     const certifiedPath = 'blocks/revenue/net_revenue_by_nation.dql';
@@ -88,14 +91,42 @@ describe('Build this page', () => {
     writeFileSync(join(root, certifiedPath), candidate.dqlSource.replace(/status\s*=\s*"[^"]+"/, 'status = "certified"'), 'utf-8');
     rmSync(join(root, draft.savedPath!));
     const noSave = () => { throw new Error('saved a second copy'); };
-    expect(reportPageSavedQuery(root, draft, noSave)).toEqual({ name: candidate.name, path: certifiedPath, certified: true });
+    expect(reportPageSavedQuery(root, draft, noSave)).toEqual({ name: candidate.name, path: certifiedPath, status: 'certified' });
     // A query of the same name whose SQL is not the draft's is someone else's: the draft is saved.
     writeFileSync(join(root, certifiedPath), candidate.dqlSource.replace('SHIP_YEAR = 1997', 'SHIP_YEAR = 1996'), 'utf-8');
-    expect(reportPageSavedQuery(root, draft, saveDraft(root))).toMatchObject({ path: `blocks/_drafts/${candidate.id}.dql`, certified: false });
+    expect(reportPageSavedQuery(root, draft, saveDraft(root))).toMatchObject({ path: `blocks/_drafts/${candidate.id}.dql`, status: 'draft' });
 
-    const reuse = { ...session.candidates[0]!, recommendedAction: 'reuse_existing' as const, similarityMatches: [{ kind: 'business_duplicate' as const, name: candidate.name, source: certifiedPath, score: 0.9, reason: 'same shape', recommendedAction: 'reuse_existing' as const }] };
+    const reuse = { ...session.candidates[1]!, recommendedAction: 'reuse_existing' as const, similarityMatches: [{ kind: 'business_duplicate' as const, name: candidate.name, source: certifiedPath, score: 0.9, reason: 'same shape', recommendedAction: 'reuse_existing' as const }] };
     expect(reportPageSavedQuery(root, reuse, noSave)).toMatchObject({ name: candidate.name, path: certifiedPath });
     saved.length = 0;
+  });
+
+  it('Reuse existing makes the draft reuse the saved query that already answers it, and its tile reads that query (bug 13)', () => {
+    const { root, session } = imported();
+    const certifiedPath = 'blocks/revenue/net_revenue_by_nation.dql';
+    mkdirSync(join(root, 'blocks', 'revenue'), { recursive: true });
+    writeFileSync(join(root, certifiedPath), session.candidates[0]!.dqlSource.replace(/status\s*=\s*"[^"]+"/, 'status = "certified"'), 'utf-8');
+    // A second import of the same report: its draft is recommended for reuse.
+    const recommended = { ...session.candidates[0]!, recommendedAction: 'reuse_existing' as const, similarityMatches: [{ kind: 'business_duplicate' as const, name: session.candidates[0]!.name, source: certifiedPath, score: 0.9, reason: 'same shape', recommendedAction: 'reuse_existing' as const }] };
+    writeBlockStudioImportCandidate(root, session.id, recommended);
+
+    const reused = reuseImportCandidate(root, session.id, recommended.id);
+    expect(reused.reusedQuery).toEqual({ name: recommended.name, path: certifiedPath, status: 'certified' });
+    expect(reused.draftSave).toEqual({ status: 'skipped', reason: `Reusing ${recommended.name}. No duplicate was saved.` });
+    // The import remembers it, and nothing new is saved for the tile.
+    expect(readBlockStudioImportCandidate(root, session.id, recommended.id).reusedQuery?.path).toBe(certifiedPath);
+    expect(reportPageSavedQuery(root, reused, () => { throw new Error('saved a duplicate'); })).toEqual({ name: recommended.name, path: certifiedPath, status: 'certified' });
+
+    // Gone since: it says so and asks for a save instead.
+    rmSync(join(root, certifiedPath));
+    expect(() => reuseImportCandidate(root, session.id, recommended.id)).toThrow(/is no longer a saved query in this project, so there is nothing to reuse/);
+    // Found by its plain name when the match names it as the catalog does.
+    writeFileSync(join(root, certifiedPath), session.candidates[0]!.dqlSource.replace(/status\s*=\s*"[^"]+"/, 'status = "certified"'), 'utf-8');
+    const byName = { ...recommended, similarityMatches: [{ ...recommended.similarityMatches[0]!, name: `tpch::block::${recommended.name}`, source: 'gone/elsewhere.dql' }] };
+    writeBlockStudioImportCandidate(root, session.id, byName);
+    expect(reuseImportCandidate(root, session.id, byName.id).reusedQuery?.path).toBe(certifiedPath);
+    // No match at all.
+    expect(() => reuseImportCandidate(root, session.id, session.candidates[1]!.id)).toThrow('ZLens found no saved query that already answers this draft.');
   });
 
   it('says so when the import has no page to build', () => {
