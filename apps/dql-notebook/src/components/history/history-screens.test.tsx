@@ -181,6 +181,66 @@ describe('the History tab', () => {
   });
 });
 
+describe('V18 p8: History says what the saved query\'s page says', () => {
+  const localDay = (iso: string) => {
+    const date = new Date(iso);
+    return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+  };
+  // Certified at 20:33 CT on 30 Nov: the server (UTC) wrote the day 2026-12-01.
+  const matchedAt = '2026-12-01T02:31:00.000Z';
+  const receiptLine = 'Matches powerbi-export-bar-chart (Power BI) · every value compared (25 of 25 at the full value, 2026-12-01)';
+  const sinceWords = 'Differs from powerbi-export-v2-with-tax (Power BI), 2026-12-01: 25 of 25 values differ (first in Net revenue) at the full value';
+  const certified: HistoryItem = {
+    item: { key: 'blocks/revenue/nation.dql', kind: 'saved_query', name: 'Net revenue by nation, 1997', removed: false, currentVersion: 3 },
+    banner: null,
+    versions: [
+      { version: 3, commit: 'c', path: 'blocks/revenue/nation.dql', at: '2026-12-01T02:33:00.000Z', by: { name: 'DATA_LEAD', kind: 'person' }, change: 'certified', detail: receiptLine, state: 'certified', current: true, canRestore: false },
+      { version: 2, commit: 'b', path: 'blocks/revenue/nation.dql', at: '2026-12-01T02:32:00.000Z', by: { name: 'DATA_LEAD', kind: 'person' }, change: 'edited', detail: 'Tags changed', state: 'draft', current: false, canRestore: true },
+      { version: 1, commit: 'a', path: 'blocks/revenue/nation.dql', at: '2026-12-01T02:29:00.000Z', by: { name: 'DATA_LEAD', kind: 'person' }, change: 'created', state: 'draft', current: false, canRestore: true },
+    ],
+  };
+  const report = {
+    match: { verdict: 'differs' as const, words: sinceWords, report: 'powerbi-export-v2-with-tax', comparedAt: '2026-12-01T02:40:00.000Z' },
+    lines: [{ words: sinceWords, comparedAt: '2026-12-01T02:40:00.000Z' }, { words: receiptLine, comparedAt: matchedAt }],
+    differsSince: { words: sinceWords, at: '2026-12-01T02:40:00.000Z' },
+  };
+
+  it('marks the certified version in use "Differs since certified", as the page and tiles do', () => {
+    const html = renderToStaticMarkup(<ItemHistoryView item={certified} t={t} selected={[]} onToggle={noop} onCompare={noop} onView={noop} onRestore={noop} onCloseView={noop} report={report} />);
+    expect(html).toContain('data-testid="history-differs-since"');
+    expect(html).toContain(' Differs since certified</span>');
+    expect(html.match(/history-differs-since/g)).toHaveLength(1);
+    // Only on the certified row.
+    const row3 = html.slice(html.indexOf('data-version="3"'), html.indexOf('data-version="2"'));
+    expect(row3).toContain('history-differs-since');
+    // Nothing since: no mark.
+    expect(renderToStaticMarkup(<ItemHistoryView item={certified} t={t} selected={[]} onToggle={noop} onCompare={noop} onView={noop} onRestore={noop} onCloseView={noop} report={{ ...report, differsSince: undefined }} />)).not.toContain('history-differs-since');
+  });
+
+  it('says the receipt\'s day on the viewer\'s clock, as the receipt on the page does', () => {
+    const html = renderToStaticMarkup(<ItemHistoryView item={certified} t={t} selected={[]} onToggle={noop} onCompare={noop} onView={noop} onRestore={noop} onCloseView={noop} report={report} />);
+    expect(html).toContain(`(25 of 25 at the full value, ${localDay(matchedAt)})`);
+    const compared = renderToStaticMarkup(<CompareView compare={{ ...compare, item: certified.item, from: { ...compare.from, version: 3, oldReport: receiptLine } }} item={certified} run={null} from={3} to={5} t={t} onRestore={noop} onRunBoth={noop} onBack={noop} reportLines={report.lines} />);
+    expect(compared).toContain(`Old report: Matches powerbi-export-bar-chart (Power BI) · every value compared (25 of 25 at the full value, ${localDay(matchedAt)})`);
+  });
+
+  it('does not offer restoring the version the current one already restores', () => {
+    const restored: HistoryItem = {
+      ...certified,
+      item: { ...certified.item, currentVersion: 4 },
+      versions: [
+        { version: 4, commit: 'd', at: '2026-12-01T03:00:00.000Z', by: { name: 'DATA_LEAD', kind: 'person' }, change: 'restored', detail: 'Restored v1 as v4, as a draft', state: 'draft', current: true, canRestore: false },
+        ...certified.versions.map((row) => (row.version === 1 ? { ...row, canRestore: false } : { ...row, current: false, canRestore: true })),
+      ],
+    };
+    const html = renderToStaticMarkup(<CompareView compare={{ ...compare, item: restored.item, from: { ...compare.from, version: 1 }, to: { ...compare.to, version: 3 } }} item={restored} run={null} from={1} to={3} t={t} onRestore={noop} onRunBoth={noop} onBack={noop} />);
+    expect(html).not.toContain('Restore v1 as v5');
+    const table = renderToStaticMarkup(<ItemHistoryView item={restored} t={t} selected={[]} onToggle={noop} onCompare={noop} onView={noop} onRestore={noop} onCloseView={noop} />);
+    expect(table).not.toContain('aria-label="Restore v1"');
+    expect(table).toContain('aria-label="Restore v3"');
+  });
+});
+
 const compare: HistoryCompare = {
   item: item.item,
   from: { version: 4, commit: 'd', path: 'blocks/nba/wins.dql', at: new Date(2026, 10, 11, 14, 20).toISOString(), by: { name: 'TEST_ADMIN', kind: 'person' }, state: 'certified', certifiedBy: 'TEST_ADMIN', oldReport: 'Matches warriors_wins.xlsx · every value compared' },

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { BlockDetailView, certificationReceiptTechnical, CERTIFIER_NOT_RECORDED, IMPORT_SOURCE_EXPORT_HINT, importSourceUploadNote, receiptMoment } from './BlockStudio';
-import { CertificationReportLines, certificationReportView, comparedSinceCertified, DIFFERS_SINCE_CERTIFIED, DiffersSinceCertifiedBadge, RECEIPT_REBUILT_NOTE, receiptLineDay, receiptLineWords, reportCheckStatusWords, reportMatchReceipt, wordsOnViewerClock } from './SavedQueryReportCheck';
+import { BlockDetailView, certificationReceiptTechnical, CERTIFIER_NOT_RECORDED, IMPORT_SOURCE_EXPORT_HINT, importHistoryCountWords, importSourceUploadNote, receiptMoment, rememberedImportDomain, rememberImportDomain, rowsWords, savedQueryLastRunWords } from './BlockStudio';
+import { CertificationReportLines, certificationReportView, comparedSinceCertified, DIFFERS_SINCE_CERTIFIED, DiffersSinceCertifiedBadge, queryReportMatchKey, RECEIPT_REBUILT_NOTE, receiptLineDay, receiptLineWords, reportCheckStatusWords, reportLineMoment, reportLineOnViewerClock, reportMatchReceipt, statusForQuery, wordsOnViewerClock } from './SavedQueryReportCheck';
 import { ComparisonResult, comparisonVerdictLine, recordedWords } from './ReportComparePanel';
 import { SavedQueryReportCheck } from './SavedQueryReportCheck';
 import type { ReportComparison, ReportQueryMatch } from '../../store/types';
@@ -117,9 +117,97 @@ describe('the compare box on the saved query page', () => {
 describe('a report export chosen in the Import screen\'s Source box', () => {
   it('is pointed to the compare box, not silently dropped', () => {
     expect(importSourceUploadNote(['legacy.sql'])).toBeNull();
-    expect(importSourceUploadNote(['Untitled_2026-11-11-2154.csv'])).toBe("Untitled_2026-11-11-2154.csv looks like a report's export, not SQL, so it was left out. To check a saved query against it, open the saved query and use Compare with the old report.");
+    expect(importSourceUploadNote(['Untitled_2026-11-11-2154.csv'])).toBe("Untitled_2026-11-11-2154.csv looks like a report's export, not SQL, so it was left out. To check a saved query against it, open the saved query, then choose ⋯ > Compare with an old report.");
     expect(importSourceUploadNote(['a.csv', 'b.xlsx', 'c.sql'])).toContain('a.csv, b.xlsx look like');
-    expect(IMPORT_SOURCE_EXPORT_HINT).toContain('Compare with the old report');
+  });
+
+  it('names the place and the words of the action on the saved query\'s page (V18 p8: it is in ⋯)', () => {
+    expect(IMPORT_SOURCE_EXPORT_HINT).toBe("A report's CSV or Excel export is not imported here: open the saved query, then choose ⋯ > Compare with an old report.");
+    // The ⋯ menu item has those words.
+    const html = page({}, 'blocks/nba/warriors_regular_season_wins_2014_2018.dql');
+    expect(html).toContain('aria-label="More"');
+    expect(IMPORT_SOURCE_EXPORT_HINT).not.toMatch(/[\u2013\u2014]/);
+  });
+});
+
+describe('V18 p8: the small things around Import and the saved query page', () => {
+  it('says 1 row, and counts the saved drafts in Import history', () => {
+    expect(rowsWords(1)).toBe('1 row');
+    expect(rowsWords(25)).toBe('25 rows');
+    expect(rowsWords(0)).toBe('0 rows');
+    expect(importHistoryCountWords({ candidateCount: 3, savedCount: 3 })).toBe('3 candidates · 3 saved');
+    expect(importHistoryCountWords({ candidateCount: 1, savedCount: 0 })).toBe('1 candidate · 0 saved');
+  });
+
+  it('keeps the Import Domain as the person left it, else empty ("auto"), never the last query\'s domain', () => {
+    const kept = new Map<string, string>();
+    const storage = { getItem: (key: string) => kept.get(key) ?? null, setItem: (key: string, value: string) => { kept.set(key, value); }, removeItem: (key: string) => { kept.delete(key); } };
+    expect(rememberedImportDomain(storage)).toBe('');
+    rememberImportDomain('finance', storage);
+    expect(rememberedImportDomain(storage)).toBe('finance');
+    rememberImportDomain('  ', storage);
+    expect(rememberedImportDomain(storage)).toBe('');
+    // No storage, or storage that throws: "auto".
+    expect(rememberedImportDomain(undefined)).toBe('');
+    expect(rememberedImportDomain({ getItem: () => { throw new Error('blocked'); }, setItem: () => undefined, removeItem: () => undefined })).toBe('');
+  });
+
+  it('says a compare ran the saved query, instead of "Not run yet"', () => {
+    const now = new Date(2026, 10, 30, 21, 0, 0);
+    const comparedAt = new Date(2026, 10, 30, 20, 32, 0).toISOString();
+    expect(savedQueryLastRunWords({ ran: false, comparedAt, now })).toBe('In a compare, today 20:32');
+    expect(savedQueryLastRunWords({ ran: false, comparedAt: new Date(2026, 10, 28, 9, 5, 0).toISOString(), now })).toBe('In a compare, 28 Nov 09:05');
+    expect(savedQueryLastRunWords({ ran: true, durationMs: 200, comparedAt, now })).toBe('0.2s');
+    expect(savedQueryLastRunWords({ ran: true })).toBe('Completed');
+    expect(savedQueryLastRunWords({ ran: false })).toBe('Not run yet');
+    expect(savedQueryLastRunWords({ ran: false, comparedAt: 'not a date' })).toBe('Not run yet');
+  });
+});
+
+describe('V18 p8: one query\'s comparison never shows on another', () => {
+  it('shows a status only for the saved query it was loaded for', () => {
+    const nation = queryReportMatchKey('Net revenue by nation, 1997', 'blocks/revenue/net_revenue_by_nation_1997.dql');
+    const total = queryReportMatchKey('Total net revenue, 1997', 'blocks/revenue/total_net_revenue_1997.dql');
+    const differs: ReportQueryMatch = { match: { verdict: 'differs', words: 'Differs from x, 2026-11-30: 10 of 10 values differ at the full value', report: 'x', comparedAt: '2026-11-30T02:30:00.000Z' } };
+    expect(statusForQuery({ key: total, status: differs }, total)).toBe(differs);
+    // Opening the nation query: the total query's Differs is not its own, so nothing shows until its own loads.
+    expect(statusForQuery({ key: total, status: differs }, nation)).toBeNull();
+    expect(statusForQuery({ key: '', status: differs }, '')).toBeNull();
+    expect(nation).not.toBe(total);
+    expect(queryReportMatchKey(undefined, 'x.dql')).toBe('');
+  });
+});
+
+describe('V18 p8: every date on the viewer\'s clock (receipt, compare lines, History)', () => {
+  const localDay = (iso: string) => {
+    const date = new Date(iso);
+    return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+  };
+  // 20:31 and 20:40 CT on 30 Nov are 02:31 and 02:40 UTC on 1 Dec: the server (UTC) wrote 2026-12-01 in both lines.
+  const thenAt = '2026-12-01T02:31:00.000Z';
+  const sinceAt = '2026-12-01T02:40:00.000Z';
+  const certifiedAt = '2026-12-01T02:33:00.000Z';
+  const thenLine = 'Matches powerbi-export-bar-chart (Power BI) · every value compared (25 of 25 at the full value, 2026-12-01)';
+  const sinceLine = 'Differs from powerbi-export-v2-with-tax (Power BI), 2026-12-01: 25 of 25 values differ (first in Net revenue) at the full value';
+  const status: ReportQueryMatch = {
+    match: { verdict: 'differs', words: sinceLine, report: 'powerbi-export-v2-with-tax', comparedAt: sinceAt },
+    lines: [{ words: sinceLine, comparedAt: sinceAt }, { words: thenLine, comparedAt: thenAt }],
+  };
+
+  it('says the receipt\'s line at certification on the viewer\'s clock, as the line since and "Certified · 30 Nov" do', () => {
+    const view = certificationReportView({ certifiedAt, checks: ['run', thenLine] }, status);
+    expect(view.then).toEqual([{ line: thenLine.replace('2026-12-01', localDay(thenAt)), matched: true }]);
+    expect(view.since).toEqual({ verdict: 'differs', words: sinceLine.replace('2026-12-01', localDay(sinceAt)) });
+    // Both say the same day, whatever the viewer's clock.
+    expect(receiptLineDay(view.then[0]!.line)).toBe(receiptLineDay(view.since!.words));
+  });
+
+  it('finds a line\'s moment by its words, or its words with why it did not count, and leaves an unknown line as written', () => {
+    expect(reportLineMoment(thenLine, status.lines)).toBe(thenAt);
+    expect(reportLineMoment(`${sinceLine}. Changed since compared.`, status.lines)).toBe(sinceAt);
+    expect(reportLineMoment('Matches another report · every value compared (1 of 1 at 2 decimals, 2026-12-01)', status.lines)).toBeUndefined();
+    expect(reportLineOnViewerClock(thenLine, status.lines)).toBe(thenLine.replace('2026-12-01', localDay(thenAt)));
+    expect(reportLineOnViewerClock(thenLine, undefined)).toBe(thenLine);
   });
 });
 

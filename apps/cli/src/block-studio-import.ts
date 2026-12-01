@@ -1,11 +1,11 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { basename, dirname, extname, join, relative, resolve, sep } from 'node:path';
-import { buildManifest, readWarehouseCatalog } from '@zlens/core';
+import { buildManifest, extractTablesFromSql, readWarehouseCatalog } from '@zlens/core';
 import { biSourceKind, isBiImportFile, readBiFile, readTmdlFolder, unreadableBiFile, type ExtractedBiFile } from './bi-import/index.js';
 import { classifyCalculations, type BiCalculation } from './bi-import/calculations.js';
 import { reportDomainEvidence, reportDraftSources, type ReportDatabaseTable, type ReportDraftRecord, type ReportPageRecord, type ReportTableMatch } from './bi-import/report-drafts.js';
-import { fittingProjectDomain, NO_PROJECT_DOMAINS, type ProjectDomains } from './bi-import/report-domain.js';
+import { fittingProjectDomain, NO_PROJECT_DOMAINS, withSavedQueryDomains, type ProjectDomains } from './bi-import/report-domain.js';
 import type { BiCalculationModel, BiWorksheet, ReportDraftMetadata } from './bi-import/types.js';
 import { currentRecordOwner, ownedBy } from './host/record-owner.js';
 import {
@@ -538,7 +538,7 @@ export function listBlockStudioImportSessions(projectRoot: string): BlockStudioI
         updatedAt: session.updatedAt,
         defaults: session.defaults,
         candidateCount: session.candidates.length,
-        savedCount: session.candidates.filter((candidate) => candidate.reviewStatus === 'saved').length,
+        savedCount: session.candidates.filter(importCandidateSaved).length,
         rejectedCount: session.candidates.filter((candidate) => candidate.reviewStatus === 'rejected').length,
         warningCount: session.candidates.reduce((sum, candidate) => sum + (candidate.warnings?.length ?? candidate.lineage.warnings.length), 0),
       });
@@ -547,6 +547,16 @@ export function listBlockStudioImportSessions(projectRoot: string): BlockStudioI
     }
   }
   return summaries.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+}
+
+/**
+ * A candidate kept as a saved query: certified from the import, or saved as a draft there (and maybe certified
+ * since on its own page). V18 p8: Import history said "3 candidates · 0 saved" for a .pbix whose 3 drafts were
+ * saved and certified, because only the import's own Certify marked a candidate saved.
+ */
+export function importCandidateSaved(candidate: Pick<BlockStudioImportCandidate, 'reviewStatus' | 'draftSave'>): boolean {
+  if (candidate.reviewStatus === 'rejected') return false;
+  return candidate.reviewStatus === 'saved' || candidate.draftSave?.status === 'saved';
 }
 
 export function deleteBlockStudioImportSession(projectRoot: string, importId: string): void {
@@ -2063,6 +2073,23 @@ export function readProjectDomains(projectRoot: string): ProjectDomains {
   } catch {
     return NO_PROJECT_DOMAINS;
   }
+}
+
+/**
+ * The existing project domain a saved query's tables belong to: the one whose saved queries (or declared source
+ * systems) read the same tables, then whose glossary terms its words use. For an answer saved from Ask with no
+ * domain (V18 p8), the same rule a Power BI import's drafts are filed by (fittingProjectDomain). Undefined when
+ * its SQL names no table or nothing fits.
+ */
+export function savedQueryProjectDomain(projectRoot: string, input: { source: string; words?: string[] }, project?: ProjectDomains): string | undefined {
+  let tables: string[] = [];
+  try {
+    tables = extractTablesFromSql(blockQueryText(input.source) ?? input.source).tables;
+  } catch {
+    return undefined;
+  }
+  if (!tables.length) return undefined;
+  return fittingProjectDomain(withSavedQueryDomains(project ?? readProjectDomains(projectRoot)), { tables, words: (input.words ?? []).filter(Boolean) });
 }
 
 /** Whether the person named a domain on the Import screen: not blank, and not the default the import falls back to. */

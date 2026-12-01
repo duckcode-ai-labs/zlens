@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { howItsWorkedOut, howSemanticIsWorkedOut, plainFilter, savedQueryChecks } from './saved-query-review';
+import { answerShortName, howItsWorkedOut, howSemanticIsWorkedOut, plainFilter, savedQueryChecks, sqlAnswerShape } from './saved-query-review';
 
 /** The trust flow approved 2026-11-27: a saved query's page says how it is worked out, and lists its checks. */
 describe('how a saved query is worked out, in one line', () => {
@@ -87,5 +87,25 @@ describe('a saved query\'s checks, as a list', () => {
   it('shows what the receipt says was checked once it is certified', () => {
     expect(savedQueryChecks({ ran: false, problems: 0, parameters: [], tests: [], certifiedChecks: ['Runs', 'Has an owner'] }))
       .toEqual([{ label: 'Runs', state: 'passed' }, { label: 'Has an owner', state: 'passed' }]);
+  });
+});
+
+describe('a short name for a saved answer (V18 p8, issue 8)', () => {
+  it('reads the numbers, what they are by and the plain filters from the SQL', () => {
+    expect(sqlAnswerShape('SELECT n.NATION, SUM(NET_REVENUE) AS "Net revenue", COUNT(*) FROM T n WHERE n.ORDER_YEAR = 1997 AND REGION = \'EUROPE\' AND X > 3 GROUP BY 1')).toEqual({
+      measures: ['Net revenue', 'row count'],
+      dimensions: ['NATION'],
+      filters: [{ column: 'ORDER_YEAR', value: '1997' }, { column: 'REGION', value: 'EUROPE' }],
+    });
+    expect(sqlAnswerShape('not sql')).toBeNull();
+  });
+
+  it('says it in 3 to 7 words: the number, by what, then the filters', () => {
+    expect(answerShortName({ sql: 'SELECT SUM(NET_REVENUE) AS "Net revenue" FROM TPCH_REVENUE WHERE SHIP_YEAR = 1997' })).toBe('Total net revenue, 1997 (ship year)');
+    expect(answerShortName({ sql: "SELECT NATION, COUNT(*) FROM T WHERE REGION = 'EUROPE' GROUP BY NATION" })).toBe('Row count by nation, Europe');
+    expect(answerShortName({ metrics: ['revenue'], timeDimension: { name: 'order_date', granularity: 'month' } })).toBe('Revenue by month');
+    expect(answerShortName({ sql: 'SELECT a, b, c, SUM(revenue_after_every_discount_and_tax_and_returns_and_fees) AS revenue_after_every_discount_and_tax_and_returns_and_fees FROM t GROUP BY 1, 2, 3' })).toBeNull();
+    // No number: nothing to name it by.
+    expect(answerShortName({ sql: 'SELECT player_name FROM players' })).toBeNull();
   });
 });

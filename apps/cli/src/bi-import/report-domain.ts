@@ -88,3 +88,24 @@ export function existingDomainFor(project: ProjectDomains, wanted: string): stri
   if (!key) return undefined;
   return project.domains.find((domain) => domainKey(domain.id) === key || domainKey(domain.name) === key)?.id;
 }
+
+/** Domains no saved query is filed under on purpose: the folder of one with none, or an import's fallback. */
+const NO_DOMAIN = new Set(['', 'uncategorized', 'imported', 'auto']);
+
+/**
+ * The project's domains with those its saved queries name: a domain can exist only as the `domain` of the saved
+ * queries filed under it (an import's "revenue", with no domain file). An answer saved from Ask is filed with them
+ * (V18 p8: it got "No domain" and a new "uncategorized" folder beside the three "revenue" queries on its table).
+ */
+export function withSavedQueryDomains(project: ProjectDomains): ProjectDomains {
+  const known = new Set(project.domains.flatMap((domain) => [domainKey(domain.id), domainKey(domain.name)]).filter(Boolean));
+  const named: ProjectDomains['domains'] = [];
+  for (const block of project.blocks) {
+    const id = block.domain?.trim() ?? '';
+    const key = domainKey(id);
+    if (NO_DOMAIN.has(key) || known.has(key)) continue;
+    known.add(key);
+    named.push({ id });
+  }
+  return { ...project, domains: [...project.domains, ...named] };
+}

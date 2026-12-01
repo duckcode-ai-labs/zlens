@@ -125,6 +125,25 @@ export function queryDiffersSinceCertified(projectRoot: string, name: string, ce
 export const UNREADABLE_RECORD = 'The record of its comparison with the old report can\'t be read.';
 
 /**
+ * Each comparison of a saved query, as a receipt or the page words it, with the moment it was made. A line names
+ * its day on the server's clock (UTC in the app for Snowflake); with its moment, the screen says that day on the
+ * viewer's clock, the same on the receipt, the compare lines and History (V18 p8: after 18:00 CT the receipt said
+ * 2026-12-01 over a line that said 2026-11-30). Counts and days only, never a value. Empty when there are none or
+ * the record file can't be read.
+ */
+export function queryReportLines(projectRoot: string, name: string): Array<{ words: string; comparedAt: string }> {
+  if (!name.trim()) return [];
+  try {
+    return readMatchRecords(projectRoot, 'query', name).flatMap((record) => {
+      const words = Array.from(new Set([receiptMatchWords(record), matchWords(record)]));
+      return words.map((line) => ({ words: line, comparedAt: record.comparedAt }));
+    });
+  } catch {
+    return [];
+  }
+}
+
+/**
  * The record that speaks for a saved query, wherever it was filed. A query is
  * compared under the name it has then, and may be renamed before it is
  * certified, so its own records are those under each name it has had. When the

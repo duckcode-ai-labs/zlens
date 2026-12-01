@@ -69,7 +69,7 @@ async function openBlock(base: string, path: string) {
   return await response.json() as {
     source: string;
     companionPath: string | null;
-    metadata: { reviewStatus: string; certification?: { certifiedBy: string; via: string; rules: string; sourceSha256: string } };
+    metadata: { reviewStatus: string; domain?: string; certification?: { certifiedBy: string; via: string; rules: string; sourceSha256: string } };
   };
 }
 
@@ -152,6 +152,31 @@ describe('Saving never certifies; certifying is explicit and leaves a receipt', 
       const block = await openBlock(base, saved.body.path);
       expect(companionStatus(projectRoot, block.companionPath)).toBe('draft');
       expect(block.metadata.certification).toBeUndefined();
+    });
+  }, 60_000);
+
+  it('files an Ask answer saved with no domain under the project domain its table belongs to (V18 p8)', async () => {
+    await withProject(async (base) => {
+      // An import's saved query: the domain exists only as the domain of the saved queries filed under it.
+      const first = await post(base, '/api/blocks/save-from-cell', {
+        cellId: 'import-1', name: 'Season scorers', domain: 'nba', owner: 'e2e',
+        content: `block "Season scorers" {\n  query = """\n    ${scorerSql}\n  """\n}`,
+      });
+      expect(first.status, first.text).toBe(201);
+      const answer = await post(base, '/api/blocks/save-from-cell', {
+        cellId: 'agent-run-1', name: 'Top scorers, 2016', owner: 'e2e', sourceQuestion: 'Who scored the most in 2016?',
+        content: 'SELECT player_name, total_points FROM player_season_facts WHERE season = 2016 ORDER BY total_points DESC LIMIT 5',
+      });
+      expect(answer.status, answer.text).toBe(201);
+      expect((await openBlock(base, answer.body.path)).metadata.domain).toBe('nba');
+      expect(answer.body.path).not.toMatch(/uncategorized/);
+      // An answer on a table no saved query reads keeps no domain: nothing is guessed.
+      const other = await post(base, '/api/blocks/save-from-cell', {
+        cellId: 'agent-run-2', name: 'Arenas', owner: 'e2e', sourceQuestion: 'Which arenas are there?',
+        content: 'SELECT arena_name FROM arenas',
+      });
+      expect(other.status, other.text).toBe(201);
+      expect((await openBlock(base, other.body.path)).metadata.domain ?? '').not.toBe('nba');
     });
   }, 60_000);
 

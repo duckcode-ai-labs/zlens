@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useState, type CSSProperties } from 'react';
 import { AlertTriangle } from 'lucide-react';
 import { api } from '../../api/client';
-import type { ReportQueryMatch, ReportVerdict } from '../../store/types';
+import type { ReportComparison, ReportLineMoment, ReportQueryMatch, ReportVerdict } from '../../store/types';
 import type { Theme } from '../../themes/notebook-theme';
-import { ReportComparePanel } from './ReportComparePanel';
+import { comparePanelKey, ReportComparePanel } from './ReportComparePanel';
 
 /**
  * The old report check on a saved query's own page: its last comparison, and
@@ -51,26 +51,46 @@ export function reportCheckStatusWords(status: ReportQueryMatch | null, certifie
   return `Last compared: ${wordsOnViewerClock(status.match.words, status.match.comparedAt)}.`;
 }
 
+/** A loaded comparison status, with the saved query it was loaded for. */
+export interface QueryReportMatchState {
+  key: string;
+  status: ReportQueryMatch | null;
+}
+
+/** Which saved query a status belongs to: its name and its file. */
+export function queryReportMatchKey(name: string | undefined, path?: string | null): string {
+  return name ? `${path ?? ''}::${name}` : '';
+}
+
+/**
+ * The status to show for the saved query open now: only its own. V18 p8: opening another saved query kept the last
+ * one's comparison until the new one loaded, and a certified query showed another query's Differs.
+ */
+export function statusForQuery(loaded: QueryReportMatchState, key: string): ReportQueryMatch | null {
+  return key && loaded.key === key ? loaded.status : null;
+}
+
 /**
  * A saved query's standing comparison with an old report, by its name; `reload` after a new one is recorded. With
  * its file, also what its receipt names when that receipt was written under the earlier rule (atCertification).
  */
 export function useQueryReportMatch(name: string | undefined, path?: string | null): { status: ReportQueryMatch | null; reload: () => void } {
-  const [status, setStatus] = useState<ReportQueryMatch | null>(null);
+  const key = queryReportMatchKey(name, path);
+  const [loaded, setLoaded] = useState<QueryReportMatchState>({ key: '', status: null });
   const [version, setVersion] = useState(0);
   useEffect(() => {
     if (!name) {
-      setStatus(null);
+      setLoaded({ key: '', status: null });
       return undefined;
     }
     let cancelled = false;
     void api.getQueryReportMatch(name, path ?? undefined)
-      .then((next) => { if (!cancelled) setStatus(next); })
-      .catch(() => { if (!cancelled) setStatus(null); });
+      .then((next) => { if (!cancelled) setLoaded({ key, status: next }); })
+      .catch(() => { if (!cancelled) setLoaded({ key, status: null }); });
     return () => { cancelled = true; };
-  }, [name, path, version]);
+  }, [key, name, path, version]);
   const reload = useCallback(() => setVersion((current) => current + 1), []);
-  return { status, reload };
+  return { status: statusForQuery(loaded, key), reload };
 }
 
 /** The comparison made after the query was certified, if the standing one is that recent. */
@@ -130,6 +150,25 @@ export function wordsOnViewerClock(words: string, comparedAt: string): string {
   return local === day ? words : words.replace(new RegExp(`, ${day}(?=[:)])`), `, ${local}`);
 }
 
+/**
+ * When the comparison a line is about was made, from the moments the server gave with each line: its own words, or
+ * those words with why it did not count (". Changed since compared.").
+ */
+export function reportLineMoment(line: string, lines: readonly ReportLineMoment[] | undefined): string | undefined {
+  if (!lines?.length) return undefined;
+  return (lines.find((known) => known.words === line) ?? lines.find((known) => line.startsWith(`${known.words}.`)))?.comparedAt;
+}
+
+/**
+ * Any line about an old report with its day on the viewer's clock, the same on the receipt, the compare lines and
+ * History (V18 p8: after 18:00 CT the receipt said 2026-12-01 above a line that said 2026-11-30). A line whose
+ * comparison is not known is shown as written.
+ */
+export function reportLineOnViewerClock(line: string, lines: readonly ReportLineMoment[] | undefined): string {
+  const moment = reportLineMoment(line, lines);
+  return moment ? wordsOnViewerClock(line, moment) : line;
+}
+
 const verdictOfLine = (line: string): ReportVerdict => (line.startsWith('Matches ') ? 'matches' : line.startsWith('Differs from ') ? 'differs' : 'not-proven');
 
 /** How a receipt said a Differs or a Not proven before V2: the count of equal values, straight after the day. */
@@ -176,16 +215,23 @@ export function certificationReportView(
   const standing = status?.match ?? null;
   // The standing comparison's own line on the receipt (a warning may add ". Changed since compared.").
   const isStanding = (line: string) => Boolean(standing && (line === standing.words || line.startsWith(`${standing.words}.`)));
+  // When each line's comparison was made: the standing one's own time, else the moment the server gave with it.
+  const momentOf = (line: string): string | undefined => (standing && isStanding(line) ? standing.comparedAt : reportLineMoment(line, status?.lines));
   const madeLater = (line: string): boolean => {
     if (!Number.isFinite(certifiedAt)) return false;
-    if (standing && isStanding(line)) {
-      const compared = Date.parse(standing.comparedAt);
+    const moment = momentOf(line);
+    if (moment) {
+      const compared = Date.parse(moment);
       if (Number.isFinite(compared)) return compared > certifiedAt;
     }
     const day = receiptLineDay(line);
     return Boolean(day && day > latestDayOf(certifiedAt));
   };
-  const shown = (line: string) => (standing && isStanding(line) ? wordsOnViewerClock(line, standing.comparedAt) : line);
+  // Every line says its day on the viewer's clock, as "Certified · 30 Nov" beside it does (V18 p8).
+  const shown = (line: string) => {
+    const moment = momentOf(line);
+    return moment ? wordsOnViewerClock(line, moment) : line;
+  };
   const lines = [...matched.map((line) => ({ line, matched: true })), ...warnings.map((line) => ({ line, matched: false }))];
   const then = lines.filter((item) => !madeLater(item.line)).map((item) => ({ ...item, line: shown(item.line) }));
   const later = lines.filter((item) => madeLater(item.line));
@@ -236,13 +282,15 @@ export function DiffersSinceCertifiedBadge({ since }: { since: ComparedSince | n
   );
 }
 
-export function SavedQueryReportCheck({ name, path, certified = false, status, onRecorded, primaryButton, t }: {
+export function SavedQueryReportCheck({ name, path, certified = false, status, onRecorded, onCompared, primaryButton, t }: {
   name: string;
   path?: string;
   /** Already certified: the box says its result shows beside the receipt, not on it. */
   certified?: boolean;
   status: ReportQueryMatch | null;
   onRecorded: () => void;
+  /** A comparison ran: it ran the saved query too. */
+  onCompared?: (result: ReportComparison) => void;
   primaryButton: CSSProperties;
   t: Theme;
 }) {
@@ -255,7 +303,8 @@ export function SavedQueryReportCheck({ name, path, certified = false, status, o
           {reportCheckStatusWords(status, certified)}
         </div>
       ) : null}
-      <ReportComparePanel query={name} queryPath={path} certified={certified} onRecorded={onRecorded} primaryButton={primaryButton} t={t} />
+      {/* One box per saved query: what was chosen, typed or found for one never shows on another (V18 p8). */}
+      <ReportComparePanel key={comparePanelKey(name, path)} query={name} queryPath={path} certified={certified} onRecorded={onRecorded} {...(onCompared ? { onCompared } : {})} primaryButton={primaryButton} t={t} />
     </section>
   );
 }

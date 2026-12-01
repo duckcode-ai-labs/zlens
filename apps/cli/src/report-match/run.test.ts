@@ -404,6 +404,20 @@ describe('a saved query drafted from a Power BI visual', () => {
     expect(waived.comparison.verdict).toBe('matches');
   });
 
+  it('hands the screen the column pair it suggests, as data, and pairs nothing itself (V18 p8, issue 5)', async () => {
+    // A bar chart visual's export is summarized: its number column reads "Sum of NET_REVENUE", the query's "Net revenue".
+    const csv = `Nation,Sum of NET_REVENUE\n${zlensRows().map((row) => `${row.Nation},${row['Net revenue']}`).join('\n')}\n`;
+    const chart = { name: 'powerbi-export-bar-chart.csv', bytes: Buffer.from(csv) };
+    const suggested = await runComparison({ file: chart, query: 'Net Revenue By Nation' }, drafted());
+    expect(suggested.suggestedMap).toEqual({ 'Sum of NET_REVENUE': 'Net revenue' });
+    expect(suggested.comparison.verdict).toBe('not-proven');
+    expect(suggested.comparison.missing).toContain('Sum of NET_REVENUE was not compared. The saved query\'s Net revenue may be the same number: map it with --map "Sum of NET_REVENUE=Net revenue".');
+    // Used as the person asked: then it is compared, and nothing is suggested any more.
+    const paired = await runComparison({ file: chart, query: 'Net Revenue By Nation', map: suggested.suggestedMap! }, drafted());
+    expect(paired.comparison.verdict).toBe('matches');
+    expect(paired.suggestedMap).toBeUndefined();
+  });
+
   it('still says Differs when the visual\'s filter is stated but the numbers are not the report\'s', async () => {
     const rows = zlensRows().map((row, index) => (index === 0 ? { ...row, 'Net revenue': row['Net revenue'] + 1000 } : row));
     const outcome = await runComparison({ file, query: 'Net Revenue By Nation' }, deps(rows, { savedQuery: async (name) => ({ name, sql: SQL, visual }) }));

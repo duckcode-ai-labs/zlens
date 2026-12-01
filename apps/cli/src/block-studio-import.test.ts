@@ -7,11 +7,14 @@ import {
   clearBlockStudioImportSessions,
   createBlockStudioImportSession,
   deleteBlockStudioImportSession,
+  importCandidateSaved,
   listBlockStudioImportSessions,
   loadBlockStudioImportSession,
   parameterizeSqlForDqlImport,
+  savedQueryProjectDomain,
   updateBlockStudioImportCandidate,
 } from './block-studio-import.js';
+import { withSavedQueryDomains, type ProjectDomains } from './bi-import/report-domain.js';
 
 const tempDirs: string[] = [];
 
@@ -504,6 +507,38 @@ order by total_records;
     expect(session.candidates).toHaveLength(2);
     expect(summaries).toHaveLength(1);
     expect(summaries[0].candidateCount).toBe(2);
+  });
+
+  it('counts a draft saved from the import as saved, certified since or not (V18 p8: "3 candidates · 0 saved")', () => {
+    const root = tempProject();
+    const session = createBlockStudioImportSession(root, {
+      inputMode: 'paste',
+      sources: [{ path: 'manual.sql', content: 'select * from raw.events; select * from raw.accounts; select * from raw.orders;' }],
+    });
+    const [first, second, third] = session.candidates;
+    updateBlockStudioImportCandidate(root, session.id, first!.id, { draftSave: { status: 'saved', path: 'blocks/_drafts/events.dql' } });
+    updateBlockStudioImportCandidate(root, session.id, second!.id, { reviewStatus: 'saved' });
+    updateBlockStudioImportCandidate(root, session.id, third!.id, { reviewStatus: 'rejected', draftSave: { status: 'saved', path: 'blocks/_drafts/orders.dql' } });
+    expect(listBlockStudioImportSessions(root)[0]).toMatchObject({ candidateCount: 3, savedCount: 2, rejectedCount: 1 });
+    expect(importCandidateSaved({ reviewStatus: 'draft', draftSave: { status: 'error' } })).toBe(false);
+    expect(importCandidateSaved({ reviewStatus: 'draft' })).toBe(false);
+  });
+
+  it('files a saved query with no domain under the project domain its tables belong to', () => {
+    const project: ProjectDomains = {
+      domains: [{ id: 'finance', name: 'Finance' }],
+      // "revenue" exists only as the domain of the saved queries an import filed (no domain file).
+      blocks: [{ domain: 'revenue', tables: ['ZLENS_REVIEW.TPCH.TPCH_REVENUE'] }, { domain: 'uncategorized', tables: ['TPCH.TPCH_REVENUE'] }, { tables: ['TPCH.ORDERS'] }],
+      terms: [],
+    };
+    expect(withSavedQueryDomains(project).domains.map((domain) => domain.id)).toEqual(['finance', 'revenue']);
+    const sql = 'SELECT NATION, SUM(NET_REVENUE) AS net_revenue FROM ZLENS_REVIEW.TPCH.TPCH_REVENUE WHERE ORDER_YEAR = 1997 GROUP BY NATION';
+    expect(savedQueryProjectDomain('/nowhere', { source: sql, words: ['Net revenue by nation, 1997'] }, project)).toBe('revenue');
+    // Its DQL source reads the same way.
+    expect(savedQueryProjectDomain('/nowhere', { source: `block "x" {\n  query = \"\"\"${sql}\"\"\"\n}` }, project)).toBe('revenue');
+    // A table no saved query reads, or no table: no domain is guessed.
+    expect(savedQueryProjectDomain('/nowhere', { source: 'SELECT * FROM TPCH.CUSTOMER' }, project)).toBeUndefined();
+    expect(savedQueryProjectDomain('/nowhere', { source: 'SELECT 1' }, project)).toBeUndefined();
   });
 
   it('deletes one import session or clears all import history', () => {
