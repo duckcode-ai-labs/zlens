@@ -20,8 +20,15 @@ export interface KpiResult {
   columnsMeta?: Array<DisplayColumnMeta & { name: string }>;
 }
 
-/** A hero figure turns short (1.4M, $911.4K) from this size up, so it fits a narrow tile. */
+/** A hero figure turns short (1.362M, $911.4K) from this size up, so it fits a narrow tile. */
 export const KPI_COMPACT_FROM = 100_000;
+
+/**
+ * A short KPI figure keeps up to four significant digits, so it reads like the report's card:
+ * 33,116,752,392.08 is 33.12B (Power BI "33.12bn"), 911,395 is 911.4K. A tile that sets its own
+ * decimals or units keeps them.
+ */
+export const KPI_SIGNIFICANT_DIGITS = 4;
 
 /** The columns a KPI reads: its one measure, and its date when it has a trend. */
 export function kpiColumns(query: Pick<TileQuery, 'dimensions' | 'measures' | 'calculations'> | undefined, result: KpiResult): { valueColumn?: string; timeColumn?: string; grain?: string } {
@@ -43,7 +50,7 @@ function metaOf(result: KpiResult, column: string): DisplayColumnMeta | undefine
 
 /**
  * A KPI's figure: the column's own units and decimals when the tile set them, short from 100,000 up
- * otherwise. A value that is not a number shows as it is; no value shows as a dash.
+ * with four significant digits otherwise. A value that is not a number shows as it is; no value shows as a dash.
  */
 export function kpiHeroValue(column: string, raw: unknown, options: { values?: unknown[]; format?: string; meta?: DisplayColumnMeta } = {}): string {
   if (raw === null || raw === undefined) return '—';
@@ -51,6 +58,7 @@ export function kpiHeroValue(column: string, raw: unknown, options: { values?: u
   if (typeof raw !== 'number' && Number.isNaN(number)) return String(raw);
   return formatDisplayValue(column, raw, options.values ?? [raw], {
     compact: Math.abs(number) >= KPI_COMPACT_FROM,
+    significantDigits: KPI_SIGNIFICANT_DIGITS,
     ...(options.format ? { format: options.format } : {}),
     ...(options.meta ? { meta: options.meta } : {}),
   });
@@ -71,7 +79,7 @@ export function kpiWords(summary: KpiSummary, result: KpiResult, columns: { valu
   const value = (number: number | null, compact = false) => (number === null
     ? '—'
     : compact
-      ? formatDisplayValue(columns.valueColumn, number, [], { compact: true, ...(unit ? { meta: unit } : {}) })
+      ? formatDisplayValue(columns.valueColumn, number, [], { compact: true, significantDigits: KPI_SIGNIFICANT_DIGITS, ...(unit ? { meta: unit } : {}) })
       : kpiHeroValue(columns.valueColumn, number, { values: [], ...(unit ? { meta: unit } : {}) }));
   const period = (raw: unknown) => {
     if (!columns.timeColumn) return '';

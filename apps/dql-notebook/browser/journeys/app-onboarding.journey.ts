@@ -138,4 +138,10 @@ test('first open: choose your data with sizes, read names, ask right away, follo
   await expect(panel).toContainText('Ready to ask.');
   await expect(panel).toContainText(/Drafts ready: \d+ models? wait for review\.|Nothing new to draft\./, { timeout: 120_000 });
   await expect(page.getByTestId('snowflake-app-setup-banner')).toContainText(/drafted|ZLens read 5 tables/, { timeout: 30_000 });
+  // × hides the drafts strip for this install, and it stays hidden after a reload (Power BI run 3).
+  await page.getByTestId('snowflake-app-setup-banner').getByRole('button', { name: 'Hide' }).click();
+  await expect(page.getByTestId('snowflake-app-setup-banner')).toHaveCount(0);
+  await Promise.all([page.waitForResponse((response) => response.url().includes('/api/snowflake-app/setup')), page.reload()]);
+  await expect(page.getByTestId('snowflake-app-setup-banner')).toHaveCount(0);
+  expect(await page.evaluate(() => window.localStorage.getItem('zlens.snowflakeAppSetup.reviewHidden'))).toBe('1');
 });

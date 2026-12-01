@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { snowflakeAppSetupMessage } from './SnowflakeAppSetupBanner';
+import { REVIEW_STRIP_HIDDEN_KEY, hideReviewStrip, readReviewStripHidden, setupStripOffScreen, setupStripShows, snowflakeAppSetupMessage } from './SnowflakeAppSetupBanner';
 
 describe('the Snowflake app setup strip', () => {
   it('says nothing outside the Snowflake app', () => {
@@ -91,5 +91,47 @@ describe('the Snowflake app setup strip', () => {
     expect(snowflakeAppSetupMessage({ managed: true, state: 'ready', database: 'NBA', checks: 'off', askReadiness: { state: 'ready', headline: 'Ask is ready: it uses claude-sonnet-5-5 through Snowflake Cortex.', checkedAt: '' } })?.text)
       .toMatch(/^Ready to ask\. The data checks are off/);
     expect(snowflakeAppSetupMessage({ managed: true, state: 'ready', database: 'NBA', checks: 'off', askReadiness: null })).toMatchObject({ tone: 'info' });
+  });
+});
+
+describe('the drafts strip stays hidden once hidden, and off App pages in View mode (Power BI run 3)', () => {
+  const drafts = (proposalId: string) => snowflakeAppSetupMessage({
+    managed: true, state: 'done', database: 'ZLENS_REVIEW', relations: 6,
+    waitingDraft: { proposalId, createdAt: '2026-11-30T00:00:00Z', models: 6, joins: 4, domains: [], stale: false },
+  });
+  const memory = () => {
+    const values = new Map<string, string>();
+    return { getItem: (key: string) => values.get(key) ?? null, setItem: (key: string, value: string) => { values.set(key, value); } };
+  };
+
+  it('keeps × across reloads in this install, also when later drafts get a new id', () => {
+    const storage = memory();
+    expect(readReviewStripHidden(storage)).toBe(false);
+    expect(setupStripShows(drafts('p1'), { reviewHidden: readReviewStripHidden(storage), dismissed: null, offScreen: false })).toBe(true);
+    hideReviewStrip(storage);
+    // A reload reads the flag back.
+    expect(storage.getItem(REVIEW_STRIP_HIDDEN_KEY)).toBe('1');
+    expect(readReviewStripHidden(storage)).toBe(true);
+    expect(setupStripShows(drafts('p1'), { reviewHidden: true, dismissed: null, offScreen: false })).toBe(false);
+    expect(setupStripShows(drafts('p2'), { reviewHidden: true, dismissed: null, offScreen: false })).toBe(false);
+    // Hiding the drafts strip never hides a setup that failed or needs a choice.
+    const failed = snowflakeAppSetupMessage({ managed: true, state: 'failed', database: 'NBA', error: 'no schemas' });
+    expect(setupStripShows(failed, { reviewHidden: true, dismissed: null, offScreen: false })).toBe(true);
+    // A drafts strip hidden before the flag existed (its proposal id) stays hidden.
+    expect(setupStripShows(drafts('p1'), { reviewHidden: false, dismissed: 'p1', offScreen: false })).toBe(false);
+    // Without storage (a private window), the strip just shows again.
+    expect(readReviewStripHidden(null)).toBe(false);
+    expect(() => hideReviewStrip({ getItem: () => null, setItem: () => { throw new Error('blocked'); } })).not.toThrow();
+  });
+
+  it('is off an App page in View mode, and on everywhere else', () => {
+    const view = { mainView: 'apps' as const, activeAppId: 'net-revenue', activeAppDraftId: null, activeAppExperience: 'view' as const };
+    expect(setupStripOffScreen(view)).toBe(true);
+    expect(setupStripShows(drafts('p1'), { reviewHidden: false, dismissed: null, offScreen: setupStripOffScreen(view) })).toBe(false);
+    // Building the App, the Apps list, a draft in Studio, and other screens keep it.
+    expect(setupStripOffScreen({ ...view, activeAppExperience: 'build' })).toBe(false);
+    expect(setupStripOffScreen({ ...view, activeAppId: null })).toBe(false);
+    expect(setupStripOffScreen({ ...view, activeAppDraftId: 'draft-1' })).toBe(false);
+    expect(setupStripOffScreen({ ...view, mainView: 'ask' })).toBe(false);
   });
 });

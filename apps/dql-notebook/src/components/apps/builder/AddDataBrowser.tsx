@@ -12,7 +12,7 @@ import { CertifiedReceiptNote, CheckedReceiptNote } from './CertifiedReceiptNote
 import { CertifyReviewDialog } from './CertifyReviewDialog';
 import type { DatasetDescriptor } from '@zlens/core/datasets/descriptor';
 import { groupDatasetFields } from './field-query';
-import { dataName, humanize, messageOf } from './studio-ui';
+import { DataDriftPill, dataName, humanize, messageOf } from './studio-ui';
 import { TableDatasetDialog } from './TableDatasetDialog';
 import { SavedQueryFieldsDialog } from './SavedQueryFieldsDialog';
 import { appDataSameNameOrigins, madeTableTrustWords, tableTrustLine, tableTrustWords } from './app-data-names';
@@ -30,6 +30,7 @@ import {
   addDataCatalogRequest,
   addDataDomainChips,
   addDataKindOf,
+  dataDriftWarning,
   dataTrustDetail,
   canCertifyAppData,
   canMakeRowLevel,
@@ -455,7 +456,7 @@ function AddDataRow({
   return <article className={`add-data-row ${highlighted ? 'highlight' : ''} ${added ? 'added' : ''}`} role="listitem" data-source-id={sourceId} data-origin={origin}>
     <button type="button" className="add-data-summary" aria-expanded={expanded} onClick={onToggle} aria-label={`${expanded ? 'Hide' : 'Show'} details for ${dataName(item.name)}`}>
       <span className={`add-data-mark ${certified ? 'certified' : 'review'}`}>{certified ? <ShieldCheck size={14} /> : <FileText size={14} />}</span>
-      <div><strong title={item.name}>{dataName(item.name)}{sameNameOrigin ? <em className="same-name-origin"> · {sameNameOrigin}</em> : null}</strong><small {...(trustDetail ? { title: trustDetail } : {})}>{meta}</small>{item.description ? <p>{item.description}</p> : null}</div>
+      <div><strong title={item.name}>{dataName(item.name)}{sameNameOrigin ? <em className="same-name-origin"> · {sameNameOrigin}</em> : null}</strong><small {...(trustDetail ? { title: trustDetail } : {})}>{meta}</small><DataDriftPill warning={dataDriftWarning(item)} />{item.description ? <p>{item.description}</p> : null}</div>
       <ChevronDown size={14} className="chevron" aria-hidden="true" />
     </button>
     <div className="add-data-action">

@@ -1,4 +1,5 @@
 import type { ReactNode } from 'react';
+import { AlertTriangle } from 'lucide-react';
 import { relatedFieldWords } from '@zlens/core/datasets/related-fields';
 import { isSnowflakeApp } from '../../../snowflake-app/snowflake-app-mode';
 import { studioErrorWords } from '../app-studio-words';
@@ -62,4 +63,20 @@ export function StudioErrorBanner({ error, floating = false, onDismiss, onRefres
     {words.refresh && onRefresh ? <button type="button" className="studio-error-refresh" onClick={onRefresh}>Refresh</button> : null}
     {onDismiss ? <button type="button" aria-label="Dismiss" onClick={onDismiss}>×</button> : null}
   </div>;
+}
+
+/**
+ * The Differs-since-certified warning in an App data picker row, the same pill a tile shows next to Certified
+ * (run 2, bug 8). In a narrow row it reads short ("Differs since certified"), with the full sentence as its
+ * accessible name and tooltip.
+ */
+export function DataDriftPill({ warning }: { warning: { warning: string; warningShort?: string; warningDetail?: string } | undefined }): JSX.Element | null {
+  if (!warning) return null;
+  return <span className="data-drift-line">
+    <span className="tile-trust-warning data-drift-warning" role="status" aria-label={warning.warning} title={`${warning.warning}${warning.warningDetail ? `: ${warning.warningDetail}` : ''}. The receipt keeps what was true when it was certified.`}>
+      <AlertTriangle size={11} aria-hidden="true" />
+      <span className="data-drift-full">{warning.warning}</span>
+      {warning.warningShort ? <span className="data-drift-short" aria-hidden="true">{warning.warningShort}</span> : null}
+    </span>
+  </span>;
 }

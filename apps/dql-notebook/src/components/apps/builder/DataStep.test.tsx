@@ -8,6 +8,7 @@ import { AddDataBrowser, RemoveDataButton } from './AddDataBrowser';
 import { appDataItems, appDataSourceFromCandidate } from './app-data';
 import { aiProposal, draftWith, marginMetrics, orderLinesDataset, topCustomersQuery } from './app-data.fixtures';
 import { APP_STUDIO_AI_ACTIVITY_LABELS } from '../app-studio-ai-activity';
+import { APP_STUDIO_V2_STYLES } from '../app-studio-v2-styles';
 import {
   appStudioAiComposeRequest,
   appStudioAiDataModel,
@@ -358,5 +359,57 @@ describe('AI Data step (design D3, AI path)', () => {
       mode: 'ai', expectedRevision: 3, expectedProposalHash: 'hash', proposalId: 'proposal-1', selectedSourceIds: [ordersId],
     });
     expect(appStudioAiComposeRequest(draftWith(), 'proposal-1', new Set([ordersId]), new Set(['revenue-trend'])).rejectedTileIds).toEqual(['revenue-trend']);
+  });
+});
+
+/**
+ * Power BI run 2, bug 8: a certified query whose last compare with the old report differs showed only
+ * "Certified by …" in the App data picker; the warning appeared only once tiles were built. The pickers read
+ * the same receipt the tiles do, so they say it first.
+ */
+describe('the App data pickers say a certified query differs from its old report since (run 2, bug 8)', () => {
+  const words = 'Differs from powerbi-export-v2-with-tax (Power BI), 2026-11-30: 25 of 25 values differ (first in Net revenue)';
+  const certification = { by: 'DATA_LEAD', at: '2026-11-30T18:13:00.000Z', reportDiffersSince: { words, at: '2026-11-30T18:16:00.000Z' } };
+  const drifted = { ...orderLinesDataset, certification };
+  const ordersId = orderLinesDataset.sourceId!;
+  const pill = /<span class="data-drift-line"><span class="tile-trust-warning data-drift-warning" role="status" aria-label="Differs from the old report since it was certified" title="Differs from the old report since it was certified: Differs from powerbi-export-v2-with-tax[^"]*">.*?<span class="data-drift-full">Differs from the old report since it was certified<\/span><span class="data-drift-short" aria-hidden="true">Differs since certified<\/span><\/span><\/span>/;
+
+  it('AI picked N sources: the pick keeps Certified by, with the warning under it', () => {
+    const proposal = aiProposal();
+    const summary = summarizeAppStudioAiPlan(proposal);
+    const picks = new Set(proposal.defaultSelectedSourceIds);
+    const model = appStudioAiDataModel(proposal, summary, picks, [drifted, marginMetrics]);
+    const pick = model.picked.find((item) => item.id === ordersId)!;
+    expect(pick.meta).toMatch(/^Table · Certified by DATA_LEAD · 30 Nov · Commerce$/);
+    expect(pick.warning).toEqual({ warning: 'Differs from the old report since it was certified', warningShort: 'Differs since certified', warningDetail: words });
+    // Data with no later compare carries none.
+    expect(model.picked.find((item) => item.id !== ordersId)?.warning).toBeUndefined();
+    const { markup } = renderAi(aiProps({ model }));
+    expect(markup).toMatch(pill);
+    expect(markup.match(/data-drift-warning/g)).toHaveLength(1);
+  });
+
+  it('Choose your data, This App\'s data and the Add data list say it too', () => {
+    const draft = draftWith({ sources: [appDataSourceFromCandidate(drifted)] });
+    const step = renderToStaticMarkup(<DataStep draft={draft} known={[drifted]} onBack={vi.fn()} onOpenCanvas={vi.fn()} onSkip={vi.fn()} browser={browser} />);
+    expect(step).toMatch(pill);
+    const appData = appDataItems(draft.sources, [drifted]);
+    const panel = renderToStaticMarkup(<DataPanel appData={appData} active={appData[0]!} target={{ kind: 'none' }} disabled={false} onChoose={vi.fn()} onPickField={vi.fn()} onAddData={vi.fn()} onAddSavedQuery={vi.fn()} onAddContent={vi.fn()} defaultPickerOpen />);
+    // The current data and its row in the menu.
+    expect(panel.match(/data-drift-warning/g)).toHaveLength(2);
+    const list = renderToStaticMarkup(<AddDataBrowser draftId="build_1" draft={draftWith()} sourcePolicy="governed_only" initialItems={[drifted, marginMetrics]} initialTables={[]} onAdd={vi.fn(async () => true)} onRemove={vi.fn()} onChangePolicy={vi.fn()} />);
+    expect(list).toMatch(pill);
+    expect(list.match(/data-drift-warning/g)).toHaveLength(1);
+    // Not certified data never says it, even with an old receipt.
+    const review = { ...drifted, trust: 'review_required' as const, status: 'review', lifecycle: 'review' as const };
+    expect(renderToStaticMarkup(<AddDataBrowser draftId="build_1" draft={draftWith()} sourcePolicy="governed_only" initialItems={[review]} initialTables={[]} onAdd={vi.fn(async () => true)} onRemove={vi.fn()} onChangePolicy={vi.fn()} />)).not.toContain('data-drift-warning');
+  });
+
+  it('reads short in a narrow row, as a tile does', () => {
+    expect(APP_STUDIO_V2_STYLES).toContain('.data-drift-line { display:flex; min-width:0; container:data-drift / inline-size; }');
+    expect(APP_STUDIO_V2_STYLES).toMatch(/@container data-drift \(max-width: 320px\) \{\s*\.data-drift-warning:has\(\.data-drift-short\) \.data-drift-full \{ display:none; \}\s*\.data-drift-short \{ display:inline; \}/);
+    // The data menu lays out its own row words as a grid; the pill inside keeps its one line.
+    expect(APP_STUDIO_V2_STYLES).toContain('.dataset-menu button > span { display:grid; gap:1px; min-width:0; }');
+    expect(APP_STUDIO_V2_STYLES).not.toContain('.dataset-menu button span {');
   });
 });

@@ -101,7 +101,7 @@ export function ReaderTrustBadge({
         {freshness && !(trust.byline && trust.byline !== trust.label) ? <span className="dql-trust-age">· {freshness}</span> : null}
       </button>
       {/* Certified, and a later check contradicts it: the warning sits next to Certified (as on the saved query's page). */}
-      {trust.warning ? <TrustWarning warning={trust.warning} detail={trust.warningDetail} /> : null}
+      {trust.warning ? <TrustWarning warning={trust.warning} short={trust.warningShort} detail={trust.warningDetail} /> : null}
       {open ? (
         <div id={popoverId} className="dql-receipt" role="dialog" aria-label="Receipt for this tile">
           <header>
@@ -122,11 +122,18 @@ export function ReaderTrustBadge({
   );
 }
 
-/** The warning next to Certified on a tile: "Differs from the old report since it was certified". */
-export function TrustWarning({ warning, detail }: { warning: string; detail?: string }): JSX.Element {
+/**
+ * The warning next to Certified on a tile: "Differs from the old report since it was certified".
+ * It is one pill on one line. On a narrow tile (the tile's trust row under 440 px) it reads
+ * `short` ("Differs since certified"), with the full sentence as its accessible name and tooltip,
+ * so it never wraps into a tall round bubble beside Certified (Power BI run 3, t4).
+ */
+export function TrustWarning({ warning, short, detail }: { warning: string; short?: string; detail?: string }): JSX.Element {
   return (
-    <span className="dql-trust-warning" role="status" title={`${warning}${detail ? `: ${detail}` : ''}. The receipt keeps what was true when it was certified.`}>
-      <AlertTriangle size={11} strokeWidth={2.2} aria-hidden="true" /> {warning}
+    <span className="dql-trust-warning" role="status" aria-label={warning} title={`${warning}${detail ? `: ${detail}` : ''}. The receipt keeps what was true when it was certified.`}>
+      <AlertTriangle size={11} strokeWidth={2.2} aria-hidden="true" />
+      <span className="dql-trust-warning-full">{warning}</span>
+      {short ? <span className="dql-trust-warning-short" aria-hidden="true">{short}</span> : null}
     </span>
   );
 }
@@ -163,8 +170,8 @@ export function TrustLensBar({
         {summary || tileTrustCountText(certified, total)}
       </span>
       {warning ? (
-        <span className="dql-trust-warning" role="status" title="The old report was compared again after these tiles were certified, and it differs. Each tile says so next to Certified.">
-          <AlertTriangle size={11} strokeWidth={2.2} aria-hidden="true" /> {warning}
+        <span className="dql-trust-warning" role="status" title={`${warning}. The old report was compared again after these tiles were certified, and it differs. Each tile says so next to Certified.`}>
+          <AlertTriangle size={11} strokeWidth={2.2} aria-hidden="true" /> <span className="dql-trust-warning-full">{warning}</span>
         </span>
       ) : null}
       {on ? counts.map((entry) => (

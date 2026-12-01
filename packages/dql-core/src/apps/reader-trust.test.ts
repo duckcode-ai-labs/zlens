@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { DIFFERS_SINCE_CERTIFIED, DRAFT_NOT_CHECKED, NOT_CERTIFIED_YET, isReportVisualTile, READER_TRUST_LABELS, appTrustSummary, certifiedByAcross, changedSinceCertifiedDetail, checkedNotCertifiedDetail, readerTrustCounts, certifiedByLabel, certifiedDateLabel, certifierDisplayName, plainCertificationChecks, readerTileTrust, readerTrustSummary } from './reader-trust.js';
+import { DIFFERS_SINCE_CERTIFIED, DIFFERS_SINCE_CERTIFIED_SHORT, DRAFT_NOT_CHECKED, NOT_CERTIFIED_YET, isReportVisualTile, READER_TRUST_LABELS, appTrustSummary, certifiedByAcross, changedSinceCertifiedDetail, checkedNotCertifiedDetail, differsSinceCertifiedWarning, readerTrustCounts, certifiedByLabel, certifiedDateLabel, certifierDisplayName, plainCertificationChecks, readerTileTrust, readerTrustSummary } from './reader-trust.js';
 
 describe('shared reader trust (RFC 0008 steps 6 and 10)', () => {
   it('gives the server and the reader one answer for the same run tile', () => {
@@ -149,6 +149,13 @@ describe('shared reader trust (RFC 0008 steps 6 and 10)', () => {
     expect(dataset).toMatchObject({ state: 'certified', label: 'Certified', byline: expect.stringMatching(/^Certified by FINANCE_ANALYST · \d{1,2} [A-Z][a-z]{2}/), warning: DIFFERS_SINCE_CERTIFIED, warningDetail: words });
     const block = readerTileTrust({ block: {} }, { status: 'ok', certificationStatus: 'certified', certification });
     expect(block?.warning).toBe('Differs from the old report since it was certified');
+    // A narrow tile says it short; the full sentence stays its accessible name (Power BI run 3, t4).
+    expect(block?.warningShort).toBe('Differs since certified');
+    expect(DIFFERS_SINCE_CERTIFIED_SHORT).toBe('Differs since certified');
+    // The App data picker reads the same receipt the tile does, so both say the same (run 2, bug 8).
+    expect(differsSinceCertifiedWarning(certification)).toEqual({ warning: DIFFERS_SINCE_CERTIFIED, warningShort: DIFFERS_SINCE_CERTIFIED_SHORT, warningDetail: words });
+    expect(differsSinceCertifiedWarning({ by: 'FINANCE_ANALYST' })).toBeUndefined();
+    expect(differsSinceCertifiedWarning(null)).toBeUndefined();
     // No later Differs, no warning.
     expect(readerTileTrust({ block: {} }, { status: 'ok', certificationStatus: 'certified', certification: { by: 'FINANCE_ANALYST' } })).not.toHaveProperty('warning');
 

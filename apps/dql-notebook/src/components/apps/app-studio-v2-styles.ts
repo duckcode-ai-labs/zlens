@@ -128,6 +128,14 @@ export const APP_STUDIO_V2_STYLES = `
 .studio-trust-count.studio-trust-warning { border-color:var(--status-warning-border, var(--border-subtle)); background:var(--status-warning-bg, var(--bg-1)); color:var(--status-warning); white-space:normal; }
 .tile-trust-warning { display:inline-flex; align-items:center; gap:4px; min-width:0; max-width:100%; padding:1px 7px; border:1px solid var(--status-warning-border, var(--border-subtle)); border-radius:999px; background:var(--status-warning-bg, var(--bg-1)); color:var(--status-warning); font-size:11px; font-weight:600; line-height:1.3; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .tile-trust-warning svg { flex:none; }
+/* The same warning in the App data pickers (run 2, bug 8): its own line under the row's words, short in a narrow row. */
+.data-drift-line { display:flex; min-width:0; container:data-drift / inline-size; }
+.data-drift-full, .data-drift-short { min-width:0; overflow:hidden; text-overflow:ellipsis; }
+.data-drift-short { display:none; }
+@container data-drift (max-width: 320px) {
+  .data-drift-warning:has(.data-drift-short) .data-drift-full { display:none; }
+  .data-drift-short { display:inline; }
+}
 .breakpoints { display:flex; background:var(--bg-0); border-radius:8px; padding:3px; }
 .breakpoints button { width:29px; height:27px; border:0; border-radius:8px; background:transparent; display:flex; align-items:center; justify-content:center; color:var(--text-tertiary); }
 .breakpoints button.on { background:var(--bg-2); color:var(--accent); box-shadow:0 1px 4px color-mix(in srgb,var(--text-primary) 10%,transparent); }
@@ -1117,7 +1125,7 @@ export const APP_STUDIO_V2_STYLES = `
 .dataset-menu { position:absolute; z-index:15; top:calc(100% + 4px); left:0; right:0; padding:6px; border:1px solid var(--border-default); border-radius:8px; background:var(--bg-2); box-shadow:0 12px 32px color-mix(in srgb,var(--text-primary) 14%,transparent); display:grid; max-height:320px; overflow:auto; }
 .dataset-menu button { display:flex; align-items:center; justify-content:space-between; gap:8px; padding:7px 9px; border:0; border-radius:8px; background:transparent; text-align:left; }
 .dataset-menu button:hover, .dataset-menu button.on { background:var(--bg-0); }
-.dataset-menu button span { display:grid; gap:1px; min-width:0; }
+.dataset-menu button > span { display:grid; gap:1px; min-width:0; }
 .dataset-menu strong { font-size:13px; font-weight:600; }
 .dataset-menu small { color:var(--text-tertiary); font-size:12px; }
 .dataset-menu hr { border:0; border-top:1px solid var(--border-subtle); margin:5px 0; }

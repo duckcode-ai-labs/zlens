@@ -94,6 +94,15 @@ describe('a unit chosen on the tile', () => {
   it('keeps the chosen decimals on short numbers', () => {
     expect(formatDisplayValue('total', 33116752392.08, [], { meta: { kind: 'number', notation: 'compact', fixedDecimals: 2 } })).toBe('33.12B');
   });
+
+  it('keeps significant digits on short numbers only when asked, and never over the field’s own decimals', () => {
+    expect(formatDisplayValue('total', 33116752392.08, [], { compact: true })).toBe('33.1B');
+    expect(formatDisplayValue('total', 33116752392.08, [], { compact: true, significantDigits: 4 })).toBe('33.12B');
+    expect(formatDisplayValue('revenue', 33116752392.08, [], { compact: true, significantDigits: 4 })).toBe('$33.12B');
+    expect(formatDisplayValue('revenue', 33116752392.08, [], { compact: true, significantDigits: 4, meta: { kind: 'currency', unit: 'EUR' } })).toBe('€33.12B');
+    expect(formatDisplayValue('total', 33116752392.08, [], { compact: true, significantDigits: 4, meta: { kind: 'number', fixedDecimals: 1, notation: 'compact' } })).toBe('33.1B');
+    expect(formatDisplayValue('total', 12345.678, [], { significantDigits: 4 })).toBe('12,345.68');
+  });
 });
 
 

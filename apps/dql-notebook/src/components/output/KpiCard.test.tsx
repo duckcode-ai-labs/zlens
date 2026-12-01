@@ -61,13 +61,20 @@ describe('one KPI on every surface (R3)', () => {
     columnsMeta: [{ name: 'total_net_revenue', kind: 'currency', unit: 'USD' }],
   } as unknown as QueryResult;
 
+  // Changed on purpose (Power BI run 3): the KPI default is four significant digits, so the card reads
+  // $33.12B like Power BI's "33.12bn" and Snowflake's "33.12B", where it read $33.1B after R3.
   it('reads the same figure in a notebook chart, an App tile and a Custom layout', () => {
     const chart = renderToStaticMarkup(<ChartOutput result={total} themeMode="light" chartConfig={{ chart: 'kpi' }} />);
     const tile = renderToStaticMarkup(<KpiCard result={total} label="Total net revenue" themeMode="light" />);
     const html = kpiHtml(total, undefined, undefined, 'Total net revenue')!;
-    expect(chart).toContain('>$33.1B</span>');
-    expect(tile).toContain('>$33.1B</span>');
-    expect(html).toBe('<div class="dql-tile-kpi">$33.1B</div>');
+    expect(chart).toContain('>$33.12B</span>');
+    expect(tile).toContain('>$33.12B</span>');
+    expect(html).toBe('<div class="dql-tile-kpi">$33.12B</div>');
+  });
+
+  it('keeps four significant digits on a count too: 911.4K', () => {
+    const lineItems = { columns: ['line_items'], rows: [{ line_items: 911_395 }] } as unknown as QueryResult;
+    expect(renderToStaticMarkup(<KpiCard result={lineItems} label="Line items shipped, 1997" />)).toContain('>911.4K</span>');
   });
 
   it('keeps the tile’s units and decimals: 33.12B like the report', () => {
@@ -77,7 +84,8 @@ describe('one KPI on every surface (R3)', () => {
 
   it('turns a trend KPI short from 100,000 up, as a bare one does', () => {
     const big = { ...result, rows: result.rows.map((row) => ({ ...row, revenue: Number(row.revenue) * 10_000 })) } as QueryResult;
-    expect(renderToStaticMarkup(<KpiCard result={big} query={query} label="Revenue" />)).toContain('$550.0K');
+    // Four significant digits, trailing zeros dropped: $550K (it read $550.0K before Power BI run 3).
+    expect(renderToStaticMarkup(<KpiCard result={big} query={query} label="Revenue" />)).toContain('$550K');
   });
 
   it('draws a notebook Single value card’s own figure in the same component', () => {

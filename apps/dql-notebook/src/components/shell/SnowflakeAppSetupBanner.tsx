@@ -1,17 +1,68 @@
 import { useCallback, useEffect, useState } from 'react';
 import { api, CONTEXT_PROPOSALS_CHANGED_EVENT, type SnowflakeAppBackups, type SnowflakeAppSetupStatus } from '../../api/client';
-import { useDispatch } from '../../store/NotebookStore';
+import { useDispatch, useNotebookStore } from '../../store/NotebookStore';
+import type { NotebookState } from '../../store/types';
 import { askNotReadyHeadline } from '../agent/AskReadinessStrip';
 
 const POLL_MS = 3000;
+/** The restore offer the person hid ("restore:<file>"), or a drafts strip hidden before the flag below. */
 const DISMISSED_KEY = 'zlens.snowflakeAppSetup.dismissed';
+/**
+ * The "drafts waiting for review" strip, hidden with ×. One flag for this install (the browser keeps it per
+ * origin, and each install or project server has its own), so it stays hidden across reloads and when later
+ * drafts get a new id (Power BI run 3: it sat on every screen). The drafts stay in Modeling and Setup.
+ */
+export const REVIEW_STRIP_HIDDEN_KEY = 'zlens.snowflakeAppSetup.reviewHidden';
+
+type FlagStorage = Pick<Storage, 'getItem' | 'setItem'>;
+
+function browserStorage(): FlagStorage | null {
+  try { return typeof window === 'undefined' ? null : window.localStorage; } catch { return null; }
+}
+
+function readFlag(key: string, storage: FlagStorage | null = browserStorage()): string | null {
+  try { return storage?.getItem(key) ?? null; } catch { return null; }
+}
+
+function writeFlag(key: string, value: string, storage: FlagStorage | null = browserStorage()): void {
+  try { storage?.setItem(key, value); } catch { /* the strip just shows again */ }
+}
 
 function readDismissed(): string | null {
-  try { return window.localStorage.getItem(DISMISSED_KEY); } catch { return null; }
+  return readFlag(DISMISSED_KEY);
 }
 
 function writeDismissed(value: string): void {
-  try { window.localStorage.setItem(DISMISSED_KEY, value); } catch { /* the banner just shows again */ }
+  writeFlag(DISMISSED_KEY, value);
+}
+
+/** Whether the person hid the drafts strip in this install. Exported for tests. */
+export function readReviewStripHidden(storage: FlagStorage | null = browserStorage()): boolean {
+  return readFlag(REVIEW_STRIP_HIDDEN_KEY, storage) === '1';
+}
+
+/** Hide the drafts strip in this install, across reloads. Exported for tests. */
+export function hideReviewStrip(storage: FlagStorage | null = browserStorage()): void {
+  writeFlag(REVIEW_STRIP_HIDDEN_KEY, '1', storage);
+}
+
+/**
+ * An App page in View mode is for reading: the setup strip stays off it, so the page starts at its
+ * title (Power BI run 3). Building an App, and every other screen, still shows it. Exported for tests.
+ */
+export function setupStripOffScreen(view: Pick<NotebookState, 'mainView' | 'activeAppId' | 'activeAppDraftId' | 'activeAppExperience'>): boolean {
+  return view.mainView === 'apps' && Boolean(view.activeAppId) && !view.activeAppDraftId && view.activeAppExperience !== 'build';
+}
+
+/** Whether the setup strip shows its message. Exported for tests. */
+export function setupStripShows(
+  message: ReturnType<typeof snowflakeAppSetupMessage>,
+  context: { reviewHidden: boolean; dismissed: string | null; offScreen: boolean },
+): boolean {
+  if (!message || context.offScreen) return false;
+  if (message.action === 'review' && context.reviewHidden) return false;
+  // A drafts strip hidden before the install-wide flag existed stays hidden.
+  return !(message.key && message.key === context.dismissed);
 }
 
 function plural(count: number, one: string, many: string): string {
@@ -87,6 +138,8 @@ export function SnowflakeAppSetupBanner({ enabled }: { enabled: boolean }) {
   const dispatch = useDispatch();
   const [status, setStatus] = useState<SnowflakeAppSetupStatus | null>(null);
   const [dismissed, setDismissed] = useState<string | null>(() => readDismissed());
+  const [reviewHidden, setReviewHidden] = useState<boolean>(() => readReviewStripHidden());
+  const offScreen = useNotebookStore((state) => setupStripOffScreen(state));
 
   const [backups, setBackups] = useState<SnowflakeAppBackups | null>(null);
   const [restoring, setRestoring] = useState<string | null>(null);
@@ -147,7 +200,7 @@ export function SnowflakeAppSetupBanner({ enabled }: { enabled: boolean }) {
     );
   }
   const message = enabled ? snowflakeAppSetupMessage(status) : null;
-  if (!message || (message.key && message.key === dismissed)) return null;
+  if (!message || !setupStripShows(message, { reviewHidden, dismissed, offScreen })) return null;
   const caution = message.tone === 'caution';
   const linkStyle = { background: 'none', border: 'none', padding: 0, cursor: 'pointer', font: 'inherit', color: caution ? 'var(--status-warning, var(--accent))' : 'var(--accent)', fontWeight: 600, textDecoration: 'underline' } as const;
   return (
@@ -204,7 +257,7 @@ export function SnowflakeAppSetupBanner({ enabled }: { enabled: boolean }) {
           type="button"
           aria-label="Hide"
           style={{ ...linkStyle, marginLeft: 'auto', textDecoration: 'none', color: 'var(--text-secondary)' }}
-          onClick={() => { writeDismissed(message.key!); setDismissed(message.key!); }}
+          onClick={() => { hideReviewStrip(); setReviewHidden(true); }}
         >
           ×
         </button>
