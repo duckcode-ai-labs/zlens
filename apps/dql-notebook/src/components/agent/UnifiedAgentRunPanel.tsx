@@ -81,7 +81,7 @@ import { AppBuildProposalPanel, OPEN_IN_APP_STUDIO_LABEL, defaultProposalSelecti
 import { openAppProposalInStudio } from '../apps/app-studio-handoff';
 import { ResultView } from '../output/ResultView';
 import { DraftReviewCard } from '../blocks/DraftReviewCard';
-import { savedQueryNameFromQuestion } from '../blocks/block-types';
+import { askSaveDefaultName } from '../blocks/block-types';
 import { useSnowflakeApp } from '../../snowflake-app/snowflake-app-mode';
 import { clarificationChoiceWords } from '../../snowflake-app/snowflake-app-words';
 import { SaveAsBlockModal } from '../modals/SaveAsBlockModal';
@@ -1140,7 +1140,8 @@ export function UnifiedAgentRunPanel({
       setBlockToSave({
         runId: run.id,
         source,
-        name: dqlArtifact?.name ?? savedQueryNameFromQuestion(run.question),
+        // A short, readable default: the answer's title, not the question in snake case (run 2, bug 9).
+        name: askSaveDefaultName(run.question, dqlArtifact?.name),
         dqlArtifact,
         question: run.question,
       });
@@ -3325,6 +3326,8 @@ function AskRunCard(props: AskRunCardProps) {
   const snowflakeApp = useSnowflakeApp();
   const [copied, setCopied] = useState(false);
   const openArtifact = onOpenArtifact ?? (() => dispatch({ type: 'OPEN_AGENT_LOG', run }));
+  // A Certified answer's saved query opens on its page from the answer's header.
+  const openCertifiedSource = useOpenCertifiedSource(onOpenBlock);
 
   // Conversational replies stay a plain bubble — no trust line, chips, or actions.
   if (run.route === 'conversation') {
@@ -3432,7 +3435,7 @@ function AskRunCard(props: AskRunCardProps) {
             : <Sparkles size={14} color={t.accent} />}
         <span style={{ fontSize: 12, fontWeight: 650, color: cancelled || dataGap ? t.textSecondary : blocked ? t.error : t.textSecondary }}>{outcomeLabel}</span>
         {certified && certifiedSource ? (
-          <CertifiedBlockSource source={certifiedSource} t={t} />
+          <CertifiedBlockSource source={certifiedSource} t={t} onOpen={() => openCertifiedSource(certifiedSource)} />
         ) : certified && evidence[0] ? (
           <span style={{ fontSize: 11, color: t.textMuted }}>from <span style={{ color: t.accent, fontWeight: 600 }}>{evidence[0].label}</span></span>
         ) : !blocked && !cancelled && researchVerdicts && researchArtifact ? (
@@ -7320,7 +7323,7 @@ function certifiedBlockNameFromRun(run: AgentRun): string | undefined {
  * (its `owner` declaration, the accountable person; not who certified it).
  * `owner` is null when none is recorded, so the answer can say so.
  */
-export function certifiedBlockSourceFromRun(run: AgentRun): { name: string; owner: string | null } | undefined {
+export function certifiedBlockSourceFromRun(run: AgentRun): CertifiedAnswerSource | undefined {
   if (run.trustState !== 'certified') return undefined;
   for (const artifact of run.artifacts) {
     const payload = payloadOf(artifact);
@@ -7328,16 +7331,67 @@ export function certifiedBlockSourceFromRun(run: AgentRun): { name: string; owne
     const name = certifiedBlockNameFromRun({ ...run, artifacts: [artifact] }) ?? ref?.replace(/^block:/, '').replace(/^[^.]+\./, '');
     if (!name) continue;
     const owner = typeof payload.certifiedBlockOwner === 'string' && payload.certifiedBlockOwner.trim() ? payload.certifiedBlockOwner.trim() : null;
-    return { name, owner };
+    // Where the saved query is, so its name opens it: the certified DQL the answer ran, as saved.
+    const path = normalizeDqlArtifactReference(payload.dqlArtifact)?.sourcePath;
+    return { name, owner, ...(path ? { path } : {}) };
   }
   return undefined;
 }
 
-/** "from <block> · Owner: <name>", with "not set" rather than a blank. */
-export function CertifiedBlockSource({ source, t }: { source: { name: string; owner: string | null }; t: Theme }) {
+/** The certified saved query a Certified answer ran: its name, the owner it records and, when known, its file. */
+export interface CertifiedAnswerSource {
+  name: string;
+  owner: string | null;
+  path?: string;
+}
+
+/**
+ * The file of the saved query a Certified answer names, for an answer that did not record it: the certified one
+ * of that name, else the only one.
+ */
+export function savedQueryPathForName(blocks: ReadonlyArray<{ name: string; path: string; status?: string }>, name: string): string | undefined {
+  const named = blocks.filter((block) => block.name === name || block.name.trim().toLowerCase() === name.trim().toLowerCase());
+  return (named.find((block) => block.status === 'certified') ?? (named.length === 1 ? named[0] : undefined))?.path;
+}
+
+/**
+ * Opens the saved query a Certified answer names, on its page: through the surface's own `onOpenBlock` when it
+ * has one, else straight to Saved queries.
+ */
+function useOpenCertifiedSource(onOpenBlock?: (path: string, name?: string) => void): (source: CertifiedAnswerSource) => void {
+  const { dispatch } = useNotebook();
+  return useCallback((source: CertifiedAnswerSource) => {
+    void (async () => {
+      const path = source.path ?? savedQueryPathForName((await api.getBlockLibrary()).blocks, source.name);
+      if (!path) return;
+      if (onOpenBlock) {
+        onOpenBlock(path, source.name);
+        return;
+      }
+      const file = { name: path.split('/').pop() ?? path, path, type: 'block' as const, folder: 'blocks' };
+      dispatch({ type: 'OPEN_BLOCK_STUDIO', file, payload: await api.openBlockStudio(path) });
+    })().catch(() => undefined);
+  }, [dispatch, onOpenBlock]);
+}
+
+/**
+ * "from <saved query> · Owner: <name>", with "not set" rather than a blank. The saved query's name opens its page:
+ * it looked like a link and did nothing (Power BI runs 2 and 3).
+ */
+export function CertifiedBlockSource({ source, t, onOpen }: { source: CertifiedAnswerSource; t: Theme; onOpen?: () => void }) {
   return (
     <span style={{ fontSize: 11, color: t.textMuted }}>
-      from <span style={{ color: t.accent, fontWeight: 600 }}>{source.name}</span> · Owner: <span style={{ color: source.owner ? t.textSecondary : t.warning, fontWeight: 600 }}>{source.owner ?? 'not set'}</span>
+      from {onOpen ? (
+        <button
+          type="button"
+          onClick={onOpen}
+          title={`Open the saved query ${source.name}`}
+          data-testid="certified-answer-source"
+          style={{ color: t.accent, fontWeight: 600, background: 'none', border: 'none', padding: 0, margin: 0, font: 'inherit', cursor: 'pointer', textDecoration: 'underline', textUnderlineOffset: 2 }}
+        >
+          {source.name}
+        </button>
+      ) : <span style={{ color: t.accent, fontWeight: 600 }}>{source.name}</span>} · Owner: <span style={{ color: source.owner ? t.textSecondary : t.warning, fontWeight: 600 }}>{source.owner ?? 'not set'}</span>
     </span>
   );
 }

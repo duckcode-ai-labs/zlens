@@ -2,7 +2,7 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { readPowerBiReportQuestions } from './powerbi-report.js';
-import { LEAVE_OUT, matchReportTables, reportDraftSources, reportQuestionKey, reportQuestionSql, type ReportDatabaseTable } from './report-drafts.js';
+import { LEAVE_OUT, matchReportTables, reportDomain, reportDraftSources, reportQuestionKey, reportQuestionSql, type ReportDatabaseTable } from './report-drafts.js';
 import type { BiReportCondition, BiReportQuestion } from './types.js';
 
 const FIXTURE = join(__dirname, '..', '..', 'test', 'fixtures', 'powerbi-pbix', 'net-revenue-by-nation-1997', 'Report');
@@ -180,6 +180,40 @@ describe("a report's visuals as query drafts", () => {
       ['cardVisual', 'reports/net-revenue-by-nation-1997.pbix#Page 1/Total net revenue, 1997', [], ['Total net revenue, 1997']],
       ['tableEx', 'reports/net-revenue-by-nation-1997.pbix#Page 1/Net revenue by nation, 1997', ['Nation'], ['Net revenue']],
     ]);
+  });
+
+  it("names, places and gives entities to each draft from the report, the same on every import (M9)", () => {
+    const drafted = reportDraftSources({ report: demoReport(), displayPath: 'reports/net-revenue-by-nation-1997.pbix', tables: [NATION, REVENUE], driver: 'snowflake' });
+    // The visual's own title as the report writes it; one domain for the report, its name; what each visual groups by.
+    expect(drafted.sources.map((source) => source.fromReport)).toEqual([
+      { name: 'Net revenue by nation, 1997', domain: 'net-revenue-by-nation-1997', entities: ['Nation'] },
+      { name: 'Line items shipped, 1997', domain: 'net-revenue-by-nation-1997', entities: [] },
+      { name: 'Total net revenue, 1997', domain: 'net-revenue-by-nation-1997', entities: [] },
+    ]);
+    // Again: nothing changes.
+    const again = reportDraftSources({ report: demoReport(), displayPath: 'reports/net-revenue-by-nation-1997.pbix', tables: [NATION, REVENUE], driver: 'snowflake' });
+    expect(again.sources.map((source) => source.fromReport)).toEqual(drafted.sources.map((source) => source.fromReport));
+    // The Import screen's domain, when the person gave one, is every draft's.
+    const finance = reportDraftSources({ report: demoReport(), displayPath: 'r.pbix', tables: [REVENUE], driver: 'snowflake', domain: 'finance' });
+    expect(new Set(finance.sources.map((source) => source.fromReport?.domain))).toEqual(new Set(['finance']));
+  });
+
+  it('names a shared draft by the first visual in the report with a title of its own', () => {
+    const report = demoReport();
+    // The table comes first and has its own title: the shared draft takes it, whatever the bar chart is called.
+    const table = report.questions.find((item) => item.visualType === 'tableEx')!;
+    const reordered = { ...report, questions: [{ ...table, title: 'Revenue table', titled: true }, ...report.questions.filter((item) => item !== table)] };
+    const drafted = reportDraftSources({ report: reordered, displayPath: 'r.pbix', tables: [REVENUE], driver: 'snowflake' });
+    expect(drafted.sources[0]!.fromReport!.name).toBe('Revenue table');
+    // With no title of its own, it is passed over for the bar chart's.
+    const untitled = { ...report, questions: [{ ...table, titled: false }, ...report.questions.filter((item) => item !== table)] };
+    expect(reportDraftSources({ report: untitled, displayPath: 'r.pbix', tables: [REVENUE], driver: 'snowflake' }).sources[0]!.fromReport!.name).toBe('Net revenue by nation, 1997');
+  });
+
+  it("writes a report's name as a domain", () => {
+    expect(reportDomain('net-revenue-by-nation-1997.pbix')).toBe('net-revenue-by-nation-1997');
+    expect(reportDomain('reports/Sales Dashboard FY24 (final).pbix')).toBe('sales-dashboard-fy24-final');
+    expect(reportDomain('???.pbix')).toBe('imported');
   });
 
   it('shares a draft only between visuals that ask the same: same table, groups, sums and filters', () => {

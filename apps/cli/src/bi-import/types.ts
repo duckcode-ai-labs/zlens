@@ -10,6 +10,23 @@ export interface ExtractedSqlSource {
   sourceKind: 'tableau-workbook' | 'powerbi-project';
   /** The parameters the file declares, with their current values as defaults. */
   parameters: ImportedSqlParameter[];
+  /** A report visual's draft (.pbix): its name, domain and entities, fixed by the report. */
+  fromReport?: ReportDraftMetadata;
+}
+
+/**
+ * What a Power BI visual's draft is called and where it belongs (Migration,
+ * M9). Read from the report, never guessed, so importing the same file again
+ * gives the same names, one domain and the same entities. AI writes only the
+ * description.
+ */
+export interface ReportDraftMetadata {
+  /** The visual's own title, as the report writes it. */
+  name: string;
+  /** One domain for every draft of the report: the Import screen's, else the report's name. */
+  domain: string;
+  /** What the visual groups by, as the draft names those columns; none for a card. */
+  entities: string[];
 }
 
 export interface ExtractedBiFile {

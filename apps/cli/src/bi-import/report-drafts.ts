@@ -2,7 +2,7 @@ import { getDialect } from '@zlens/core';
 import { sqlNamer } from '../import-metric-drafts.js';
 import { sqlLogicFingerprint } from '../sql-import-script.js';
 import { conditionColumns, questionWords, reportQuestionPath } from './powerbi-report.js';
-import type { BiLiteral, BiReport, BiReportCondition, BiReportQuestion, BiReportText, BiVisualFormat, BiVisualPosition, ExtractedSqlSource } from './types.js';
+import type { BiLiteral, BiReport, BiReportCondition, BiReportQuestion, BiReportText, BiVisualFormat, BiVisualPosition, ExtractedSqlSource, ReportDraftMetadata } from './types.js';
 import { andNames } from './types.js';
 
 /**
@@ -298,9 +298,12 @@ export function reportDraftSources(input: {
   tables: ReportDatabaseTable[] | null;
   picks?: Record<string, string>;
   driver: string;
+  /** The Import screen's domain. Without one, every draft of the report takes the report's name as its domain. */
+  domain?: string;
 }): ReportDrafts {
   const { report, displayPath } = input;
   const fileName = displayPath.split('/').pop() ?? displayPath;
+  const domain = input.domain?.trim() || reportDomain(fileName);
   const matches = matchReportTables(report, input.tables, input.picks ?? {}, input.driver);
   const result: ReportDrafts = { sources: [], skipped: [], tables: matches, drafts: [], pages: reportPages(report, fileName) };
   const byEntity = new Map(matches.map((match) => [match.entity, match]));
@@ -350,7 +353,9 @@ export function reportDraftSources(input: {
       ...(stated.length ? [`-- zlens-note: The visual's filters, kept in the SQL: ${stated.join('; ')}. Compared with the visual's export, they count as stated filters.`.replace(/[\r\n]+/g, ' ')] : []),
       ...notes.map((note) => `-- zlens-note: ${note}`),
     ];
-    result.sources.push({ path, content: `${header.join('\n')}\n${sql}\n`, sourceKind: 'powerbi-project', parameters: [] });
+    // Named, placed and described by the report (M9): the same on every import of the file.
+    const fromReport: ReportDraftMetadata = { name: group.name, domain, entities: reportEntities(primary) };
+    result.sources.push({ path, content: `${header.join('\n')}\n${sql}\n`, sourceKind: 'powerbi-project', parameters: [], fromReport });
     result.drafts.push({
       fingerprints: [sqlLogicFingerprint(sql)],
       name: group.name,
@@ -386,8 +391,8 @@ const TABLE_VISUAL = /^(tableEx|table|pivotTable|matrix)$/i;
 /**
  * The visuals grouped by what they ask, in report order. The draft takes its
  * columns' names from a table among them (what a table's export calls its
- * columns), else from the first; and its name from the first visual with a
- * title of its own.
+ * columns), else from the first; and its name from the first visual, in
+ * report order, with a title of its own (else the first visual's).
  */
 function sharedQuestions(questions: BiReportQuestion[]): Array<{ primary: BiReportQuestion; name: string; visuals: BiReportQuestion[] }> {
   const groups = new Map<string, BiReportQuestion[]>();
@@ -397,9 +402,23 @@ function sharedQuestions(questions: BiReportQuestion[]): Array<{ primary: BiRepo
   }
   return [...groups.values()].map((visuals) => {
     const primary = visuals.find((question) => TABLE_VISUAL.test(question.visualType)) ?? visuals[0]!;
-    const name = primary.titled ? primary.title : visuals.find((question) => question.titled)?.title ?? primary.title;
+    const name = (visuals.find((question) => question.titled) ?? visuals[0]!).title.replace(/\s+/g, ' ').trim();
     return { primary, name, visuals };
   });
+}
+
+/**
+ * The one domain of a report's drafts when the Import screen names none: the
+ * report's file name, as a domain is written (`net-revenue-by-nation-1997`).
+ */
+export function reportDomain(fileName: string): string {
+  const stem = fileName.split('/').pop()!.replace(/\.[^.]+$/, '');
+  return stem.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 64).replace(/-+$/, '') || 'imported';
+}
+
+/** A draft's entities: the columns its visual groups by, as the draft names them. A card groups by none. */
+function reportEntities(question: BiReportQuestion): string[] {
+  return Array.from(new Set(question.groupBy.map((field) => field.label.replace(/\s+/g, ' ').trim()).filter(Boolean)));
 }
 
 /** Each page of the report with its visuals and text boxes; Build this page puts them in order. */

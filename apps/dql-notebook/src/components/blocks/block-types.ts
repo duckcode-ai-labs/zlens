@@ -63,19 +63,42 @@ export function draftNameFromPath(path: string): string {
   return (path.split('/').pop() ?? path).replace(/\.dql$/, '');
 }
 
+/** Small words a cut name should not end on: "… revenue in the" reads as unfinished. */
+const TRAILING_SMALL_WORDS = new Set(['a', 'an', 'and', 'as', 'at', 'by', 'for', 'from', 'in', 'into', 'of', 'on', 'or', 'per', 'the', 'to', 'vs', 'with']);
+
 /**
- * A saved query name from a question, cut only between words:
- * "How many points did LeBron score?" → `how_many_points_did_lebron_score`.
- * A name cut mid-word ("…_golden_state_w") reads as a different query.
+ * A saved answer's default name: the question as a short title, at most `max` characters and cut only between
+ * words. "Which nations had the most net revenue in 1997?" → "Which nations had the most net revenue in 1997".
+ * It was the question in snake case (`which_nations_had_the_most_net_revenue_in_1997`), long and hard to read
+ * (Power BI run 2, bug 9).
  */
-export function savedQueryNameFromQuestion(question: string, max = 64): string {
-  const words = question.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim().split(/\s+/).filter(Boolean);
+export function savedQueryNameFromQuestion(question: string, max = 60): string {
+  const words = question.replace(/[?!.;:,\s]+$/u, '').trim().split(/\s+/).filter(Boolean);
   let name = '';
   for (const word of words) {
-    const next = name ? `${name}_${word}` : word;
+    const next = name ? `${name} ${word}` : word;
     if (next.length > max) break;
     name = next;
   }
   if (!name && words[0]) name = words[0].slice(0, max);
-  return (name || 'saved_answer').replace(/^(\d)/, 'q_$1');
+  if (name.length < words.join(' ').length) {
+    // Cut: end on a word that carries meaning, without a dangling comma.
+    const kept = name.split(' ');
+    while (kept.length > 1 && TRAILING_SMALL_WORDS.has(kept[kept.length - 1]!.toLowerCase().replace(/[^a-z]/g, ''))) kept.pop();
+    name = kept.join(' ').replace(/[,;:\-]+$/, '');
+  }
+  name = name.trim();
+  return name ? `${name.charAt(0).toUpperCase()}${name.slice(1)}` : 'Saved answer';
+}
+
+/**
+ * The name Save as saved query offers for an Ask answer: the answer's own name when it reads as one
+ * ("Net revenue by nation"), else its question as a short title. A name written for code
+ * (`ai_answer_net_revenue_by_nation_1997`) is never the default.
+ */
+export function askSaveDefaultName(question: string, artifactName?: string): string {
+  const named = artifactName?.trim();
+  if (named && /\s/.test(named) && named.length <= 60) return named;
+  if (question.trim()) return savedQueryNameFromQuestion(question);
+  return named ? savedQueryNameFromQuestion(named.replace(/[_-]+/g, ' ')) : 'Saved answer';
 }

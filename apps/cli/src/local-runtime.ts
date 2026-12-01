@@ -46271,7 +46271,8 @@ async function processDqlGenerationSessionForProject(
         return null;
       });
       if (aiPatch) {
-        patch = mergeDqlGenerationPatch(patch, aiPatch, candidate, evidence);
+        // A Power BI visual's draft keeps the name, domain and entities the report gave it (M9): AI writes only its description.
+        patch = mergeDqlGenerationPatch(patch, candidate.fromReport ? reportDraftAiPatch(aiPatch) : aiPatch, candidate, evidence);
         generatorName = provider.name;
         generationMode = 'ai';
       }
@@ -48070,7 +48071,8 @@ function deterministicDqlGenerationPatch(
   candidate: BlockStudioImportCandidate,
   evidence: DqlGenerationEvidence[],
 ): DqlGenerationPatch {
-  const domain = inferDqlGenerationDomain(candidate);
+  // A Power BI visual's draft has the one domain its report was given (M9).
+  const domain = candidate.fromReport ? candidate.domain : inferDqlGenerationDomain(candidate);
   const parameterized = parameterizeSqlForDqlImport(candidate.sql);
   // Report parameters the import found (`:start_date`, `DECLARE @since`) come
   // first; literals the SQL compares against are parameterized after them.
@@ -48103,7 +48105,8 @@ function deterministicDqlGenerationPatch(
     llmContext: deterministicDqlGenerationContext({ ...candidate, sql: parameterized.sql }, evidence),
     pattern: inferDqlGenerationPattern(parameterized.sql),
     grain,
-    entities: inferDqlGenerationEntities({
+    // A Power BI visual's entities are what it groups by, never names guessed from the schema or the context (M9).
+    entities: candidate.fromReport ? [...(candidate.entities ?? [])] : inferDqlGenerationEntities({
       grain,
       outputs,
       sourceTables: candidate.lineage.sourceTables,
@@ -48686,6 +48689,15 @@ function mergeGroundedDqlGenerationTerms(
     .filter((term): term is string => Boolean(term));
   const result = Array.from(new Set(merged)).slice(0, 16);
   return result.length > 0 ? result : undefined;
+}
+
+/**
+ * What AI may change on a Power BI visual's draft: its description only. Its
+ * name, domain and entities come from the report, so importing the same file
+ * again gives the same drafts (Migration, M9).
+ */
+function reportDraftAiPatch(aiPatch: DqlGenerationPatch): DqlGenerationPatch {
+  return aiPatch.description ? { description: aiPatch.description } : {};
 }
 
 function mergeDqlGenerationPatch(
