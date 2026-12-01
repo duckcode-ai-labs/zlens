@@ -10,8 +10,10 @@ import {
   importCandidateSaved,
   listBlockStudioImportSessions,
   loadBlockStudioImportSession,
+  nameWithFilterYears,
   parameterizeSqlForDqlImport,
   savedQueryProjectDomain,
+  sqlFilterYears,
   updateBlockStudioImportCandidate,
 } from './block-studio-import.js';
 import { withSavedQueryDomains, type ProjectDomains } from './bi-import/report-domain.js';
@@ -522,6 +524,22 @@ order by total_records;
     expect(listBlockStudioImportSessions(root)[0]).toMatchObject({ candidateCount: 3, savedCount: 2, rejectedCount: 1 });
     expect(importCandidateSaved({ reviewStatus: 'draft', draftSave: { status: 'error' } })).toBe(false);
     expect(importCandidateSaved({ reviewStatus: 'draft' })).toBe(false);
+  });
+
+  it('reads a column named for its year as a year filter, and keeps that year in a name (V18 p10)', () => {
+    expect(sqlFilterYears('SELECT NATION, SUM(NET_REVENUE) FROM TPCH_REVENUE WHERE SHIP_YEAR = 1996 GROUP BY NATION')).toEqual(['1996']);
+    expect(sqlFilterYears('SELECT COUNT(*) FROM opp WHERE o.fiscal_year IN (2025, 2026)')).toEqual(['2025', '2026']);
+    expect(sqlFilterYears('SELECT COUNT(*) FROM t WHERE "SHIP_YEAR" = 1997')).toEqual(['1997']);
+    // A year grouped or ordered by is not a filter, and a column only starting with "year" is not a year.
+    expect(sqlFilterYears('SELECT SHIP_YEAR, SUM(LINE_ITEMS) FROM t GROUP BY SHIP_YEAR ORDER BY SHIP_YEAR')).toEqual([]);
+    expect(sqlFilterYears('SELECT * FROM t WHERE year_id = 2016')).toEqual([]);
+
+    const sql = 'SELECT NATION, SUM(NET_REVENUE) AS NET_REVENUE FROM TPCH_REVENUE WHERE SHIP_YEAR = 1996 GROUP BY NATION';
+    expect(nameWithFilterYears('Net revenue by nation', sql)).toBe('Net revenue by nation, 1996');
+    expect(nameWithFilterYears('Net revenue by nation, 1996', sql)).toBe('Net revenue by nation, 1996');
+    expect(nameWithFilterYears('Opportunities won', 'SELECT COUNT(*) FROM opp WHERE fiscal_year IN (2025, 2026)')).toBe('Opportunities won, 2025 and 2026');
+    expect(nameWithFilterYears('Wins 2025-26', 'SELECT COUNT(*) FROM g WHERE season IN (2025, 2026)')).toBe('Wins 2025-26');
+    expect(nameWithFilterYears('Line items by ship year', 'SELECT SHIP_YEAR, SUM(LINE_ITEMS) FROM t GROUP BY SHIP_YEAR')).toBe('Line items by ship year');
   });
 
   it('files a saved query with no domain under the project domain its tables belong to', () => {

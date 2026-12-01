@@ -866,7 +866,7 @@ import {
   type DqlCandidateRecommendedAction,
   type DqlParameterDecision,
 } from './block-studio-import.js';
-import { blockQueryText, findImportedReportDraft, findImportedWorksheet, importDomainChosen, importDomainName, readBlockStudioImportCalculations, readProjectDomains, savedQueryProjectDomain } from './block-studio-import.js';
+import { blockQueryText, findImportedReportDraft, findImportedWorksheet, importDomainChosen, importDomainName, nameWithFilterYears, readBlockStudioImportCalculations, readProjectDomains, savedQueryProjectDomain, sqlFilterYears } from './block-studio-import.js';
 import { existingDomainFor, type ProjectDomains } from './bi-import/report-domain.js';
 import { buildReportPageApp, reportPageSavedQuery, reuseImportCandidate } from './migrate-page-app.js';
 import { comparisonLayer, compareOptionProblem, ComparisonStopped, ExportRefused, MAX_EXPORT_ROWS, queryFingerprint, runComparison } from './report-match/run.js';
@@ -48389,7 +48389,7 @@ function deterministicDqlGenerationContext(
     .map((item) => item.name)
     .filter(Boolean);
   const grain = extractDqlGenerationGroupByFields(candidate.sql);
-  const years = extractDqlGenerationYearFilters(candidate.sql);
+  const years = sqlFilterYears(candidate.sql);
   return [
     `Use after review for questions matching "${candidate.name}".`,
     grain.length > 0 ? `Grain: ${grain.join(', ')}.` : '',
@@ -48580,17 +48580,6 @@ function extractDqlGenerationFilterFields(sql: string): string[] {
   return [...filters].slice(0, 16);
 }
 
-function extractDqlGenerationYearFilters(sql: string): string[] {
-  const years = new Set<string>();
-  const cleaned = sql.replace(/--[^\n\r]*/g, ' ').replace(/\/\*[\s\S]*?\*\//g, ' ');
-  let match: RegExpExecArray | null;
-  const extractYear = /extract\s*\(\s*year\s+from\s+[^)]+\)\s*(?:=\s*([12][0-9]{3})|in\s*\(([^)]*)\))/gi;
-  while ((match = extractYear.exec(cleaned))) {
-    for (const year of (match[1] || match[2] || '').match(/[12][0-9]{3}/g) ?? []) years.add(year);
-  }
-  return Array.from(years).sort();
-}
-
 function splitDqlGenerationSqlList(value: string): string[] {
   const parts: string[] = [];
   let start = 0;
@@ -48646,7 +48635,7 @@ async function buildAiDqlGenerationPatch(
       parameters: candidate.lineage.parameters,
       warnings: candidate.warnings ?? candidate.lineage.warnings,
       grain: extractDqlGenerationGroupByFields(candidate.sql),
-        yearFilters: extractDqlGenerationYearFilters(candidate.sql),
+        yearFilters: sqlFilterYears(candidate.sql),
         parameterization: parameterizeSqlForDqlImport(candidate.sql),
       },
     context: {
@@ -48813,7 +48802,10 @@ function mergeDqlGenerationPatch(
   candidate: BlockStudioImportCandidate,
   evidence: DqlGenerationEvidence[],
 ): DqlGenerationPatch {
-  const name = override.name && !isWeakDqlGenerationName(override.name) ? override.name : base.name;
+  // A name AI wrote keeps the years the SQL keeps to: the year is what makes the question specific (V18 p10). A
+  // name it kept as given (a `-- name:` header, say) stays as written.
+  const aiName = override.name && !isWeakDqlGenerationName(override.name) ? override.name : undefined;
+  const name = !aiName ? base.name : aiName.trim().toLowerCase() === base.name?.trim().toLowerCase() ? aiName : nameWithFilterYears(aiName, candidate.sql);
   // A model told to keep status out of prose still sometimes writes "Review
   // required: …". The import keeps review state in the status and tags, so the
   // wording is taken out here; what is left must still describe the data.
