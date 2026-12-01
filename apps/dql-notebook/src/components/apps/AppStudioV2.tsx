@@ -5063,7 +5063,7 @@ export function ComponentInspector({ initialTab = 'data', tile, run, trust, page
       }
     }
     setVisualizationFeedback(null);
-    onUpdate({ viz: { ...tile.viz, type } });
+    onUpdate({ viz: { ...tile.viz, type }, ...kpiTileHeightPatch(tile, type) });
   };
   const savedDatasetVisualization = tile.query && dataset
     ? datasetTileVisualizationCompatibility(tile.query, tile.viz.type)
@@ -5120,7 +5120,10 @@ export function ComponentInspector({ initialTab = 'data', tile, run, trust, page
       ? <DatasetInteractionInspector tile={tile} page={page} pages={pages} sources={sources} descriptor={dataset} disabled={disabled} onChange={onUpdateInteractions} />
       : <p className="field-help">Click actions, cross-filters and drill-downs are available for tiles built from fields.</p>) : null}
     <footer className="inspector-footer">
-      <span className={`run-state ${run?.status === 'ok' ? 'ok' : run ? 'error' : ''}`}>{run ? run.status === 'ok' ? liveRowsLabel(rowCount ?? 0, run.result?.rows.length) : 'Last run failed' : 'Not run yet'}</span>
+      {(() => {
+        const state = inspectorRunState(tile, run, rowCount);
+        return state ? <span className={`run-state ${run?.status === 'ok' ? 'ok' : run ? 'error' : ''}`}>{state}</span> : <span />;
+      })()}
       <button type="button" className="delete-component" onClick={onDelete}><Trash2 size={14} /> Remove</button>
     </footer>
     <small className="inspector-id">{pageId} / {tile.i}</small>
@@ -5677,6 +5680,32 @@ function proposalSummaryText(page: ProposedPage): { text: string; removed: numbe
 }
 
 /** "Live · 935 rows", and "· first 500 loaded" when the tile holds only the first rows. */
+/**
+ * What a tile's settings say about its last run. A text or heading tile runs nothing, so it says nothing (V18 p8:
+ * a new Text tile said "Not run yet").
+ */
+export function inspectorRunState(
+  tile: Pick<AppStudioBuildDraft['pages'][number]['layout']['items'][number], 'text' | 'viz'>,
+  run: { status: string; result?: { rows: unknown[] } } | undefined,
+  rowCount: number | undefined,
+): string | null {
+  if (tile.text || tile.viz.type === 'text' || tile.viz.type === 'heading') return null;
+  if (!run) return 'Not run yet';
+  return run.status === 'ok' ? liveRowsLabel(rowCount ?? 0, run.result?.rows.length) : 'Last run failed';
+}
+
+/**
+ * A tile switched to a KPI shows one number, so it takes a KPI's height rather than keeping a chart's tall box
+ * with the number at its foot (V18 p8). Other switches keep the size the author set.
+ */
+export function kpiTileHeightPatch(
+  tile: Pick<AppStudioBuildDraft['pages'][number]['layout']['items'][number], 'h' | 'viz'>,
+  type: string,
+): { h: number } | Record<string, never> {
+  const isKpi = (value: string) => value === 'kpi' || value === 'single_value';
+  return isKpi(type) && !isKpi(String(tile.viz.type)) && tile.h > 2 ? { h: 2 } : {};
+}
+
 export function liveRowsLabel(rowCount: number, loaded?: number): string {
   const base = `Live · ${rowCount.toLocaleString('en-US')} ${rowCount === 1 ? 'row' : 'rows'}`;
   return typeof loaded === 'number' && loaded < rowCount ? `${base} · first ${loaded.toLocaleString('en-US')} loaded` : base;

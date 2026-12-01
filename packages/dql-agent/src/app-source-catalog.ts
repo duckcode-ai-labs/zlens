@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
-import { resolve } from 'node:path';
+import { readFileSync, statSync } from 'node:fs';
+import { join, resolve } from 'node:path';
 import type {
   AppBuildSourceCapabilities,
   AppBuildSourceLifecycle,
@@ -7,8 +8,8 @@ import type {
   DatasetDescriptor,
   MetricCapabilityContract,
 } from '@zlens/core';
-import { normalizeDatasetDescriptor, normalizeMetricCapabilityContract } from '@zlens/core';
-import { namedInRequest, namedInRequestFirst } from './app-builder-source-match.js';
+import { blockCompanionRelativePath, normalizeDatasetDescriptor, normalizeMetricCapabilityContract } from '@zlens/core';
+import { importOriginNamedInRequest, namedInRequest, namedInRequestFirst } from './app-builder-source-match.js';
 import {
   acquireActiveKnowledgeSnapshot,
   type MetadataObject,
@@ -59,6 +60,11 @@ export interface AppSourceCatalogRecord {
   check?: AppSourceCheck;
   score?: number;
   reasons: string[];
+  /**
+   * Where an import read this saved query from, as its companion YAML records it: `powerbi-project` and the
+   * `.pbix` path for a Power BI draft. Absent when it was not imported.
+   */
+  importedFrom?: { kind: string; path?: string };
 }
 
 export interface AppSourceCatalogQuery {
@@ -116,14 +122,66 @@ export function registerAppSourceRecordDecorator(projectRoot: string, decorate: 
 }
 
 function decorateRecord(projectRoot: string, record: AppSourceCatalogRecord): AppSourceCatalogRecord {
+  const imported = withImportOrigin(projectRoot, record);
   const decorate = recordDecorators.get(resolve(projectRoot));
-  if (!decorate) return record;
+  if (!decorate) return imported;
   try {
-    return decorate(record);
+    return decorate(imported);
+  } catch {
+    return imported;
+  }
+}
+
+const importOriginCache = new Map<string, { mtimeMs: number; origin?: { kind: string; path?: string } }>();
+
+/**
+ * A saved query's import origin ("From Power BI · net-revenue-by-nation-1997.pbix"), read from the `import:`
+ * record of its companion YAML, so Describe with AI can pick the queries "the Power BI report" names (V18 p8).
+ */
+function withImportOrigin(projectRoot: string, record: AppSourceCatalogRecord): AppSourceCatalogRecord {
+  if (record.kind !== 'block' || record.importedFrom || !record.sourcePath) return record;
+  try {
+    const companion = blockCompanionRelativePath(projectRoot, record.sourcePath);
+    if (!companion) return record;
+    const path = join(projectRoot, companion);
+    const mtimeMs = statSync(path).mtimeMs;
+    let cached = importOriginCache.get(path);
+    if (!cached || cached.mtimeMs !== mtimeMs) {
+      cached = { mtimeMs, ...(() => {
+        const origin = readImportOrigin(readFileSync(path, 'utf-8'));
+        return origin ? { origin } : {};
+      })() };
+      if (importOriginCache.size > 2_000) importOriginCache.clear();
+      importOriginCache.set(path, cached);
+    }
+    return cached.origin ? { ...record, importedFrom: cached.origin } : record;
   } catch {
     return record;
   }
 }
+
+/** The `sourceKind` and `sourcePath` under a companion YAML's top-level `import:` key. */
+export function readImportOrigin(yaml: string): { kind: string; path?: string } | undefined {
+  let inImport = false;
+  let kind: string | undefined;
+  let path: string | undefined;
+  for (const line of yaml.split('\n')) {
+    if (!inImport) {
+      inImport = /^import:\s*$/.test(line);
+      continue;
+    }
+    if (!/^[ \t]/.test(line)) break;
+    const match = line.match(/^\s+(sourceKind|sourcePath):\s*(.*)$/);
+    if (!match) continue;
+    const value = match[2]!.trim().replace(/^(['"])(.*)\1$/, '$2').replace(/\\(["\\])/g, '$1');
+    if (!value) continue;
+    if (match[1] === 'sourceKind') kind = value;
+    else path = value;
+  }
+  if (!kind && !path) return undefined;
+  return { kind: kind ?? 'sql', ...(path ? { path } : {}) };
+}
+
 const DEFAULT_LIFECYCLES: AppBuildSourceLifecycle[] = [
   'certified',
   'review',
@@ -407,8 +465,20 @@ export function shortlistAppSources(
       sourcePolicy: options.sourcePolicy,
     }).items.filter((item) => allowed(item) && item.trust === 'certified')).filter((item) => namedInRequest(prompt, item)).slice(0, 4)
     : [];
-  const namedIds = new Set(named.map((item) => item.sourceId));
-  const matched = [...named, ...rankAppSourcesByTrust(primary.items.filter((item) => allowed(item) && !namedIds.has(item.sourceId)).slice(0, limit))].slice(0, limit);
+  // Certified saved queries drafted from the report a request names ("the same numbers as the Power BI report")
+  // come before anything else: their own names rarely share a word with such a request (V18 p8: 0 picked).
+  const imported = prompt.trim()
+    ? queryAppSourceCatalog(projectRoot, {
+      limit: 100,
+      lifecycles: ['certified'],
+      domains: options.domains,
+      sourcePolicy: options.sourcePolicy,
+    }).items.filter((item) => allowed(item) && item.trust === 'certified' && importOriginNamedInRequest(prompt, item)).slice(0, 6)
+    : [];
+  const importedIds = new Set(imported.map((item) => item.sourceId));
+  const namedFirst = [...imported, ...named.filter((item) => !importedIds.has(item.sourceId))];
+  const namedIds = new Set(namedFirst.map((item) => item.sourceId));
+  const matched = [...namedFirst, ...rankAppSourcesByTrust(primary.items.filter((item) => allowed(item) && !namedIds.has(item.sourceId)).slice(0, limit))].slice(0, limit);
   if (matched.length >= limit) return { ...primary, items: matched, nextCursor: undefined };
   const fallback = queryAppSourceCatalog(projectRoot, {
     limit: fetchLimit,

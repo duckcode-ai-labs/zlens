@@ -3796,6 +3796,8 @@ export interface AppStudioBuildDraft {
   previewReceipt?: { id: string; pageId: string; revision: number; snapshotId: string; filterFingerprint: string; resultFingerprint: string; createdAt: string };
   preflightReceipt?: { id: string; revision: number; proposalHash: string; sourceFingerprint: string; createdAt: string };
   publishedFingerprint?: string;
+  /** Listed drafts only: certified tiles whose old report differs since they were certified (V18 p8). */
+  differingSinceCertified?: number;
   createdAt: string;
   updatedAt: string;
 }

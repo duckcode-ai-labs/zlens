@@ -102,7 +102,7 @@ import { semanticApprovalState } from './app-semantic-approval';
 import { relativeAge } from './reader-trust';
 import { APP_LINK_COPIED, COPY_APP_LINK, DELETED_NOTE, NOT_PUBLISHED_YET, NOT_PUBLISHED_YET_ONLY_YOU, UNPUBLISHED_CHANGES, deleteAppWords } from './app-studio-words';
 import { draftCardTrustText } from './app-studio-publish-readiness';
-import { allDataCertifiedLabel, appCardSeal, appCertificationRollup, appRunTrustAcrossPages, unpublishedChangesText, type AppRunTrust } from './app-certification';
+import { allDataCertifiedLabel, appCardSeal, appCertificationRollup, appRunTrustAcrossPages, differingTilesText, unpublishedChangesText, type AppRunTrust } from './app-certification';
 import type { AppTrustSummary } from '@zlens/core/apps/reader-trust';
 import { beginPersistedAppWorkspaceLoad, resolvePersistedWorkspaceMetadata, type WorkspaceDashboardSummary } from './app-workspace-loader';
 import {
@@ -1421,6 +1421,9 @@ export function appCardUpdated(at: string | undefined, nowMs: number = Date.now(
   return Number.isFinite(ms) ? relativeAge(ms, nowMs) : '—';
 }
 
+/** An App card's label for an App only its owner can see, published or not. */
+export const APP_VISIBILITY_ONLY_YOU = 'Only you';
+
 /** The card's extra signals: only counts above zero, in plain words. */
 export function appCardSignals(input: { draftCount: number; researchCount: number; aiPinCount: number }): string[] {
   const out: string[] = [];
@@ -1450,7 +1453,7 @@ export function mergeDraftsIntoAppCards<D extends Pick<AppStudioBuildDraft, 'id'
   return { standaloneDrafts, draftByAppId };
 }
 
-function AppDraftCard({ draft, onOpen }: { draft: AppStudioBuildDraft; onOpen: () => void }) {
+export function AppDraftCard({ draft, onOpen }: { draft: AppStudioBuildDraft; onOpen: () => void }) {
   // Open checks only: "needs certifying" reminders older drafts kept are not checks (T3).
   const openChecks = draft.reviewTasks.some((task) => task.status === 'open' && !isTrustReminderTaskId(task.id));
   const domain = draft.pages[0]?.metadata.domain || 'Local workspace';
@@ -1460,14 +1463,21 @@ function AppDraftCard({ draft, onOpen }: { draft: AppStudioBuildDraft; onOpen: (
   // The same tile count the editor header and Publish show (F04).
   const trustText = draftCardTrustText(draft);
   const status = openChecks ? 'Checks to finish' : ofPublishedApp ? 'Unpublished changes' : NOT_PUBLISHED_YET;
+  // The card says what the page says (V18 p8), from the receipts the published Apps' cards read.
+  const differing = draft.differingSinceCertified ?? 0;
   return (
     <article className="dql-app-card dql-app-draft-card">
       <div className="dql-app-card-body" onClick={onOpen} role="button" tabIndex={0} onKeyDown={(event) => { if (event.key === 'Enter' || event.key === ' ') onOpen(); }}>
         <div className="dql-app-card-top">
-          <div className="dql-app-card-labels"><span className="dql-app-eyebrow">{domain}</span><span className="dql-app-visibility private" title="Only you can see it until you publish it"><ShieldCheck size={12} /> Only you</span></div>
+          <div className="dql-app-card-labels"><span className="dql-app-eyebrow">{domain}</span><span className="dql-app-visibility private" title="Only you can see it until you publish it"><ShieldCheck size={12} /> {APP_VISIBILITY_ONLY_YOU}</span></div>
           <span className="dql-app-draft-mark"><LayoutDashboard size={15} /></span>
         </div>
         <StatusSeal tone={openChecks ? 'draft' : 'agentic'} title={trustText ? 'How many of this App\'s tiles are certified. Each tile says Certified (by whom, and when) or Not certified yet.' : undefined}>{trustText ? `${status} · ${trustText}` : status}</StatusSeal>
+        {differing > 0 ? (
+          <span className="dql-app-card-warning" role="status" title="A certified tile's old report changed since it was certified. Open the App to see which.">
+            <AlertTriangle size={12} aria-hidden="true" /> {differingTilesText(differing)}
+          </span>
+        ) : null}
         <h3>{draft.name}</h3>
         <p>{cleanStakeholderCopy(draft.frame.goal || 'A private App draft ready to shape in Studio.')}</p>
         <div className="dql-app-card-mini">
@@ -1529,7 +1539,8 @@ function AppCard({
         <div className="dql-app-card-top">
           <div className="dql-app-card-labels">
             <span className="dql-app-eyebrow">{app.domain || 'Domain'}</span>
-            <span className={`dql-app-visibility ${shared ? 'shared' : 'private'}`}>{shared ? <Users size={12} /> : <ShieldCheck size={12} />}{shared ? 'Shared' : 'Private'}</span>
+            {/* One label for one state (V18 p8: "Only you" on a new App's card, "Private" on a published one). */}
+            <span className={`dql-app-visibility ${shared ? 'shared' : 'private'}`} title={shared ? undefined : 'Only you can see it until you share it'}>{shared ? <Users size={12} /> : <ShieldCheck size={12} />}{shared ? 'Shared' : APP_VISIBILITY_ONLY_YOU}</span>
           </div>
           <button
             type="button"

@@ -26,6 +26,7 @@
  * Anything that fails a check is simply not offered.
  */
 import { analyzeSqlReferences } from '@zlens/core';
+import { matchSqlOutputColumn } from './sql-output-columns.js';
 
 /** Clauses that must come AFTER the WHERE clause we are extending or adding. */
 const TRAILING_CLAUSES = [
@@ -199,6 +200,15 @@ export function dashboardFilterableResultColumns(
   for (const dimension of declaredDimensions) {
     const column = byNormalizedResult.get(normalizeResultColumn(dimension));
     if (!column) continue;
+    merged.set(normalizeResultColumn(column), { column, predicateTarget: column });
+  }
+  // An output that only renames one source column (`n_name AS nation`, `NATION AS "Nation"`) is that
+  // column under another name: the wrapper filters it by its output name, so it is as safe as its source.
+  for (const column of resultColumns) {
+    if (merged.has(normalizeResultColumn(column))) continue;
+    const match = matchSqlOutputColumn(sql, column);
+    if (match.kind !== 'found' || !match.column.source || match.column.name.toLowerCase() !== column.toLowerCase()) continue;
+    if (filterableResultColumns(sql, [match.column.source], dialect).length === 0) continue;
     merged.set(normalizeResultColumn(column), { column, predicateTarget: column });
   }
   return [...merged.values()];

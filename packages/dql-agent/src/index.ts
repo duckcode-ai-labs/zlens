@@ -278,7 +278,11 @@ export {
   readableSourceTitle,
   sourceAnswersQuestion,
   questionGroundedInRequest,
+  importOriginNamedInRequest,
+  importOriginWords,
 } from './app-builder-source-match.js';
+export { asIsResultShape } from './app-builder-result-shape.js';
+export type { AsIsResultShape } from './app-builder-result-shape.js';
 export {
   DATASET_PROOF_RELATIVE_PATH,
   LOCAL_DATASET_PROOF_RELATIVE_PATH,

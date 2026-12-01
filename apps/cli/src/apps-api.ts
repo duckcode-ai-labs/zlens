@@ -5,6 +5,7 @@
  */
 
 import { closeSync, constants as fsConstants, cpSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readdirSync, readlinkSync, renameSync, rmSync, statSync, writeFileSync, type Dirent, type Stats } from 'node:fs';
+import type { AppDraftLineageInput } from './app-draft-lineage.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { join, dirname, relative, basename, sep } from 'node:path';
 import type { IncomingMessage, ServerResponse } from 'node:http';
@@ -540,7 +541,7 @@ export async function handleAppsApi(ctx: Ctx): Promise<boolean> {
           }
         },
       );
-      sendJson(res, 200, { ok: true, drafts });
+      sendJson(res, 200, { ok: true, drafts: withDraftDrift(projectRoot, drafts) });
     } finally {
       storage.close();
     }
@@ -2347,13 +2348,38 @@ export function tilesDifferingSinceCertified(
     for (const tile of page.layout.items) {
       if (tile.text) continue;
       const blockName = tile.block && 'blockId' in tile.block ? tile.block.blockId : undefined;
-      const path = (tile.sourceId ? sources.get(tile.sourceId)?.sourcePath : undefined) ?? (blockName ? pathByName.get(blockName) : undefined);
+      const blockRef = tile.block && 'ref' in tile.block && tile.block.ref?.endsWith('.dql') ? tile.block.ref : undefined;
+      const path = (tile.sourceId ? sources.get(tile.sourceId)?.sourcePath : undefined) ?? (blockName ? pathByName.get(blockName) : undefined) ?? blockRef;
       if (!path) continue;
       if (!differs.has(path)) differs.set(path, Boolean(blockCertificationByline(projectRoot, path)?.reportDiffersSince));
       if (differs.get(path)) count += 1;
     }
   }
   return count;
+}
+
+/**
+ * Each listed draft's count of certified tiles whose old report differs since they were certified, from the same
+ * receipts the published Apps' cards read (V18 p8: a hand-built App's card said "All tiles certified" with no
+ * warning while its page said "2 tiles differ"). Shown on its card; never stored.
+ */
+function withDraftDrift<D extends Pick<AppBuildDraft, 'pages' | 'sources'>>(projectRoot: string, drafts: D[]): Array<D & { differingSinceCertified?: number }> {
+  if (drafts.length === 0) return drafts;
+  let blocks: ReturnType<typeof collectBlockCandidates>;
+  try {
+    blocks = collectBlockCandidates(projectRoot);
+  } catch {
+    return drafts;
+  }
+  const differsByPath = new Map<string, boolean>();
+  return drafts.map((draft) => {
+    try {
+      const differing = tilesDifferingSinceCertified(projectRoot, draft.pages, new Map(draft.sources.map((source) => [source.id, source])), blocks, differsByPath);
+      return differing > 0 ? { ...draft, differingSinceCertified: differing } : draft;
+    } catch {
+      return draft;
+    }
+  });
 }
 
 function collectAppsList(projectRoot: string): AppListEntry[] {
@@ -4629,6 +4655,7 @@ export async function proposeAppBuildDraftOperations(
   }
   if (!initialPage) throw new Error('The App draft needs a page before AI can compose it.');
   const {
+    asIsResultShape,
     ensureAgentProjectReady,
     planAppBuildBrief,
     plannedComponentCoversRequirement,
@@ -4768,7 +4795,9 @@ export async function proposeAppBuildDraftOperations(
     const certified = source.lifecycle === 'certified';
     const descriptor = source.capabilities.dataset;
     let query: TileQuery | undefined;
-    let viz: DashboardGridItem['viz'] = { type: component.view };
+    // A saved query shown as it is draws the columns its plan names (V18 p8: Nation by Net revenue).
+    const axes = component.axes ? Object.fromEntries(Object.entries(component.axes).filter(([, value]) => Boolean(value))) : {};
+    let viz: DashboardGridItem['viz'] = { type: component.view, ...(Object.keys(axes).length ? { options: axes } : {}) };
     // A saved query's result fields (design D1) without a field query show its result as it is.
     if (descriptor && (component.query !== undefined || !descriptor.result)) {
       const normalized = normalizeTileQuery(component.query);
@@ -4831,12 +4860,14 @@ export async function proposeAppBuildDraftOperations(
     const sectionId = plannedPage?.sections.find((section) => section.componentIds.includes(component.id))?.id;
     // The planner's one-line reason travels with the tile so the review can say why.
     const rationale = cleanString(component.rationale).slice(0, 500);
+    // One row shown as it is needs no tall box (V18 p8: one-row tables were tall and empty).
+    const oneRow = !query && Boolean(asIsResultShape(source)?.oneRow);
     const tile: DashboardGridItem = {
       i: tileId,
       x: (itemIndex % 2) * 6,
       y: pageState.structuralItems.reduce((max, item) => Math.max(max, item.y + item.h), 0) + Math.floor(itemIndex / 2) * 4,
       w: viz.type === 'kpi' || viz.type === 'single_value' ? 3 : 6,
-      h: viz.type === 'kpi' || viz.type === 'single_value' ? 2 : 4,
+      h: viz.type === 'kpi' || viz.type === 'single_value' || oneRow ? 2 : 4,
       sourceId: source.sourceId,
       sourceRevision: source.sourceRevision,
       ...(query ? { query } : { block: { ref: source.executionRef } }),
@@ -8516,6 +8547,39 @@ export function appIdNewToHistory(
     if (!used.has(candidate.toLowerCase())) return { ...identity, appId: candidate };
   }
   return { ...identity, appId: `${identity.appId}-${Date.now().toString(36)}` };
+}
+
+/**
+ * Each App of this person's that is not published yet, with the saved queries its tiles read, for Lineage (V18 p8:
+ * a hand-built App was missing from its query's graph). A draft of a published App is that App's, already in the
+ * graph; a Describe with AI plan nobody built is not an App.
+ */
+export function appDraftsForLineage(projectRoot: string): AppDraftLineageInput[] {
+  if (!existsSync(defaultLocalAppsDbPath(projectRoot))) return [];
+  const storage = openAppStorage(projectRoot);
+  try {
+    return storage.listAppBuildDrafts().flatMap((draft): AppDraftLineageInput[] => {
+      if (draft.baseApp || draft.state === 'project_published') return [];
+      if (isUnkeptAppDraft(draft, 0) && isUnkeptAppDraft(draft, appDraftContentEditCount(storage.listAppBuildOperations(draft.id)))) return [];
+      const sources = new Map(draft.sources.map((source) => [source.id, source]));
+      const blockNames = new Set<string>();
+      const blockPaths = new Set<string>();
+      for (const page of draft.pages) {
+        for (const tile of page.layout.items) {
+          if (tile.text) continue;
+          if (tile.block && 'blockId' in tile.block) blockNames.add(tile.block.blockId);
+          else if (tile.block?.ref) blockPaths.add(tile.block.ref);
+          const source = tile.sourceId ? sources.get(tile.sourceId) : undefined;
+          if (source?.sourcePath) blockPaths.add(source.sourcePath);
+          else if (source?.sourceRef.endsWith('.dql')) blockPaths.add(source.sourceRef);
+        }
+      }
+      const domain = draft.pages[0]?.metadata.domain;
+      return [{ id: draft.id, name: draft.name, ...(domain ? { domain } : {}), blockNames: [...blockNames], blockPaths: [...blockPaths] }];
+    });
+  } finally {
+    storage.close();
+  }
 }
 
 /**

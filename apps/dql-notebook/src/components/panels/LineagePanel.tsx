@@ -465,7 +465,7 @@ export function LineagePanel({ variant = 'sidebar' }: { variant?: 'sidebar' | 'p
             <Section title="Saved queries" nodes={grouped.blocks} t={t} onSelect={handleSelectNode} secondaryFor={secondaryForNode} />
             <Section title="Metrics" nodes={grouped.metrics} t={t} onSelect={handleSelectNode} secondaryFor={secondaryForNode} />
             <Section title="Dimensions" nodes={grouped.dimensions} t={t} onSelect={handleSelectNode} secondaryFor={secondaryForNode} />
-            <Section title="Dashboards" nodes={grouped.dashboards} t={t} onSelect={handleSelectNode} secondaryFor={secondaryForNode} />
+            <Section title="App pages" nodes={grouped.dashboards} t={t} onSelect={handleSelectNode} secondaryFor={secondaryForNode} />
             <Section title="Notebooks" nodes={grouped.notebooks} t={t} onSelect={handleSelectNode} secondaryFor={secondaryForNode} />
             <Section title="Apps" nodes={grouped.apps} t={t} onSelect={handleSelectNode} secondaryFor={secondaryForNode} />
             <Section title="Charts" nodes={grouped.charts} t={t} onSelect={handleSelectNode} secondaryFor={secondaryForNode} />

@@ -203,3 +203,119 @@ SELECT date_trunc('month', ordered_at) AS month, SUM(price) AS revenue FROM sale
     expect(payload.error).toMatch(/plain result column/);
   });
 });
+
+describe('App page run: a Nation filter on a Power BI draft (V18 p8 item 1)', () => {
+  const tempDirs: string[] = [];
+  afterEach(() => {
+    while (tempDirs.length > 0) rmSync(tempDirs.pop()!, { recursive: true, force: true });
+  });
+
+  function project(): { root: string; nationTile: string; totalTile: string } {
+    const root = mkdtempSync(join(tmpdir(), 'zlens-viewer-filter-pbi-'));
+    tempDirs.push(root);
+    writeFileSync(join(root, 'dql.config.json'), '{}\n');
+    const blockDir = join(root, 'blocks', 'revenue');
+    mkdirSync(blockDir, { recursive: true });
+    writeFileSync(join(blockDir, 'net-revenue-by-nation-1997.dql'), `block "Net revenue by nation, 1997" {
+  domain = "revenue"
+  type = "custom"
+  status = "certified"
+  owner = "owner@local"
+  params { ship_year: number = 1997 }
+  parameterPolicy { ship_year = "dynamic" }
+  query = """
+SELECT NATION AS "Nation", SUM(NET_REVENUE) AS "Net revenue" FROM ZLENS_REVIEW.TPCH.TPCH_REVENUE WHERE SHIP_YEAR = \${ship_year} GROUP BY NATION ORDER BY "Net revenue" DESC
+  """
+  visualization { chart = "bar" }
+}\n`);
+    writeFileSync(join(blockDir, 'total-net-revenue-1997.dql'), `block "Total net revenue, 1997" {
+  domain = "revenue"
+  type = "custom"
+  status = "certified"
+  owner = "owner@local"
+  query = """
+SELECT SUM(NET_REVENUE) AS "Total net revenue" FROM ZLENS_REVIEW.TPCH.TPCH_REVENUE WHERE SHIP_YEAR = 1997
+  """
+  visualization { chart = "kpi" }
+}\n`);
+    const created = createAppPackage(root, {
+      name: 'Net revenue by nation 1997',
+      domain: 'revenue',
+      owners: ['owner@local'],
+      tags: [],
+      selectedBlockIds: ['Net revenue by nation, 1997', 'Total net revenue, 1997'],
+    });
+    if (!created.ok) throw new Error(created.error);
+    const dashboard = JSON.parse(readFileSync(join(root, 'apps/net-revenue-by-nation-1997/dashboards/overview.dqld'), 'utf-8')) as {
+      layout: { items: Array<{ i: string; block?: { blockId?: string; ref?: string } }> };
+    };
+    const tileFor = (name: string) => dashboard.layout.items.find((item) => JSON.stringify(item.block ?? {}).includes(name))!.i;
+    return { root, nationTile: tileFor('nation'), totalTile: tileFor('Total') };
+  }
+
+  async function run(root: string, body: unknown): Promise<{ status: number; payload: any; sql: string[] }> {
+    const sql: string[] = [];
+    // Snowflake's rule: a quoted alias is case-sensitive, so an unquoted `_dql_filter.NATION` never finds "Nation".
+    const executor = {
+      executeQuery: vi.fn(async (statement: string) => {
+        sql.push(statement);
+        const unquoted = statement.match(/_dql_filter\.([A-Za-z_][A-Za-z0-9_]*)/i);
+        if (unquoted) throw new Error(`SQL compilation error: error line 9 at position 47 invalid identifier '_DQL_FILTER.${unquoted[1]!.toUpperCase()}'`);
+        if (statement.includes('"Total net revenue"')) {
+          return { columns: ['Total net revenue'], rows: [{ 'Total net revenue': 33116752392.08 }], rowCount: 1, sql: statement };
+        }
+        const rows = statement.includes('_dql_filter."Nation"')
+          ? [{ Nation: 'FRANCE', 'Net revenue': 1362123458.19 }]
+          : [{ Nation: 'FRANCE', 'Net revenue': 1362123458.19 }, { Nation: 'CHINA', 'Net revenue': 1355017930.9 }];
+        return { columns: ['Nation', 'Net revenue'], rows, rowCount: rows.length, sql: statement };
+      }),
+    } as unknown as QueryExecutor;
+    let server: Server | undefined;
+    try {
+      const port = await startLocalServer({
+        rootDir: root,
+        projectRoot: root,
+        executor,
+        connection: { driver: 'snowflake' } as never,
+        preferredPort: 0,
+        captureServer: (created) => { server = created; },
+      });
+      const response = await fetch(`http://127.0.0.1:${port}/api/apps/net-revenue-by-nation-1997/dashboards/overview/run`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+      return { status: response.status, payload: await response.json(), sql };
+    } finally {
+      await new Promise<void>((resolve) => server ? server.close(() => resolve()) : resolve());
+    }
+  }
+
+  it('offers Nation, narrows the nation tile with the quoted column, and runs no repair', async () => {
+    const { root, nationTile, totalTile } = project();
+    const first = await run(root, { variables: {} });
+    expect(first.status, JSON.stringify(first.payload)).toBe(200);
+    const offered = first.payload.tiles.find((tile: { tileId: string }) => tile.tileId === nationTile);
+    expect(offered.filterableColumns).toEqual([expect.objectContaining({ column: 'Nation' })]);
+
+    const { status, payload, sql } = await run(root, {
+      variables: { Nation: 'FRANCE' },
+      viewerFilters: [{ column: 'Nation', values: ['FRANCE'], tileIds: [nationTile] }],
+    });
+    expect(status, JSON.stringify(payload)).toBe(200);
+    const nation = payload.tiles.find((tile: { tileId: string }) => tile.tileId === nationTile);
+    const total = payload.tiles.find((tile: { tileId: string }) => tile.tileId === totalTile);
+    expect(nation.status, JSON.stringify(nation)).toBe('ok');
+    expect(nation.repair).toBeUndefined();
+    expect(nation.trustState).toBe('certified');
+    expect(nation.filters.applied).toEqual(expect.arrayContaining([expect.objectContaining({ filter: 'Nation', mode: 'predicate' })]));
+    expect(nation.artifact.sql).toContain('_dql_filter."Nation" = $');
+    expect(nation.result.rows).toEqual([expect.objectContaining({ Nation: 'FRANCE' })]);
+    // The card without a Nation column keeps its scope and says so.
+    expect(total.status).toBe('ok');
+    expect(total.filters.skipped).toEqual(expect.arrayContaining([expect.objectContaining({ filter: 'Nation', code: 'not_linked' })]));
+    const text = JSON.stringify(payload);
+    expect(text).not.toMatch(/invalid identifier|bounded repair|ADDITIVITY_EVIDENCE_MISSING/);
+    expect(sql.join('\n')).not.toContain('FRANCE');
+  });
+});
