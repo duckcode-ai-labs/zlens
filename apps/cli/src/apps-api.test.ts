@@ -625,9 +625,14 @@ describe('Apps command center API helpers', () => {
     const long = createStoredAppBuildDraft(root, { goal: 'Supercalifragilistic expialidocious overview of everything anyone could possibly want to know', authoringMode: 'ai', template: 'operational_dashboard' });
     expect(plannedAppName(root, long, undefined, ['Warriors PPG Regular vs Playoffs 2016'])).toBe('Warriors PPG Regular vs Playoffs 2016');
     expect(plannedAppName(root, long, undefined, ['Warriors Wins', 'Warriors PPG 2016'])).toBe('Warriors Wins and Warriors PPG 2016');
-    // A title another App already has is numbered.
+    // A title another App already has gives way to the request's own name (V18 p9), never a number when that is free.
     createStoredAppBuildDraft(root, { name: 'Warriors scoring', goal: 'Scoring', authoringMode: 'manual' });
-    expect(plannedAppName(root, draft, 'Warriors scoring', [])).toBe('Warriors scoring (2)');
+    expect(plannedAppName(root, draft, 'Warriors scoring', [])).toBeUndefined();
+    expect(plannedAppName(root, draft, 'warriors-scoring!', [])).toBeUndefined();
+    // A request cut short names nothing: the picks do; a number only when they are taken too.
+    expect(plannedAppName(root, long, 'Warriors Scoring', ['Warriors Wins', 'Warriors PPG 2016'])).toBe('Warriors Wins and Warriors PPG 2016');
+    createStoredAppBuildDraft(root, { name: 'Warriors wins and Warriors PPG 2016', goal: 'Both', authoringMode: 'manual' });
+    expect(plannedAppName(root, long, 'Warriors Scoring', ['Warriors Wins', 'Warriors PPG 2016'])).toBe('Warriors Scoring (2)');
 
     const sources = new Map([
       ['wins', { name: 'Warriors Regular Season Wins 2014 2018', certified: true, kind: 'saved query' as const }],

@@ -564,6 +564,33 @@ describe('queryLineage', () => {
     expect(ids.has('table:orders')).toBe(false);
   });
 
+  // New-user test V18 p9: the revenue domain holds the saved query and an App that reads it through its page;
+  // that domain-to-App edge, drawn behind an App not published yet, read as one App feeding the other.
+  it('keeps only the edges of a path through the focus', () => {
+    const graph = buildLineageGraph(
+      [{ name: 'Net revenue by nation', sql: 'SELECT * FROM lineitem', domain: 'revenue' }],
+      [],
+      [],
+      {
+        dashboards: [{ name: 'net-revenue-page', blocks: ['Net revenue by nation'], charts: [] }],
+        apps: [{ id: 'net-revenue-app', name: 'Net revenue by nation 1997', domain: 'revenue', dashboards: ['net-revenue-page'] }],
+      },
+    );
+    expect(graph.getOutgoingEdges('domain:revenue').map((edge) => edge.target)).toContain('app:net-revenue-app');
+
+    const traced = queryLineage(graph, { focus: 'block:Net revenue by nation' }).graph;
+    const ids = new Set(traced.nodes.map((node) => node.id));
+    expect(ids.has('domain:revenue')).toBe(true);
+    expect(ids.has('app:net-revenue-app')).toBe(true);
+    // The App is reached through its page, never straight from the domain the query sits in.
+    expect(traced.edges.filter((edge) => edge.target === 'app:net-revenue-app').map((edge) => edge.source)).toEqual(['dashboard:net-revenue-page']);
+    expect(traced.edges.some((edge) => edge.source === 'domain:revenue' && edge.target === 'block:Net revenue by nation')).toBe(true);
+
+    // Traced from the App, its domain is what it belongs to: that edge stays.
+    const fromApp = queryLineage(graph, { focus: 'app:net-revenue-app' }).graph;
+    expect(fromApp.edges).toEqual(expect.arrayContaining([expect.objectContaining({ source: 'domain:revenue', target: 'app:net-revenue-app' })]));
+  });
+
   it('searches and filters lineage nodes', () => {
     const graph = buildLineageGraph(
       [{ name: 'revenue_by_region', sql: 'SELECT * FROM orders', domain: 'finance' }],

@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { Readable } from 'node:stream';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { Server } from 'node:http';
-import { LineageGraph } from '@zlens/core';
+import { LineageGraph, queryLineage } from '@zlens/core';
 import { appDraftLineageNodeId, withAppDraftLineage } from './app-draft-lineage.js';
 import { appDraftsForLineage, createStoredAppBuildDraft, handleAppsApi, writeStoredAppBuildDraft } from './apps-api.js';
 import { applyCompanionCertification, buildCertificationReceipt } from './certification-receipt.js';
@@ -100,6 +100,37 @@ describe('an App not published yet, in Lineage', () => {
     expect(withDraft.toJSON().edges).toEqual([{ source: `block:${NATION}`, target: appDraftLineageNodeId(draftId), type: 'contains' }]);
     // The compiled graph is shared and cached: it never changes.
     expect(graph.getNode(appDraftLineageNodeId(draftId))).toBeUndefined();
+  });
+
+  // V18 p9: traced from the query, an edge ran from the App not published yet into the published App. It was the
+  // revenue domain's edge to the published App, drawn behind the other App's node.
+  it('is only ever a target of the queries its tiles read, never joined to another App', () => {
+    const { root, draftId } = project();
+    const published = 'app:net-revenue-by-nation-1997';
+    const graph = LineageGraph.fromJSON({
+      nodes: [
+        { id: 'domain:revenue', type: 'domain', name: 'revenue', domain: 'revenue' },
+        { id: 'table:LINEITEM', type: 'source_table', name: 'LINEITEM' },
+        { id: `block:${NATION}`, type: 'block', name: NATION, domain: 'revenue', metadata: { filePath: BLOCK_PATH } },
+        { id: 'dashboard:net-revenue-by-nation-1997', type: 'dashboard', name: 'net-revenue-by-nation-1997' },
+        { id: published, type: 'app', name: 'Net revenue by nation 1997', domain: 'revenue' },
+      ],
+      edges: [
+        { source: 'table:LINEITEM', target: `block:${NATION}`, type: 'reads_from' },
+        { source: 'domain:revenue', target: `block:${NATION}`, type: 'contains' },
+        { source: `block:${NATION}`, target: 'dashboard:net-revenue-by-nation-1997', type: 'contains' },
+        { source: 'dashboard:net-revenue-by-nation-1997', target: published, type: 'contains' },
+        { source: 'domain:revenue', target: published, type: 'contains' },
+      ],
+    });
+    const draftNode = appDraftLineageNodeId(draftId);
+    const traced = queryLineage(withAppDraftLineage(graph, appDraftsForLineage(root)), { focus: `block:${NATION}`, upstreamDepth: 12, downstreamDepth: 12 }).graph;
+    expect(traced.nodes.map((node) => node.id)).toEqual(expect.arrayContaining([draftNode, published, 'domain:revenue']));
+    const apps = new Set(traced.nodes.filter((node) => node.type === 'app').map((node) => node.id));
+    // No edge leaves an App, so none runs from one App to the other.
+    expect(traced.edges.filter((edge) => apps.has(edge.source))).toEqual([]);
+    expect(traced.edges.filter((edge) => edge.target === draftNode).map((edge) => edge.source)).toEqual([`block:${NATION}`]);
+    expect(traced.edges.filter((edge) => edge.target === published).map((edge) => edge.source)).toEqual(['dashboard:net-revenue-by-nation-1997']);
   });
 
   it('is in the query\'s graph from the Lineage API', async () => {

@@ -338,6 +338,7 @@ export type {
   AppSourceEligibility,
   AppSourceRecordDecorator,
   AppSourceTrust,
+  ImportedReportVisual,
 } from './app-source-catalog.js';
 export { seedDomainSkills, buildDomainReferenceSkills } from "./skills/domain-skills.js";
 export {

@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { demoPbix } from './bi-import/demo-pbix.test-helper.js';
 import { createBlockStudioImportSession, readBlockStudioImportCandidate, writeBlockStudioImportCandidate, type BlockStudioImportCandidate } from './block-studio-import.js';
 import { buildReportPageApp, labelStyle, reportAppName, reportPageSavedQuery, reuseImportCandidate, REPORT_VISUAL_EVIDENCE } from './migrate-page-app.js';
+import { createStoredAppBuildDraft } from './apps-api.js';
 
 /**
  * Build this page (Migration v1, M1): the demo .pbix (five visuals: a bar
@@ -78,6 +79,15 @@ describe('Build this page', () => {
     // Building again opens the same App.
     const again = buildReportPageApp(root, session.id, { savedQuery: () => { throw new Error('not asked'); } });
     expect(again).toMatchObject({ ok: true, existing: true, appId: built.appId, dashboardId: 'page-1' });
+    saved.length = 0;
+  });
+
+  // V18 p9: "Net revenue by nation, 1997" and "Net revenue by nation 1997" side by side in the Apps list.
+  it('never takes a name another App draft reads as, whatever its punctuation', () => {
+    const { root, session } = imported();
+    createStoredAppBuildDraft(root, { name: 'Net revenue by nation, 1997', goal: 'the same numbers as the Power BI report', authoringMode: 'ai', template: 'operational_dashboard' });
+    const built = buildReportPageApp(root, session.id, { savedQuery: (candidate) => reportPageSavedQuery(root, candidate, saveDraft(root)) });
+    expect(built).toMatchObject({ ok: true, name: 'Net revenue by nation 1997 2' });
     saved.length = 0;
   });
 

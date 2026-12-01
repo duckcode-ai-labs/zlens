@@ -62,9 +62,31 @@ export interface AppSourceCatalogRecord {
   reasons: string[];
   /**
    * Where an import read this saved query from, as its companion YAML records it: `powerbi-project` and the
-   * `.pbix` path for a Power BI draft. Absent when it was not imported.
+   * `.pbix` path for a Power BI draft, and the import it came from. Absent when it was not imported.
+   * `visuals` are the report's visuals that show this query, added by the runtime from that import while it is
+   * the reader's (see `ImportedReportVisual`).
    */
-  importedFrom?: { kind: string; path?: string };
+  importedFrom?: { kind: string; path?: string; importId?: string; visuals?: ImportedReportVisual[] };
+}
+
+/**
+ * A visual of an imported report that shows this saved query, as Build this page reads it (Migration v1): its
+ * kind, the columns it is drawn by, where it sits in the report, and the report's label units. The bar chart and
+ * the table of one report can share one query (M7): each is a visual of its own. Nothing here is a value.
+ */
+export interface ImportedReportVisual {
+  title: string;
+  kind: 'bar' | 'column' | 'line' | 'area' | 'pie' | 'donut' | 'table' | 'kpi';
+  /** The column a chart is drawn by, as the saved query names it. */
+  x?: string;
+  /** The number a chart draws or a card shows, as the saved query names it. */
+  y?: string;
+  /** The report page it sits on: a page's visuals stay together on one App page, as Build this page makes them. */
+  page?: string;
+  /** Its place in the report: page by page, top to bottom, then left to right. */
+  order: number;
+  /** The report's label units and decimals, as Build this page keeps them (1,362.1M). */
+  style?: { units?: 'none' | 'thousands' | 'millions' | 'billions'; format?: 'compact'; decimals?: number; labels?: 'all' };
 }
 
 export interface AppSourceCatalogQuery {
@@ -132,7 +154,7 @@ function decorateRecord(projectRoot: string, record: AppSourceCatalogRecord): Ap
   }
 }
 
-const importOriginCache = new Map<string, { mtimeMs: number; origin?: { kind: string; path?: string } }>();
+const importOriginCache = new Map<string, { mtimeMs: number; origin?: { kind: string; path?: string; importId?: string } }>();
 
 /**
  * A saved query's import origin ("From Power BI · net-revenue-by-nation-1997.pbix"), read from the `import:`
@@ -160,26 +182,28 @@ function withImportOrigin(projectRoot: string, record: AppSourceCatalogRecord): 
   }
 }
 
-/** The `sourceKind` and `sourcePath` under a companion YAML's top-level `import:` key. */
-export function readImportOrigin(yaml: string): { kind: string; path?: string } | undefined {
+/** The `sourceKind`, `sourcePath` and `importId` under a companion YAML's top-level `import:` key. */
+export function readImportOrigin(yaml: string): { kind: string; path?: string; importId?: string } | undefined {
   let inImport = false;
   let kind: string | undefined;
   let path: string | undefined;
+  let importId: string | undefined;
   for (const line of yaml.split('\n')) {
     if (!inImport) {
       inImport = /^import:\s*$/.test(line);
       continue;
     }
     if (!/^[ \t]/.test(line)) break;
-    const match = line.match(/^\s+(sourceKind|sourcePath):\s*(.*)$/);
+    const match = line.match(/^\s+(sourceKind|sourcePath|importId):\s*(.*)$/);
     if (!match) continue;
     const value = match[2]!.trim().replace(/^(['"])(.*)\1$/, '$2').replace(/\\(["\\])/g, '$1');
     if (!value) continue;
     if (match[1] === 'sourceKind') kind = value;
-    else path = value;
+    else if (match[1] === 'sourcePath') path = value;
+    else importId = value;
   }
   if (!kind && !path) return undefined;
-  return { kind: kind ?? 'sql', ...(path ? { path } : {}) };
+  return { kind: kind ?? 'sql', ...(path ? { path } : {}), ...(importId ? { importId } : {}) };
 }
 
 const DEFAULT_LIFECYCLES: AppBuildSourceLifecycle[] = [

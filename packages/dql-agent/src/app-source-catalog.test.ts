@@ -412,7 +412,7 @@ describe('AppSourceCatalogService', () => {
 
     const shortlist = shortlistAppSources(projectRoot, 'the same numbers as the Power BI report', { sourcePolicy: 'governed_only' }).items;
     expect(shortlist.slice(0, 3).map((item) => item.title).sort()).toEqual(['Line items shipped, 1997', 'Net revenue by nation, 1997', 'Total net revenue, 1997']);
-    expect(shortlist[0]!.importedFrom).toEqual({ kind: 'powerbi-project', path: 'reports/net-revenue-by-nation-1997.pbix#Page 1' });
+    expect(shortlist[0]!.importedFrom).toEqual({ kind: 'powerbi-project', path: 'reports/net-revenue-by-nation-1997.pbix#Page 1', importId: 'imp_1' });
     expect(shortlist.find((item) => item.title === 'Same numbers report')?.importedFrom).toBeUndefined();
   });
 });

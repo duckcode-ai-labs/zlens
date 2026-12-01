@@ -15,7 +15,7 @@ import {
   tileQueryRunsWhateverTheRows,
   validateTileQuery,
 } from '@zlens/core';
-import type { AppSourceCatalogRecord } from './app-source-catalog.js';
+import type { AppSourceCatalogRecord, ImportedReportVisual } from './app-source-catalog.js';
 import { readPlannerJson } from './app-builder-planner-json.js';
 import { readDashboardVizStyle, type DashboardVizStyle } from '@zlens/core';
 import { asIsResultShape } from './app-builder-result-shape.js';
@@ -52,9 +52,10 @@ export interface AppBuilderPlannedComponent {
   style?: DashboardVizStyle;
   /**
    * For a saved query shown as it is: the result column a bar or line is drawn by (`x`) and the number it draws
-   * or a KPI shows (`y`), so a tile never guesses them from a quoted alias (V18 p8).
+   * or a KPI shows (`y`), so a tile never guesses them from a quoted alias (V18 p8), and which way a bar chart's
+   * bars run when a report's visual says so (a Power BI bar chart's run across, V18 p9).
    */
-  axes?: { x?: string; y?: string };
+  axes?: { x?: string; y?: string; orientation?: 'horizontal' | 'vertical' };
   rationale: string;
 }
 
@@ -230,7 +231,7 @@ export async function planAppBuildBrief(input: PlanAppBuildBriefInput): Promise<
   ]).slice(0, 12);
   if (!input.complete || candidates.length === 0) {
     return ensureAppBuildStructure(
-      withAsIsShapes(withImportedReportAnswers(ensureRequiredSources(deterministicBrief(input, candidates), candidates, requiredSourceIds), candidates, prompt), candidates),
+      withReportVisuals(withAsIsShapes(withImportedReportAnswers(ensureRequiredSources(deterministicBrief(input, candidates), candidates, requiredSourceIds), candidates, prompt), candidates), candidates, prompt),
       candidates,
     );
   }
@@ -257,7 +258,7 @@ export async function planAppBuildBrief(input: PlanAppBuildBriefInput): Promise<
   // That is "no planner configured", not a malformed answer: plan offline.
   if (completion === undefined) {
     return ensureAppBuildStructure(
-      withAsIsShapes(withImportedReportAnswers(ensureRequiredSources(deterministicBrief(input, candidates), candidates, requiredSourceIds), candidates, prompt), candidates),
+      withReportVisuals(withAsIsShapes(withImportedReportAnswers(ensureRequiredSources(deterministicBrief(input, candidates), candidates, requiredSourceIds), candidates, prompt), candidates), candidates, prompt),
       candidates,
     );
   }
@@ -333,7 +334,7 @@ export async function planAppBuildBrief(input: PlanAppBuildBriefInput): Promise<
     filters: [],
   }));
   const appTitle = plannerAppTitle(objectValue(parsed.frame)?.title ?? parsed.title, prompt);
-  return ensureAppBuildStructure(withAsIsShapes(withImportedReportAnswers(withCertifiedAnswers(ensureRequiredSources({
+  return ensureAppBuildStructure(withReportVisuals(withAsIsShapes(withImportedReportAnswers(withCertifiedAnswers(ensureRequiredSources({
     version: 1,
     planningMode: 'ai',
     plannerProvenance: {
@@ -354,7 +355,7 @@ export async function planAppBuildBrief(input: PlanAppBuildBriefInput): Promise<
     candidateSourceIds: candidates.map((candidate) => candidate.sourceId),
     warnings: truncated ? [plannedComponents.length === 0 && components.length > 0 ? APP_BUILDER_TRUNCATED_PICKED_NOTE : APP_BUILDER_TRUNCATED_NOTE] : [],
     ...(appTitle ? { appTitle } : {}),
-  }, candidates, requiredSourceIds), candidates, prompt), candidates, prompt), candidates), candidates, parsed);
+  }, candidates, requiredSourceIds), candidates, prompt), candidates, prompt), candidates), candidates, prompt), candidates, parsed);
 }
 
 /**
@@ -780,6 +781,186 @@ function withAsIsShapes(brief: AppBuilderBuildBrief, candidates: AppSourceCatalo
   return {
     ...brief,
     components,
+    selectedSourceIds: Array.from(new Set(components.map((component) => component.sourceId))),
+  };
+}
+
+/** The most tiles a plan holds, as the planner's own components are read (`normalizeComponents`). */
+const MAX_PLANNED_COMPONENTS = 16;
+
+/** A report visual's kind as a tile's view: a column, pie or donut chart is drawn as bars, an area chart as a line. */
+const REPORT_VISUAL_VIEW: Record<ImportedReportVisual['kind'], AppBuilderComponentView> = {
+  bar: 'bar', column: 'bar', pie: 'bar', donut: 'bar', line: 'line', area: 'line', table: 'table', kpi: 'kpi',
+};
+
+const REPORT_VISUAL_WORDS: Record<ImportedReportVisual['kind'], string> = {
+  bar: 'a bar chart', column: 'a column chart', pie: 'a pie chart', donut: 'a donut chart',
+  line: 'a line chart', area: 'an area chart', table: 'a table', kpi: 'a card',
+};
+
+/**
+ * The tile a report visual becomes for the saved query it shows: the report's kind, drawn by its own columns. A
+ * result of one number is a KPI whatever the visual. A chart whose columns the result no longer has is drawn by
+ * the result's own label and number, or shown as a table when the result has none.
+ */
+function reportVisualTile(
+  visual: ImportedReportVisual,
+  candidate: AppSourceCatalogRecord,
+): Pick<AppBuilderPlannedComponent, 'view' | 'axes'> {
+  const shape = asIsResultShape(candidate);
+  if (shape?.view === 'kpi') return { view: 'kpi', ...(shape.y ? { axes: { y: shape.y } } : {}) };
+  const descriptor = candidate.capabilities.dataset;
+  const outputs = (candidate.capabilities.outputs.length ? candidate.capabilities.outputs : descriptor ? datasetPhysicalFields(descriptor).map((field) => field.name) : [])
+    .map((name) => name.trim())
+    .filter(Boolean);
+  // The visual names the draft's columns; the result's own spelling wins, and a column it lacks is not drawn.
+  const column = (name: string | undefined) => {
+    const wanted = name?.trim();
+    if (!wanted) return undefined;
+    if (outputs.length === 0) return wanted;
+    return outputs.find((output) => output.toLowerCase() === wanted.toLowerCase());
+  };
+  const view = REPORT_VISUAL_VIEW[visual.kind];
+  const drawn = shape && (shape.view === 'bar' || shape.view === 'line') ? shape : undefined;
+  if (view === 'table') return { view: 'table' };
+  if (view === 'kpi') {
+    // A card over rows by a label (the query changed since the import): what the result can draw.
+    if (shape) return drawn ? { view: drawn.view, axes: { x: drawn.x, y: drawn.y } } : { view: 'table' };
+    const y = column(visual.y);
+    return { view: 'kpi', ...(y ? { axes: { y } } : {}) };
+  }
+  const x = column(visual.x) ?? drawn?.x;
+  const y = column(visual.y) ?? drawn?.y;
+  if (!x || !y || shape?.oneRow) return { view: 'table' };
+  return {
+    view,
+    axes: { x, y, ...(view === 'bar' ? { orientation: visual.kind === 'bar' ? 'horizontal' as const : 'vertical' as const } : {}) },
+  };
+}
+
+/**
+ * A request that names a report gets that report's own visuals for the certified saved queries drafted from it,
+ * the way Build this page lays them out (V18 p9: for "the same numbers as the Power BI report", Describe with AI
+ * showed the nation query, a bar chart and a table in the report, as one Table: a planned table was kept for a
+ * result a bar can draw). Each visual that shows such a query is one tile, titled as the report titles it, in the
+ * report's order: a chart by its own columns, a table, a card. A query whose result is one number stays a KPI.
+ * Without a report named, or with no visual recorded for a query (an import that is not the reader's, or one
+ * removed since), its tiles stay as planned.
+ */
+function withReportVisuals(
+  brief: AppBuilderBuildBrief,
+  candidates: AppSourceCatalogRecord[],
+  prompt: string,
+): AppBuilderBuildBrief {
+  const fromReport = new Map(candidates
+    .filter((candidate) => candidate.trust === 'certified'
+      && candidate.eligibility.localPreview
+      && !(candidate.capabilities.dataset && !candidate.capabilities.dataset.result)
+      && (candidate.importedFrom?.visuals?.length ?? 0) > 0
+      && importOriginNamedInRequest(prompt, candidate))
+    .map((candidate) => [candidate.sourceId, candidate] as const));
+  const planned = new Map<string, AppBuilderPlannedComponent[]>();
+  for (const component of brief.components) {
+    if (!fromReport.has(component.sourceId)) continue;
+    planned.set(component.sourceId, [...(planned.get(component.sourceId) ?? []), component]);
+  }
+  if (planned.size === 0) return brief;
+
+  const taken = new Set(brief.components.map((component) => component.id));
+  let room = MAX_PLANNED_COMPONENTS - brief.components.length;
+  const order = new Map<string, number>();
+  /** The report page each tile's visual sits on. */
+  const reportPage = new Map<string, string>();
+  /**
+   * The tiles a query's first planned component became, by its id: the first tile keeps that id, so its page and
+   * section keep it, and the others follow it there. The query's other planned components are replaced.
+   */
+  const becameIds = new Map<string, string[]>();
+  const components: AppBuilderPlannedComponent[] = [];
+  for (const component of brief.components) {
+    const candidate = fromReport.get(component.sourceId);
+    if (!candidate) {
+      components.push(component);
+      continue;
+    }
+    const own = planned.get(candidate.sourceId)!;
+    if (own[0] !== component) continue;
+    const visuals = [...candidate.importedFrom!.visuals!].sort((left, right) => left.order - right.order);
+    // One tile per visual, as many as the plan has room for (never fewer than one), in place of the planned ones.
+    const count = Math.max(1, Math.min(visuals.length, own.length + Math.max(room, 0)));
+    room -= count - own.length;
+    const requirementIds = Array.from(new Set([
+      ...own.flatMap((ownComponent) => ownComponent.requirementIds),
+      ...brief.requirements.filter((requirement) => requirementNamesImportOrigin(requirement, candidate)).map((requirement) => requirement.id),
+    ]));
+    const queryTitle = readableSourceTitle(candidate.title);
+    const origin = importOriginWords(candidate.importedFrom);
+    const ids: string[] = [];
+    for (const [index, visual] of visuals.slice(0, count).entries()) {
+      let id = component.id;
+      if (index > 0) {
+        const base = `${component.id}-visual-${index + 1}`;
+        id = base;
+        for (let suffix = 2; taken.has(id); suffix += 1) id = `${base}-${suffix}`;
+        taken.add(id);
+      }
+      ids.push(id);
+      const tile = reportVisualTile(visual, candidate);
+      const title = visual.title.trim() || queryTitle;
+      const style = visual.style && (tile.view === 'bar' || tile.view === 'line') ? readDashboardVizStyle(visual.style, 'importedFrom.visuals.style', () => undefined) : undefined;
+      order.set(id, visual.order);
+      reportPage.set(id, visual.page ?? '');
+      components.push({
+        id,
+        title,
+        sourceId: candidate.sourceId,
+        requirementIds,
+        // A report's table sits on its page beside its charts, not on a page of details.
+        role: tile.view === 'kpi' ? 'kpi' : tile.view === 'line' ? 'trend' : 'breakdown',
+        view: tile.view,
+        ...(tile.axes ? { axes: tile.axes } : {}),
+        ...(style ? { style } : {}),
+        rationale: `“${queryTitle}”${origin ? ` is drafted from ${origin}, which shows it as` : ' is shown in the report you named as'} ${REPORT_VISUAL_WORDS[visual.kind]}${title !== queryTitle ? ` “${title}”` : ''} · ${sourceKindAndTrust(candidate)}`,
+      });
+    }
+    becameIds.set(component.id, ids);
+  }
+  // The report's tiles in the report's order, in the places the plan gave its queries' tiles.
+  const slots = components.flatMap((component, index) => order.has(component.id) ? [index] : []);
+  const inReportOrder = slots.map((index) => components[index]!).sort((left, right) => order.get(left.id)! - order.get(right.id)!);
+  slots.forEach((slot, index) => { components[slot] = inReportOrder[index]!; });
+
+  const kept = new Set(components.map((component) => component.id));
+  const placed = (componentIds: string[]) => componentIds.flatMap((componentId) => becameIds.get(componentId) ?? (kept.has(componentId) ? [componentId] : []));
+  let pages = brief.pages.map((page) => ({
+    ...page,
+    componentIds: placed(page.componentIds),
+    sections: page.sections.map((section) => ({ ...section, componentIds: placed(section.componentIds) })),
+  }));
+  // A report page's tiles stay together, as Build this page keeps them: on the first App page that holds one of
+  // them, in the report's order (a table planned on a page of details joins its bar chart). The sections they
+  // left are filled again when the plan is read (`normalizePlannedPages`).
+  const byReportPage = new Map<string, string[]>();
+  for (const component of components) {
+    const page = reportPage.get(component.id);
+    if (page !== undefined) byReportPage.set(page, [...(byReportPage.get(page) ?? []), component.id]);
+  }
+  for (const group of byReportPage.values()) {
+    const inGroup = new Set(group);
+    const home = pages.find((page) => page.componentIds.some((componentId) => inGroup.has(componentId)));
+    if (!home) continue;
+    pages = pages.map((page) => {
+      const others = page.componentIds.filter((componentId) => !inGroup.has(componentId));
+      const sections = page.sections.map((section) => ({ ...section, componentIds: section.componentIds.filter((componentId) => !inGroup.has(componentId)) }));
+      if (page !== home) return { ...page, componentIds: others, sections };
+      const at = page.componentIds.slice(0, page.componentIds.findIndex((componentId) => inGroup.has(componentId))).filter((componentId) => !inGroup.has(componentId)).length;
+      return { ...page, componentIds: [...others.slice(0, at), ...group, ...others.slice(at)], sections };
+    });
+  }
+  return {
+    ...brief,
+    components,
+    pages: pages.filter((page) => page.componentIds.length > 0),
     selectedSourceIds: Array.from(new Set(components.map((component) => component.sourceId))),
   };
 }

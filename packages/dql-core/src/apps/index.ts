@@ -16,6 +16,7 @@ export {
   suggestAppId,
   projectAppIdentities,
   uniqueNewAppIdentity,
+  appNameTaken,
 } from './app-document.js';
 export type {
   AppDocument,
