@@ -45,6 +45,7 @@ import {
   createBlankAppBuildPage,
   newAppBuildDraftId,
   appBuildDraftHash,
+  appBuildDraftContentFingerprint,
   appBuildPreviewIntentFingerprint,
   applyAppBuildDraftOperations,
   packDashboardLayoutItems,
@@ -492,7 +493,7 @@ export async function handleAppsApi(ctx: Ctx): Promise<boolean> {
         ...(resolvePublishedBlockSources ? { resolvePublishedBlockSources } : {}),
         ...(datasetCatalogError ? { datasetCatalogError } : {}),
       });
-      sendJson(res, 201, { ok: true, draft });
+      sendJson(res, 201, { ok: true, draft: withUnchangedFromPublished(draft, () => 0) });
     } catch (err) {
       sendJson(res, 400, { ok: false, error: err instanceof Error ? err.message : String(err) });
     }
@@ -541,7 +542,9 @@ export async function handleAppsApi(ctx: Ctx): Promise<boolean> {
           }
         },
       );
-      sendJson(res, 200, { ok: true, drafts: withDraftDrift(projectRoot, drafts) });
+      const listedDrafts = withDraftDrift(projectRoot, drafts)
+        .map((draft) => withUnchangedFromPublished(draft, () => appDraftContentEditCount(storage.listAppBuildOperations(draft.id))));
+      sendJson(res, 200, { ok: true, drafts: listedDrafts });
     } finally {
       storage.close();
     }
@@ -632,7 +635,7 @@ export async function handleAppsApi(ctx: Ctx): Promise<boolean> {
   let buildMatch = path.match(/^\/api\/app-builds\/([^/]+)$/);
   if (buildMatch && req.method === 'GET') {
     const draft = loadStoredAppBuildDraft(projectRoot, decodeURIComponent(buildMatch[1]));
-    sendJson(res, draft ? 200 : 404, draft ? { ok: true, draft } : { ok: false, error: 'App Build Draft not found.' });
+    sendJson(res, draft ? 200 : 404, draft ? { ok: true, draft: withUnchangedFromPublished(draft, () => storedDraftContentEditCount(projectRoot, draft.id)) } : { ok: false, error: 'App Build Draft not found.' });
     return true;
   }
   if (buildMatch && req.method === 'PATCH') {
@@ -670,7 +673,7 @@ export async function handleAppsApi(ctx: Ctx): Promise<boolean> {
         expectedRevision: current.revision,
         operations,
       });
-      sendJson(res, 200, { ok: true, draft: next });
+      sendJson(res, 200, { ok: true, draft: withUnchangedFromPublished(next, () => storedDraftContentEditCount(projectRoot, next.id)) });
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       sendJson(res, message.includes('APP_BUILD_REVISION_CONFLICT') ? 409 : 400, { ok: false, error: message });
@@ -8013,8 +8016,14 @@ export function rebindPublishedBlockPlaceholders(
   const reviewTasks = draft.reviewTasks.filter((task) => !(task.sourceId && rebound.has(task.sourceId)));
   // A content change like any other: a new revision, and the page runs again.
   const { previewReceipts: _receipts, previewReceipt: _receipt, preflightReceipt: _preflight, ...rest } = draft;
+  // Binding the App's own saved queries is no change anyone made: a draft equal to its published App stays equal.
+  const made = draft.baseApp?.contentFingerprint;
+  const baseApp = made && appBuildDraftContentFingerprint(draft) === made
+    ? { ...draft.baseApp!, contentFingerprint: appBuildDraftContentFingerprint({ name: draft.name, pages }) }
+    : draft.baseApp;
   const next = {
     ...rest,
+    ...(baseApp ? { baseApp } : {}),
     pages,
     sources,
     reviewTasks,
@@ -8079,7 +8088,8 @@ export function createStoredAppBuildDraft(
     id,
     appId,
     name,
-    ...(base ? { baseApp: { appId: base.app.id, fingerprint: fingerprintAppDirectory(base.appDir) } } : {}),
+    // What the published App holds as this draft starts, so a draft still equal to it is no unpublished change (V18 p9).
+    ...(base ? { baseApp: { appId: base.app.id, fingerprint: fingerprintAppDirectory(base.appDir), contentFingerprint: appBuildDraftContentFingerprint({ name, pages }) } } : {}),
     authoringMode: input.authoringMode === 'manual' ? 'manual' : 'ai',
     template,
     frame: {
@@ -8702,6 +8712,33 @@ function isTemplateIntro(markdown: string, goal: string | undefined): boolean {
   if ((STOCK_INTRO_SENTENCES as readonly string[]).includes(body)) return true;
   const fromGoal = goal ? appIntroFromGoal(goal) : undefined;
   return Boolean(fromGoal && body === fromGoal);
+}
+
+/**
+ * Whether a draft of a published App still equals that App: nothing in it was changed, or every change was undone.
+ * Opening a published App in Edit makes its draft at once, and leaving without a change left the App's card saying
+ * "Unpublished changes" with Continue editing (V18 p9). Such a draft is not unpublished changes: the card shows the
+ * published App alone, and Studio says there are no changes yet. A draft made before drafts kept the App's content
+ * fingerprint counts as equal when no edit to its pages, tiles or name was ever saved (`editCount`).
+ */
+export function isUnchangedFromPublished(draft: AppBuildDraft, editCount: () => number): boolean {
+  if (!draft.baseApp || draft.state === 'project_published') return false;
+  const made = draft.baseApp.contentFingerprint;
+  return made ? appBuildDraftContentFingerprint(draft) === made : editCount() === 0;
+}
+
+function storedDraftContentEditCount(projectRoot: string, draftId: string): number {
+  const storage = openAppStorage(projectRoot);
+  try {
+    return appDraftContentEditCount(storage.listAppBuildOperations(draftId));
+  } finally {
+    storage.close();
+  }
+}
+
+/** A draft as the Apps list and Studio read it: marked `unchangedFromPublished` when it still equals its published App. Never stored. */
+export function withUnchangedFromPublished<D extends AppBuildDraft>(draft: D, editCount: () => number): D & { unchangedFromPublished?: true } {
+  return isUnchangedFromPublished(draft, editCount) ? { ...draft, unchangedFromPublished: true } : draft;
 }
 
 /** Saved operations that only pick data or record an AI plan's questions: no page, tile or name anyone made. */

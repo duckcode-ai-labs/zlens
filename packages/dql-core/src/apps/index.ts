@@ -64,6 +64,7 @@ export {
   placeGridCopy,
   resizeGridItem,
   settleGridLayout,
+  KPI_TILE_ROWS,
   MAX_TILE_ROWS,
 } from './grid-layout.js';
 export type { ComposeTile, ComposeTileKind, GridBox } from './grid-layout.js';
@@ -192,6 +193,7 @@ export {
   newAppBuildDraftId,
   applyAppBuildDraftOperations,
   appBuildDraftHash,
+  appBuildDraftContentFingerprint,
   appBuildPreviewIntentFingerprint,
   packDashboardLayoutItems,
 } from './app-build-draft.js';

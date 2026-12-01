@@ -84,7 +84,7 @@ import {
   type StudioAddOrigin,
 } from './builder/canvas-interactions';
 import { tableRowsPerPage } from '@zlens/core/apps/viz-style';
-import { firstFreeGridCell, flowGridLayout, moveGridItem, nudgeGridItem, placeGridCopy, resizeGridItem, settleGridLayout } from '@zlens/core/apps/grid-layout';
+import { KPI_TILE_ROWS, firstFreeGridCell, flowGridLayout, moveGridItem, nudgeGridItem, placeGridCopy, resizeGridItem, settleGridLayout } from '@zlens/core/apps/grid-layout';
 import { projectProposal, type ProposedPage } from './builder/proposal-preview';
 import { EMPTY_TILE_QUERY, autoTileView, defaultTileTitle, descriptorTimeField, descriptorTimeGrain, isTimeField, tileVisualization, toggleFieldInQuery, vizTypeForEncoding } from './builder/field-query';
 import { addFieldByClick, encodingFromQuery, encodingHas, queryFromEncoding, removeField } from '@zlens/core/apps/viz-encoding';
@@ -821,7 +821,7 @@ export function AppStudioV2({
         setDraft(selected);
         setName(selected.name);
         setActivePageId(selected.pages[0]?.id ?? 'overview');
-        setSavedMessage(draftStatusWords({ published: Boolean(selected.baseApp) }));
+        setSavedMessage(selected.unchangedFromPublished ? NO_UNPUBLISHED_CHANGES : draftStatusWords({ published: Boolean(selected.baseApp) }));
         // An AI draft with no pages built yet (one Ask or an MCP client made,
         // or a "Describe with AI" draft left early) opens at the AI Data step.
         const aiResume = appStudioAiDataResume(selected);
@@ -849,8 +849,9 @@ export function AppStudioV2({
       setDraft(resolved);
       setName(resolved.name);
       setActivePageId(resolved.pages[0]?.id ?? 'overview');
-      // A fresh edit of a published App has changed nothing yet (round 3).
-      setSavedMessage(existing ? UNPUBLISHED_CHANGES : NO_UNPUBLISHED_CHANGES);
+      // A fresh edit of a published App has changed nothing yet (round 3), nor has one opened before and left
+      // unchanged (V18 p9).
+      setSavedMessage(existing && !existing.unchangedFromPublished ? UNPUBLISHED_CHANGES : NO_UNPUBLISHED_CHANGES);
     }).catch((cause) => {
       if (active && (baseAppId || initialDraftId)) setError(messageOf(cause));
     }).finally(() => {
@@ -5696,14 +5697,15 @@ export function inspectorRunState(
 
 /**
  * A tile switched to a KPI shows one number, so it takes a KPI's height rather than keeping a chart's tall box
- * with the number at its foot (V18 p8). Other switches keep the size the author set.
+ * with the number at its foot (V18 p8), the height Describe with AI and a migrated report give a KPI. Other
+ * switches keep the size the author set.
  */
 export function kpiTileHeightPatch(
   tile: Pick<AppStudioBuildDraft['pages'][number]['layout']['items'][number], 'h' | 'viz'>,
   type: string,
 ): { h: number } | Record<string, never> {
   const isKpi = (value: string) => value === 'kpi' || value === 'single_value';
-  return isKpi(type) && !isKpi(String(tile.viz.type)) && tile.h > 2 ? { h: 2 } : {};
+  return isKpi(type) && !isKpi(String(tile.viz.type)) && tile.h > KPI_TILE_ROWS ? { h: KPI_TILE_ROWS } : {};
 }
 
 export function liveRowsLabel(rowCount: number, loaded?: number): string {
