@@ -48,3 +48,14 @@ describe('a number column reads the same decimals on every row (new-user test V1
     expect(markup).toContain('>ROMANIA<');
   });
 });
+
+describe('one pager', () => {
+  it('pages a long table from one place, under it', () => {
+    const rows = Array.from({ length: 30 }, (_, index) => ({ nation: `N${index}`, revenue: index }));
+    const markup = renderToStaticMarkup(<TableOutput result={{ columns: ['nation', 'revenue'], rows, rowCount: 30 }} themeMode="paper" initialPageSize={10} />);
+    expect(markup.match(/>›<\/button>/g)).toHaveLength(1);
+    expect(markup).not.toContain('>«</button>');
+    expect(markup).not.toContain('>1/3<');
+  });
+});
+

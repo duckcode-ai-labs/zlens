@@ -18,6 +18,8 @@ describe('App-sized table rendering (UI-022, E2E-020)', () => {
     expect(markup).toContain('10 / page');
     expect(markup).toContain('Customer 10');
     expect(markup).not.toContain('Customer 11');
-    expect(markup).toContain('1/2');
+    // One pager, under the table: page 2 is one click away.
+    expect(markup).toMatch(/>2<\/button>/);
+    expect(markup).not.toContain('1/2');
   });
 });
