@@ -1,11 +1,12 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { basename, dirname, extname, join, relative, resolve, sep } from 'node:path';
-import { readWarehouseCatalog } from '@zlens/core';
+import { buildManifest, readWarehouseCatalog } from '@zlens/core';
 import { biSourceKind, isBiImportFile, readBiFile, readTmdlFolder, unreadableBiFile, type ExtractedBiFile } from './bi-import/index.js';
 import { classifyCalculations, type BiCalculation } from './bi-import/calculations.js';
-import { reportDraftSources, type ReportDatabaseTable, type ReportDraftRecord, type ReportPageRecord, type ReportTableMatch } from './bi-import/report-drafts.js';
-import type { BiCalculationModel, BiWorksheet } from './bi-import/types.js';
+import { reportDomainEvidence, reportDraftSources, type ReportDatabaseTable, type ReportDraftRecord, type ReportPageRecord, type ReportTableMatch } from './bi-import/report-drafts.js';
+import { fittingProjectDomain, NO_PROJECT_DOMAINS, type ProjectDomains } from './bi-import/report-domain.js';
+import type { BiCalculationModel, BiWorksheet, ReportDraftMetadata } from './bi-import/types.js';
 import { currentRecordOwner, ownedBy } from './host/record-owner.js';
 import {
   foldSqlScript,
@@ -176,6 +177,8 @@ export interface BlockStudioImportCandidate {
   analysisStatus?: 'queued' | 'retrieving' | 'reviewing' | 'previewing' | 'ready' | 'needs_attention';
   /** "Reuse existing" (bug 13): the saved query this draft reuses instead of a duplicate. */
   reusedQuery?: { name: string; path: string; status: 'certified' | 'draft' };
+  /** A Power BI visual's draft (M9): its name, domain and entities as the report gave them. AI writes only its description. */
+  fromReport?: ReportDraftMetadata;
 }
 
 export type DqlGenerationCandidate = BlockStudioImportCandidate & {
@@ -283,6 +286,7 @@ interface SqlStatementCandidate {
   parameters: ImportedSqlParameter[];
   notes: string[];
   sourceKind?: BlockStudioImportSourceKind;
+  fromReport?: ReportDraftMetadata;
 }
 
 interface SqlSource {
@@ -292,6 +296,8 @@ interface SqlSource {
   sourceKind?: BlockStudioImportSourceKind;
   /** The BI file's parameters, with their current values. */
   parameters?: ImportedSqlParameter[];
+  /** A report visual's draft: named, placed and given its entities by the report. */
+  fromReport?: ReportDraftMetadata;
 }
 
 const ACTIVE_IMPORT_KINDS = new Set<BlockStudioImportSourceKind>(['raw-sql-file', 'raw-sql-folder', 'tableau-workbook', 'powerbi-project']);
@@ -672,7 +678,7 @@ export function updateBlockStudioImportCandidate(
   return next;
 }
 
-export function candidateToDqlSource(candidate: Pick<BlockStudioImportCandidate, 'name' | 'domain' | 'description' | 'owner' | 'tags' | 'terms' | 'pattern' | 'grain' | 'entities' | 'outputs' | 'dimensions' | 'allowedFilters' | 'parameterPolicy' | 'filterBindings' | 'parameterDecisions' | 'sourceSystems' | 'replacementFor' | 'reviewCadence' | 'sql' | 'llmContext'>): string {
+export function candidateToDqlSource(candidate: Pick<BlockStudioImportCandidate, 'name' | 'domain' | 'description' | 'owner' | 'tags' | 'terms' | 'pattern' | 'grain' | 'entities' | 'outputs' | 'dimensions' | 'allowedFilters' | 'parameterPolicy' | 'filterBindings' | 'parameterDecisions' | 'sourceSystems' | 'replacementFor' | 'reviewCadence' | 'sql' | 'llmContext'> & Pick<Partial<BlockStudioImportCandidate>, 'fromReport'>): string {
   const tags = normalizeTags(candidate.tags).map((tag) => dqlString(tag)).join(', ');
   const terms = normalizeStringList(candidate.terms ?? []).slice(0, 16);
   const sql = candidate.sql.trim().replace(/"""/g, '\\"\\"\\"');
@@ -682,7 +688,8 @@ export function candidateToDqlSource(candidate: Pick<BlockStudioImportCandidate,
   const outputs = normalizeStringList(candidate.outputs?.length ? candidate.outputs : inferSqlOutputs(candidate.sql)).slice(0, 24);
   const dimensions = normalizeStringList(candidate.dimensions?.length ? candidate.dimensions : inferSqlDimensions(candidate.sql, grain, outputs)).slice(0, 16);
   const sourceSystems = normalizeStringList(candidate.sourceSystems?.length ? candidate.sourceSystems : inferSqlSourceSystems(candidate.sql)).slice(0, 12);
-  const entities = normalizeStringList(candidate.entities?.length ? candidate.entities : inferSqlEntities(grain, sourceSystems)).slice(0, 12);
+  // A report visual's entities are what it groups by, never guessed from the table's schema (M9).
+  const entities = normalizeStringList(candidate.entities?.length || candidate.fromReport ? candidate.entities ?? [] : inferSqlEntities(grain, sourceSystems)).slice(0, 12);
   const allowedFilters = normalizeStringList(candidate.allowedFilters?.length ? candidate.allowedFilters : inferSqlFilters(candidate.sql)).slice(0, 16);
   const parameterDecisions = normalizeParameterDecisions(candidate.parameterDecisions ?? []);
   const parameterPolicy = normalizeParameterPolicy(candidate.parameterPolicy?.length
@@ -1308,6 +1315,7 @@ function collectSqlStatements(sources: SqlSource[]): { statements: SqlStatementC
         parameters: query.parameters,
         notes: query.notes,
         ...(source.sourceKind ? { sourceKind: source.sourceKind } : {}),
+        ...(source.fromReport ? { fromReport: source.fromReport } : {}),
       });
     });
   }
@@ -1333,7 +1341,9 @@ function buildSqlCandidate(options: {
   // A name someone wrote (header, comment, file) is titleized as before; a name read from the SQL is
   // already in plain sentence case ("Wins by season") and is kept as it is.
   const written = metadata.name || metadata.title;
-  const name = written ? titleizeName(written) : inferred.name || titleizeName(basename(statement.sourcePath, extname(statement.sourcePath)));
+  // A report visual's draft is named as the report writes the visual's title (M9).
+  const fromReport = statement.fromReport;
+  const name = fromReport?.name || (written ? titleizeName(written) : inferred.name || titleizeName(basename(statement.sourcePath, extname(statement.sourcePath))));
   const parameters = extractSqlParameters(statement.sql);
   const parameterDecisions: DqlParameterDecision[] = statement.parameters.map((parameter) => ({
     name: parameter.name,
@@ -1363,11 +1373,12 @@ function buildSqlCandidate(options: {
     sourceKind: statement.sourceKind ?? options.sourceKind,
     sourcePath,
     name,
-    domain: metadata.domain ? sanitizeDomain(metadata.domain) : options.defaults.domain,
+    domain: fromReport ? sanitizeDomain(fromReport.domain) : metadata.domain ? sanitizeDomain(metadata.domain) : options.defaults.domain,
     description: metadata.description || inferred.description || `Imported from ${sourcePath}`,
     owner: options.defaults.owner,
     tags: normalizeTags([...options.defaults.tags, ...metadata.tags, ...(metadata.name ? [] : inferred.tags)]),
     ...(parameterDecisions.length ? { parameterDecisions } : {}),
+    ...(fromReport ? { entities: [...fromReport.entities], fromReport } : {}),
     sql: statement.sql.trim(),
     dqlSource: '',
     validation: null,
@@ -1851,12 +1862,23 @@ function collectSqlSources(projectRoot: string, options: CreateBlockStudioImport
   };
   // The tables a report's visuals are matched against, read once: given, else ZLens's catalog.
   let databaseTables: { tables: ReportDatabaseTable[] | null; driver: string } | undefined;
+  // The project's domains, read once, for the domain a report's drafts fit.
+  let project: ProjectDomains | undefined;
   const reportTables = () => (databaseTables ??= options.reportTables ? { tables: options.reportTables.tables, driver: options.reportTables.driver } : catalogTables(projectRoot));
   /** A report's visuals become SQL sources once their tables are matched; the rest are listed with why. */
   const withReportDrafts = (extracted: ExtractedBiFile, displayName: string): ExtractedBiFile => {
     if (!extracted.report) return extracted;
     const { tables, driver } = reportTables();
-    const drafted = reportDraftSources({ report: extracted.report, displayPath: displayName, tables, picks: options.reportPicks ?? {}, driver });
+    // One domain for every draft of the report (M9): the Import screen's; else an existing project domain its
+    // tables or terms fit; else, until the AI's domain for its first draft replaces it, the report's name.
+    const chosen = importDomainChosen(options.domain) ? sanitizeDomain(options.domain!) : undefined;
+    let drafted = reportDraftSources({ report: extracted.report, displayPath: displayName, tables, picks: options.reportPicks ?? {}, driver, ...(chosen ? { domain: { name: chosen, from: 'import' as const } } : {}) });
+    if (!chosen && drafted.sources.length) {
+      const fit = fittingProjectDomain(project ??= readProjectDomains(projectRoot), reportDomainEvidence(drafted));
+      if (fit) {
+        drafted = { ...drafted, sources: drafted.sources.map((source) => (source.fromReport ? { ...source, fromReport: { ...source.fromReport, domain: fit, domainFrom: 'project' as const } } : source)) };
+      }
+    }
     calculations.reportTables!.push(...drafted.tables.map((table) => ({ ...table, file: displayName })));
     calculations.reportPages!.push(...drafted.pages);
     // The import makes literals parameters (`SHIP_YEAR = ${ship_year}`): the saved query is found either way.
@@ -1894,7 +1916,7 @@ function collectSqlSources(projectRoot: string, options: CreateBlockStudioImport
     const uploadedKind = options.sources.length === 1 ? biSourceKind(options.sources[0].path ?? '') : null;
     return {
       sourceKind: uploadedKind ?? (kinds.size === 1 && !kinds.has('raw-sql') ? [...kinds][0] as BlockStudioImportSourceKind : sources.length > 1 ? 'raw-sql-folder' : 'raw-sql-file'),
-      inputPath: options.inputMode === 'paste' ? 'pasted SQL' : `${options.sources.length} uploaded file(s)`,
+      inputPath: options.inputMode === 'paste' ? 'pasted SQL' : uploadedFilesWords(options.sources.map((source, index) => sanitizeSourcePath(source.path || `pasted-${index + 1}.sql`))),
       sources,
       skipped,
       calculations,
@@ -2012,6 +2034,46 @@ function buildCandidateId(sourcePath: string, statementIndex: number, sql: strin
 function displayPath(projectRoot: string, absPath: string): string {
   const rel = relative(projectRoot, absPath).replaceAll('\\', '/');
   return rel && !rel.startsWith('..') ? rel : absPath.replaceAll('\\', '/');
+}
+
+/**
+ * The files an upload read, by name, so a reopened import says what it was:
+ * `net-revenue-by-nation-1997.pbix`, `Sales.pbit, revenue.twb`, or the first
+ * three and how many more.
+ */
+export function uploadedFilesWords(paths: string[]): string {
+  const names = Array.from(new Set(paths.map((path) => path.split('/').filter(Boolean).pop() ?? path).filter(Boolean)));
+  if (names.length === 0) return 'uploaded files';
+  return names.length <= 3 ? names.join(', ') : `${names.slice(0, 3).join(', ')} and ${names.length - 3} more`;
+}
+
+/**
+ * The project's authored domains, its saved queries' tables and its glossary
+ * terms, each with their domain: what an imported report's domain is chosen
+ * from. Empty when the project cannot be read.
+ */
+export function readProjectDomains(projectRoot: string): ProjectDomains {
+  try {
+    const manifest = buildManifest({ projectRoot });
+    return {
+      domains: Object.values(manifest.domains ?? {}).map((domain) => ({ id: domain.id ?? domain.name, name: domain.name, ...(domain.sourceSystems?.length ? { sourceSystems: domain.sourceSystems } : {}) })),
+      blocks: Object.values(manifest.blocks ?? {}).map((block) => ({ ...(block.domain ? { domain: block.domain } : {}), tables: block.tableDependencies ?? [] })),
+      terms: Object.values(manifest.terms ?? {}).map((term) => ({ ...(term.domain ? { domain: term.domain } : {}), name: term.name, ...(term.synonyms?.length ? { synonyms: term.synonyms } : {}) })),
+    };
+  } catch {
+    return NO_PROJECT_DOMAINS;
+  }
+}
+
+/** Whether the person named a domain on the Import screen: not blank, and not the default the import falls back to. */
+function importDomainChosen(domain: string | undefined): boolean {
+  const written = domain?.trim().toLowerCase() ?? '';
+  return Boolean(written) && written !== 'imported' && written !== 'auto';
+}
+
+/** A domain as an import writes it (`Net Revenue` → `net-revenue`). */
+export function importDomainName(domain: string): string {
+  return sanitizeDomain(domain);
 }
 
 function sanitizeDomain(domain: string): string {

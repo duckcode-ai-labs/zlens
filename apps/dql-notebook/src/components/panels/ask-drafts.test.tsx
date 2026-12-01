@@ -2,7 +2,7 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import { themes } from '../../themes/notebook-theme';
-import { draftNameFromPath, pickableBlocks, savedQueryNameFromQuestion } from '../blocks/block-types';
+import { askSaveDefaultName, draftNameFromPath, pickableBlocks, savedQueryNameFromQuestion } from '../blocks/block-types';
 import { ClearAskDrafts, clearAskDraftsPrompt } from './BuildSidebar';
 
 describe('automatic Ask drafts in the notebook', () => {
@@ -19,10 +19,23 @@ describe('automatic Ask drafts in the notebook', () => {
     expect(draftNameFromPath('domains/nba/blocks/_drafts/how_many_points_lebron_james_score_2012_playoffs.dql')).toBe('how_many_points_lebron_james_score_2012_playoffs');
   });
 
-  it('names a saved answer from its question, cut only between words', () => {
-    expect(savedQueryNameFromQuestion('How many regular season games did the Golden State Warriors win in 2016?')).toBe('how_many_regular_season_games_did_the_golden_state_warriors_win');
-    expect(savedQueryNameFromQuestion('2016 playoff scorers')).toBe('q_2016_playoff_scorers');
-    expect(savedQueryNameFromQuestion('??')).toBe('saved_answer');
+  it('names a saved answer from its question as a short title, cut only between words (run 2, bug 9)', () => {
+    expect(savedQueryNameFromQuestion('Which nations had the most net revenue in 1997?')).toBe('Which nations had the most net revenue in 1997');
+    // At most 60 characters, cut between words, never on a dangling small word.
+    const long = savedQueryNameFromQuestion('How many regular season games did the Golden State Warriors win in 2016?');
+    expect(long).toBe('How many regular season games did the Golden State Warriors');
+    expect(long.length).toBeLessThanOrEqual(60);
+    expect(savedQueryNameFromQuestion('what is the total net revenue for every nation in the whole of the year 1997 by ship date')).toBe('What is the total net revenue for every nation in the whole');
+    expect(savedQueryNameFromQuestion('2016 playoff scorers')).toBe('2016 playoff scorers');
+    expect(savedQueryNameFromQuestion('??')).toBe('Saved answer');
+  });
+
+  it("offers the answer's own name when it reads as a name, else the question as a title, never a code name", () => {
+    expect(askSaveDefaultName('Which nations had the most net revenue in 1997?')).toBe('Which nations had the most net revenue in 1997');
+    expect(askSaveDefaultName('Which nations had the most net revenue in 1997?', 'ai_answer_net_revenue_by_nation_1997')).toBe('Which nations had the most net revenue in 1997');
+    expect(askSaveDefaultName('Which nations had the most net revenue in 1997?', 'Net revenue by nation')).toBe('Net revenue by nation');
+    expect(askSaveDefaultName('', 'ai_answer_net_revenue_by_nation_1997')).toBe('Ai answer net revenue by nation 1997');
+    expect(askSaveDefaultName('   ')).toBe('Saved answer');
   });
 
   it('"Clear drafts" asks once, saying what goes and what stays', () => {

@@ -282,7 +282,8 @@ select location_id, sum(order_total) as revenue from dev.orders group by 1
       ],
       domain: 'finance',
     });
-    expect(session.inputPath).toBe('2 uploaded file(s)');
+    // A reopened import says which files it read, not how many.
+    expect(session.inputPath).toBe('Sales.pbit, revenue.twb');
     expect(session.candidates.map((candidate) => candidate.sourcePath)).toEqual([
       'Sales.pbit#Store revenue',
       'Sales.pbit#Orders by month',

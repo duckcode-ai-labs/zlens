@@ -378,25 +378,7 @@ export function SavedQueriesHome({
       ) : (
         <div role="list" style={{ border: `1px solid ${t.headerBorder}`, borderRadius: 8, background: t.cellBg, overflow: 'hidden' }}>
           {rows.map((row, index) => (
-            <div
-              key={row.key}
-              role="listitem"
-              data-testid="saved-query-row"
-              style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) auto auto', gap: 12, alignItems: 'center', padding: '10px 14px', borderTop: index === 0 ? 'none' : `1px solid ${t.headerBorder}` }}
-            >
-              <div style={{ display: 'grid', gap: 3, minWidth: 0 }}>
-                <span style={{ fontSize: 13, fontWeight: 700, color: t.textPrimary, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={row.name}>{row.name}</span>
-                <span style={{ fontSize: 11.5, color: t.textMuted, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                  {row.source}{row.state === 'Changed since certified' ? ' · changed since certified' : ''}
-                </span>
-              </div>
-              <span style={{ fontSize: 10.5, fontWeight: 700, letterSpacing: '0.04em', textTransform: 'uppercase', color: t.textSecondary, border: `1px solid ${t.headerBorder}`, borderRadius: 999, padding: '2px 8px' }}>
-                {row.kind === 'metric' ? 'Metric' : 'Query'}
-              </span>
-              <button type="button" onClick={() => openRow(row)} disabled={row.kind === 'metric' && !row.importId} style={buttonStyle(false)}>
-                {tab === 'certified' ? 'Open' : 'Review'}
-              </button>
-            </div>
+            <SavedQueryListRow key={row.key} row={row} first={index === 0} actionLabel={tab === 'certified' ? 'Open' : 'Review'} onOpen={openRow} buttonStyle={buttonStyle(false)} t={t} />
           ))}
         </div>
       )}
@@ -404,6 +386,51 @@ export function SavedQueriesHome({
       {tab === 'drafts' ? (
         <div style={{ fontSize: 11.5, color: t.textMuted }}>Drafts aren&apos;t used to answer questions until you certify them.</div>
       ) : null}
+    </div>
+  );
+}
+
+/**
+ * One row of the list. Its title opens the saved query, as its Review or Open button does: only the button did,
+ * so a click on the name did nothing (run 2, item 11).
+ */
+export function SavedQueryListRow({ row, first, actionLabel, onOpen, buttonStyle, t }: {
+  row: SavedQueryRow;
+  first: boolean;
+  actionLabel: string;
+  onOpen: (row: SavedQueryRow) => void;
+  buttonStyle: React.CSSProperties;
+  t: Theme;
+}) {
+  const closed = row.kind === 'metric' && !row.importId;
+  return (
+    <div
+      role="listitem"
+      data-testid="saved-query-row"
+      style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) auto auto', gap: 12, alignItems: 'center', padding: '10px 14px', borderTop: first ? 'none' : `1px solid ${t.headerBorder}` }}
+    >
+      <div style={{ display: 'grid', gap: 3, minWidth: 0 }}>
+        <button
+          type="button"
+          onClick={() => onOpen(row)}
+          disabled={closed}
+          title={row.name}
+          data-testid="saved-query-row-title"
+          className="dql-hover"
+          style={{ justifySelf: 'start', maxWidth: '100%', background: 'transparent', border: 'none', padding: 0, margin: 0, textAlign: 'left', fontSize: 13, fontWeight: 700, fontFamily: t.font, color: t.textPrimary, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', cursor: closed ? 'default' : 'pointer' }}
+        >
+          {row.name}
+        </button>
+        <span style={{ fontSize: 11.5, color: t.textMuted, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+          {row.source}{row.state === 'Changed since certified' ? ' · changed since certified' : ''}
+        </span>
+      </div>
+      <span style={{ fontSize: 10.5, fontWeight: 700, letterSpacing: '0.04em', textTransform: 'uppercase', color: t.textSecondary, border: `1px solid ${t.headerBorder}`, borderRadius: 999, padding: '2px 8px' }}>
+        {row.kind === 'metric' ? 'Metric' : 'Query'}
+      </span>
+      <button type="button" onClick={() => onOpen(row)} disabled={closed} style={buttonStyle}>
+        {actionLabel}
+      </button>
     </div>
   );
 }

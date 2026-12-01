@@ -64,8 +64,8 @@ describe('Build this page', () => {
     ]);
     // Bound by name with no pinned revision: a later certification shows on the tile with no further step.
     // The bar chart and the table read the same query, by its column names.
-    expect(items[0]!.block).toEqual({ blockId: 'Net Revenue By Nation, 1997' });
-    expect(items[1]!.block).toEqual({ blockId: 'Net Revenue By Nation, 1997' });
+    expect(items[0]!.block).toEqual({ blockId: 'Net revenue by nation, 1997' });
+    expect(items[1]!.block).toEqual({ blockId: 'Net revenue by nation, 1997' });
     expect(items[0]!).not.toHaveProperty('sourceRevision');
     expect(items[0]!.viz).toMatchObject({ options: { x: 'Nation', y: 'Net revenue', orientation: 'horizontal' }, style: { units: 'millions', decimals: 1, labels: 'all' } });
     expect(items[2]!.viz).toEqual({ type: 'kpi', options: { valueField: 'Total net revenue, 1997', format: 'number' } });

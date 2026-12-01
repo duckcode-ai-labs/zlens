@@ -7,6 +7,7 @@ import { AlertTriangle, Blocks, CheckCircle2, CheckSquare, ChevronLeft, ChevronR
 import { hostProposesCertification, hostReadOnly, readOnlyReason, useHostUi } from '../../host/host-ui';
 import { api, DqlApiError, type BlockCertificationOperationResult } from '../../api/client';
 import { importRunError, isHostRefusal, type ImportRunError } from './import-run-error';
+import { importCandidateWarnings, importSourceSummary, importWarningsBadge, type ImportSourceMode } from './import-source';
 import { SavedQueriesHome } from './SavedQueriesHome';
 import { howItsWorkedOut, howSemanticIsWorkedOut, savedQueryChecks } from './saved-query-review';
 import { useDispatch, useNotebookStore } from '../../store/NotebookStore';
@@ -1701,15 +1702,7 @@ export function BlockStudio() {
           {/* The breadcrumb root is the way BACK. It was a plain span, so once you
               were inside a block or a draft there was no route to the Block Studio
               home other than picking some other block from the explorer. */}
-          <button
-            type="button"
-            onClick={goToBlockStudioHome}
-            title="Back to Saved queries"
-            className="dql-hover"
-            style={{ display: 'inline-flex', alignItems: 'center', gap: 4, background: 'transparent', border: 'none', padding: '2px 4px', margin: '0 -4px', borderRadius: 6, color: t.textMuted, fontSize: 12, fontFamily: t.font, whiteSpace: 'nowrap', cursor: 'pointer' }}
-          >
-            <ChevronLeft size={12} strokeWidth={2} /> Saved queries
-          </button>
+          <BackToSavedQueriesButton onClick={goToBlockStudioHome} t={t} />
           {breadcrumbName ? (
             <>
               <ChevronRight size={11} color={t.textMuted} style={{ flexShrink: 0 }} />
@@ -2407,6 +2400,27 @@ function ExplorerTabButton({
     >
       {busy ? <Loader2 size={13} strokeWidth={2} aria-hidden="true" /> : Icon ? <Icon size={13} strokeWidth={2} aria-hidden="true" /> : null}
       {busy ? `${label}...` : label}
+    </button>
+  );
+}
+
+/**
+ * The saved query page's way back to the list. Its name is "Back to Saved queries": named only by its text, it
+ * was one of three buttons called "Saved queries" on the page (the rail, the explorer tab and this), so a
+ * script that clicked "Saved queries" or "Back to Saved queries" never reached it (run 3).
+ */
+export function BackToSavedQueriesButton({ onClick, t }: { onClick: () => void; t: Theme }) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      aria-label="Back to Saved queries"
+      title="Back to Saved queries"
+      data-testid="back-to-saved-queries"
+      className="dql-hover"
+      style={{ position: 'relative', zIndex: 1, flexShrink: 0, display: 'inline-flex', alignItems: 'center', gap: 4, background: 'transparent', border: 'none', padding: '2px 4px', margin: '0 -4px', borderRadius: 6, color: t.textMuted, fontSize: 12, fontFamily: t.font, whiteSpace: 'nowrap', cursor: 'pointer' }}
+    >
+      <ChevronLeft size={12} strokeWidth={2} aria-hidden="true" /> Saved queries
     </button>
   );
 }
@@ -4168,7 +4182,6 @@ function SegmentedTab({ active, onClick, label, t }: { active: boolean; onClick:
   );
 }
 
-type ImportSourceMode = 'path' | 'paste' | 'upload';
 type SmartImportPhase = 'idle' | 'creating' | 'running' | 'metrics' | 'saving' | 'complete';
 type SmartImportItemStatus = 'queued' | 'running' | 'ready' | 'saving' | 'saved' | 'needs_attention';
 
@@ -4696,6 +4709,8 @@ export function BlockStudioImportWorkspace({
       try {
         const next = await api.getDqlGenerationSession(id).catch(() => api.getBlockStudioImport(id));
         onSessionChange(next);
+        // The form shows how this import was made: an uploaded .pbix is not "Pasted SQL".
+        if (next.inputMode) setMode(next.inputMode);
       setSelectedId(next.candidates.find((candidate) => candidate.reviewStatus !== 'saved' && candidate.reviewStatus !== 'rejected')?.id ?? next.candidates[0]?.id ?? null);
       setCandidateErrors({});
       setSmartPhase('complete');
@@ -5108,15 +5123,11 @@ export function BlockStudioImportWorkspace({
                 </div>
               </>
             ) : (
-              <button
+              <ImportSourceButton
+                summary={importSourceSummary({ session: session ?? null, mode, uploadCount: uploadSources.length, path })}
                 onClick={() => setSourceOpen(true)}
-                style={{ ...secondaryImportButtonStyle(t), display: 'grid', gap: 4, textAlign: 'left', width: '100%', justifyItems: 'start' }}
-              >
-                <span style={{ fontSize: 11, color: t.textSecondary }}>{mode === 'paste' ? 'Pasted SQL' : mode === 'upload' ? 'Uploaded files' : 'Local path'}</span>
-                <span style={{ maxWidth: '100%', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', color: t.textMuted, fontFamily: t.fontMono }}>
-                  {session?.inputPath ?? (mode === 'paste' ? 'pasted.sql' : mode === 'upload' ? `${uploadSources.length} file(s)` : path || './queries')}
-                </span>
-              </button>
+                t={t}
+              />
             )}
           </section>
 
@@ -5173,7 +5184,7 @@ export function BlockStudioImportWorkspace({
                 </div>
                 {visibleCandidates.map((candidate) => {
                   const selected = candidate.id === selectedCandidate?.id;
-                  const warnings = candidate.warnings ?? candidate.lineage.warnings;
+                  const warnings = importCandidateWarnings(candidate);
                   const runError = candidateErrors[candidate.id];
                   const rowCount = candidate.preview?.result?.rowCount ?? candidate.preview?.result?.rows?.length;
                   const item = smartItems[candidate.id] ?? smartItemFromCandidate(candidate);
@@ -5207,7 +5218,7 @@ export function BlockStudioImportWorkspace({
                         <ImportPill label={importCandidateTrust(candidate) === 'certified' ? 'certified' : importCandidateTrust(candidate) === 'draft_saved' ? 'draft saved' : candidate.reviewStatus} tone={candidate.reviewStatus === 'rejected' ? 'warn' : importCandidateTrust(candidate) === 'certified' ? 'ok' : 'info'} t={t} />
                         <ImportPill label={candidate.validation?.valid === false ? 'fix' : 'valid'} tone={candidate.validation?.valid === false ? 'warn' : 'ok'} t={t} />
                         {typeof rowCount === 'number' && <ImportPill label={`${rowCount} rows`} tone="ok" t={t} />}
-                        {warnings.length > 0 && <ImportPill label={`${warnings.length} warning`} tone="warn" t={t} />}
+                        <ImportWarningsPill warnings={warnings} t={t} />
                       </span>
                       {(runError || item.message) && (
                         <span style={{ fontSize: 11, color: runError && !runError.refused ? '#f85149' : t.textMuted, lineHeight: 1.35, overflowWrap: 'anywhere' }}>
@@ -5484,7 +5495,7 @@ function SmartImportOverview({
               <div style={{ fontSize: 18, fontWeight: 800, color: t.textPrimary, fontFamily: t.font }}>{headline}</div>
               <div style={{ fontSize: 12, color: t.textMuted, fontFamily: t.font, lineHeight: 1.45, marginTop: 4 }}>{detail}</div>
               <div style={{ fontSize: 11, color: t.textMuted, fontFamily: t.fontMono, overflowWrap: 'anywhere', marginTop: 6 }}>
-                Source: {session.inputPath}
+                Source: {importSourceSummary({ session, mode: 'path' }).text}
               </div>
             </div>
             <ImportPill label={`${total} found`} tone="info" t={t} />
@@ -5709,7 +5720,7 @@ export function ImportCandidateDetail({
     }
   };
 
-    const warnings = candidate.warnings ?? candidate.lineage.warnings;
+    const warnings = importCandidateWarnings(candidate);
     const inputStyle = importInputStyle(t);
     const previewRowCount = candidate.preview?.result?.rowCount ?? candidate.preview?.result?.rows?.length;
     const draftPath = candidate.draftSave?.path ?? (isDraftBlockPath(candidate.savedPath) ? candidate.savedPath : undefined);
@@ -5794,11 +5805,13 @@ export function ImportCandidateDetail({
         <ImportPill label={`${Math.round(candidate.confidence * 100)}% confidence`} tone="info" t={t} />
         <ImportPill label={candidate.validation?.valid === false ? 'needs fixes' : 'valid'} tone={candidate.validation?.valid === false ? 'warn' : 'ok'} t={t} />
         {typeof previewRowCount === 'number' && <ImportPill label={`${previewRowCount} rows`} tone="ok" t={t} />}
+        <ImportWarningsPill warnings={warnings} t={t} />
       </div>
 
       <div style={{ display: 'grid', gridTemplateColumns: contextOpen ? 'minmax(0, 1fr) minmax(320px, 380px)' : 'minmax(0, 1fr)', gap: 12, alignItems: 'start' }}>
         <div style={{ display: 'grid', gap: 12 }}>
           <PanelBox title="Review details" t={t}>
+            <ImportWarningsList warnings={warnings} t={t} />
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
               <FieldLabel label="Name" t={t}><input value={name} onChange={(event) => setName(event.target.value)} style={inputStyle} /></FieldLabel>
               <FieldLabel label="Domain" t={t}><input value={domain} onChange={(event) => setDomain(event.target.value)} style={inputStyle} /></FieldLabel>
@@ -6318,12 +6331,56 @@ export function ImportMetricDraftsSection({ record, done, busy, message, onAppro
 
 const REPORT_VERDICT_LABELS = { matches: 'Matches', differs: 'Differs', 'not-proven': 'Not proven' };
 
-function ImportPill({ label, tone, t }: { label: string; tone: 'ok' | 'warn' | 'info'; t: Theme }) {
+function ImportPill({ label, tone, t, title, testId }: { label: string; tone: 'ok' | 'warn' | 'info'; t: Theme; title?: string; testId?: string }) {
   const color = tone === 'ok' ? '#2ea043' : tone === 'warn' ? '#d29922' : t.accent;
   return (
-    <span style={{ fontSize: 10, fontWeight: 700, color, background: `${color}18`, borderRadius: 999, padding: '3px 7px', fontFamily: t.font, textTransform: 'uppercase' }}>
+    <span title={title} data-testid={testId} style={{ fontSize: 10, fontWeight: 700, color, background: `${color}18`, borderRadius: 999, padding: '3px 7px', fontFamily: t.font, textTransform: 'uppercase', cursor: title ? 'help' : undefined }}>
       {label}
     </span>
+  );
+}
+
+/** A draft's warnings badge: the count, and each warning in its tooltip (run 2, bug 3). */
+export function ImportWarningsPill({ warnings, t }: { warnings: readonly string[]; t: Theme }) {
+  const badge = importWarningsBadge(warnings);
+  return badge ? <ImportPill label={badge.label} tone="warn" title={badge.title} testId="import-draft-warnings-badge" t={t} /> : null;
+}
+
+/**
+ * A draft's warnings, written out where it is reviewed. They were only under Show context, so a draft said
+ * "2 warnings" and the page never said what they were (run 2, bug 3).
+ */
+export function ImportWarningsList({ warnings, t }: { warnings: readonly string[]; t: Theme }) {
+  if (warnings.length === 0) return null;
+  return (
+    <div data-testid="import-draft-warnings" role="note" aria-label="Warnings" style={{ display: 'grid', gap: 5, border: '1px solid #d2992255', background: '#d299220d', borderRadius: 8, padding: '8px 10px' }}>
+      <div style={{ fontSize: 10, color: '#d29922', textTransform: 'uppercase', fontWeight: 800, fontFamily: t.font }}>
+        {importWarningsBadge(warnings)!.label}
+      </div>
+      <ul style={{ margin: 0, paddingLeft: 16, display: 'grid', gap: 4 }}>
+        {warnings.map((warning, index) => (
+          <li key={index} style={{ fontSize: 12, color: t.textSecondary, lineHeight: 1.4, fontFamily: t.font, overflowWrap: 'anywhere' }}>{warning}</li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+/** The import's source, folded: what it read, as "Uploaded files · net-revenue-by-nation-1997.pbix". */
+export function ImportSourceButton({ summary, onClick, t }: { summary: { kind: string; detail: string; text: string }; onClick: () => void; t: Theme }) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      title={summary.text}
+      data-testid="import-source-summary"
+      style={{ ...secondaryImportButtonStyle(t), display: 'grid', gap: 4, textAlign: 'left', width: '100%', justifyItems: 'start' }}
+    >
+      <span style={{ maxWidth: '100%', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontSize: 11, color: t.textSecondary }}>
+        {summary.kind}
+        {summary.detail ? <span style={{ color: t.textMuted, fontFamily: t.fontMono }}>{` · ${summary.detail}`}</span> : null}
+      </span>
+    </button>
   );
 }
 

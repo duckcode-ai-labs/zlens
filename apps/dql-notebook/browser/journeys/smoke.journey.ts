@@ -80,6 +80,20 @@ test('Saved queries lists the certified saved queries', async ({ page }) => {
   await expect(page.getByText('top_customers').first()).toBeVisible();
 });
 
+test("a saved query opens from its row's title, and Back to Saved queries returns to the list", async ({ page }) => {
+  await page.getByRole('button', { name: 'Saved queries', exact: true }).first().click();
+  const home = page.getByTestId('saved-queries-home');
+  await home.getByRole('tab', { name: /^Certified/ }).click();
+  // The title opens the query, as Open does (Power BI run 2).
+  await home.getByTestId('saved-query-row-title').filter({ hasText: /^top_customers$/ }).click();
+  await expect(home).toHaveCount(0);
+  // One way back, found by its name, and it can be clicked (Power BI run 3).
+  const back = page.getByRole('button', { name: 'Back to Saved queries' });
+  await expect(back).toHaveCount(1);
+  await back.click();
+  await expect(page.getByTestId('saved-queries-home')).toBeVisible();
+});
+
 test('Lineage draws a graph', async ({ page }) => {
   await page.getByRole('button', { name: 'Lineage', exact: true }).click();
   // Lineage starts from a picked asset; tracing a block draws its graph.
