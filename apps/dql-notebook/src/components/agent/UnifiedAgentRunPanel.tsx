@@ -1140,8 +1140,14 @@ export function UnifiedAgentRunPanel({
       setBlockToSave({
         runId: run.id,
         source,
-        // A short, readable default: the answer's title, not the question in snake case (run 2, bug 9).
-        name: askSaveDefaultName(run.question, dqlArtifact?.name),
+        // A short, readable default: the answer's title, else what it works out (V18 p8), else its question.
+        name: askSaveDefaultName(run.question, dqlArtifact?.name, {
+          ...(dqlArtifact?.metrics?.length ? { metrics: dqlArtifact.metrics } : {}),
+          ...(dqlArtifact?.dimensions?.length ? { dimensions: dqlArtifact.dimensions } : {}),
+          ...(dqlArtifact?.timeDimension ? { timeDimension: dqlArtifact.timeDimension } : {}),
+          ...(dqlArtifact?.filters?.length ? { filters: dqlArtifact.filters } : {}),
+          sql: source,
+        }),
         dqlArtifact,
         question: run.question,
       });

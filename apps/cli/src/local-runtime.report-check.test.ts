@@ -184,6 +184,25 @@ describe('V2 retest: one comparison, one count, and the receipt names the compar
     expect(page.body.atCertification).toBeUndefined();
   });
 
+  it('gives each line\'s moment, and a Differs since it was certified, for the receipt and History (V18 p8)', async () => {
+    const root = newProject();
+    const { call, certify, compareAndRecord } = await serve(root);
+    await compareAndRecord('WINS By SEASON', DRAFT_PATH);
+    const result = await certify(blockSource(FINAL_NAME), DRAFT_PATH);
+    const blockPath: string = result.block.metadata.path;
+    const matched = receiptOf(result).checks!.find((check) => check.startsWith('Matches '))!;
+    const before = await call('GET', `/api/report-match/query?name=${encodeURIComponent(FINAL_NAME)}&path=${encodeURIComponent(blockPath)}`);
+    // The receipt's own line, with the moment it was compared: the screen says its day on the viewer's clock.
+    expect(before.body.lines).toContainEqual({ words: matched, comparedAt: expect.any(String) });
+    expect(before.body.differsSince).toBeUndefined();
+    await pause();
+    await compareAndRecord(FINAL_NAME, blockPath, editedReport);
+    const after = await call('GET', `/api/report-match/query?name=${encodeURIComponent(FINAL_NAME)}&path=${encodeURIComponent(blockPath)}`);
+    expect(after.body.differsSince).toMatchObject({ words: expect.stringMatching(/^Differs from warriors_regular_wins_2014_2018_edited, /), at: expect.any(String) });
+    // Without the query's file, nothing is said about since.
+    expect((await call('GET', `/api/report-match/query?name=${encodeURIComponent(FINAL_NAME)}`)).body.differsSince).toBeUndefined();
+  });
+
   it('a differing compare is stored and shown with the count its result gives', async () => {
     const root = newProject();
     const { call, compareAndRecord } = await serve(root);

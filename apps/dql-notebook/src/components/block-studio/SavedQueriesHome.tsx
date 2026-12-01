@@ -131,9 +131,12 @@ export function savedQueryRows(input: {
       || left.name.localeCompare(right.name));
 }
 
-/** The tab the list opens on: Drafts, unless there are none and something is certified. */
+/**
+ * The tab the list opens on: Certified when drafts are fewer than certified queries, else Drafts. V18 p8: it opened
+ * on Drafts (1) while 3 queries were certified, so the certified ones looked gone.
+ */
 export function openingSavedQueriesTab(counts: { drafts: number; certified: number }): SavedQueriesTab {
-  return counts.drafts === 0 && counts.certified > 0 ? 'certified' : 'drafts';
+  return counts.certified > counts.drafts ? 'certified' : 'drafts';
 }
 
 export function SavedQueriesHome({

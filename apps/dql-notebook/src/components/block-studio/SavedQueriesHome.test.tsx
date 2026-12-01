@@ -112,8 +112,13 @@ describe('the tab Saved queries opens on (V18 patch 2 new-user test)', () => {
     expect(openingSavedQueriesTab({ drafts: 0, certified: 1 })).toBe('certified');
   });
 
+  it('opens on Certified when drafts are fewer (V18 p8: Drafts (1) while 3 were certified)', () => {
+    expect(openingSavedQueriesTab({ drafts: 1, certified: 3 })).toBe('certified');
+  });
+
   it('opens on Drafts otherwise', () => {
     expect(openingSavedQueriesTab({ drafts: 2, certified: 1 })).toBe('drafts');
+    expect(openingSavedQueriesTab({ drafts: 2, certified: 2 })).toBe('drafts');
     expect(openingSavedQueriesTab({ drafts: 0, certified: 0 })).toBe('drafts');
   });
 });

@@ -1,7 +1,10 @@
 import { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react';
-import { RotateCcw, X } from 'lucide-react';
+import { AlertTriangle, RotateCcw, X } from 'lucide-react';
+import { DIFFERS_SINCE_CERTIFIED, DIFFERS_SINCE_CERTIFIED_SHORT } from '@zlens/core/apps/reader-trust';
 import { historyApi, type HistoryItem, type HistoryRestoreResult, type HistoryVersionRow } from '../../api/history';
+import type { ReportQueryMatch } from '../../store/types';
 import type { Theme } from '../../themes/notebook-theme';
+import { reportLineOnViewerClock, useQueryReportMatch, wordsOnViewerClock } from '../block-studio/SavedQueryReportCheck';
 import { authorLabel, bannerText, restoredNotice, stateLabel, whenLabel } from './history-words';
 
 /**
@@ -32,6 +35,9 @@ export function ItemHistory({ path, t, onCompare, onRestored, refreshToken }: It
   const [notice, setNotice] = useState<string | null>(null);
   const [viewing, setViewing] = useState<{ version: number; files: Array<{ path: string; content: string }> } | null>(null);
   const [reload, setReload] = useState(0);
+  // A saved query's comparisons with the old report: each line's day on the viewer's clock, and a Differs since
+  // it was certified on its certified version, as its page and tiles say it (V18 p8).
+  const report = useQueryReportMatch(item?.item.kind === 'saved_query' && !item.item.removed ? item.item.name : undefined, path);
 
   const firstLoad = useRef(true);
   useEffect(() => {
@@ -113,13 +119,14 @@ export function ItemHistory({ path, t, onCompare, onRestored, refreshToken }: It
       onView={(version) => void view(version)}
       onRestore={(row) => void restore(row)}
       onCloseView={() => setViewing(null)}
+      report={report.status}
     />
   );
 }
 
 /** The History tab as it is drawn, from what was loaded (rendered on its own in tests). */
 export function ItemHistoryView({
-  item, t, selected, busy = null, notice = null, error = null, viewing = null, onToggle, onCompare, onView, onRestore, onCloseView,
+  item, t, selected, busy = null, notice = null, error = null, viewing = null, onToggle, onCompare, onView, onRestore, onCloseView, report = null,
 }: {
   item: HistoryItem;
   t: Theme;
@@ -133,10 +140,15 @@ export function ItemHistoryView({
   onView: (version: number) => void;
   onRestore: (row: HistoryVersionRow) => void;
   onCloseView: () => void;
+  /** A saved query's comparisons with the old report (the page's own). */
+  report?: ReportQueryMatch | null;
 }): JSX.Element {
   const pair = [...selected].sort((a, b) => a - b);
   const savedQuery = item.item.kind === 'saved_query';
   const next = item.item.currentVersion + 1;
+  // The certified version in use: the newest certified one, unless the saved query was removed.
+  const inUse = savedQuery && !item.item.removed ? item.versions.find((row) => row.state === 'certified')?.version : undefined;
+  const drift = report?.differsSince ? wordsOnViewerClock(report.differsSince.words, report.differsSince.at) : null;
   return (
     <section aria-label="Version history" style={{ padding: '16px 18px', display: 'flex', flexDirection: 'column', gap: 14, fontFamily: t.font, color: t.textPrimary }}>
       {item.banner ? (
@@ -191,8 +203,11 @@ export function ItemHistoryView({
                   <td style={td(t, { fontFamily: t.fontMono, fontWeight: 600 })}>v{row.version}</td>
                   <td style={td(t, { whiteSpace: 'nowrap' })}>{whenLabel(row.at)}</td>
                   <td style={td(t, { whiteSpace: 'nowrap' })}>{authorLabel(row.by, false)}</td>
-                  <td style={td(t, { lineHeight: 1.5 })}>{row.detail ?? changeWords(row)}</td>
-                  <td style={td(t, { whiteSpace: 'nowrap' })}><StatePill state={row.state} t={t} /></td>
+                  <td style={td(t, { lineHeight: 1.5 })}>{row.detail ? reportLineOnViewerClock(row.detail, report?.lines) : changeWords(row)}</td>
+                  <td style={td(t, { whiteSpace: 'nowrap' })}>
+                    <StatePill state={row.state} t={t} />
+                    {drift && row.version === inUse ? <DriftMark words={drift} t={t} /> : null}
+                  </td>
                   <td style={td(t, { whiteSpace: 'nowrap', textAlign: 'right' })}>
                     {row.state !== 'removed' ? (
                       <button type="button" onClick={() => onView(row.version)} style={smallButton(t)} aria-label={`View v${row.version}`}>View</button>
@@ -243,6 +258,21 @@ function changeWords(row: HistoryVersionRow): string {
     case 'published': return 'Published';
     default: return row.change[0]!.toUpperCase() + row.change.slice(1);
   }
+}
+
+/** Beside a certified version: the old report was compared again since, and differs (as on the page and tiles). */
+function DriftMark({ words, t }: { words: string; t: Theme }): JSX.Element {
+  return (
+    <span
+      data-testid="history-differs-since"
+      role="status"
+      aria-label={DIFFERS_SINCE_CERTIFIED}
+      title={`${words}. The receipt keeps what was true when it was certified.`}
+      style={{ display: 'inline-flex', alignItems: 'center', gap: 4, marginLeft: 6, height: 22, padding: '0 8px', borderRadius: 6, background: `${t.warning}1f`, color: t.warning, fontSize: 11.5, fontWeight: 650 }}
+    >
+      <AlertTriangle size={11} aria-hidden="true" /> {DIFFERS_SINCE_CERTIFIED_SHORT}
+    </span>
+  );
 }
 
 export function StatePill({ state, t }: { state: HistoryVersionRow['state']; t: Theme }): JSX.Element {

@@ -88,6 +88,11 @@ export interface CompareOutcome {
   readerDependent?: boolean;
   /** Columns ZLens matched rows on by itself, because no key was named and none looked like one. */
   keysProposed?: string[];
+  /**
+   * A file column to the one result column it may be (`Sum of NET_REVENUE` → `Net revenue`): suggested, never
+   * applied. The screen offers it as one button that fills Column names and compares again.
+   */
+  suggestedMap?: Record<string, string>;
   comparison: Comparison;
 }
 
@@ -236,6 +241,7 @@ export async function runComparison(request: CompareRequest, deps: CompareDeps):
       querySha256: { query: queryFingerprint(saved.sql, saved.variables ?? parameters) },
       mapping,
       ...(proposedKeys?.length ? { keysProposed: proposedKeys } : {}),
+      ...(plan.suggestedMap ? { suggestedMap: plan.suggestedMap } : {}),
       comparison,
     };
   }

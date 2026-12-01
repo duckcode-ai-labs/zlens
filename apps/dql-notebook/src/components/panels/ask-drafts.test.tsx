@@ -38,6 +38,19 @@ describe('automatic Ask drafts in the notebook', () => {
     expect(askSaveDefaultName('   ')).toBe('Saved answer');
   });
 
+  it('offers a short name from what the answer works out, not the whole question (V18 p8, issue 8)', () => {
+    const question = 'Which nations had the most net revenue by order date in 1997?';
+    const sql = 'SELECT NATION, SUM(NET_REVENUE) AS net_revenue FROM ZLENS_REVIEW.TPCH.TPCH_REVENUE WHERE ORDER_YEAR = 1997 GROUP BY NATION ORDER BY net_revenue DESC LIMIT 10';
+    const name = askSaveDefaultName(question, 'ai_answer_which_nations', { sql });
+    expect(name).toBe('Net revenue by nation, 1997 (order year)');
+    expect(name.split(' ').length).toBeLessThanOrEqual(7);
+    // A metric answer says the same from its metrics, dimensions and filters.
+    expect(askSaveDefaultName(question, undefined, { metrics: ['net_revenue'], dimensions: ['nation'], filters: [{ dimension: 'order_year', operator: '=', values: ['1997'] }] })).toBe('Net revenue by nation, 1997 (order year)');
+    // The answer's own readable name still comes first; with no number to name, the question as a title.
+    expect(askSaveDefaultName(question, 'Net revenue by nation', { sql })).toBe('Net revenue by nation');
+    expect(askSaveDefaultName('Who scored the most in 2016?', undefined, { sql: 'SELECT player_name, points FROM scorers WHERE season = 2016' })).toBe('Who scored the most in 2016');
+  });
+
   it('"Clear drafts" asks once, saying what goes and what stays', () => {
     expect(clearAskDraftsPrompt(29)).toBe('Remove 29 automatic drafts? Saved queries you edited or certified stay.');
     expect(clearAskDraftsPrompt(1)).toBe('Remove 1 automatic draft? Saved queries you edited or certified stay.');

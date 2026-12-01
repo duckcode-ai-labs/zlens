@@ -1,3 +1,5 @@
+import { answerShortName, type AnswerShape } from '../block-studio/saved-query-review';
+
 export type BlockStatus =
   | 'draft'
   | 'review'
@@ -93,12 +95,15 @@ export function savedQueryNameFromQuestion(question: string, max = 60): string {
 
 /**
  * The name Save as saved query offers for an Ask answer: the answer's own name when it reads as one
- * ("Net revenue by nation"), else its question as a short title. A name written for code
+ * ("Net revenue by nation"), else a short name from what it works out ("Net revenue by nation, 1997 (order
+ * year)", V18 p8), else its question as a short title. A name written for code
  * (`ai_answer_net_revenue_by_nation_1997`) is never the default.
  */
-export function askSaveDefaultName(question: string, artifactName?: string): string {
+export function askSaveDefaultName(question: string, artifactName?: string, shape?: AnswerShape): string {
   const named = artifactName?.trim();
   if (named && /\s/.test(named) && named.length <= 60) return named;
+  const short = shape ? answerShortName(shape) : null;
+  if (short) return short;
   if (question.trim()) return savedQueryNameFromQuestion(question);
   return named ? savedQueryNameFromQuestion(named.replace(/[_-]+/g, ' ')) : 'Saved answer';
 }

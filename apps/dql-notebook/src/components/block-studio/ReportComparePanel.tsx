@@ -1,4 +1,4 @@
-import { useState, type CSSProperties, type DragEvent } from 'react';
+import { useRef, useState, type CSSProperties, type DragEvent } from 'react';
 import { api } from '../../api/client';
 import type { ReportCompareRecording, ReportCompareRequest, ReportComparison, ReportVerdict } from '../../store/types';
 import type { Theme } from '../../themes/notebook-theme';
@@ -28,6 +28,14 @@ const OPTION_WORDS: Array<[RegExp, string]> = [
   [/--dates dmy\b/g, 'Dates day first'],
   [/--query\b/g, 'a saved query'],
 ];
+
+/**
+ * A "may be the same number" message beside its button: the button writes the pair and compares, so the message
+ * stops at the suggestion ("… Net revenue may be the same number.").
+ */
+export function pairOfferWords(text: string): string {
+  return screenWords(text.replace(/: map it with --map "[^"]*"\.?$/, '.'));
+}
 
 /** A message written for the terminal, in the words of this panel. */
 export function screenWords(text: string): string {
@@ -90,7 +98,59 @@ function readAsBase64(file: File): Promise<string> {
   });
 }
 
-export function ReportComparePanel({ query, queryPath, certified = false, worksheets, onRecorded, primaryButton, t }: {
+/** Which saved query a compare box is for: its name and its file. Empty for the metrics' box on Import. */
+export function comparePanelKey(query?: string, queryPath?: string): string {
+  return query ? `${queryPath ?? ''}::${query}` : '';
+}
+
+/** Everything the box holds for one saved query: the file, the options typed, and what the comparison found. */
+export interface CompareForm {
+  forQuery: string;
+  file: File | null;
+  worksheet: string;
+  filters: string;
+  waived: string;
+  names: string;
+  keys: string;
+  ignore: string;
+  tolerance: string;
+  fileRows: boolean;
+  dayFirst: boolean;
+  moreOpen: boolean;
+  busy: boolean;
+  message: string | null;
+  result: ReportComparison | null;
+  recording: ReportCompareRecording | null;
+  recorded: boolean;
+}
+
+export function emptyCompareForm(forQuery: string): CompareForm {
+  return { forQuery, file: null, worksheet: '', filters: '', waived: '', names: '', keys: '', ignore: '', tolerance: '', fileRows: false, dayFirst: false, moreOpen: false, busy: false, message: null, result: null, recording: null, recorded: false };
+}
+
+/**
+ * The box as the saved query open now has it: its own, or empty. V18 p8: opening another saved query kept the last
+ * one's file, column pair and result, so a certified query showed another query's Differs, and one Compare click
+ * compared the wrong file.
+ */
+export function compareFormFor(form: CompareForm, forQuery: string): CompareForm {
+  return form.forQuery === forQuery ? form : emptyCompareForm(forQuery);
+}
+
+/** Column names with one more pair, once: "Sum of NET_REVENUE=Net revenue". */
+export function withColumnPair(names: string, header: string, column: string): string {
+  const pair = `${header}=${column}`;
+  const kept = lines(names).filter((line) => line.slice(0, Math.max(0, line.indexOf('='))).trim() !== header);
+  return [...kept, pair].join('\n');
+}
+
+/** The pairs a comparison suggests, as buttons say them: "Compare Sum of NET_REVENUE with Net revenue". */
+export function suggestedPairs(result: ReportComparison): Array<{ header: string; column: string; label: string }> {
+  if (result.comparison.verdict === 'matches') return [];
+  return Object.entries(result.suggestedMap ?? {}).map(([header, column]) => ({ header, column, label: `Compare ${header} with ${column}` }));
+}
+
+export function ReportComparePanel({ query, queryPath, certified = false, worksheets, onRecorded, onCompared, primaryButton, t }: {
   /** The saved query to compare, instead of the metrics the file's columns name. */
   query?: string;
   /** That saved query is already certified: its receipt keeps what was true then. */
@@ -99,54 +159,48 @@ export function ReportComparePanel({ query, queryPath, certified = false, worksh
   queryPath?: string;
   worksheets?: Array<{ name: string; filters: Array<{ field: string; words: string }> }>;
   onRecorded?: () => void;
+  /** A comparison ran (it ran the saved query too). */
+  onCompared?: (result: ReportComparison) => void;
   primaryButton: CSSProperties;
   t: Theme;
 }) {
-  const [file, setFile] = useState<File | null>(null);
-  const [worksheet, setWorksheet] = useState('');
-  const [filters, setFilters] = useState('');
-  const [waived, setWaived] = useState('');
-  const [names, setNames] = useState('');
-  const [keys, setKeys] = useState('');
-  const [ignore, setIgnore] = useState('');
-  const [tolerance, setTolerance] = useState('');
-  const [fileRows, setFileRows] = useState(false);
-  const [dayFirst, setDayFirst] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [message, setMessage] = useState<string | null>(null);
-  const [result, setResult] = useState<ReportComparison | null>(null);
-  const [recording, setRecording] = useState<ReportCompareRecording | null>(null);
-  const [recorded, setRecorded] = useState(false);
+  const key = comparePanelKey(query, queryPath);
+  const [stored, setStored] = useState<CompareForm>(() => emptyCompareForm(key));
+  const form = compareFormFor(stored, key);
+  const { file, worksheet, filters, waived, names, keys, ignore, tolerance, fileRows, dayFirst, moreOpen, busy, message, result, recording, recorded } = form;
+  // The query shown now: a comparison that finishes after another query was opened writes nothing.
+  const shownKey = useRef(key);
+  shownKey.current = key;
+  /** A change to the box of the query shown; a late answer for another query is dropped. */
+  const edit = (patch: Partial<CompareForm>, forQuery = key) => {
+    if (forQuery !== shownKey.current) return;
+    setStored((current) => ({ ...compareFormFor(current, forQuery), ...patch }));
+  };
 
   const choose = (chosen: File | undefined) => {
     if (!chosen) return;
-    setResult(null);
-    setRecorded(false);
     if (chosen.size > MAX_FILE_BYTES) {
-      setFile(null);
-      setMessage(`${chosen.name} is larger than ${MAX_FILE_BYTES / 1024 / 1024} MB.`);
+      edit({ file: null, result: null, recorded: false, message: `${chosen.name} is larger than ${MAX_FILE_BYTES / 1024 / 1024} MB.` });
       return;
     }
-    setMessage(null);
-    setFile(chosen);
+    edit({ file: chosen, result: null, recorded: false, message: null });
   };
 
-  const record = async (id: string) => {
+  const record = async (id: string, forQuery = key) => {
     try {
       await api.recordComparison(id);
-      setRecorded(true);
+      edit({ recorded: true }, forQuery);
       onRecorded?.();
     } catch (error) {
-      setMessage(error instanceof Error ? error.message : 'The result was not recorded.');
+      edit({ message: error instanceof Error ? error.message : 'The result was not recorded.' }, forQuery);
     }
   };
 
-  const compare = async () => {
+  /** Compare: with the column names given, when a suggested pair was just chosen. */
+  const compare = async (namesText = names) => {
     if (!file) return;
-    setBusy(true);
-    setMessage(null);
-    setResult(null);
-    setRecorded(false);
+    const forQuery = key;
+    edit({ busy: true, message: null, result: null, recorded: false, names: namesText });
     try {
       const body: ReportCompareRequest = {
         file: { name: file.name, base64: await readAsBase64(file) },
@@ -155,7 +209,7 @@ export function ReportComparePanel({ query, queryPath, certified = false, worksh
         ...(worksheet ? { worksheet } : {}),
         filters: lines(filters),
         waive: lines(waived),
-        map: columnNames(names),
+        map: columnNames(namesText),
         keys: lines(keys),
         ignore: lines(ignore),
         fileRows,
@@ -163,14 +217,20 @@ export function ReportComparePanel({ query, queryPath, certified = false, worksh
         ...(dayFirst ? { dates: 'dmy' as const } : {}),
       };
       const compared = await api.compareWithReport(body);
-      setResult(compared.comparison);
-      setRecording(compared.recording);
-      if (compared.recording === 'with-compare') await record(compared.comparison.id);
+      edit({ result: compared.comparison, recording: compared.recording }, forQuery);
+      onCompared?.(compared.comparison);
+      if (compared.recording === 'with-compare') await record(compared.comparison.id, forQuery);
     } catch (error) {
-      setMessage(screenWords(error instanceof Error ? error.message : 'The comparison did not run.'));
+      edit({ message: screenWords(error instanceof Error ? error.message : 'The comparison did not run.') }, forQuery);
     } finally {
-      setBusy(false);
+      edit({ busy: false }, forQuery);
     }
+  };
+
+  /** One click for the pair the comparison suggested: it is written in Column names, so it is seen, then compared. */
+  const usePair = (header: string, column: string) => {
+    edit({ moreOpen: true });
+    void compare(withColumnPair(names, header, column));
   };
 
   const label: CSSProperties = { display: 'grid', gap: 3, fontSize: 11, fontWeight: 700, color: t.textSecondary, fontFamily: t.font };
@@ -179,7 +239,7 @@ export function ReportComparePanel({ query, queryPath, certified = false, worksh
   const waivedField = (
     <label style={label}>
       Waived filters, with your reason
-      <textarea rows={1} value={waived} onChange={(event) => setWaived(event.target.value)} placeholder="Order Date: covers every row" style={field} />
+      <textarea rows={1} value={waived} onChange={(event) => edit({ waived: event.target.value })} placeholder="Order Date: covers every row" style={field} />
     </label>
   );
 
@@ -200,7 +260,7 @@ export function ReportComparePanel({ query, queryPath, certified = false, worksh
       {(worksheets?.length ?? 0) > 0 && (
         <label style={label}>
           Worksheet
-          <select value={worksheet} onChange={(event) => setWorksheet(event.target.value)} style={field}>
+          <select value={worksheet} onChange={(event) => edit({ worksheet: event.target.value })} style={field}>
             <option value="">None</option>
             {worksheets!.map((candidate) => <option key={candidate.name} value={candidate.name}>{candidate.name}</option>)}
           </select>
@@ -215,36 +275,36 @@ export function ReportComparePanel({ query, queryPath, certified = false, worksh
       {!query && (
         <label style={label}>
           Filters on the report, one per line
-          <textarea rows={2} value={filters} onChange={(event) => setFilters(event.target.value)} placeholder="order_date >= 2024-01-01" style={field} />
+          <textarea rows={2} value={filters} onChange={(event) => edit({ filters: event.target.value })} placeholder="order_date >= 2024-01-01" style={field} />
         </label>
       )}
       {!query && waivedField}
-      <details>
+      <details open={moreOpen} onToggle={(event) => { const open = (event.currentTarget as HTMLDetailsElement).open; if (open !== moreOpen) edit({ moreOpen: open }); }}>
         <summary style={{ cursor: 'pointer', fontSize: 11, fontWeight: 700, color: t.textSecondary }}>More options</summary>
         <div style={{ display: 'grid', gap: 8, marginTop: 6 }}>
           {query && waivedField}
           <label style={label}>
             Column names, one per line
-            <textarea rows={2} value={names} onChange={(event) => setNames(event.target.value)} placeholder="Sales=total_sales" style={field} />
+            <textarea rows={2} value={names} onChange={(event) => edit({ names: event.target.value })} placeholder="Sales=total_sales" style={field} />
           </label>
           <label style={label}>
             Keys, one per line
-            <textarea rows={1} value={keys} onChange={(event) => setKeys(event.target.value)} style={field} />
+            <textarea rows={1} value={keys} onChange={(event) => edit({ keys: event.target.value })} style={field} />
           </label>
           <label style={label}>
             Ignore, one per line
-            <textarea rows={1} value={ignore} onChange={(event) => setIgnore(event.target.value)} style={field} />
+            <textarea rows={1} value={ignore} onChange={(event) => edit({ ignore: event.target.value })} style={field} />
           </label>
           <label style={label}>
             Tolerance
-            <input value={tolerance} onChange={(event) => setTolerance(event.target.value)} placeholder="0.5%" style={field} />
+            <input value={tolerance} onChange={(event) => edit({ tolerance: event.target.value })} placeholder="0.5%" style={field} />
           </label>
           <label style={{ ...label, display: 'flex', alignItems: 'center', gap: 6 }}>
-            <input type="checkbox" checked={fileRows} onChange={(event) => setFileRows(event.target.checked)} />
+            <input type="checkbox" checked={fileRows} onChange={(event) => edit({ fileRows: event.target.checked })} />
             Only the file's rows
           </label>
           <label style={{ ...label, display: 'flex', alignItems: 'center', gap: 6 }}>
-            <input type="checkbox" checked={dayFirst} onChange={(event) => setDayFirst(event.target.checked)} />
+            <input type="checkbox" checked={dayFirst} onChange={(event) => edit({ dayFirst: event.target.checked })} />
             Dates day first
           </label>
         </div>
@@ -258,6 +318,7 @@ export function ReportComparePanel({ query, queryPath, certified = false, worksh
           recorded={recorded}
           certified={certified}
           onRecord={() => void record(result.id)}
+          onUsePair={busy ? undefined : usePair}
           primaryButton={primaryButton}
           t={t}
         />
@@ -309,17 +370,20 @@ export function comparisonVerdictLine(comparison: ReportComparison['comparison']
 }
 
 /** One comparison, read top to bottom: the verdict, why, then every difference shown. */
-export function ComparisonResult({ result, recording, recorded, certified = false, onRecord, primaryButton, t }: {
+export function ComparisonResult({ result, recording, recorded, certified = false, onRecord, onUsePair, primaryButton, t }: {
   result: ReportComparison;
   recording: ReportCompareRecording | null;
   recorded: boolean;
   /** The saved query compared is already certified. */
   certified?: boolean;
   onRecord: () => void;
+  /** Compares again with a suggested column pair: one click, and never without one (V18 p8, issue 5). */
+  onUsePair?: (header: string, column: string) => void;
   primaryButton: CSSProperties;
   t: Theme;
 }) {
   const { comparison } = result;
+  const pairs = onUsePair ? suggestedPairs(result) : [];
   const { rows, verdict } = comparison;
   const scope = [...result.filters.stated, ...result.filters.waived.map((text) => `waived ${text}`)];
   const heading: CSSProperties = { fontSize: 11, fontWeight: 700, color: t.textSecondary };
@@ -331,7 +395,12 @@ export function ComparisonResult({ result, recording, recorded, certified = fals
       <span style={{ fontSize: 12, fontWeight: 800, color }}>
         {comparisonVerdictLine(comparison, scope)}
       </span>
-      {comparison.missing.map((item) => <span key={item} style={{ ...text, color: '#d29922' }}>{screenWords(item)}</span>)}
+      {comparison.missing.map((item) => <span key={item} style={{ ...text, color: '#d29922' }}>{pairs.length ? pairOfferWords(item) : screenWords(item)}</span>)}
+      {pairs.map((pair) => (
+        <button key={pair.header} type="button" data-testid="compare-suggested-pair" onClick={() => onUsePair!(pair.header, pair.column)} style={{ ...primaryButton, justifySelf: 'start' }}>
+          {pair.label}
+        </button>
+      ))}
       {rows.totalsSetAside > 0 && <span style={text}>{rows.totalsSetAside} total row{rows.totalsSetAside === 1 ? '' : 's'} set aside.</span>}
       <details>
         <summary style={{ ...heading, cursor: 'pointer' }}>Columns</summary>

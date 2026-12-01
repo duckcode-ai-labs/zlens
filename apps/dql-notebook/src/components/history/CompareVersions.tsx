@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useState, type CSSProperties } from 'react';
 import { ArrowLeft, Play, RotateCcw } from 'lucide-react';
 import { historyApi, type HistoryAppChange, type HistoryCompare, type HistoryDiffLine, type HistoryItem, type HistoryRestoreResult, type HistoryRunCompare, type HistoryVersionCard } from '../../api/history';
+import type { ReportLineMoment } from '../../store/types';
 import type { Theme } from '../../themes/notebook-theme';
+import { reportLineOnViewerClock, useQueryReportMatch } from '../block-studio/SavedQueryReportCheck';
 import { StatePill, button, muted } from './ItemHistory';
 import { authorLabel, whenLabel } from './history-words';
 
@@ -31,6 +33,8 @@ export function CompareVersions({ path, from, to, t, onBack, onCertify, onRestor
   const [restoring, setRestoring] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [reload, setReload] = useState(0);
+  // Each version's old report line says its day on the viewer's clock (V18 p8).
+  const report = useQueryReportMatch(compare?.item.kind === 'saved_query' && !compare.item.removed ? compare.item.name : undefined, path);
 
   useEffect(() => {
     let active = true;
@@ -92,13 +96,14 @@ export function CompareVersions({ path, from, to, t, onBack, onCertify, onRestor
       onRunBoth={() => void runBoth()}
       onCertify={onCertify}
       onBack={onBack}
+      reportLines={report.status?.lines}
     />
   );
 }
 
 /** Compare as it is drawn, from what was loaded (rendered on its own in tests). */
 export function CompareView({
-  compare, item, run, from, to, t, running = false, restoring = false, notice = null, error = null, onRestore, onRunBoth, onCertify, onBack,
+  compare, item, run, from, to, t, running = false, restoring = false, notice = null, error = null, onRestore, onRunBoth, onCertify, onBack, reportLines,
 }: {
   compare: HistoryCompare;
   item: HistoryItem | null;
@@ -114,6 +119,8 @@ export function CompareView({
   onRunBoth: () => void;
   onCertify?: (card: HistoryVersionCard) => void;
   onBack: () => void;
+  /** The saved query's comparisons, so a line's day is said on the viewer's clock. */
+  reportLines?: ReportLineMoment[];
 }): JSX.Element {
   const savedQuery = compare.item.kind === 'saved_query';
   const app = compare.item.kind === 'app' ? compare.app ?? { changes: [] } : null;
@@ -152,8 +159,8 @@ export function CompareView({
       {error ? <p role="alert" style={{ margin: 0, fontSize: 12.5, color: t.error }}>{error}</p> : null}
 
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: 12 }}>
-        <VersionCardView card={compare.from} savedQuery={savedQuery} t={t} />
-        <VersionCardView card={compare.to} savedQuery={savedQuery} t={t} />
+        <VersionCardView card={compare.from} savedQuery={savedQuery} reportLines={reportLines} t={t} />
+        <VersionCardView card={compare.to} savedQuery={savedQuery} reportLines={reportLines} t={t} />
       </div>
 
       <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
@@ -235,7 +242,7 @@ export function CompareView({
   );
 }
 
-function VersionCardView({ card, savedQuery, t }: { card: HistoryVersionCard; savedQuery: boolean; t: Theme }): JSX.Element {
+function VersionCardView({ card, savedQuery, reportLines, t }: { card: HistoryVersionCard; savedQuery: boolean; reportLines?: ReportLineMoment[]; t: Theme }): JSX.Element {
   return (
     <div data-version-card={card.version} style={{ border: `1px solid ${t.cellBorder}`, borderRadius: 12, background: t.cellBg, padding: 14, display: 'grid', gap: 6 }}>
       <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
@@ -245,7 +252,7 @@ function VersionCardView({ card, savedQuery, t }: { card: HistoryVersionCard; sa
       <div style={muted(t)}>{whenLabel(card.at)} · {authorLabel(card.by, false)}</div>
       {savedQuery ? (
         <div style={{ fontSize: 13, lineHeight: 1.5 }}>
-          {card.oldReport ? `Old report: ${card.oldReport}` : card.state === 'certified' ? `Certified${card.certifiedBy ? ` by ${card.certifiedBy}` : ''}` : 'Not compared with the old report yet'}
+          {card.oldReport ? `Old report: ${reportLineOnViewerClock(card.oldReport, reportLines)}` : card.state === 'certified' ? `Certified${card.certifiedBy ? ` by ${card.certifiedBy}` : ''}` : 'Not compared with the old report yet'}
         </div>
       ) : null}
     </div>

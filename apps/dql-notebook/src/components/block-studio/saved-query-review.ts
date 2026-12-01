@@ -338,3 +338,123 @@ export function savedQueryChecks(input: {
     ...input.tests.map((test) => ({ label: `Test: ${test.replace(/^assert\s+/i, '')}`, state: 'not_yet' as const, detail: 'checked when you certify' })),
   ];
 }
+
+/** What an answer works out, read from its DQL artifact or its SQL: the numbers, what they are by, and the filters. */
+export interface AnswerShape {
+  metrics?: string[];
+  dimensions?: string[];
+  timeDimension?: { name: string; granularity: string };
+  filters?: Array<{ dimension: string; operator: string; values: string[] }>;
+  /** The answer's SQL, or its DQL source (`query = """…"""`). */
+  sql?: string;
+}
+
+const AGGREGATE = /\b(?:sum|count|avg|average|min|max|median)\s*\(/i;
+const MAX_NAME = 60;
+const MAX_NAME_WORDS = 7;
+
+/** `NET_REVENUE`, `"Net revenue"`, `t.net_revenue` → `net revenue`. */
+function plainName(name: string): string {
+  return lastPart(name.trim()).replace(/[_\s]+/g, ' ').trim().toLowerCase();
+}
+
+/** Split at the commas between items, never one inside brackets or quotes. */
+function splitItems(text: string): string[] {
+  const masked = maskedTopLevel(text);
+  const items: string[] = [];
+  let start = 0;
+  for (let index = 0; index < masked.length; index += 1) {
+    if (masked[index] !== ',') continue;
+    items.push(text.slice(start, index).trim());
+    start = index + 1;
+  }
+  items.push(text.slice(start).trim());
+  return items.filter(Boolean);
+}
+
+/** One SELECT item: its expression and its name (`SUM(x) AS "Net revenue"` → Net revenue). */
+function selectItem(item: string): { expression: string; name?: string } {
+  const aliased = /^(.*?)\s+(?:as\s+)?("[^"]+"|`[^`]+`|[A-Za-z_][\w$]*)$/is.exec(item);
+  if (aliased && (/\bas\s+\S+$/i.test(item) || /\)\s*$/.test(aliased[1]!) || IDENTIFIER.test(aliased[1]!.trim()))) {
+    return { expression: aliased[1]!.trim(), name: aliased[2]!.replace(/^["`]|["`]$/g, '') };
+  }
+  return IDENTIFIER.test(item) ? { expression: item, name: lastPart(item) } : { expression: item };
+}
+
+/**
+ * An answer's SQL read for its name: the numbers it adds up (`SUM(NET_REVENUE) AS net_revenue`), what each row is
+ * (`NATION`) and the plain filters it keeps (`ORDER_YEAR = 1997`). Null when there is no SELECT to read.
+ */
+export function sqlAnswerShape(sql: string): { measures: string[]; dimensions: string[]; filters: Array<{ column: string; value: string }> } | null {
+  const query = /\bquery\s*=\s*"""([\s\S]*?)"""/.exec(sql)?.[1] ?? sql;
+  const text = withoutComments(query).replace(/\s+/g, ' ').trim().replace(/;\s*$/, '');
+  const top = topLevel(text);
+  const select = /\bselect\s+(?:distinct\s+|top\s+\d+\s+)?/i.exec(top);
+  if (!select) return null;
+  const from = /\bfrom\b/i.exec(top.slice(select.index + select[0].length));
+  const list = text.slice(select.index + select[0].length, from ? select.index + select[0].length + from.index : undefined);
+  const measures: string[] = [];
+  const dimensions: string[] = [];
+  for (const item of splitItems(list)) {
+    const { expression, name } = selectItem(item);
+    if (AGGREGATE.test(expression)) {
+      const counted = /^count\s*\(\s*\*?\s*\)$/i.test(expression);
+      const inner = /^\w+\s*\(\s*(?:distinct\s+)?([^()]+?)\s*\)$/i.exec(expression)?.[1]?.trim();
+      const measure = name ?? (counted ? 'row count' : inner && IDENTIFIER.test(inner) ? plainName(inner) : undefined);
+      if (measure) measures.push(measure);
+    } else if (name) {
+      dimensions.push(name);
+    }
+  }
+  const where = clauseText(text, top, /\bwhere\b/i, /\b(?:group\s+by|having|order\s+by|limit|qualify|union|window)\b/i);
+  const filters: Array<{ column: string; value: string }> = [];
+  for (const condition of where ? splitTopLevel(where, 'and') : []) {
+    const equal = /^\(?\s*((?:"[^"]+"|[A-Za-z_][\w$]*)(?:\.(?:"[^"]+"|[A-Za-z_][\w$]*))*)\s*=\s*('(?:[^']|'')*'|-?\d+(?:\.\d+)?)\s*\)?$/.exec(condition.trim());
+    if (equal) filters.push({ column: lastPart(equal[1]!), value: equal[2]!.replace(/^'|'$/g, '').replace(/''/g, "'") });
+  }
+  return { measures, dimensions, filters };
+}
+
+/** A filter's value as a name says it: a year with its column ("1997 (order year)"), a word as people write it. */
+function filterWords(column: string, value: string): string {
+  const said = /^[A-Z][A-Z\s]+$/.test(value) ? value.toLowerCase().replace(/\b\w/g, (letter) => letter.toUpperCase()) : value;
+  const plain = plainName(column);
+  if (/^\d{4}$/.test(value) && /\b(?:year|date)\b/.test(plain) && plain !== 'year') return `${said} (${plain.replace(/\bdate\b/, 'year')})`;
+  return said;
+}
+
+const countWords = (text: string) => text.split(/\s+/).filter(Boolean).length;
+
+/**
+ * A short, readable name for a saved answer, from what it works out (V18 p8: Save as saved query offered the whole
+ * question, 60 characters): "Net revenue by nation, 1997 (order year)", "Total net revenue, 1997", "Revenue by
+ * month". About 3 to 7 words. Null when the answer names no number, so the caller falls back to the question.
+ */
+export function answerShortName(shape: AnswerShape): string | null {
+  const read = shape.sql ? sqlAnswerShape(shape.sql) : null;
+  const measures = (shape.metrics?.length ? shape.metrics : read?.measures ?? []).map(plainName).filter(Boolean);
+  if (!measures.length) return null;
+  const filters = shape.filters?.length
+    ? shape.filters.filter((filter) => ['=', 'equals', 'eq', 'in'].includes(filter.operator.toLowerCase()) && filter.values.length === 1).map((filter) => ({ column: filter.dimension, value: filter.values[0]! }))
+    : read?.filters ?? [];
+  const filtered = new Set(filters.map((filter) => plainName(filter.column)));
+  const by = [
+    ...(shape.dimensions?.length ? shape.dimensions : read?.dimensions ?? []),
+    ...(shape.timeDimension ? [shape.timeDimension.granularity || shape.timeDimension.name] : []),
+  ].map(plainName).filter((name) => name && !filtered.has(name) && !measures.includes(name));
+  const measure = measures.length === 2 ? `${measures[0]} and ${measures[1]}` : measures[0]!;
+  const said = filters.slice(0, 2).map((filter) => filterWords(filter.column, filter.value));
+  const build = (dimensions: string[], extra: string[]) => {
+    const head = dimensions.length ? `${measure} by ${dimensions.join(' and ')}` : /^(?:total|number|count|average|row count)\b/.test(measure) ? measure : `total ${measure}`;
+    return [head, ...extra].join(', ');
+  };
+  const tries = [
+    build(by.slice(0, 2), said),
+    build(by.slice(0, 2), said.map((words) => words.replace(/ \(.*\)$/, ''))),
+    build(by.slice(0, 1), said.slice(0, 1).map((words) => words.replace(/ \(.*\)$/, ''))),
+    build(by.slice(0, 1), []),
+  ];
+  const name = tries.find((candidate) => countWords(candidate) <= MAX_NAME_WORDS && candidate.length <= MAX_NAME);
+  if (!name) return null;
+  return `${name.charAt(0).toUpperCase()}${name.slice(1)}`;
+}

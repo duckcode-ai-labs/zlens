@@ -1431,6 +1431,19 @@ export interface ReportQueryMatch {
    * was certified: the line certifying writes now (`checks` passed, `warnings` not), in place of `replaces`.
    */
   atCertification?: { replaces: string[]; checks: string[]; warnings: string[] };
+  /**
+   * Each comparison of the query as a receipt or the page words it, with the moment it was made: a line names its
+   * day on the server's clock, and the screen says it on the viewer's (V18 p8).
+   */
+  lines?: ReportLineMoment[];
+  /** With the query's file, when it is certified: a later comparison that differs, as its tiles say it. */
+  differsSince?: { words: string; at: string };
+}
+
+/** One way a comparison is worded, and when it was made. */
+export interface ReportLineMoment {
+  words: string;
+  comparedAt: string;
 }
 
 /** How this result gets recorded: at once on a person's own computer, as a second step on a server, or not at all. */
@@ -1445,6 +1458,8 @@ export interface ReportComparison {
   target?: { kind: 'query'; name: string } | { kind: 'metrics'; metrics: string[] };
   /** Columns ZLens matched rows on by itself, because no key was named. */
   keysProposed?: string[];
+  /** A file column to the query column it may be: suggested, never applied (the panel offers it as one button). */
+  suggestedMap?: Record<string, string>;
   mapping: Record<string, string>;
   filters: { stated: string[]; waived: string[]; seen: string[] };
   comparison: {

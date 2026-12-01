@@ -1,7 +1,9 @@
 import { describe, expect, it, vi } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { ImportMetricDraftsSection } from './BlockStudio';
-import { ComparisonResult, comparisonVerdictLine, screenWords, shownValue } from './ReportComparePanel';
+import { isValidElement, type ReactElement, type ReactNode } from 'react';
+import { ComparisonResult, compareFormFor, comparePanelKey, comparisonVerdictLine, emptyCompareForm, pairOfferWords, ReportComparePanel, screenWords, shownValue, suggestedPairs, withColumnPair } from './ReportComparePanel';
+import { SavedQueryReportCheck } from './SavedQueryReportCheck';
 import { themes } from '../../themes/notebook-theme';
 import type { ImportMetricDrafts, ReportComparison } from '../../store/types';
 
@@ -172,5 +174,91 @@ describe('V2: the verdict line says what differs, then what was found', () => {
   it('names the total when the difference is in it', () => {
     const total = { ...base, rows: { ...base.rows, inFile: 1, inBoth: 1 }, values: { compared: 1, equal: 0 }, differences: [{ key: [], column: 'Revenue', old: '1', zlens: 2 }] };
     expect(comparisonVerdictLine(total)).toBe('Differs: 1 of 1 value (the total, Revenue). 1 of 1 row found.');
+  });
+});
+
+/** The elements a component returns, depth first (a function component with no hooks can be called as one). */
+function elementsOf(node: ReactNode): ReactElement[] {
+  if (Array.isArray(node)) return node.flatMap(elementsOf);
+  if (!isValidElement(node)) return [];
+  const props = node.props as { children?: ReactNode };
+  return [node, ...elementsOf(props.children)];
+}
+
+describe('V18 p8: the compare box belongs to one saved query', () => {
+  const nation = { name: 'Net revenue by nation, 1997', path: 'blocks/revenue/net_revenue_by_nation_1997.dql' };
+  const total = { name: 'Total net revenue, 1997', path: 'blocks/revenue/total_net_revenue_1997.dql' };
+
+  it('switching queries gives the other query an empty box: no file, pair, options or result carried over', () => {
+    const differs = { ...comparison(), target: { kind: 'query' as const, name: 'Which nations had the most net revenue by order date in 1997' } };
+    const filled = {
+      ...emptyCompareForm(comparePanelKey(nation.name, nation.path)),
+      file: { name: 'powerbi-export-bar-chart.xlsx' } as File,
+      names: 'Sum of NET_REVENUE=Net revenue',
+      waived: 'SHIP_YEAR: kept by the query',
+      tolerance: '0.5%',
+      fileRows: true,
+      moreOpen: true,
+      result: differs,
+      recording: 'with-compare' as const,
+      recorded: true,
+    };
+    // The same query keeps what it holds.
+    expect(compareFormFor(filled, comparePanelKey(nation.name, nation.path))).toBe(filled);
+    // Another query (Total, then the nation query's own file under another name) starts empty.
+    const other = compareFormFor(filled, comparePanelKey(total.name, total.path));
+    expect(other).toEqual(emptyCompareForm(comparePanelKey(total.name, total.path)));
+    expect(other.file).toBeNull();
+    expect(other.names).toBe('');
+    expect(other.result).toBeNull();
+    expect(comparePanelKey(nation.name, 'blocks/other/net_revenue_by_nation_1997.dql')).not.toBe(comparePanelKey(nation.name, nation.path));
+  });
+
+  it('gives each saved query\'s page its own box (keyed by the query), with only its own last stored comparison', () => {
+    const page = (query: typeof nation, words: string) => elementsOf(SavedQueryReportCheck({
+      name: query.name, path: query.path, certified: true, status: { match: { verdict: 'matches', words, report: 'x', comparedAt: '2026-11-30T20:00:00Z' } }, onRecorded: vi.fn(), primaryButton: {}, t,
+    }));
+    const panelOf = (elements: ReactElement[]) => elements.find((element) => element.type === ReportComparePanel)!;
+    const first = page(nation, 'Matches x · every value compared (25 of 25 at the full value, 2026-11-30)');
+    const second = page(total, 'Matches card · every value compared (1 of 1 at the full value, 2026-11-30)');
+    expect(panelOf(first).key).toBe(comparePanelKey(nation.name, nation.path));
+    expect(panelOf(second).key).toBe(comparePanelKey(total.name, total.path));
+    expect(panelOf(first).key).not.toBe(panelOf(second).key);
+    expect(renderToStaticMarkup(<>{page(total, 'Matches card · every value compared (1 of 1 at the full value, 2026-11-30)')[0]}</>)).toContain('Last compared: Matches card');
+  });
+});
+
+describe('V18 p8: a suggested column pair is one click', () => {
+  const summarized = (verdict: 'not-proven' | 'matches' = 'not-proven'): ReportComparison => ({
+    ...comparison({
+      verdict,
+      missing: verdict === 'matches' ? [] : ['Sum of NET_REVENUE was not compared. The saved query\'s Net revenue may be the same number: map it with --map "Sum of NET_REVENUE=Net revenue".'],
+      differences: [],
+      reasons: [],
+    }),
+    target: { kind: 'query', name: 'Net revenue by nation, 1997' },
+    suggestedMap: { 'Sum of NET_REVENUE': 'Net revenue' },
+  });
+
+  it('offers the pair as a button that names both columns, and the message stops at the suggestion', () => {
+    const html = renderToStaticMarkup(<ComparisonResult result={summarized()} recording="with-compare" recorded onRecord={vi.fn()} onUsePair={vi.fn()} primaryButton={{}} t={t} />);
+    expect(html).toContain('data-testid="compare-suggested-pair"');
+    expect(html).toContain('Compare Sum of NET_REVENUE with Net revenue');
+    expect(html).toContain('The saved query&#x27;s Net revenue may be the same number.');
+    expect(html).not.toContain('in Column names, under More options');
+    expect(suggestedPairs(summarized())).toEqual([{ header: 'Sum of NET_REVENUE', column: 'Net revenue', label: 'Compare Sum of NET_REVENUE with Net revenue' }]);
+  });
+
+  it('never pairs on its own: no button once it matches, or where nobody can press it', () => {
+    expect(suggestedPairs(summarized('matches'))).toEqual([]);
+    const passive = renderToStaticMarkup(<ComparisonResult result={summarized()} recording="with-compare" recorded onRecord={vi.fn()} primaryButton={{}} t={t} />);
+    expect(passive).not.toContain('compare-suggested-pair');
+    expect(passive).toContain('write &quot;Sum of NET_REVENUE=Net revenue&quot; in Column names, under More options');
+  });
+
+  it('writes the pair in Column names, once, keeping the others, so it is seen', () => {
+    expect(withColumnPair('', 'Sum of NET_REVENUE', 'Net revenue')).toBe('Sum of NET_REVENUE=Net revenue');
+    expect(withColumnPair('Nation=NATION\nSum of NET_REVENUE=old', 'Sum of NET_REVENUE', 'Net revenue')).toBe('Nation=NATION\nSum of NET_REVENUE=Net revenue');
+    expect(pairOfferWords('Net revenue was not compared. The saved query\'s total may be the same number: map it with --map "Net revenue=total".')).toBe('Net revenue was not compared. The saved query\'s total may be the same number.');
   });
 });

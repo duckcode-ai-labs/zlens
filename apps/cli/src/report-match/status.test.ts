@@ -6,7 +6,7 @@ import type { DimensionDefinition, MetricDefinition } from '@zlens/core';
 import { importDraftsToApprove, importDraftsWithMatches, listMetricDrafts, type ImportMetricDrafts } from '../import-metric-drafts.js';
 import { matchWords, moveMatchRecords, readMatchRecords, writeMatchRecords, type MatchRecord } from './record.js';
 import { runComparison, type CompareDeps } from './run.js';
-import { catalogWithDrafts, latestMatch, metricMatchStatus, queryChanged, queryMatchFor, queryStandingRecord, receiptCorrection, receiptLines, standingRecord, type MatchCatalog } from './status.js';
+import { catalogWithDrafts, latestMatch, metricMatchStatus, queryChanged, queryMatchFor, queryReportLines, queryStandingRecord, receiptCorrection, receiptLines, standingRecord, type MatchCatalog } from './status.js';
 
 const metric = (name: string, label: string, extra: Partial<MetricDefinition> = {}): MetricDefinition => ({ name, label, description: '', domain: 'sales', type: 'sum', sql: name, table: 'analytics.orders', ...extra });
 const dimension = (name: string, label: string): DimensionDefinition => ({ name, label, description: '', sql: name, type: 'string', table: 'analytics.orders' });
@@ -359,6 +359,18 @@ describe('V2 retest: the comparison in effect when it was certified is the last 
     // The page's "Last compared" and a CLI certification read the same rule.
     expect((queryMatchFor(root, [name]) as MatchRecord).report).toBe('warriors_regular_wins_2014_2018');
     expect((latestMatch(root, 'query', name) as MatchRecord).report).toBe('warriors_regular_wins_2014_2018');
+  });
+
+  it('gives each comparison\'s words with the moment it was made, so the screen says its day on the viewer\'s clock (V18 p8)', async () => {
+    const root = project();
+    await sequence(root);
+    const lines = queryReportLines(root, name);
+    // The receipt's line and the page's line of the same comparison both carry its moment.
+    expect(lines).toContainEqual({ words: MATCHES, comparedAt: '2026-11-11T12:40:00.000Z' });
+    expect(lines.filter((line) => line.comparedAt === '2026-11-11T12:35:00.000Z').map((line) => line.words)).toEqual([expect.stringMatching(/^Differs from warriors_regular_wins_2014_2018_edited, 2026-11-11: 1 of 5 values differs/)]);
+    expect(queryReportLines(root, 'no_such_query')).toEqual([]);
+    writeFileSync(join(root, 'semantic-layer', 'report-matches', 'query', `${name}.yaml`), 'matches: [{verdict: maybe}]', 'utf-8');
+    expect(queryReportLines(root, name)).toEqual([]);
   });
 
   it('a Differs made last is the one in effect, whichever file it was with', async () => {

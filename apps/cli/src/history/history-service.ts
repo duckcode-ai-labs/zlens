@@ -647,6 +647,9 @@ export class HistoryService {
     const versions = this.requireItem(itemKey);
     const latest = versions.at(-1)!;
     const removed = latest.change.change === 'removed';
+    // The current version restores this one: restoring it again only makes the same version (V18 p8: "Restored v1
+    // as v4", then at once "Restore v1 as v5").
+    const current = (version: ItemVersion) => !removed && latest.change.change === 'restored' && latest.commit.restoredFrom?.version === version.version;
     const rows = versions.map((version): HistoryVersionRow => ({
       version: version.version,
       commit: version.commit.oid,
@@ -657,7 +660,7 @@ export class HistoryService {
       ...(version.change.detail ? { detail: version.change.detail } : {}),
       state: stateOf(version.change),
       current: version === latest && !removed,
-      canRestore: version.change.change !== 'removed' && (version !== latest || removed),
+      canRestore: version.change.change !== 'removed' && (version !== latest || removed) && !current(version),
     })).reverse();
     let banner: HistoryItemResult['banner'] = null;
     if (!removed && latest.change.kind === 'saved_query' && !latest.change.certified) {

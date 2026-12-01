@@ -299,6 +299,8 @@ describe('certified versions, draft edits and restore', () => {
     expect(draftNow).toContain(SQL_2018);
     const after = history.item(WINS);
     expect(after.versions[0]).toMatchObject({ version: 3, change: 'restored', state: 'draft', by: { name: 'JSMITH' } });
+    // v3 is v1 again: v1 is not offered for restore until v3 changes (V18 p8: "Restore v1 as v4" at once).
+    expect(after.versions.map((row) => [row.version, row.canRestore])).toEqual([[3, false], [2, true], [1, false]]);
     expect(history.index.commits.at(-1)!.message).toBe('Restored v1 as v3');
     // v1, with its receipt, is exactly as it was.
     expect(new TextDecoder().decode((await history.store.readFile(v1, WINS))!)).toBe(certified);
@@ -329,10 +331,12 @@ describe('certified versions, draft edits and restore', () => {
     expect(item.versions.find((row) => row.version === 1)).toMatchObject({ state: 'certified' });
     // v3 is certified v1 restored as a draft: the banner says so, rather than "an edit of certified v1" (V2).
     expect(item.banner).toEqual({ draft: 3, certified: 1, restored: 1 });
-    // An edit after that is an edit again.
+    expect(item.versions.map((row) => [row.version, row.canRestore])).toEqual([[3, false], [2, true], [1, false]]);
+    // An edit after that is an edit again, and v1 can be restored again.
     put(root, WINS, block('wins', 'SELECT 7', 'draft'));
     await save(history);
     expect(history.item(WINS).banner).toEqual({ draft: 4, certified: 1 });
+    expect(history.item(WINS).versions.find((row) => row.version === 1)?.canRestore).toBe(true);
   });
 
   it('keeps a removed item and restores it', async () => {

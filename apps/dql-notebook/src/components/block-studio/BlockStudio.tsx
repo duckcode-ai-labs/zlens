@@ -133,6 +133,7 @@ import { buildCatalogFooter } from '../panels/build-footer';
 import { ItemHistory } from '../history/ItemHistory';
 import { openHistory } from '../history/history-navigation';
 import { takeBlockHistoryTab } from '../history/history-route';
+import { whenLabel } from '../history/history-words';
 
 type ExplorerTab = 'blocks' | 'semantic' | 'database';
 type ResultTab = 'results' | 'parameters' | 'lineage' | 'save' | 'history';
@@ -1834,7 +1835,8 @@ export function BlockStudio() {
               onSelectCandidate={handleImportCandidateSelect}
               onSavedCandidate={handleImportCandidateSaved}
               onOpenSavedQuery={(path, name) => void openSavedBlock({ name, path } as BlockEntry)}
-              defaultDomain={state.blockStudioMetadata?.domain ?? domainFilter}
+              // As the person last left it on Import, else empty ("auto"); never the domain of the query open last (V18 p8).
+              defaultDomain={rememberedImportDomain()}
               defaultOwner={state.blockStudioMetadata?.owner ?? ''}
               themeMode={state.themeMode}
               t={t}
@@ -1858,7 +1860,9 @@ export function BlockStudio() {
               t={t}
             />
           ) : editorMode === 'detail' ? (
+            // Keyed by the saved query: nothing one query's page holds (the compare box, ⋯) shows on another's.
             <BlockDetailView
+              key={state.activeBlockPath ?? 'unsaved'}
               metadata={state.blockStudioMetadata}
               source={state.blockStudioDraft}
               parameters={state.blockStudioValidation?.parameters ?? []}
@@ -2023,7 +2027,7 @@ export function BlockStudio() {
           {state.blockStudioPreview ? (
             <span style={{ fontSize: 11, color: t.textMuted, fontFamily: t.font, whiteSpace: 'nowrap' }}>
               {state.blockStudioPreview.result.executionTime ? `Ran in ${(state.blockStudioPreview.result.executionTime / 1000).toFixed(1)}s · ` : ''}
-              {state.blockStudioPreview.result.rowCount ?? state.blockStudioPreview.result.rows.length} rows
+              {rowsWords(state.blockStudioPreview.result.rowCount ?? state.blockStudioPreview.result.rows.length)}
             </span>
           ) : null}
           <button
@@ -3112,13 +3116,13 @@ export function certificationReceiptLine(receipt: BlockStudioMetadata['certifica
 }
 
 /** Under the Import screen's upload box: a report's export does not go here. */
-export const IMPORT_SOURCE_EXPORT_HINT = "A report's CSV or Excel export is not imported here: compare it on the saved query's page, under Compare with the old report.";
+export const IMPORT_SOURCE_EXPORT_HINT = "A report's CSV or Excel export is not imported here: open the saved query, then choose ⋯ > Compare with an old report.";
 
 /** What the Import screen says when a chosen file is a report's export, which it cannot import. */
 export function importSourceUploadNote(names: string[]): string | null {
   const exports = names.filter((name) => /\.(?:csv|tsv|xlsx|xls)$/i.test(name));
   if (!exports.length) return null;
-  return `${exports.join(', ')} ${exports.length === 1 ? 'looks' : 'look'} like a report's export, not SQL, so ${exports.length === 1 ? 'it was' : 'they were'} left out. To check a saved query against it, open the saved query and use Compare with the old report.`;
+  return `${exports.join(', ')} ${exports.length === 1 ? 'looks' : 'look'} like a report's export, not SQL, so ${exports.length === 1 ? 'it was' : 'they were'} left out. To check a saved query against it, open the saved query, then choose ⋯ > Compare with an old report.`;
 }
 
 /**
@@ -3159,6 +3163,21 @@ export function dedentSql(sql: string): string {
   const indents = lines.slice(1).filter((line) => line.trim()).map((line) => /^\s*/.exec(line)![0].length);
   const cut = indents.length ? Math.min(...indents) : 0;
   return [lines[0]!, ...lines.slice(1).map((line) => line.slice(Math.min(cut, /^\s*/.exec(line)![0].length)))].join('\n');
+}
+
+/**
+ * The page's Last run: its last run, else the last compare with an old report, which runs the saved query too
+ * (V18 p8: "Not run yet" beside a finished compare).
+ */
+export function savedQueryLastRunWords(input: { ran: boolean; durationMs?: number; comparedAt?: string | null; now?: Date }): string {
+  if (input.ran) return typeof input.durationMs === 'number' ? `${(input.durationMs / 1000).toFixed(1)}s` : 'Completed';
+  if (input.comparedAt && Number.isFinite(Date.parse(input.comparedAt))) return `In a compare, ${whenLabel(input.comparedAt, input.now).replace(/^Today\b/, 'today')}`;
+  return 'Not run yet';
+}
+
+/** "1 row", "25 rows". */
+export function rowsWords(count: number): string {
+  return `${count} ${count === 1 ? 'row' : 'rows'}`;
 }
 
 export function BlockDetailView({
@@ -3227,6 +3246,8 @@ export function BlockDetailView({
   const upCount = lineageDetail?.incoming?.length ?? 0;
   const downCount = lineageDetail?.outgoing?.length ?? 0;
   const [lineageOpen, setLineageOpen] = useState(false);
+  // A compare made here ran the saved query: Last run says so (V18 p8).
+  const [comparedAt, setComparedAt] = useState<string | null>(null);
   // The ⋯ menu: Compare with an old report (optional), Modify with AI, Open in builder, History.
   const [menuOpen, setMenuOpen] = useState(false);
   const [compareOpen, setCompareOpen] = useState(false);
@@ -3258,7 +3279,7 @@ export function BlockDetailView({
   const lineageArrow = <span style={{ color: t.textMuted, fontSize: 11 }}>→</span>;
   const lastRunDuration = preview?.result.executionTime ?? lastRun?.executionTime;
   const stats: Array<[string, string]> = [
-    ['Last run', preview || lastRun ? (typeof lastRunDuration === 'number' ? `${(lastRunDuration / 1000).toFixed(1)}s` : 'Completed') : 'Not run yet'],
+    ['Last run', savedQueryLastRunWords({ ran: Boolean(preview || lastRun), durationMs: lastRunDuration, comparedAt: comparedAt ?? reportCheck.status?.match?.comparedAt })],
     ['Rows', preview ? String(preview.result.rowCount ?? preview.result.rows.length) : lastRun ? String(lastRun.rowCount) : '—'],
     ['Used in', downCount > 0 ? `${downCount} downstream` : '—'],
   ];
@@ -3358,7 +3379,7 @@ export function BlockDetailView({
 
         {/* Optional (the trust flow approved 2026-11-27): opened from ⋯, and shown while a comparison stands. */}
         {metadata?.name && blockPath && (compareOpen || reportCheck.status?.match) ? (
-          <SavedQueryReportCheck name={metadata.name} path={blockPath} certified={certified} status={reportCheck.status} onRecorded={reportCheck.reload} primaryButton={primaryImportButtonStyle(t)} t={t} />
+          <SavedQueryReportCheck name={metadata.name} path={blockPath} certified={certified} status={reportCheck.status} onRecorded={reportCheck.reload} onCompared={(result) => setComparedAt(result.comparedAt)} primaryButton={primaryImportButtonStyle(t)} t={t} />
         ) : null}
 
         {/* outputs */}
@@ -4350,6 +4371,41 @@ function smartImportStatusTone(status: SmartImportItemStatus): 'ok' | 'warn' | '
   return 'info';
 }
 
+/** "3 candidates · 3 saved", "1 candidate · 0 saved". */
+export function importHistoryCountWords(item: { candidateCount: number; savedCount: number }): string {
+  return `${item.candidateCount} ${item.candidateCount === 1 ? 'candidate' : 'candidates'} · ${item.savedCount} saved`;
+}
+
+const IMPORT_DOMAIN_KEY = 'dql.import.domain';
+
+type DomainMemory = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
+
+function sessionMemory(): DomainMemory | undefined {
+  try {
+    return typeof window === 'undefined' ? undefined : window.sessionStorage;
+  } catch {
+    return undefined;
+  }
+}
+
+/** The Import screen's Domain as the person last left it this session; empty ("auto") when they never set one. */
+export function rememberedImportDomain(storage: DomainMemory | undefined = sessionMemory()): string {
+  try {
+    return storage?.getItem(IMPORT_DOMAIN_KEY) ?? '';
+  } catch {
+    return '';
+  }
+}
+
+export function rememberImportDomain(domain: string, storage: DomainMemory | undefined = sessionMemory()): void {
+  try {
+    if (domain.trim()) storage?.setItem(IMPORT_DOMAIN_KEY, domain);
+    else storage?.removeItem(IMPORT_DOMAIN_KEY);
+  } catch {
+    // Not kept: the next import starts on "auto".
+  }
+}
+
 export function BlockStudioImportWorkspace({
   session,
   sessions,
@@ -4393,7 +4449,11 @@ export function BlockStudioImportWorkspace({
   const [pasteSql, setPasteSql] = useState('');
   const [uploadSources, setUploadSources] = useState<Array<{ path: string; content: string; encoding?: 'base64' }>>([]);
   const [uploadNote, setUploadNote] = useState<string | null>(null);
-  const [domain, setDomain] = useState(defaultDomain);
+  const [domain, setDomainTyped] = useState(defaultDomain);
+  const setDomain = (next: string) => {
+    setDomainTyped(next);
+    rememberImportDomain(next);
+  };
   const [owner, setOwner] = useState(defaultOwner);
   const ownerTyped = useRef(Boolean(defaultOwner));
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -5217,7 +5277,7 @@ export function BlockStudioImportWorkspace({
                       <span style={{ display: 'flex', gap: 5, flexWrap: 'wrap' }}>
                         <ImportPill label={importCandidateTrust(candidate) === 'certified' ? 'certified' : importCandidateTrust(candidate) === 'draft_saved' ? 'draft saved' : candidate.reviewStatus} tone={candidate.reviewStatus === 'rejected' ? 'warn' : importCandidateTrust(candidate) === 'certified' ? 'ok' : 'info'} t={t} />
                         <ImportPill label={candidate.validation?.valid === false ? 'fix' : 'valid'} tone={candidate.validation?.valid === false ? 'warn' : 'ok'} t={t} />
-                        {typeof rowCount === 'number' && <ImportPill label={`${rowCount} rows`} tone="ok" t={t} />}
+                        {typeof rowCount === 'number' && <ImportPill label={rowsWords(rowCount)} tone="ok" t={t} />}
                         <ImportWarningsPill warnings={warnings} t={t} />
                       </span>
                       {(runError || item.message) && (
@@ -5308,7 +5368,7 @@ export function BlockStudioImportWorkspace({
                   {sessions.slice(0, 6).map((item) => (
                     <div key={item.id} style={{ border: `1px solid ${session?.id === item.id ? t.accent : t.btnBorder}`, borderRadius: 8, background: session?.id === item.id ? `${t.accent}10` : t.btnBg, display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) auto', overflow: 'hidden' }}>
                       <button onClick={() => void resumeSession(item.id)} style={{ background: 'transparent', border: 'none', color: t.textSecondary, cursor: 'pointer', fontFamily: t.font, padding: '8px 9px', textAlign: 'left', display: 'grid', gap: 3, minWidth: 0 }}>
-                        <span style={{ fontSize: 11 }}>{item.candidateCount} candidates · {item.savedCount} saved</span>
+                        <span style={{ fontSize: 11 }}>{importHistoryCountWords(item)}</span>
                         <span style={{ fontSize: 10, color: t.textMuted, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{item.inputPath}</span>
                       </button>
                       <button onClick={() => void deleteSession(item.id)} title="Delete local import session" style={{ background: 'transparent', border: 'none', borderLeft: `1px solid ${t.headerBorder}`, color: t.textMuted, cursor: 'pointer', fontFamily: t.font, padding: '0 8px', fontSize: 11, fontWeight: 700 }}>
@@ -5549,7 +5609,7 @@ function SmartImportOverview({
                 </span>
                 <span style={{ display: 'grid', justifyItems: 'end', gap: 5 }}>
                   <ImportPill label={smartImportStatusLabel(item.status)} tone={smartImportStatusTone(item.status)} t={t} />
-                  {item.rows !== undefined && <span style={{ fontSize: 10, color: t.textMuted, fontFamily: t.font }}>{item.rows} rows</span>}
+                  {item.rows !== undefined && <span style={{ fontSize: 10, color: t.textMuted, fontFamily: t.font }}>{rowsWords(item.rows)}</span>}
                 </span>
               </button>
             ))}
@@ -5781,9 +5841,9 @@ export function ImportCandidateDetail({
         <details open style={{ border: `1px solid ${t.headerBorder}`, borderRadius: 8, padding: '8px 10px' }}>
           <summary style={{ cursor: 'pointer', fontSize: 12, fontWeight: 800, color: t.textSecondary, fontFamily: t.font }}>Compare with the old report</summary>
           <div style={{ fontSize: 11, color: t.textMuted, fontFamily: t.font, lineHeight: 1.45, marginTop: 4 }}>
-            Check this saved query against a CSV or Excel export of the report it replaces. The same box is on the saved query's own page.
+            Check this saved query against a CSV or Excel export of the report it replaces. On the saved query's page it is under ⋯ &gt; Compare with an old report.
           </div>
-          <ReportComparePanel query={candidate.name} queryPath={candidate.savedPath} primaryButton={primaryImportButtonStyle(t)} t={t} />
+          <ReportComparePanel key={candidate.id} query={candidate.name} queryPath={candidate.savedPath} primaryButton={primaryImportButtonStyle(t)} t={t} />
         </details>
       )}
       {editError && <div role="alert" style={{ fontSize: 12, color: '#f85149', background: '#f8514914', borderRadius: 8, padding: 10 }}>{editError}</div>}
@@ -5804,7 +5864,7 @@ export function ImportCandidateDetail({
         <ImportPill label={candidate.reusedQuery ? 'reusing' : candidate.draftSave?.status === 'skipped' ? 'reuse recommended' : trust === 'certified' ? 'certified' : trust === 'draft_saved' ? 'draft saved · needs review' : candidate.reviewStatus} tone={candidate.reviewStatus === 'rejected' ? 'warn' : candidate.draftSave?.status === 'skipped' || trust === 'certified' ? 'ok' : 'info'} t={t} />
         <ImportPill label={`${Math.round(candidate.confidence * 100)}% confidence`} tone="info" t={t} />
         <ImportPill label={candidate.validation?.valid === false ? 'needs fixes' : 'valid'} tone={candidate.validation?.valid === false ? 'warn' : 'ok'} t={t} />
-        {typeof previewRowCount === 'number' && <ImportPill label={`${previewRowCount} rows`} tone="ok" t={t} />}
+        {typeof previewRowCount === 'number' && <ImportPill label={rowsWords(previewRowCount)} tone="ok" t={t} />}
         <ImportWarningsPill warnings={warnings} t={t} />
       </div>
 
@@ -5851,7 +5911,7 @@ export function ImportCandidateDetail({
           {candidate.preview && (
             <PanelBox title="Preview Results" t={t}>
               <div style={{ fontSize: 12, color: t.textMuted, lineHeight: 1.45 }}>
-                Query ran successfully{typeof previewRowCount === 'number' ? ` and returned ${previewRowCount} rows` : ''}.
+                Query ran successfully{typeof previewRowCount === 'number' ? ` and returned ${rowsWords(previewRowCount)}` : ''}.
               </div>
               <div style={{ maxHeight: 320, overflow: 'auto', border: `1px solid ${t.headerBorder}`, borderRadius: 8 }}>
                 <TableOutput result={candidate.preview.result} themeMode={themeMode} />

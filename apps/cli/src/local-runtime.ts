@@ -862,13 +862,13 @@ import {
   type DqlCandidateRecommendedAction,
   type DqlParameterDecision,
 } from './block-studio-import.js';
-import { blockQueryText, findImportedReportDraft, findImportedWorksheet, importDomainName, readBlockStudioImportCalculations, readProjectDomains } from './block-studio-import.js';
+import { blockQueryText, findImportedReportDraft, findImportedWorksheet, importDomainName, readBlockStudioImportCalculations, readProjectDomains, savedQueryProjectDomain } from './block-studio-import.js';
 import { existingDomainFor, type ProjectDomains } from './bi-import/report-domain.js';
 import { buildReportPageApp, reportPageSavedQuery, reuseImportCandidate } from './migrate-page-app.js';
 import { comparisonLayer, compareOptionProblem, ComparisonStopped, ExportRefused, MAX_EXPORT_ROWS, queryFingerprint, runComparison } from './report-match/run.js';
 import { readExportAside } from './report-match/read-export-aside.js';
 import { moveMatchRecords, readComparisonDetail, readMatchRecords, receiptMatchWords, writeComparisonDetail, writeMatchRecords } from './report-match/record.js';
-import { catalogWithDrafts, queryChanged, queryMatchFor, receiptCorrection, receiptLines, UNREADABLE_RECORD, type ReceiptCorrection } from './report-match/status.js';
+import { catalogWithDrafts, queryChanged, queryMatchFor, queryReportLines, receiptCorrection, receiptLines, UNREADABLE_RECORD, type ReceiptCorrection } from './report-match/status.js';
 import {
   MetricDraftApprovalError,
   approveMetricDrafts,
@@ -19809,9 +19809,15 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
       }
       // With the query's file: a receipt written under the earlier rule, and the line certifying writes now.
       const atCertification = certifiedReportLineCorrection(url.searchParams.get('path'), name);
+      // Each comparison's words with its moment, so every line says its day on the viewer's clock (V18 p8), and
+      // a later Differs, as tiles read it, for History's certified version.
+      const queryFile = url.searchParams.get('path') ? savedBlockAt(url.searchParams.get('path')!) : undefined;
+      const differsSince = queryFile && queryFile.name.toLowerCase() === name.toLowerCase() ? blockCertificationByline(projectRoot, queryFile.filePath)?.reportDiffersSince : undefined;
       res.end(serializeJSON({
         match: record ? { verdict: record.verdict, words: receiptMatchWords(record), report: record.report, comparedAt: record.comparedAt } : null,
         ...(atCertification ? { atCertification } : {}),
+        lines: queryReportLines(projectRoot, name),
+        ...(differsSince ? { differsSince } : {}),
       }));
       return;
     }
@@ -28655,9 +28661,14 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
           }));
           return;
         }
+        // An answer saved from Ask names no domain: it is filed with the project domain its tables belong to, not in
+        // a new "uncategorized" folder (V18 p8).
+        const fittedDomain = !domain?.trim() && typeof sourceQuestion === 'string' && sourceQuestion.trim()
+          ? savedQueryProjectDomain(projectRoot, { source: content, words: [name] })
+          : undefined;
         const created = createBlockArtifacts(projectRoot, {
           name,
-          domain,
+          domain: fittedDomain ?? domain,
           owner,
           content,
           description,
