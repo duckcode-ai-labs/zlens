@@ -3737,7 +3737,7 @@ export interface AppStudioBuildDraft {
   id: string;
   appId: string;
   name: string;
-  baseApp?: { appId: string; fingerprint: string };
+  baseApp?: { appId: string; fingerprint: string; contentFingerprint?: string };
   revision: number;
   proposalHash: string;
   authoringMode: 'ai' | 'manual';
@@ -3798,6 +3798,11 @@ export interface AppStudioBuildDraft {
   publishedFingerprint?: string;
   /** Listed drafts only: certified tiles whose old report differs since they were certified (V18 p8). */
   differingSinceCertified?: number;
+  /**
+   * Listed and new drafts only: a draft of a published App that still equals it (opened in Edit, nothing changed
+   * or every change undone). It is not unpublished changes (V18 p9).
+   */
+  unchangedFromPublished?: boolean;
   createdAt: string;
   updatedAt: string;
 }

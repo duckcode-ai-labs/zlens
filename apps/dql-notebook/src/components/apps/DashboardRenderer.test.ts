@@ -602,6 +602,70 @@ describe('A reader sees a chart of the same numbers from the same data once', ()
   });
 });
 
+// V18 p9: on the migrated Power BI page, Nation = FRANCE hid the bar and the table it narrowed, and France showed nowhere.
+describe('A filter never hides the tiles it narrows', () => {
+  const blockId = 'Net revenue by nation, 1997';
+  const path = 'blocks/net_revenue_by_nation_1997.dql';
+  const nationRows = (data: Array<[string, number]>) => ({
+    columns: ['Nation', 'Net revenue'],
+    rows: data.map(([Nation, revenue]) => ({ Nation, 'Net revenue': revenue })),
+    rowCount: data.length,
+    executionTime: 1,
+  });
+  const france = nationRows([['FRANCE', 1_362_123_458.19]]);
+  const all = nationRows([['FRANCE', 1_362_123_458.19], ['INDONESIA', 1_360_964_193.12], ['JORDAN', 1_359_041_606.25]]);
+  const narrowed = { applied: [{ filter: 'Nation', values: ['FRANCE'], mode: 'predicate' as const }] };
+  const blockTile = (result: unknown, filters?: unknown) => ({ status: 'ok', tileType: 'block', result, blockPath: path, certificationStatus: 'certified', ...(filters ? { filters } : {}) });
+  const kpi = (value: number) => ({ status: 'ok', tileType: 'block', result: { columns: ['TOTAL'], rows: [{ TOTAL: value }], rowCount: 1, executionTime: 1 }, blockPath: 'blocks/total.dql', certificationStatus: 'certified' });
+  const items = [
+    { i: 'bar', x: 0, y: 0, w: 5, h: 9, block: { blockId }, title: 'Net revenue by nation, 1997', viz: { type: 'bar' } },
+    { i: 'table', x: 5, y: 0, w: 4, h: 9, block: { blockId }, title: 'Net revenue by Nation', viz: { type: 'table' } },
+    { i: 'total', x: 9, y: 0, w: 3, h: 2, block: { blockId: 'Total net revenue, 1997' }, title: 'Total net revenue, 1997', viz: { type: 'kpi' } },
+    { i: 'lines', x: 9, y: 2, w: 3, h: 2, block: { blockId: 'Line items shipped, 1997' }, title: 'Line items shipped, 1997', viz: { type: 'kpi' } },
+  ];
+
+  it('shows France on both nation tiles when the session filter narrows both, and hides nothing', () => {
+    const results = new Map<string, unknown>([
+      ['bar', blockTile(france, narrowed)],
+      ['table', blockTile(france, narrowed)],
+      ['total', kpi(33_116_752_392.08)],
+      ['lines', kpi(911_400)],
+    ]);
+    const visible = prepareStakeholderItems(items as never, results as never, 12);
+    expect(visible.map((item) => item.i)).toEqual(['bar', 'table', 'total', 'lines']);
+    const counts = stakeholderHiddenCounts(items as never, visible, results as never);
+    expect(counts).toEqual({ notCertified: 0, repeats: 0 });
+    expect(stakeholderHiddenNote(counts)).toBeUndefined();
+  });
+
+  it('shows both nation tiles with no filter set', () => {
+    const results = new Map<string, unknown>([['bar', blockTile(all)], ['table', blockTile(all)], ['total', kpi(1)], ['lines', kpi(2)]]);
+    expect(prepareStakeholderItems(items as never, results as never, 12).map((item) => item.i)).toEqual(['bar', 'table', 'total', 'lines']);
+  });
+
+  it('keeps a static tile of every nation beside the one France row a filter left', () => {
+    // France leads all nations, so the first rows agree; the static tile still shows 24 more nations.
+    const results = new Map<string, unknown>([['bar', blockTile(france, narrowed)], ['table', blockTile(all)], ['total', kpi(1)], ['lines', kpi(2)]]);
+    expect(prepareStakeholderItems(items as never, results as never, 12).map((item) => item.i)).toEqual(['bar', 'table', 'total', 'lines']);
+  });
+
+  it('still folds a static copy into the tile a filter reaches, and never both of a pair', () => {
+    // The table reads the same saved query with no filter and shows exactly the filtered numbers: the reader sees them once.
+    const results = new Map<string, unknown>([['bar', blockTile(france, narrowed)], ['table', blockTile(france)], ['total', kpi(1)], ['lines', kpi(2)]]);
+    const visible = prepareStakeholderItems(items as never, results as never, 12);
+    expect(visible.map((item) => item.i)).toEqual(['bar', 'total', 'lines']);
+    expect(stakeholderHiddenCounts(items as never, visible, results as never)).toEqual({ notCertified: 0, repeats: 1 });
+    // Static before filtered, with the same numbers twice over: one rule folds the static tile into the later filtered
+    // one, the other folds the later tile into the earlier one. Only the later one is folded.
+    const pair = [
+      { i: 'first', x: 0, y: 0, w: 6, h: 4, block: { blockId }, title: 'Net revenue', viz: { type: 'bar' } },
+      { i: 'second', x: 6, y: 0, w: 6, h: 4, block: { blockId }, title: 'Net revenue again', viz: { type: 'bar' } },
+    ];
+    const both = new Map<string, unknown>([['first', blockTile(all)], ['second', blockTile(all, narrowed)]]);
+    expect(prepareStakeholderItems(pair as never, both as never, 12).map((item) => item.i)).toEqual(['first']);
+  });
+});
+
 describe('Stakeholder view hides review-required pins, edit mode does not (UI-018)', () => {
   const pinItem = { i: 'ai-pin-1', x: 0, y: 0, w: 6, h: 3, aiPin: { id: 'pin-1' }, viz: { type: 'table' }, title: 'Revenue by region' };
   const blockItem = { i: 'revenue', x: 0, y: 3, w: 6, h: 3, block: { blockId: 'Total Revenue' }, viz: { type: 'kpi' }, title: 'Revenue' };

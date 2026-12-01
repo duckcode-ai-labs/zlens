@@ -5,6 +5,7 @@ import {
   firstFreeGridCell,
   flowGridLayout,
   gridBoxesOverlap,
+  KPI_TILE_ROWS,
   moveGridItem,
   nudgeGridItem,
   placeGridCopy,
@@ -108,12 +109,26 @@ describe('a new page laid out like a report (R2, M2)', () => {
       { i: 'bar', kind: 'chart' },
       { i: 'table', kind: 'table' },
     ]);
+    // Each card keeps a KPI's height, as on a page built from a Power BI report (V18 p9: Describe with AI gave the
+    // two cards the table's height between them, and the second card stretched to the table's foot).
     expect(page.map(({ i, x, y, w, h }) => [i, x, y, w, h])).toEqual([
-      ['bar', 0, 0, 6, 7], ['table', 6, 0, 3, 7], ['total', 9, 0, 3, 3], ['items', 9, 3, 3, 4],
+      ['bar', 0, 0, 6, 7], ['table', 6, 0, 3, 7], ['total', 9, 0, 3, KPI_TILE_ROWS], ['items', 9, 2, 3, KPI_TILE_ROWS],
     ]);
-    // No empty cell on the page: every column ends on the same row.
-    const cells = page.reduce((sum, box) => sum + box.w * box.h, 0);
-    expect(cells).toBe(12 * 7);
+  });
+
+  it('never stretches a card to a neighbour\'s height; the note under the cards fills the strip', () => {
+    // The Describe with AI page: a table of every nation beside two one-number cards.
+    const twoCards = composeGridLayout([{ i: 'total', kind: 'kpi' }, { i: 'items', kind: 'kpi' }, { i: 'nations', kind: 'table', rows: 25 }]);
+    expect(twoCards.find((box) => box.i === 'nations')).toMatchObject({ x: 0, w: 9, h: 8 });
+    expect(twoCards.filter((box) => box.i !== 'nations').map(({ i, x, y, h }) => [i, x, y, h])).toEqual([['total', 9, 0, 2], ['items', 9, 2, 2]]);
+    // The migrated page's shape: the cards stay compact and the note takes the rest of the column.
+    const withNote = composeGridLayout([{ i: 'total', kind: 'kpi' }, { i: 'items', kind: 'kpi' }, { i: 'bar', kind: 'chart', rows: 25 }, { i: 'note', kind: 'text' }]);
+    expect(withNote.filter((box) => box.x === 9).map(({ i, y, h }) => [i, y, h])).toEqual([['total', 0, 2], ['items', 2, 2], ['note', 4, 4]]);
+    // One card beside a short chart keeps a KPI's height too.
+    expect(composeGridLayout([{ i: 'card', kind: 'kpi' }, { i: 'top5', kind: 'chart', rows: 5 }]).find((box) => box.i === 'card')).toMatchObject({ y: 0, h: 2 });
+    // fillGridBottom grows other boxes, never one it is told keeps its height.
+    const filled = fillGridBottom([box('table', 0, 0, 9, 8), box('card', 9, 0, 3, 2), box('card2', 9, 2, 3, 2)], 4, (item) => item.i.startsWith('card'));
+    expect(filled.find((item) => item.i === 'card2')).toMatchObject({ h: 2 });
   });
 
   it('sizes a chart for the bars it will show, and puts a note under the cards', () => {

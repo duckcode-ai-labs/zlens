@@ -182,7 +182,12 @@ export interface AppBuildDraft {
   id: string;
   appId: string;
   name: string;
-  baseApp?: { appId: string; fingerprint: string };
+  /**
+   * The published App a draft edits. `fingerprint` is the App's files when the draft was made (a publish over a
+   * newer App is refused); `contentFingerprint` is the draft's own name and pages as made from that App
+   * (`appBuildDraftContentFingerprint`), so a draft still equal to it is not unpublished changes.
+   */
+  baseApp?: { appId: string; fingerprint: string; contentFingerprint?: string };
   revision: number;
   proposalHash: string;
   authoringMode: AppBuildAuthoringMode;
@@ -552,6 +557,16 @@ export function appBuildPreviewIntentFingerprint(draft: AppBuildDraft, pageId: s
     sources: draft.sources,
     page,
   };
+  return `sha256:${createHash('sha256').update(JSON.stringify(canonicalAppBuildPreviewContent(content))).digest('hex')}`;
+}
+
+/**
+ * What a reader of an App would see change: its name and its pages, with object keys in one order so an edit that
+ * was undone gives the same fingerprint again. Data picked with no tile using it, an AI plan's questions and run
+ * receipts are not counted.
+ */
+export function appBuildDraftContentFingerprint(draft: Pick<AppBuildDraft, 'name' | 'pages'>): string {
+  const content = { name: draft.name, pages: draft.pages };
   return `sha256:${createHash('sha256').update(JSON.stringify(canonicalAppBuildPreviewContent(content))).digest('hex')}`;
 }
 

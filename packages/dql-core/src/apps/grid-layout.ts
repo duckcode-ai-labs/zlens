@@ -17,6 +17,9 @@ export interface GridBox {
 
 export const MAX_TILE_ROWS = 24;
 
+/** A KPI card's height in grid rows: one number, centred, never a chart's tall box. */
+export const KPI_TILE_ROWS = 2;
+
 /** Keep a box inside the grid with whole-cell coordinates. */
 export function clampGridBox<T extends GridBox>(item: T, cols: number): T {
   const columnCount = Math.max(1, Math.floor(cols));
@@ -179,13 +182,14 @@ export function flowGridLayout<T extends GridBox>(items: T[], cols: number, size
  * Grow each box that has nothing under it down to the page's last row, by at
  * most `maxGrow` rows, so the columns of a page end together instead of
  * leaving a hole under a short tile. A report page's visuals reach its bottom
- * edge; this keeps that on the App grid.
+ * edge; this keeps that on the App grid. `keepsHeight` names boxes that never
+ * grow: a KPI card keeps a KPI's height rather than a neighbour's.
  */
-export function fillGridBottom<T extends GridBox>(items: T[], maxGrow = 3): T[] {
+export function fillGridBottom<T extends GridBox>(items: T[], maxGrow = 3, keepsHeight?: (item: T) => boolean): T[] {
   const bottom = items.reduce((most, item) => Math.max(most, item.y + item.h), 0);
   return items.map((item) => {
     const gap = bottom - (item.y + item.h);
-    if (gap <= 0 || gap > maxGrow || item.h + gap > MAX_TILE_ROWS) return item;
+    if (gap <= 0 || gap > maxGrow || item.h + gap > MAX_TILE_ROWS || keepsHeight?.(item)) return item;
     const below = items.some((other) => other.i !== item.i && other.y >= item.y + item.h && other.x < item.x + item.w && item.x < other.x + other.w);
     return below ? item : { ...item, h: item.h + gap };
   });
@@ -213,9 +217,12 @@ function contentRows(tile: ComposeTile): number {
  * Lay out a new page the way a report reads (R2, gap M2): charts and tables
  * on the left, number cards stacked down a 3-column strip on the right, and
  * text under the cards, so no card sits alone on a row with empty columns
- * beside it. A row's tiles share one height and every column ends on the same
- * row. Without charts or tables, the cards share a row (up to four), with
- * text below. Boxes start at row `top`, in the order given within each kind.
+ * beside it. A row's charts and tables share one height. A card keeps a KPI's
+ * height wherever it sits, as on a page built from a Power BI report (V18 p9:
+ * Describe with AI gave two cards the table's height between them); the text
+ * under the cards fills the strip. Without charts or tables, the cards share a
+ * row (up to four), with text below. Boxes start at row `top`, in the order
+ * given within each kind.
  */
 export function composeGridLayout(tiles: ComposeTile[], cols = 12, top = 0): GridBox[] {
   const columnCount = Math.max(4, Math.floor(cols));
@@ -228,8 +235,8 @@ export function composeGridLayout(tiles: ComposeTile[], cols = 12, top = 0): Gri
     for (let start = 0; start < cards.length; start += 4) {
       const row = cards.slice(start, start + 4);
       const w = Math.floor(columnCount / row.length);
-      row.forEach((card, index) => out.push({ i: card.i, x: index * w, y, w: index === row.length - 1 ? columnCount - index * w : w, h: 2 }));
-      y += 2;
+      row.forEach((card, index) => out.push({ i: card.i, x: index * w, y, w: index === row.length - 1 ? columnCount - index * w : w, h: KPI_TILE_ROWS }));
+      y += KPI_TILE_ROWS;
     }
     texts.forEach((text) => { out.push({ i: text.i, x: 0, y, w: columnCount, h: 3 }); y += 3; });
     return out;
@@ -259,19 +266,16 @@ export function composeGridLayout(tiles: ComposeTile[], cols = 12, top = 0): Gri
     y += h;
   }
   if (strip) {
-    // The cards stacked down the strip, sharing the first row's height, at least 2 rows each; text below them.
-    const firstRow = out.find((box) => box.y === rowsStart && box.x === 0)?.h ?? 4;
-    const textRows = sideTexts.length * 3;
-    const each = Math.max(2, Math.floor((firstRow - textRows) / cards.length));
+    // The cards stacked down the strip at a KPI's height each; text below them.
     let cardY = rowsStart;
-    cards.forEach((card, index) => {
-      const h = index === cards.length - 1 ? Math.max(each, firstRow - textRows - each * index) : each;
-      out.push({ i: card.i, x: area, y: cardY, w: columnCount - area, h });
-      cardY += h;
+    cards.forEach((card) => {
+      out.push({ i: card.i, x: area, y: cardY, w: columnCount - area, h: KPI_TILE_ROWS });
+      cardY += KPI_TILE_ROWS;
     });
     sideTexts.forEach((text) => { out.push({ i: text.i, x: area, y: cardY, w: columnCount - area, h: 3 }); cardY += 3; });
   } else {
     texts.forEach((text) => { out.push({ i: text.i, x: 0, y, w: columnCount, h: 3 }); y += 3; });
   }
-  return fillGridBottom(settleGridLayout(out, columnCount), 4);
+  const cardIds = new Set(cards.map((card) => card.i));
+  return fillGridBottom(settleGridLayout(out, columnCount), 4, (box) => cardIds.has(box.i));
 }

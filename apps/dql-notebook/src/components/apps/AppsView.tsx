@@ -1436,9 +1436,11 @@ export function appCardSignals(input: { draftCount: number; researchCount: numbe
 /**
  * Drafts of an App that is already in the library ride on that App's card
  * ("Unpublished changes · Continue editing"); a draft of a new App keeps its
- * own card. Newest draft wins when one App has several.
+ * own card. Newest draft wins when one App has several. A draft still equal to
+ * its published App is no change, so the card shows the App as published
+ * (V18 p9: opening Edit and leaving said "Unpublished changes").
  */
-export function mergeDraftsIntoAppCards<D extends Pick<AppStudioBuildDraft, 'id' | 'appId' | 'updatedAt'>>(
+export function mergeDraftsIntoAppCards<D extends Pick<AppStudioBuildDraft, 'id' | 'appId' | 'updatedAt' | 'unchangedFromPublished'>>(
   drafts: D[],
   apps: Array<Pick<AppSummary, 'id'>>,
 ): { standaloneDrafts: D[]; draftByAppId: Map<string, D> } {
@@ -1447,6 +1449,7 @@ export function mergeDraftsIntoAppCards<D extends Pick<AppStudioBuildDraft, 'id'
   const standaloneDrafts: D[] = [];
   for (const draft of drafts) {
     if (!draft.appId || !listed.has(draft.appId)) { standaloneDrafts.push(draft); continue; }
+    if (draft.unchangedFromPublished) continue;
     const current = draftByAppId.get(draft.appId);
     if (!current || Date.parse(draft.updatedAt ?? '') > Date.parse(current.updatedAt ?? '')) draftByAppId.set(draft.appId, draft);
   }

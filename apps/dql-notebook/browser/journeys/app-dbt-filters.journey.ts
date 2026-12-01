@@ -192,12 +192,29 @@ test('Publish says "saved as files" outside git, and a published App with an ope
   await page.getByRole('button', { name: 'Edit', exact: true }).first().click();
   await expect(page.getByText(/tiles up to date|Unpublished changes|Saved/).first()).toBeVisible({ timeout: 60_000 });
   // A private draft of the published App exists (before, it was a second "Customer Review" card).
-  await expect.poll(async () => (await call<{ drafts: Array<{ appId: string; state: string }> }>('/api/app-builds'))
-    .drafts.filter((draft) => draft.appId === 'customer-review' && draft.state !== 'project_published').length, { timeout: 30_000 }).toBeGreaterThan(0);
+  type OpenDraft = { id: string; appId: string; state: string };
+  const openDrafts = async () => (await call<{ drafts: OpenDraft[] }>('/api/app-builds'))
+    .drafts.filter((draft) => draft.appId === 'customer-review' && draft.state !== 'project_published');
+  await expect.poll(async () => (await openDrafts()).length, { timeout: 30_000 }).toBeGreaterThan(0);
   await page.goto(`${server!.baseUrl}/?view=apps`);
   const cards = page.locator('article.dql-app-card').filter({ hasText: 'Customer Review' });
   await expect(cards).toHaveCount(1, { timeout: 30_000 });
-  await expect(cards.getByText(/Unpublished changes/)).toBeVisible();
+  // Opening Edit and leaving changes nothing: the card stays as published (V18 p9).
+  await expect(cards.getByRole('button', { name: 'Edit Customer Review' })).toBeVisible();
+  await expect(cards.getByText(/Unpublished changes/)).toHaveCount(0);
+
+  // A real edit (a tile renamed) is an unpublished change.
+  const [open] = await openDrafts();
+  const draft = (await call<{ draft: { revision: number; proposalHash: string; pages: Array<{ id: string; layout: { items: Array<{ i: string; title?: string }> } }> } }>(`/api/app-builds/${open!.id}`)).draft;
+  const tile = draft.pages[0]!.layout.items.find((item) => item.title === 'Orders trend')!;
+  await call(`/api/app-builds/${open!.id}`, {
+    expectedRevision: draft.revision,
+    expectedProposalHash: draft.proposalHash,
+    operations: [{ type: 'update_tile', pageId: draft.pages[0]!.id, tileId: tile.i, patch: { title: 'Orders by month' } }],
+  }, 'PATCH');
+  await page.reload();
+  await expect(cards).toHaveCount(1, { timeout: 30_000 });
+  await expect(cards.getByText(/Unpublished changes/)).toBeVisible({ timeout: 30_000 });
   await expect(cards.getByRole('button', { name: 'Continue editing Customer Review' })).toBeVisible();
   await expect(cards.getByRole('button', { name: 'View Customer Review' })).toBeVisible();
   // The card keeps a plain description, never "Governed analytical App for …" (new-user round 2, problem 10).

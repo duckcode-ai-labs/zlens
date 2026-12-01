@@ -41,15 +41,55 @@ export function prepareStakeholderItems(
   tileResults: Map<string, DashboardRunTile>,
   cols: number,
 ): DashboardLayoutItem[] {
-  const deduped = items.filter((item) => {
-    return !isReviewRequiredAiPinStakeholderTile(item, tileResults.get(item.i))
-      && !isRedundantStaticStakeholderTile(item, items, tileResults)
-      && !isDuplicateAiPinStakeholderTile(item, items, tileResults)
-      && !isRepeatedResultStakeholderTile(item, items, tileResults);
-  });
+  const reviewed = items.filter((item) => !isReviewRequiredAiPinStakeholderTile(item, tileResults.get(item.i)));
+  const deduped = foldStakeholderRepeats(reviewed, tileResults);
   // The reader keeps the author's placement (RFC 0008 step 5). Hidden tiles
   // leave a gap, which settling closes; nothing is re-ranked.
   return settleGridLayout(deduped, cols);
+}
+
+/**
+ * The tiles left once each tile that repeats another is folded into it. A tile is folded only into a tile the
+ * reader still sees, so two tiles never hide each other: when each repeats the other, the later one on the page
+ * is folded and the earlier one stays (V18 p9: Nation = FRANCE hid both the bar and the table it narrowed, and
+ * France showed nowhere).
+ */
+function foldStakeholderRepeats(
+  items: DashboardLayoutItem[],
+  tileResults: Map<string, DashboardRunTile>,
+): DashboardLayoutItem[] {
+  const order = new Map(items.map((item, index) => [item.i, index]));
+  const repeats = new Map(items.map((item) => [
+    item.i,
+    new Set(items.filter((candidate) => candidate.i !== item.i && repeatsStakeholderTile(item, candidate, items, tileResults)).map((candidate) => candidate.i)),
+  ]));
+  const hidden = new Set<string>();
+  const kept = new Set<string>();
+  for (const item of items) {
+    if (kept.has(item.i)) continue;
+    const index = order.get(item.i)!;
+    const partner = Array.from(repeats.get(item.i)!).find((id) => {
+      if (hidden.has(id)) return false;
+      // A later tile that repeats this one is the one folded, not this one.
+      return !(order.get(id)! > index && repeats.get(id)!.has(item.i));
+    });
+    if (!partner) continue;
+    hidden.add(item.i);
+    kept.add(partner);
+  }
+  return items.filter((item) => !hidden.has(item.i));
+}
+
+/** Whether a reader sees `item` already in `candidate`: a static copy of a filtered tile, a repeated AI pin, or the same numbers. */
+function repeatsStakeholderTile(
+  item: DashboardLayoutItem,
+  candidate: DashboardLayoutItem,
+  items: DashboardLayoutItem[],
+  tileResults: Map<string, DashboardRunTile>,
+): boolean {
+  return isRedundantStaticStakeholderPair(item, candidate, tileResults)
+    || isDuplicateAiPinStakeholderPair(item, candidate, items, tileResults)
+    || isRepeatedResultStakeholderPair(item, candidate, items, tileResults);
 }
 
 /**
@@ -110,22 +150,31 @@ export function isRepeatedResultStakeholderTile(
   items: DashboardLayoutItem[],
   tileResults: Map<string, DashboardRunTile>,
 ): boolean {
-  if (item.text || item.aiPin) return false;
+  return items.some((candidate) => isRepeatedResultStakeholderPair(item, candidate, items, tileResults));
+}
+
+/** Whether `item` shows the numbers of `candidate`, a tile before it on the page (see `isRepeatedResultStakeholderTile`). */
+function isRepeatedResultStakeholderPair(
+  item: DashboardLayoutItem,
+  candidate: DashboardLayoutItem,
+  items: DashboardLayoutItem[],
+  tileResults: Map<string, DashboardRunTile>,
+): boolean {
+  if (item.text || item.aiPin || candidate.text || candidate.aiPin) return false;
+  const index = items.findIndex((entry) => entry.i === item.i);
+  const candidateIndex = items.findIndex((entry) => entry.i === candidate.i);
+  if (candidateIndex < 0 || candidateIndex >= index) return false;
   const tile = tileResults.get(item.i);
   const fingerprint = shownNumbersFingerprint(item, tile);
   if (!fingerprint) return false;
   const trust = readerTileTrust(item, tile)?.state;
   const sources = tileSourceKeys(item, tile);
   if (!trust || sources.size === 0) return false;
-  const index = items.findIndex((candidate) => candidate.i === item.i);
-  return items.some((candidate, candidateIndex) => {
-    if (candidateIndex >= index || candidate.text || candidate.aiPin) return false;
-    const candidateTile = tileResults.get(candidate.i);
-    if (shownNumbersFingerprint(candidate, candidateTile) !== fingerprint) return false;
-    if (readerTileTrust(candidate, candidateTile)?.state !== trust) return false;
-    const candidateSources = tileSourceKeys(candidate, candidateTile);
-    return Array.from(sources).some((key) => candidateSources.has(key));
-  });
+  const candidateTile = tileResults.get(candidate.i);
+  if (shownNumbersFingerprint(candidate, candidateTile) !== fingerprint) return false;
+  if (readerTileTrust(candidate, candidateTile)?.state !== trust) return false;
+  const candidateSources = tileSourceKeys(candidate, candidateTile);
+  return Array.from(sources).some((key) => candidateSources.has(key));
 }
 
 /** Where a tile's numbers come from: its source id, its saved query, and the saved query's file. */
@@ -144,13 +193,27 @@ function tileSourceKeys(item: DashboardLayoutItem, tile?: DashboardRunTile): Set
 /** The rows a tile shows (two or more), as values in column order whatever the columns are called, and whether it is a table. */
 function shownNumbersFingerprint(item: DashboardLayoutItem, tile?: DashboardRunTile): string | null {
   if (tile?.status !== 'ok' || !tile.result) return null;
-  const rows = tile.result.rows ?? [];
-  const columns = tile.result.columns?.length ? tile.result.columns : Object.keys(rows[0] ?? {});
-  if (rows.length < 2 || columns.length < 2 || !rows.some((row) => columns.some((column) => typeof row[column] === 'number'))) return null;
-  const value = (raw: unknown) => typeof raw === 'number' ? Number(raw.toPrecision(10)).toString() : canonicalStakeholderValue(raw);
-  const tuples = rows.map((row) => columns.map((column) => value(row[column])).join('\u0001')).sort();
+  const numbers = shownRowsFingerprint(tile.result);
+  if (!numbers) return null;
   const shape = item.viz?.type === 'table' ? 'table' : 'chart';
-  return `${shape}\u0002${columns.length}\u0002${tuples.join('\u0003')}`;
+  return `${shape}\u0002${numbers}`;
+}
+
+// Each pair of tiles is compared, so a result's rows are read once per result, not once per pair.
+const shownRowsFingerprints = new WeakMap<QueryResult, string | null>();
+
+function shownRowsFingerprint(result: QueryResult): string | null {
+  if (shownRowsFingerprints.has(result)) return shownRowsFingerprints.get(result)!;
+  const rows = result.rows ?? [];
+  const columns = result.columns?.length ? result.columns : Object.keys(rows[0] ?? {});
+  let fingerprint: string | null = null;
+  if (rows.length >= 2 && columns.length >= 2 && rows.some((row) => columns.some((column) => typeof row[column] === 'number'))) {
+    const value = (raw: unknown) => typeof raw === 'number' ? Number(raw.toPrecision(10)).toString() : canonicalStakeholderValue(raw);
+    const tuples = rows.map((row) => columns.map((column) => value(row[column])).join('\u0001')).sort();
+    fingerprint = `${columns.length}\u0002${tuples.join('\u0003')}`;
+  }
+  shownRowsFingerprints.set(result, fingerprint);
+  return fingerprint;
 }
 
 function isReviewRequiredAiPinStakeholderTile(item: DashboardLayoutItem, tile?: DashboardRunTile): boolean {
@@ -160,19 +223,19 @@ function isReviewRequiredAiPinStakeholderTile(item: DashboardLayoutItem, tile?: 
   return certification !== 'certified' && reviewStatus !== 'certified';
 }
 
-function isDuplicateAiPinStakeholderTile(
+/** Whether `item` is an AI pin asking what `candidate`, a pin before it on the page, already answers. */
+function isDuplicateAiPinStakeholderPair(
   item: DashboardLayoutItem,
+  candidate: DashboardLayoutItem,
   items: DashboardLayoutItem[],
   tileResults: Map<string, DashboardRunTile>,
 ): boolean {
-  if (!item.aiPin) return false;
+  if (!item.aiPin || !candidate.aiPin || candidate.i === item.i) return false;
+  const index = items.findIndex((entry) => entry.i === item.i);
+  const candidateIndex = items.findIndex((entry) => entry.i === candidate.i);
+  if (candidateIndex < 0 || candidateIndex >= index) return false;
   const fingerprint = aiPinStakeholderFingerprint(item, tileResults.get(item.i));
-  if (!fingerprint) return false;
-  const index = items.findIndex((candidate) => candidate.i === item.i);
-  return items.some((candidate, candidateIndex) => {
-    if (candidate.i === item.i || candidateIndex >= index || !candidate.aiPin) return false;
-    return aiPinStakeholderFingerprint(candidate, tileResults.get(candidate.i)) === fingerprint;
-  });
+  return Boolean(fingerprint) && aiPinStakeholderFingerprint(candidate, tileResults.get(candidate.i)) === fingerprint;
 }
 
 function aiPinStakeholderFingerprint(item: DashboardLayoutItem, tile?: DashboardRunTile): string {
@@ -212,28 +275,31 @@ function stableFingerprintValue(value: unknown): string {
   return `{${Object.keys(record).sort().map((key) => `${key}:${stableFingerprintValue(record[key])}`).join(',')}}`;
 }
 
-function isRedundantStaticStakeholderTile(
+/**
+ * Whether `item` is a static saved-query tile showing what `candidate`, a tile the page's filters reach, already
+ * shows. A tile a filter narrowed is never static, whether the filter is bound to it or set for this session only
+ * (V18 p9: Nation = FRANCE narrowed the bar and the table of one saved query, each found the other filtered with
+ * the same France row, and both were hidden).
+ */
+function isRedundantStaticStakeholderPair(
   item: DashboardLayoutItem,
-  items: DashboardLayoutItem[],
+  candidate: DashboardLayoutItem,
   tileResults: Map<string, DashboardRunTile>,
 ): boolean {
-  if (item.parameterBindings?.length || item.aiPin || !getDashboardItemBlockId(item)) return false;
+  if (candidate.i === item.i || item.aiPin || !getDashboardItemBlockId(item)) return false;
   const tile = tileResults.get(item.i);
+  const candidateTile = tileResults.get(candidate.i);
+  if (isFilterAwareStakeholderItem(item, tile) || !isFilterAwareStakeholderItem(candidate, candidateTile)) return false;
   const fingerprint = tile?.result ? stakeholderResultFingerprint(tile.result) : null;
-  if (!fingerprint) return false;
-  return items.some((candidate) => {
-    if (candidate.i === item.i || !isFilterAwareStakeholderItem(candidate, tileResults.get(candidate.i))) return false;
-    const candidateTile = tileResults.get(candidate.i);
-    const candidateFingerprint = candidateTile?.result ? stakeholderResultFingerprint(candidateTile.result) : null;
-    return Boolean(candidateFingerprint && sameStakeholderFingerprint(fingerprint, candidateFingerprint));
-  });
+  const candidateFingerprint = candidateTile?.result ? stakeholderResultFingerprint(candidateTile.result) : null;
+  return Boolean(fingerprint && candidateFingerprint && sameStakeholderFingerprint(fingerprint, candidateFingerprint));
 }
 
 function isFilterAwareStakeholderItem(item: DashboardLayoutItem, tile?: DashboardRunTile): boolean {
   return Boolean(item.parameterBindings?.length || tile?.filters?.applied?.length);
 }
 
-function stakeholderResultFingerprint(result: QueryResult): { columns: string; label: string; metric: string; metricValue: string } | null {
+function stakeholderResultFingerprint(result: QueryResult): { columns: string; label: string; metric: string; metricValue: string; rows: number } | null {
   const rows = result.rows ?? [];
   if (!rows.length) return null;
   const columns = result.columns?.length ? result.columns : Object.keys(rows[0] ?? {});
@@ -246,6 +312,8 @@ function stakeholderResultFingerprint(result: QueryResult): { columns: string; l
     label: labelColumn ? canonicalStakeholderValue(first[labelColumn]) : '',
     metric: metricColumn?.toLowerCase() ?? '',
     metricValue: metricColumn ? canonicalStakeholderValue(first[metricColumn]) : '',
+    // All 25 nations led by France are not the one France row a filter left.
+    rows: rows.length,
   };
 }
 
@@ -256,7 +324,8 @@ function sameStakeholderFingerprint(
   return left.columns === right.columns
     && left.label === right.label
     && left.metric === right.metric
-    && left.metricValue === right.metricValue;
+    && left.metricValue === right.metricValue
+    && left.rows === right.rows;
 }
 
 function canonicalStakeholderValue(value: unknown): string {

@@ -51,6 +51,7 @@ import {
   loadStoredAppBuildDraft,
   appDraftContentEditCount,
   isEmptyNewAppShell,
+  isUnchangedFromPublished,
   plannedAppName,
   plannedPageIntro,
 } from './apps-api.js';
@@ -6330,5 +6331,48 @@ describe('editing a published App keeps its saved queries and their receipts (F0
     expect(patched.status, JSON.stringify(patched.payload)).toBe(200);
     // Nothing to do for a draft without placeholders.
     expect(rebindPublishedBlockPlaceholders(rebound, () => new Map())).toBeNull();
+    // Binding its saved queries was ZLens's doing, not a change anyone made: the draft still equals the App.
+    expect(rebound).toMatchObject({ unchangedFromPublished: true });
+  });
+
+  // V18 p9: opening a published App in Edit and leaving without a change left its card saying "Unpublished changes".
+  it('a draft still equal to its published App is no unpublished change, and an edit undone makes it equal again', async () => {
+    const root = createProject();
+    certifiedBlock(root, 'monthly_revenue', 'SELECT 1 AS revenue');
+    certifiedBlock(root, 'beverage_revenue', 'SELECT 2 AS revenue');
+    legacyApp(root);
+    type Listed = AppBuildDraft & { unchangedFromPublished?: boolean };
+    const listed = async (id: string): Promise<Listed> => ((await invokeAppsApi(root, '/api/app-builds', 'GET', {})).payload as { drafts: Listed[] }).drafts.find((item) => item.id === id)!;
+    const patch = async (draft: AppBuildDraft, operations: AppBuildDraftOperation[]): Promise<Listed> => {
+      const patched = await invokeAppsApi(root, `/api/app-builds/${draft.id}`, 'PATCH', { expectedRevision: draft.revision, expectedProposalHash: draft.proposalHash, operations });
+      expect(patched.status, JSON.stringify(patched.payload)).toBe(200);
+      return (patched.payload as { draft: Listed }).draft;
+    };
+
+    // Opened in Edit: nothing changed yet, and listed so after leaving.
+    const draft = await editDraft(root) as Listed;
+    expect(draft.unchangedFromPublished).toBe(true);
+    expect((await listed(draft.id)).unchangedFromPublished).toBe(true);
+    // A rename is a change; renaming it back is none.
+    const renamed = await patch(draft, [{ type: 'set_name', name: 'Growth Review v2' }]);
+    expect(renamed.unchangedFromPublished).toBeUndefined();
+    expect((await listed(draft.id)).unchangedFromPublished).toBeUndefined();
+    const renamedBack = await patch(renamed, [{ type: 'set_name', name: 'Growth Review' }]);
+    expect(renamedBack.unchangedFromPublished).toBe(true);
+    expect((await listed(draft.id)).unchangedFromPublished).toBe(true);
+    // A tile moved is a change.
+    const page = renamedBack.pages[0]!;
+    const moved = await patch(renamedBack, [{ type: 'set_layout', pageId: page.id, layout: { ...page.layout, items: page.layout.items.map((item, index) => (index === 0 ? { ...item, h: item.h + 1 } : item)) } }]);
+    expect(moved.unchangedFromPublished).toBeUndefined();
+    expect((await listed(draft.id)).unchangedFromPublished).toBeUndefined();
+
+    // A draft made before drafts kept the App's fingerprint: equal until an edit to its pages, tiles or name is saved.
+    const older = { ...draft, baseApp: { appId: draft.baseApp!.appId, fingerprint: draft.baseApp!.fingerprint } };
+    expect(isUnchangedFromPublished(older, () => 0)).toBe(true);
+    expect(isUnchangedFromPublished(older, () => 1)).toBe(false);
+    // A new App's draft and a published one are never "equal to the published App".
+    const { baseApp: _baseApp, ...newApp } = draft;
+    expect(isUnchangedFromPublished(newApp as AppBuildDraft, () => 0)).toBe(false);
+    expect(isUnchangedFromPublished({ ...draft, state: 'project_published' }, () => 0)).toBe(false);
   });
 });
