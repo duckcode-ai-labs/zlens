@@ -2166,7 +2166,7 @@ function DashboardTile({
                 </div>
               )}
               {readerDescription ? <p className="dql-tile-description" title={readerDescription}>{readerDescription}</p> : null}
-              <div style={generatedMetaRowStyle}>
+              <div className="dql-tile-trust-row" style={generatedMetaRowStyle}>
                 {readerTrust ? <ReaderTrustBadge trust={readerTrust} freshness={readerFreshness} receipt={readerReceipt} open={receiptOpen} onOpenChange={setReceiptOpen} onShowEvidence={canInspect && tile ? () => openEvidence('how') : undefined} /> : generatedTrust ? <TrustPill trust={generatedTrust} /> : null}
                 {repair ? (
                   <span style={generatedMetaPillStyle} title={repair.message}>
@@ -2220,7 +2220,7 @@ function DashboardTile({
             </div>
           ) : null}
           {readerTrust ? (
-            <div style={{ marginTop: 5, display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+            <div className="dql-tile-trust-row" style={{ marginTop: 5, display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
               <ReaderTrustBadge trust={readerTrust} freshness={readerFreshness} receipt={readerReceipt} open={receiptOpen} onOpenChange={setReceiptOpen} onShowEvidence={canInspect && tile ? () => openEvidence('how') : undefined} />
               {aiPinTrust ? <span style={generatedMetaPillStyle}>AI generated</span> : null}
               {repair ? (

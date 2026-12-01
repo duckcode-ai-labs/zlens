@@ -26,6 +26,8 @@ export interface NumberFormatSpec {
   maxDecimals?: number;
   /** At least this many decimals. */
   minDecimals?: number;
+  /** At most this many significant digits, trailing zeros dropped (33.12B, 911.4K, 1.5M); wins over decimals. */
+  significantDigits?: number;
   /** Thousands separators (default true). */
   grouping?: boolean;
   /** `compact` picks a unit per value: 1.4B, 911.4K. */
@@ -67,7 +69,10 @@ export function formatNumber(value: number, spec: NumberFormatSpec = {}): string
   }
   if (spec.notation === 'compact') options.notation = 'compact';
   if (spec.grouping === false) options.useGrouping = false;
-  if (spec.decimals !== undefined) {
+  if (spec.significantDigits !== undefined) {
+    options.minimumSignificantDigits = 1;
+    options.maximumSignificantDigits = spec.significantDigits;
+  } else if (spec.decimals !== undefined) {
     options.minimumFractionDigits = spec.decimals;
     options.maximumFractionDigits = spec.decimals;
   } else {
@@ -225,7 +230,8 @@ export function inferDisplayValueKind(column: string, values: unknown[] = [], fo
   return 'text';
 }
 
-function numberSpec(compact: boolean, integer = false): NumberFormatSpec {
+function numberSpec(compact: boolean, integer = false, significantDigits?: number): NumberFormatSpec {
+  if (compact && significantDigits !== undefined) return { notation: 'compact', significantDigits };
   return compact ? { notation: 'compact', maxDecimals: 1 } : { maxDecimals: integer ? 0 : 2 };
 }
 
@@ -256,7 +262,16 @@ export function formatDisplayValue(
   column: string,
   value: unknown,
   values: unknown[] = [],
-  options: { compact?: boolean; format?: string; meta?: DisplayColumnMeta } = {},
+  options: {
+    compact?: boolean;
+    format?: string;
+    meta?: DisplayColumnMeta;
+    /**
+     * Short numbers whose field sets no decimals or units of its own keep at most this many significant
+     * digits: a KPI reads 33.12B, as the report's card does, not 33.1B. Unset keeps one decimal.
+     */
+    significantDigits?: number;
+  } = {},
 ): string {
   if (value === null || value === undefined) return '';
   // A year is a year whatever the column's number format says, unless it is money or a share.
@@ -276,6 +291,7 @@ export function formatDisplayValue(
   // A field's own format, set on the tile's shelves, wins over the view's.
   const compact = options.meta?.notation === 'compact' ? true : options.meta?.fixedDecimals !== undefined ? false : Boolean(options.compact);
   const fixed = options.meta?.fixedDecimals;
+  const significant = compact && fixed === undefined ? options.significantDigits : undefined;
 
   if (kind === 'year') {
     const year = typeof value === 'string' && (ISO_DATE_RE.test(value) || ISO_TIMESTAMP_RE.test(value))
@@ -311,9 +327,11 @@ export function formatDisplayValue(
         // Compact currency sets its minimum explicitly: Node 24's ICU changed
         // the implied minimum ($60 instead of $60.0). Keep the currency's own
         // digits, capped at the compact maximum, on every Node version.
-        ...(compact
-          ? { notation: 'compact', minDecimals: Math.min(currencyFractionDigits(currency), compactDigits), maxDecimals: compactDigits }
-          : { decimals: fixed ?? 2 }),
+        ...(significant !== undefined
+          ? { notation: 'compact', significantDigits: significant }
+          : compact
+            ? { notation: 'compact', minDecimals: Math.min(currencyFractionDigits(currency), compactDigits), maxDecimals: compactDigits }
+            : { decimals: fixed ?? 2 }),
       });
     }
     if (kind === 'percent') {
@@ -325,7 +343,7 @@ export function formatDisplayValue(
     if (fixed !== undefined && !compact) return formatNumber(numeric, { decimals: fixed });
     // Short numbers keep the decimals the author chose: 33.12B with two, not 33.1B.
     if (fixed !== undefined && compact) return formatCompactNumber(numeric, fixed);
-    return formatNumber(numeric, numberSpec(compact, kind === 'integer'));
+    return formatNumber(numeric, numberSpec(compact, kind === 'integer', significant));
   }
   if (kind === 'boolean') return value ? 'Yes' : 'No';
   if (kind === 'json' || typeof value === 'object') return JSON.stringify(value);

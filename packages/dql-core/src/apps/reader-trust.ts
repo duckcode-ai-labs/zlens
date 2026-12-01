@@ -36,6 +36,8 @@ export interface ReaderTrust {
    * what was true then), with this warning next to it.
    */
   warning?: string;
+  /** The warning on a narrow tile, where the full sentence would wrap into a tall bubble: "Differs since certified". */
+  warningShort?: string;
   /** What the warning rests on, for the receipt: "Differs from X (Power BI), 2026-11-30: 25 of 25 values differ …". */
   warningDetail?: string;
 }
@@ -69,6 +71,9 @@ export interface CertificationByline {
 
 /** The warning next to Certified when the old report differs since (the saved query's page says the same). */
 export const DIFFERS_SINCE_CERTIFIED = 'Differs from the old report since it was certified';
+
+/** The same warning on a narrow tile or a picker row; the full sentence stays its accessible name and tooltip. */
+export const DIFFERS_SINCE_CERTIFIED_SHORT = 'Differs since certified';
 
 /** The parts of a layout item trust depends on. */
 export interface ReaderTrustItem {
@@ -270,6 +275,15 @@ export function certifiedByAcross(receipts: ReadonlyArray<CertificationByline | 
   return [who ? `Certified by ${who}` : 'Certified', when].filter(Boolean).join(' · ');
 }
 
+/**
+ * The warning next to Certified when the old report was compared again after it was certified and differs.
+ * One answer for a tile, an App data picker row and a receipt, from the same certification receipt (run 2, bug 8).
+ */
+export function differsSinceCertifiedWarning(receipt: CertificationByline | null | undefined): Required<Pick<ReaderTrust, 'warning' | 'warningShort' | 'warningDetail'>> | undefined {
+  const words = receipt?.reportDiffersSince?.words;
+  return words ? { warning: DIFFERS_SINCE_CERTIFIED, warningShort: DIFFERS_SINCE_CERTIFIED_SHORT, warningDetail: words } : undefined;
+}
+
 /** A certified trust with who certified it, the checks that passed, and a later Differs as a warning. */
 function certifiedTrust(detail: string, receipt: CertificationByline | null | undefined): ReaderTrust {
   const base = trust('certified', detail);
@@ -278,7 +292,7 @@ function certifiedTrust(detail: string, receipt: CertificationByline | null | un
     ...base,
     byline: certifiedByLabel(receipt),
     ...(checks.length ? { checks } : {}),
-    ...(receipt?.reportDiffersSince?.words ? { warning: DIFFERS_SINCE_CERTIFIED, warningDetail: receipt.reportDiffersSince.words } : {}),
+    ...(differsSinceCertifiedWarning(receipt) ?? {}),
   };
 }
 

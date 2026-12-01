@@ -1,7 +1,7 @@
 import type { AppBlockRecommendation, AppStudioAiProposal, AppStudioBuildDraft, AppStudioDraftOperation } from '../../api/client';
 import { sourceKindLabel, trustLabel } from './builder/app-data';
 import { KEYWORD_SUGGESTIONS_LABEL } from './app-studio-ai-voice';
-import { certifiedByLabel } from '@zlens/core/apps/reader-trust';
+import { certifiedByLabel, differsSinceCertifiedWarning } from '@zlens/core/apps/reader-trust';
 
 export interface AppStudioAiPlanSummary {
   frame?: AppStudioBuildDraft['frame'];
@@ -247,6 +247,8 @@ export interface AppStudioAiPick {
   /** Type and trust, then the domain when the catalog knows it: "Dataset · Certified · Commerce". */
   meta: string;
   certified: boolean;
+  /** Certified, and its old report differs since: the tiles' warning, from the catalog's receipt (run 2, bug 8). */
+  warning?: { warning: string; warningShort: string; warningDetail: string };
   /** The planner's own reason, carried on its tiles; never a new planner call. */
   rationale?: string;
   tileTitles: string[];
@@ -335,6 +337,10 @@ export function appStudioAiDataModel(
       // "Certified by Analytics (jaffle.shop) · 15 Oct" (F03): who and when, from the catalog's receipt.
       meta: [sourceKindLabel(source.kind, source.capabilities), certified ? certifiedByLabel(receipts.get(source.id)) : trustLabel(source.trustState), domain ? businessLabel(domain) : ''].filter(Boolean).join(' · '),
       certified,
+      ...(() => {
+        const warning = certified ? differsSinceCertifiedWarning(receipts.get(source.id)) : undefined;
+        return warning ? { warning } : {};
+      })(),
       ...(source.rationale ? { rationale: source.rationale } : {}),
       tileTitles: summary.components.filter((component) => component.sourceId === source.id).map((component) => component.title),
     };

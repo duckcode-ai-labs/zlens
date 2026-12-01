@@ -8,6 +8,7 @@ import { allDataCertifiedLabel, appCardSeal, appCertificationRollup } from './ap
 import { CertifiedReceiptNote } from './builder/CertifiedReceiptNote';
 import { DataPanel } from './builder/DataPanel';
 import { columnKindBadge, TableOutput } from '../output/TableOutput';
+import { APP_STYLES } from './app-styles';
 
 /**
  * Phase 3 of the new-user fixes: "Certified by <name> · <date>" everywhere
@@ -69,6 +70,21 @@ describe('Certified by <name> · <date> (D5)', () => {
     );
     expect(lens).toContain('<span class="dql-trust-summary">All tiles certified</span>');
     expect(lens).toContain('1 tile differs from its old report since it was certified');
+  });
+
+  it('keeps the warning one pill on a narrow tile: short words, the full sentence as its name (Power BI run 3, t4)', () => {
+    const words = 'Differs from powerbi-export-v2-with-tax (Power BI), 2026-11-30: 25 of 25 values differ';
+    const html = badge(certifiedTile({ by: 'FINANCE_ANALYST', at: today, reportDiffersSince: { words, at: today } }));
+    // Both labels are drawn; the tile's width (a container query) picks one, so no JS measures it.
+    expect(html).toContain('aria-label="Differs from the old report since it was certified"');
+    expect(html).toContain('<span class="dql-trust-warning-full">Differs from the old report since it was certified</span>');
+    expect(html).toContain('<span class="dql-trust-warning-short" aria-hidden="true">Differs since certified</span>');
+    expect(html).toMatch(/title="Differs from the old report since it was certified: Differs from powerbi-export-v2-with-tax/);
+    // One line, never a tall round bubble: the pill does not wrap its words, and Certified and the warning wrap as two pills.
+    expect(APP_STYLES).toMatch(/\.dql-trust-warning \{[^}]*white-space: nowrap;/);
+    expect(APP_STYLES).toMatch(/\.dql-trust-anchor \{[^}]*flex-wrap: wrap;/);
+    expect(APP_STYLES).toContain('.dql-tile-trust-row { container: dql-tile-trust / inline-size; }');
+    expect(APP_STYLES).toMatch(/@container dql-tile-trust \(max-width: 440px\) \{\s*\.dql-trust-warning:has\(\.dql-trust-warning-short\) \.dql-trust-warning-full \{ display: none; \}\s*\.dql-trust-warning-short \{ display: inline; \}/);
   });
 
   it('the App header and the Apps card say the tile count; who and when are on each tile (T2)', () => {

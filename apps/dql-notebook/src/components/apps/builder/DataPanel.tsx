@@ -4,13 +4,13 @@ import type { AppBlockRecommendation } from '../../../api/client';
 import type { DatasetDescriptor, DatasetField } from '@zlens/core/datasets/descriptor';
 import type { TileQuery } from '@zlens/core/apps/tile-query';
 import { groupDatasetFields, queryFieldNames } from './field-query';
-import { humanize } from './studio-ui';
+import { DataDriftPill, humanize } from './studio-ui';
 import { writeFieldDrag } from './ShelfEditor';
 import { appDataSameNameOrigins } from './app-data-names';
 import { certifyWords } from './certify-words';
 import { useHostUi } from '../../../host/host-ui';
 import { SUMMARY_OPTION } from '../reader-page-structure';
-import { FIELD_TILES_OFF_MESSAGE, MAKE_ROW_LEVEL_HINT, SAVED_QUERY_FIELDS_NOTE, canCertifyAppData, canMakeRowLevel, dataTrustLabel, joinsToCertify, needsReview, sourceOriginLabel } from './app-data';
+import { FIELD_TILES_OFF_MESSAGE, MAKE_ROW_LEVEL_HINT, SAVED_QUERY_FIELDS_NOTE, canCertifyAppData, canMakeRowLevel, dataDriftWarning, dataTrustLabel, joinsToCertify, needsReview, sourceOriginLabel } from './app-data';
 import type { DatasetJoin } from '@zlens/core/datasets/descriptor';
 
 export type DataPanelTarget =
@@ -130,6 +130,7 @@ export function DataPanel({
         <span className="dataset-text">
           <strong>{active ? humanize(active.name) : appData.length ? 'Choose your data' : 'No data yet'}{active && sameNames.get(active.id) ? <em className="same-name-origin"> · {sameNames.get(active.id)}</em> : null}</strong>
           {active ? <small className={activeCertified ? 'certified' : 'review'} title={[sourceOriginLabel(active), dataTrustLabel(active), descriptor ? `${descriptor.fields.length} fields` : ''].filter(Boolean).join(' · ')}>{activeCertified ? <ShieldCheck size={11} /> : null} {sourceOriginLabel(active)} · {dataTrustLabel(active)}{descriptor ? ` · ${descriptor.fields.length} fields` : ''}</small> : <small>{appData.length ? `${appData.length} in this App` : 'Add data to start'}</small>}
+          {active ? <DataDriftPill warning={dataDriftWarning(active)} /> : null}
         </span>
         <ChevronDown size={14} />
       </button>
@@ -145,7 +146,7 @@ export function DataPanel({
         <small className="dataset-menu-label">This App's data</small>
         {appData.map((item) => {
           return <button key={item.id} type="button" role="menuitemradio" aria-checked={item.id === active?.id} className={item.id === active?.id ? 'on' : ''} onClick={() => { onChoose(item); setPickerOpen(false); setSearch(''); }}>
-            <span><strong>{humanize(item.name)}{sameNames.get(item.id) ? <em className="same-name-origin"> · {sameNames.get(item.id)}</em> : null}</strong><small>{sourceOriginLabel(item)} · {dataTrustLabel(item)}{item.domain && item.domain !== 'Unassigned' ? ` · ${humanize(item.domain)}` : ''}</small></span>
+            <span><strong>{humanize(item.name)}{sameNames.get(item.id) ? <em className="same-name-origin"> · {sameNames.get(item.id)}</em> : null}</strong><small>{sourceOriginLabel(item)} · {dataTrustLabel(item)}{item.domain && item.domain !== 'Unassigned' ? ` · ${humanize(item.domain)}` : ''}</small><DataDriftPill warning={dataDriftWarning(item)} /></span>
             {item.id === active?.id ? <Check size={13} /> : null}
           </button>;
         })}

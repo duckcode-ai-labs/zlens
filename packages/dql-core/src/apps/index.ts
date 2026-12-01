@@ -114,7 +114,7 @@ export {
 } from './tile-query.js';
 export { isPartialPeriod, readKpiStyle, summarizeKpi } from './kpi.js';
 export type { DashboardKpiStyle, KpiPoint, KpiSummary } from './kpi.js';
-export { KPI_COMPACT_FROM, kpiColumns, usesKpiTrend, kpiHeroValue, kpiWords, kpiSparkline, kpiView, kpiHtml } from './kpi-view.js';
+export { KPI_COMPACT_FROM, KPI_SIGNIFICANT_DIGITS, kpiColumns, usesKpiTrend, kpiHeroValue, kpiWords, kpiSparkline, kpiView, kpiHtml } from './kpi-view.js';
 export type { KpiResult, KpiWords, KpiView } from './kpi-view.js';
 export {
   MAX_PIVOT_COLUMNS,
@@ -284,7 +284,7 @@ export {
   insertCanvasNodes, moveCanvasNode, parseCanvasHtml, rebindCanvasValue, removeCanvasNode, replaceCanvasNode, serializeCanvasNodes,
 } from './canvas-page.js';
 export type { CanvasIssue, CanvasNode, CanvasPath, CanvasPieceKind, CheckedCanvas } from './canvas-page.js';
-export { ALL_TILES_CERTIFIED, CHECKED_NEEDS_CERTIFYING_LABEL, CHECKED_NOT_CERTIFIED_DETAIL, DIFFERS_SINCE_CERTIFIED, DRAFT_NOT_CHECKED, DRAFT_NOT_CHECKED_DETAIL, NOT_CERTIFIED_YET, isReportVisualTile, READER_TRUST_LABELS, UNCERTIFIED_JOIN_DETAIL, changedJoinDetail, changedSinceCertifiedDetail, checkedNotCertifiedDetail, appTrustSummary, certifiedByAcross, certifiedByLabel, certifiedDateLabel, certifierDisplayName, isDataTileForTrust, plainCertificationChecks, readerTileTrust, readerTrustCounts, readerTrustSummary, tileTrustCountText, trustWarningText } from './reader-trust.js';
+export { ALL_TILES_CERTIFIED, CHECKED_NEEDS_CERTIFYING_LABEL, CHECKED_NOT_CERTIFIED_DETAIL, DIFFERS_SINCE_CERTIFIED, DIFFERS_SINCE_CERTIFIED_SHORT, DRAFT_NOT_CHECKED, DRAFT_NOT_CHECKED_DETAIL, NOT_CERTIFIED_YET, isReportVisualTile, READER_TRUST_LABELS, UNCERTIFIED_JOIN_DETAIL, changedJoinDetail, changedSinceCertifiedDetail, checkedNotCertifiedDetail, appTrustSummary, certifiedByAcross, certifiedByLabel, certifiedDateLabel, certifierDisplayName, differsSinceCertifiedWarning, isDataTileForTrust, plainCertificationChecks, readerTileTrust, readerTrustCounts, readerTrustSummary, tileTrustCountText, trustWarningText } from './reader-trust.js';
 export type { AppTrustState, AppTrustSummary, CertificationByline, ReaderTrust, ReaderTrustItem, ReaderTrustState, ReaderTrustTile } from './reader-trust.js';
 export { evaluateMonitors, readAppMonitors, MAX_MONITORS_PER_SCHEDULE } from './monitors.js';
 export type { AppMonitor, AppMonitorCondition, MonitorEvaluation, MonitorPreviousValue, MonitorStatus } from './monitors.js';

@@ -4072,7 +4072,8 @@ export function AppStudioV2({
                       const dot = <span className={`trust-dot ${tone}`} data-trust={trust.state} role="img" aria-label={words} title={`${words}: ${trust.detail}`} />;
                       // Certified, and the old report differs since: the warning sits next to it, on the tile.
                       if (!trust.warning) return dot;
-                      return <>{dot}<span className="tile-trust-warning" role="status" title={`${trust.warning}${trust.warningDetail ? `: ${trust.warningDetail}` : ''}. The receipt keeps what was true when it was certified.`}><AlertTriangle size={11} aria-hidden="true" />{trust.warning}</span></>;
+                      // The canvas header is one line: the short words, with the full sentence as its name and tooltip.
+                      return <>{dot}<span className="tile-trust-warning" role="status" aria-label={trust.warning} title={`${trust.warning}${trust.warningDetail ? `: ${trust.warningDetail}` : ''}. The receipt keeps what was true when it was certified.`}><AlertTriangle size={11} aria-hidden="true" />{trust.warningShort ?? trust.warning}</span></>;
                     })()}
                     <div className={`tile-tools ${tileMenuId === tile.i ? 'open' : ''}`} onClick={(event) => event.stopPropagation()}>
                       {editing && tileAiAvailable && tile.sourceId && tile.query ? <button type="button" className={`studio-autopilot-target ${selectedDatasetTile?.i === tile.i ? 'on' : ''}`} aria-pressed={selectedDatasetTile?.i === tile.i} aria-label="Edit with AI" title="Edit with AI" onClick={() => askAiAboutTile(tile.i)}><Sparkles size={13} /></button> : null}

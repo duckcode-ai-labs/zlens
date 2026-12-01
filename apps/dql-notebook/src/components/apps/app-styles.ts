@@ -1929,7 +1929,8 @@ export const APP_STYLES = `
   z-index: 1;
   width: min(1560px, calc(100% - 40px));
   margin: 0 auto;
-  padding: 12px 0 60px;
+  /* A tight header (Power BI run 3): the first tile starts about 180 px under the App bar at 1440x900. */
+  padding: 8px 0 60px;
   min-width: 0;
   box-sizing: border-box;
 }
@@ -1938,8 +1939,8 @@ export const APP_STYLES = `
   display: flex;
   align-items: flex-end;
   justify-content: space-between;
-  gap: 18px;
-  margin-bottom: 12px;
+  gap: 8px 18px;
+  margin-bottom: 8px;
   flex-wrap: wrap;
 }
 
@@ -1952,7 +1953,7 @@ export const APP_STYLES = `
   display: flex;
   align-items: center;
   gap: 8px;
-  margin-bottom: 6px;
+  margin-bottom: 2px;
 }
 
 .dql-app-title-meta > span {
@@ -1966,7 +1967,7 @@ export const APP_STYLES = `
 
 .dql-app-title-row h1 {
   margin: 0;
-  font-size: 24px;
+  font-size: 20px;
   line-height: 1.1;
   font-weight: 600;
 }
@@ -1975,7 +1976,7 @@ export const APP_STYLES = `
 .dql-app-title-input {
   margin: 0;
   width: 100%;
-  font: 600 24px/1.1 var(--font-ui);
+  font: 600 20px/1.1 var(--font-ui);
   color: inherit;
   background: transparent;
   border: 1px solid transparent;
@@ -1995,10 +1996,10 @@ export const APP_STYLES = `
 }
 
 .dql-app-title-row p {
-  margin: 6px 0 0;
+  margin: 2px 0 0;
   color: var(--dql-app-muted);
   font-size: 13px;
-  line-height: 1.45;
+  line-height: 1.4;
   max-width: 720px;
   display: -webkit-box;
   -webkit-line-clamp: 2;
@@ -2169,7 +2170,7 @@ export const APP_STYLES = `
   align-items: center;
   gap: 12px;
   flex-wrap: wrap;
-  margin-bottom: 14px;
+  margin-bottom: 8px;
   padding: 12px 14px;
   border: 1px solid var(--dql-app-line);
   border-radius: 12px;
@@ -4222,6 +4223,8 @@ export const APP_STYLES = `
     flex-wrap: wrap;
     overflow-x: visible;
   }
+  /* A narrow App keeps the Ask box on one line: the scope is in its tooltip and description. */
+  .dql-app-ask-scope { display: none !important; }
 }
 
 @media (max-width: 900px) {
@@ -4721,7 +4724,9 @@ export const APP_STYLES = `
 .dql-app-filter-reset { height: 32px; padding: 0 8px; border: 0; background: transparent; color: var(--dql-app-accent); font: 600 13px var(--font-ui); cursor: pointer; }
 .dql-app-filter-remembered { display: inline-flex; align-items: center; height: 32px; color: var(--text-secondary); font: 500 12px var(--font-ui); }
 /* RFC 0008 step 6: trust labels, receipts and the Trust Lens in the reader. */
-.dql-trust-anchor { position: relative; display: inline-flex; }
+/* Certified and its warning are two pills that wrap onto their own lines on a narrow tile (Power BI run 3, t4). */
+.dql-trust-anchor { position: relative; display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; min-width: 0; max-width: 100%; }
+.dql-tile-trust-row { container: dql-tile-trust / inline-size; }
 .dql-trust-badge { display: inline-flex; align-items: center; gap: 5px; height: 22px; padding: 0 8px; border: 1px solid var(--dql-app-line-2); border-radius: 999px; background: var(--dql-app-surface); color: var(--dql-app-ink); font: 500 11px var(--font-ui); font-variant-numeric: tabular-nums; cursor: pointer; white-space: nowrap; }
 .dql-trust-badge:hover, .dql-trust-badge[aria-expanded="true"] { background: var(--dql-app-control); }
 .dql-trust-badge:focus-visible, .dql-trust-lens-toggle:focus-visible, .dql-receipt button:focus-visible { outline: 2px solid var(--dql-app-accent); outline-offset: 2px; }
@@ -4748,10 +4753,16 @@ export const APP_STYLES = `
 .dql-technical-details[open] > summary { margin-bottom: 6px; }
 .dql-receipt-more { margin-top: 10px; height: 28px; padding: 0 10px; border: 1px solid var(--dql-app-line-2); border-radius: 8px; background: var(--dql-app-surface); color: var(--dql-app-accent); font: 600 12px var(--font-ui); cursor: pointer; }
 .dql-receipt-more:hover { background: var(--dql-app-accent-soft); }
-.dql-trust-lens-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0 0 10px; color: var(--dql-app-muted); font: 400 12px var(--font-ui); font-variant-numeric: tabular-nums; }
+.dql-trust-lens-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0 0 8px; color: var(--dql-app-muted); font: 400 12px var(--font-ui); font-variant-numeric: tabular-nums; }
 .dql-trust-summary { color: var(--dql-app-ink); font-weight: 500; }
-.dql-trust-warning { display: inline-flex; align-items: center; gap: 4px; min-height: 22px; padding: 1px 8px; border: 1px solid var(--status-warning-border, rgba(178, 107, 31, 0.35)); border-radius: 999px; background: var(--status-warning-bg, rgba(178, 107, 31, 0.08)); color: var(--status-warning, #b26b1f); font: 600 11px var(--font-ui); white-space: normal; }
+.dql-trust-warning { display: inline-flex; align-items: center; gap: 4px; min-width: 0; max-width: 100%; min-height: 22px; padding: 1px 8px; border: 1px solid var(--status-warning-border, rgba(178, 107, 31, 0.35)); border-radius: 999px; background: var(--status-warning-bg, rgba(178, 107, 31, 0.08)); color: var(--status-warning, #b26b1f); font: 600 11px var(--font-ui); white-space: nowrap; }
 .dql-trust-warning svg { flex: none; }
+.dql-trust-warning-full, .dql-trust-warning-short { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.dql-trust-warning-short { display: none; }
+@container dql-tile-trust (max-width: 440px) {
+  .dql-trust-warning:has(.dql-trust-warning-short) .dql-trust-warning-full { display: none; }
+  .dql-trust-warning-short { display: inline; }
+}
 .dql-receipt-warning { display: flex; gap: 6px; align-items: flex-start; color: var(--status-warning, #b26b1f); }
 .dql-receipt-warning svg { flex: none; margin-top: 2px; }
 .dql-trust-count { display: inline-flex; align-items: center; gap: 4px; }

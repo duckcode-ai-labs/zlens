@@ -7,7 +7,7 @@ import type { DatasetDescriptor, DatasetJoin } from '@zlens/core/datasets/descri
 import { datasetPhysicalField } from '@zlens/core/datasets/descriptor';
 import { tileQueryValidationRuns, validateTileQuery, type TileQuery } from '@zlens/core/apps/tile-query';
 import { appSourceIdsUsedByTiles, appSourcesNotUsedByTiles } from '@zlens/core/apps/app-data-sources';
-import { NOT_CERTIFIED_YET, certifiedByLabel, certifiedDateLabel, certifierDisplayName, checkedNotCertifiedDetail } from '@zlens/core/apps/reader-trust';
+import { NOT_CERTIFIED_YET, certifiedByLabel, certifiedDateLabel, certifierDisplayName, checkedNotCertifiedDetail, differsSinceCertifiedWarning } from '@zlens/core/apps/reader-trust';
 
 /**
  * The App's data (design D1, D3, D4): one list of data sources per App, kept
@@ -191,6 +191,16 @@ export function checkedByLabel(check: AppBlockRecommendation['check'], now: Date
 export function dataTrustLabel(item: Pick<AppBlockRecommendation, 'trust' | 'status' | 'lifecycle' | 'check' | 'certification'>): string {
   if (!needsReview(item)) return certifiedByLabel(item.certification);
   return NOT_CERTIFIED_YET;
+}
+
+/**
+ * The warning a certified piece of data carries when its old report was compared again after it was certified
+ * and differs: "Differs from the old report since it was certified", from the same receipt its tiles read, so
+ * the App data picker says it before the tiles are built (run 2, bug 8). Undefined for anything else.
+ */
+export function dataDriftWarning(item: Pick<AppBlockRecommendation, 'trust' | 'status' | 'lifecycle' | 'check' | 'certification'>): ReturnType<typeof differsSinceCertifiedWarning> {
+  if (needsReview(item)) return undefined;
+  return differsSinceCertifiedWarning(item.certification);
 }
 
 /**

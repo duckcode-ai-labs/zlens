@@ -2,9 +2,9 @@ import { ArrowLeft, ArrowRight, Database, FileText, Plus, ShieldCheck, Sparkles,
 import { certifiedByLabel } from '../reader-trust';
 import type { AppBlockRecommendation, AppStudioBuildDraft } from '../../../api/client';
 import { AddDataBrowser, RemoveDataButton, type AddDataBrowserProps } from './AddDataBrowser';
-import { StudioErrorBanner, dataName, humanize } from './studio-ui';
+import { DataDriftPill, StudioErrorBanner, dataName, humanize } from './studio-ui';
 import { AI_PLAN_STILL_WORKING_WORDS, studioErrorWords } from '../app-studio-words';
-import { appDataItems, openCanvasLabel, sourceOriginLabel, tilesUsingSource, trustLabel } from './app-data';
+import { appDataItems, dataDriftWarning, openCanvasLabel, sourceOriginLabel, tilesUsingSource, trustLabel } from './app-data';
 import {
   appStudioBuildPagesLabel,
   appStudioCreatesTilesLabel,
@@ -136,7 +136,7 @@ export function DataStep({
             const sourceId = item.sourceId ?? item.id;
             return <li key={sourceId}>
               <span className={`add-data-mark ${certified ? 'certified' : 'review'}`}>{certified ? <ShieldCheck size={14} /> : <FileText size={14} />}</span>
-              <p><strong title={item.name}>{dataName(item.name)}</strong><small>{[sourceOriginLabel(item), certified ? certifiedByLabel(item.certification) : trustLabel('review'), item.domain && item.domain !== 'Unassigned' ? humanize(item.domain) : ''].filter(Boolean).join(' · ')}</small></p>
+              <p><strong title={item.name}>{dataName(item.name)}</strong><small>{[sourceOriginLabel(item), certified ? certifiedByLabel(item.certification) : trustLabel('review'), item.domain && item.domain !== 'Unassigned' ? humanize(item.domain) : ''].filter(Boolean).join(' · ')}</small><DataDriftPill warning={certified ? dataDriftWarning(item) : undefined} /></p>
               <RemoveDataButton name={dataName(item.name)} tileCount={tilesUsingSource(draft, sourceId).length} disabled={browser.disabled} onRemove={() => browser.onRemove(sourceId)} />
             </li>;
           })}
@@ -195,6 +195,7 @@ function AiDataStep({
       <p>
         <strong title={pick.label}>{pick.label}</strong>
         <small>{pick.meta}</small>
+        <DataDriftPill warning={pick.warning} />
         <small className="data-step-tiles">{pick.tileTitles.length ? appStudioCreatesTilesLabel(pick.tileTitles.length) : words.contextOnly}</small>
         {pick.rationale ? <small className="data-step-why">Why: {pick.rationale}</small> : null}
       </p>

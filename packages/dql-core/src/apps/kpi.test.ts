@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { isPartialPeriod, readKpiStyle, summarizeKpi } from './kpi.js';
+import { KPI_SIGNIFICANT_DIGITS, kpiHeroValue, kpiHtml, kpiView } from './kpi-view.js';
 import { datasetTileVisualizationCompatibility } from './tile-query.js';
 
 const months = [
@@ -42,5 +43,29 @@ describe('KPI with a trend and a target', () => {
     expect(datasetTileVisualizationCompatibility({ dimensions: [{ field: 'order_date', timeGrain: 'month' }], measures: [{ measure: 'revenue' }] }, 'single_value').compatible).toBe(true);
     expect(datasetTileVisualizationCompatibility({ dimensions: [{ field: 'region' }], measures: [{ measure: 'revenue' }] }, 'single_value').compatible).toBe(false);
     expect(datasetTileVisualizationCompatibility({ dimensions: [], measures: [], calculations: [{ id: 'aov', expr: { op: '/', left: { measure: 'revenue' }, right: { measure: 'orders' } } }] }, 'kpi').compatible).toBe(true);
+  });
+});
+
+describe('a KPI figure reads like the report’s card (Power BI run 3)', () => {
+  it('keeps four significant digits on a short number: 33.12B, 911.4K', () => {
+    expect(kpiHeroValue('total_net_revenue', 33_116_752_392.08)).toBe('$33.12B');
+    expect(kpiHeroValue('Total', 33_116_752_392.08)).toBe('33.12B');
+    expect(kpiHeroValue('line_items', 911_395)).toBe('911.4K');
+    expect(kpiHeroValue('Total', 1_362_123_458.19)).toBe('1.362B');
+    expect(kpiHeroValue('Total', 1_500_000)).toBe('1.5M');
+    expect(kpiHeroValue('Total', 999_999)).toBe('1M');
+    expect(KPI_SIGNIFICANT_DIGITS).toBe(4);
+  });
+
+  it('leaves numbers under 100,000 whole, and the tile’s own decimals and units alone', () => {
+    expect(kpiHeroValue('Total', 12_345.678)).toBe('12,345.68');
+    expect(kpiHeroValue('Total', 33_116_752_392.08, { meta: { kind: 'number', notation: 'compact', fixedDecimals: 1 } })).toBe('33.1B');
+    expect(kpiHeroValue('Total', 33_116_752_392.08, { meta: { kind: 'number', units: 'millions' } })).toBe('33,116.8M');
+    expect(kpiHeroValue('Total', 33_116_752_392.08, { meta: { kind: 'number', fixedDecimals: 0 } })).toBe('33,116,752,392');
+  });
+
+  it('draws the same figure as static markup', () => {
+    const view = kpiView({ columns: ['Total'], rows: [{ Total: 33_116_752_392.08 }] }, { label: 'Total net revenue, 1997' });
+    expect(kpiHtml(view)).toBe('<div class="dql-tile-kpi">33.12B</div>');
   });
 });

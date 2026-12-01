@@ -2151,6 +2151,29 @@ function AppWorkspaceSurface({
     setPromoteMessage(`${semanticTileIds.length} semantic result${semanticTileIds.length === 1 ? '' : 's'} approved with run ${dashboardRun.runId}.`);
   };
   const onDashboards = section === 'dashboards' && Boolean(dashboardDoc);
+  const showFilterRow = section === 'dashboards' && Boolean(dashboardDoc)
+    && (dashboardFilters.length > 0 || filterCandidates.length > 0 || sessionFilters.length > 0 || isEditable);
+  const showAskAboutApp = mayAskAboutApp && section === 'dashboards' && Boolean(dashboardDoc && metadataApp) && !loading && !dashboardLoadError;
+  // The page's Ask box sits on the filter row, beside "Filter by…", when there is one: one row
+  // instead of two, so the tiles start higher (Power BI run 3: about 280 px of header before).
+  const askInFilterRow = showAskAboutApp && showFilterRow;
+  const askAboutApp = showAskAboutApp && dashboardDoc && metadataApp ? (
+    <AskAboutApp
+      inRow={askInFilterRow}
+      scope={{
+        appId: metadataApp.id,
+        appName: tidyTitle(metadataApp.name) || metadataApp.id,
+        domain: metadataApp.domain,
+        dashboardId: dashboardDoc.dashboard.id,
+        pageTitle: dashboardDoc.dashboard.metadata.title,
+        filters: askAboutAppFilters,
+        // A partial re-run after a filter change still has every tile's result on screen.
+        resultsReady: Boolean(currentPageRunId || (dashboardRun?.partial && !dashboardRun.stale && dashboardRun.dashboardId === dashboardDoc.dashboard.id)),
+      }}
+      onAsk={(question) => void handleAskApp(question)}
+      {...(aiConnected !== undefined ? { aiConnected } : {})}
+    />
+  ) : null;
   return (
     <div className="dql-app-workspace">
       <div className="dql-app-view-topbar">
@@ -2340,8 +2363,7 @@ function AppWorkspaceSurface({
                 a viewer with no way to filter a page the planner gave none to,
                 and `deriveDashboardFilters` also drops a declared filter it
                 considers unusable, which hid the row on pages that had one. */}
-            {section === 'dashboards' && dashboardDoc
-              && (dashboardFilters.length > 0 || filterCandidates.length > 0 || sessionFilters.length > 0 || isEditable) ? (
+            {showFilterRow && dashboardDoc ? (
               <section className="dql-app-filter-row" aria-label="Dashboard filters">
                 {dashboardFilters.length > 0 ? (
                   <>
@@ -2441,6 +2463,7 @@ function AppWorkspaceSurface({
                   />
                 ) : null}
                 {filterError ? <div className="dql-app-filter-error" role="alert">{filterError}</div> : null}
+                {askInFilterRow ? askAboutApp : null}
               </section>
             ) : null}
             {loading ? (
@@ -2484,22 +2507,7 @@ function AppWorkspaceSurface({
                     <ArrowLeft size={14} /> Back to previous page
                   </button>
                 ) : null}
-                {!mayAskAboutApp ? null : (
-                  <AskAboutApp
-                    scope={{
-                      appId: metadataApp.id,
-                      appName: tidyTitle(metadataApp.name) || metadataApp.id,
-                      domain: metadataApp.domain,
-                      dashboardId: dashboardDoc.dashboard.id,
-                      pageTitle: dashboardDoc.dashboard.metadata.title,
-                      filters: askAboutAppFilters,
-                      // A partial re-run after a filter change still has every tile's result on screen.
-                      resultsReady: Boolean(currentPageRunId || (dashboardRun?.partial && !dashboardRun.stale && dashboardRun.dashboardId === dashboardDoc.dashboard.id)),
-                    }}
-                    onAsk={(question) => void handleAskApp(question)}
-                    {...(aiConnected !== undefined ? { aiConnected } : {})}
-                  />
-                )}
+                {askInFilterRow ? null : askAboutApp}
                 <DashboardRenderer
                   appId={metadataApp.id}
                   dashboard={dashboardDoc.dashboard}
