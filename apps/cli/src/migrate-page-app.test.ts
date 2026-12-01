@@ -56,11 +56,11 @@ describe('Build this page', () => {
     expect(parsed.errors ?? []).toEqual([]);
     const items = JSON.parse(text).layout.items as Array<Record<string, any>>;
     expect(items.map((item) => [item.title, item.viz.type, item.x, item.y, item.w, item.h])).toEqual([
-      ['Net revenue by nation, 1997', 'bar', 0, 0, 6, 10],
-      ['Net revenue by Nation', 'table', 6, 0, 3, 10],
-      ['Total net revenue, 1997', 'kpi', 9, 0, 3, 3],
-      ['Line items shipped, 1997', 'kpi', 9, 3, 3, 3],
-      ['Note', 'text', 9, 6, 3, 4],
+      ['Net revenue by nation, 1997', 'bar', 0, 0, 6, 9],
+      ['Net revenue by Nation', 'table', 6, 0, 3, 9],
+      ['Total net revenue, 1997', 'kpi', 9, 0, 3, 2],
+      ['Line items shipped, 1997', 'kpi', 9, 2, 3, 2],
+      ['Note', 'text', 9, 4, 3, 5],
     ]);
     // Bound by name with no pinned revision: a later certification shows on the tile with no further step.
     // The bar chart and the table read the same query, by its column names.

@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import {
+  composeGridLayout,
+  fillGridBottom,
   firstFreeGridCell,
+  flowGridLayout,
   gridBoxesOverlap,
   moveGridItem,
   nudgeGridItem,
@@ -71,5 +74,60 @@ describe('App page grid (RFC 0008 step 5)', () => {
     expect(firstFreeGridCell(items, 6, 4, 12)).toEqual({ x: 6, y: 6 });
     expect(firstFreeGridCell(items, 12, 3, 12)).toEqual({ x: 0, y: 10 });
     expect(firstFreeGridCell([], 4, 2, 12)).toEqual({ x: 0, y: 0 });
+  });
+});
+
+describe('one packer for derived layouts (R2)', () => {
+  const boxes = [
+    { i: 'kpi', x: 0, y: 0, w: 3, h: 2 },
+    { i: 'kpi2', x: 3, y: 0, w: 3, h: 2 },
+    { i: 'bar', x: 0, y: 2, w: 6, h: 4 },
+    { i: 'table', x: 6, y: 2, w: 6, h: 4 },
+  ];
+
+  it('flows boxes in reading order and never puts a later one above an earlier one', () => {
+    const tablet = flowGridLayout(boxes, 6, (box) => ({ w: Math.max(2, Math.ceil(box.w / 2)) }));
+    expect(tablet.map(({ i, x, y, w, h }) => [i, x, y, w, h])).toEqual([
+      ['kpi', 0, 0, 2, 2], ['kpi2', 2, 0, 2, 2], ['bar', 0, 2, 3, 4], ['table', 3, 2, 3, 4],
+    ]);
+    expect(flowGridLayout(boxes, 1, () => ({ w: 1 })).map((box) => [box.i, box.y])).toEqual([['kpi', 0], ['kpi2', 2], ['bar', 4], ['table', 8]]);
+  });
+
+  it('lets the columns of a page end together', () => {
+    const filled = fillGridBottom([{ i: 'bar', x: 0, y: 0, w: 6, h: 9 }, { i: 'card', x: 9, y: 0, w: 3, h: 2 }, { i: 'note', x: 9, y: 2, w: 3, h: 6 }]);
+    expect(filled.find((box) => box.i === 'note')).toMatchObject({ y: 2, h: 7 });
+    expect(filled.find((box) => box.i === 'card')).toMatchObject({ h: 2 });
+  });
+});
+
+describe('a new page laid out like a report (R2, M2)', () => {
+  it('puts the cards beside the chart and the table, not on a row of their own', () => {
+    const page = composeGridLayout([
+      { i: 'total', kind: 'kpi' },
+      { i: 'items', kind: 'kpi' },
+      { i: 'bar', kind: 'chart' },
+      { i: 'table', kind: 'table' },
+    ]);
+    expect(page.map(({ i, x, y, w, h }) => [i, x, y, w, h])).toEqual([
+      ['bar', 0, 0, 6, 7], ['table', 6, 0, 3, 7], ['total', 9, 0, 3, 3], ['items', 9, 3, 3, 4],
+    ]);
+    // No empty cell on the page: every column ends on the same row.
+    const cells = page.reduce((sum, box) => sum + box.w * box.h, 0);
+    expect(cells).toBe(12 * 7);
+  });
+
+  it('sizes a chart for the bars it will show, and puts a note under the cards', () => {
+    const page = composeGridLayout([{ i: 'top5', kind: 'chart', rows: 5 }, { i: 'card', kind: 'kpi' }, { i: 'note', kind: 'text' }]);
+    expect(page.find((box) => box.i === 'top5')).toMatchObject({ x: 0, w: 9, h: 5 });
+    expect(page.find((box) => box.i === 'card')).toMatchObject({ x: 9, y: 0, w: 3 });
+    expect(page.find((box) => box.i === 'note')).toMatchObject({ x: 9, w: 3 });
+    expect(composeGridLayout([{ i: 'all', kind: 'chart', rows: 25 }]).find((box) => box.i === 'all')).toMatchObject({ w: 12, h: 8 });
+  });
+
+  it('shares a row among cards when the page has nothing else, and bands more than four across the top', () => {
+    expect(composeGridLayout([{ i: 'a', kind: 'kpi' }, { i: 'b', kind: 'kpi' }, { i: 'c', kind: 'kpi' }]).map(({ x, w }) => [x, w])).toEqual([[0, 4], [4, 4], [8, 4]]);
+    const band = composeGridLayout([...'abcde'].map((i) => ({ i, kind: 'kpi' as const })).concat([{ i: 'chart', kind: 'chart' as const }]));
+    expect(band.find((box) => box.i === 'chart')).toMatchObject({ x: 0, w: 12 });
+    expect(band.find((box) => box.i === 'a')).toMatchObject({ y: 0, w: 3 });
   });
 });

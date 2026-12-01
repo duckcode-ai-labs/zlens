@@ -3,7 +3,7 @@ import { Braces, CalendarDays, Hash, ToggleLeft, Type, type LucideIcon } from 'l
 import { themes, type Theme, type ThemeMode } from '../../themes/notebook-theme';
 import type { QueryResult } from '../../store/types';
 import { inferColumnKind, type ColumnKind } from '../../utils/column-kind';
-import { formatDisplayValue } from '@zlens/core/apps/value-format';
+import { alignedColumnMeta, formatDisplayValue } from '@zlens/core/apps/value-format';
 import { readableColumnLabel } from '../../utils/column-label';
 import { useHostUi } from '../../host/host-ui';
 import { EXPORT_LABELS, type ExportFormat } from '../../api/exports';
@@ -35,6 +35,12 @@ interface TableOutputProps {
   onExport?: (format: ExportFormat) => Promise<unknown>;
   /** What an empty result says; an App tile says "No matching rows for these filters." */
   emptyMessage?: string;
+  /**
+   * Fill the box it sits in (an App tile): the rows scroll inside whatever
+   * height the tile has, so a tall tile shows more rows instead of empty
+   * space under a 440 px table (R2).
+   */
+  fill?: boolean;
   /**
    * Headers in words ("Playoff points 2016") instead of SQL names ("PLAYOFF_POINTS_2016"), for answers people
    * read (Ask). The raw name stays in the tooltip and in every export. Notebook SQL cells keep raw names.
@@ -173,7 +179,7 @@ export function tableRowCountLabel(input: { rangeStart: number; rangeEnd: number
   return `Showing ${rangeStart}–${rangeEnd} of ${loaded} ${loaded === 1 ? 'row' : 'rows'}`;
 }
 
-export function TableOutput({ result, themeMode, maxHeight = 440, initialPageSize = 50, onRowClick, conditionalFormats, onExport, emptyMessage, readableHeaders = false }: TableOutputProps) {
+export function TableOutput({ result, themeMode, maxHeight = 440, initialPageSize = 50, onRowClick, conditionalFormats, onExport, emptyMessage, readableHeaders = false, fill = false }: TableOutputProps) {
   const hosted = useHostUi().host;
   const [exportNote, setExportNote] = useState<string | null>(null);
   const serverExport = (format: ExportFormat) => {
@@ -241,6 +247,10 @@ export function TableOutput({ result, themeMode, maxHeight = 440, initialPageSiz
   const columnValues = useMemo(() => new Map(
     result.columns.map((column) => [column, result.rows.map((row) => row[column])]),
   ), [result.columns, result.rows]);
+  // A number column shows the same decimals on every row, so its digits line up (R2).
+  const alignedMeta = useMemo(() => new Map(
+    result.columns.map((column) => [column, alignedColumnMeta(column, columnValues.get(column) ?? [], metaOf(column))] as const),
+  ), [result.columns, metaOf, columnValues]);
   // Scales and bars are drawn against every row, not the page shown.
   const conditional = useMemo(() => new Map((conditionalFormats ?? [])
     .filter((format) => result.columns.includes(format.column))
@@ -265,7 +275,7 @@ export function TableOutput({ result, themeMode, maxHeight = 440, initialPageSiz
   }
 
   return (
-    <div>
+    <div style={fill ? { display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0 } : undefined}>
       {/* Toolbar: filter + export + pagination */}
       <div style={{
         display: 'flex', alignItems: 'center', gap: 6, padding: '4px 8px',
@@ -344,7 +354,7 @@ export function TableOutput({ result, themeMode, maxHeight = 440, initialPageSiz
 
       {/* Table */}
       <div
-        style={{ maxHeight, overflow: 'auto', position: 'relative' }}
+        style={fill ? { flex: '1 1 auto', minHeight: 0, overflow: 'auto', position: 'relative' } : { maxHeight, overflow: 'auto', position: 'relative' }}
         onScroll={(e) => setScrolled((e.target as HTMLDivElement).scrollTop > 0)}
       >
         <table style={{
@@ -446,7 +456,7 @@ export function TableOutput({ result, themeMode, maxHeight = 440, initialPageSiz
                         }}
                       >
                         {cell?.tone ? <ConditionalToneIcon tone={cell.tone} /> : null}
-                        {isNull ? '—' : formatDisplayValue(col, value, columnValues.get(col) ?? [], { meta: metaOf(col) })}
+                        {isNull ? '—' : formatDisplayValue(col, value, columnValues.get(col) ?? [], { meta: alignedMeta.get(col) ?? metaOf(col) })}
                       </td>
                     );
                   })}

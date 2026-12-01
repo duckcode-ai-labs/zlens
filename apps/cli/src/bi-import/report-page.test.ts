@@ -32,12 +32,13 @@ describe('Build this page: a Power BI page as App tiles', () => {
   it('makes one tile per visual and one for the text box, in report order and where each sat', () => {
     const tiles = planReportPage(demoPage);
     expect(tiles.map((tile) => [tile.id, tile.kind, tile.x, tile.y, tile.w, tile.h])).toEqual([
-      // The bar chart on the left, the table beside it, the two cards and the note down the right.
-      ['page1/bar', 'bar', 0, 0, 6, 10],
-      ['page1/table', 'table', 6, 0, 3, 10],
-      ['page1/card-revenue', 'kpi', 9, 0, 3, 3],
-      ['page1/card-items', 'kpi', 9, 3, 3, 3],
-      ['page1/note', 'text', 9, 6, 3, 4],
+      // The bar chart on the left, the table beside it, the two cards and the note down the right,
+      // each the shape it had in the report (1.25 rows per column), every column ending on the same row (R2).
+      ['page1/bar', 'bar', 0, 0, 6, 9],
+      ['page1/table', 'table', 6, 0, 3, 9],
+      ['page1/card-revenue', 'kpi', 9, 0, 3, 2],
+      ['page1/card-items', 'kpi', 9, 2, 3, 2],
+      ['page1/note', 'text', 9, 4, 3, 5],
     ]);
     expect(tiles[0]).toMatchObject({ draft: 'net-revenue-by-nation-1997.pbix#Page 1/bar', groupBy: ['NATION'], values: ['Sum of NET_REVENUE'], format: { displayUnits: 1_000_000, precision: 1 } });
     expect(tiles[4]).toMatchObject({ kind: 'text', markdown: '**How this report counts revenue**' });

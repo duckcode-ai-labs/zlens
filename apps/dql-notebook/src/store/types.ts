@@ -243,7 +243,7 @@ export interface AppSummary {
   certifiedBy?: string;
   certifiedAt?: string;
   /** How many data tiles were certified when the App was published (B6). */
-  tileTrust?: { certified: number; total: number };
+  tileTrust?: { certified: number; total: number; differing?: number };
   /** When the App's document or pages last changed. */
   updatedAt?: string;
   status?: 'ready' | 'empty' | 'review';

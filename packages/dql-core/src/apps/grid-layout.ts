@@ -135,3 +135,143 @@ export function firstFreeGridCell(items: GridBox[], w: number, h: number, cols: 
   }
   return { x: 0, y: bottom };
 }
+
+/**
+ * Lay boxes out in reading order, left to right, starting a new row when the
+ * next one does not fit: "Arrange", and the tablet and phone layouts derived
+ * from the desktop one. A later box never lands above an earlier one, so a
+ * page reads in the order its author gave it. `size` resizes each box first
+ * (half width on a tablet, full width on a phone).
+ *
+ * The one packer for derived layouts (R2): App Studio, the reader and the
+ * server's stored tablet and phone layouts all use it.
+ */
+export function flowGridLayout<T extends GridBox>(items: T[], cols: number, size?: (item: T) => { w: number; h?: number }): T[] {
+  const columnCount = Math.max(1, Math.floor(cols));
+  let x = 0;
+  let y = 0;
+  let rowHeight = 0;
+  return items
+    .map((item, index) => ({ item, index }))
+    .sort((a, b) => a.item.y - b.item.y || a.item.x - b.item.x || a.index - b.index)
+    .map(({ item }) => {
+      const resized = size ? size(item) : { w: item.w, h: item.h };
+      const w = Math.min(columnCount, Math.max(1, Math.round(resized.w) || 1));
+      const h = Math.min(MAX_TILE_ROWS, Math.max(1, Math.round(resized.h ?? item.h) || 1));
+      if (x + w > columnCount) {
+        x = 0;
+        y += rowHeight;
+        rowHeight = 0;
+      }
+      const placed = { ...item, x, y, w, h };
+      x += w;
+      rowHeight = Math.max(rowHeight, h);
+      if (x >= columnCount) {
+        x = 0;
+        y += rowHeight;
+        rowHeight = 0;
+      }
+      return placed;
+    });
+}
+
+/**
+ * Grow each box that has nothing under it down to the page's last row, by at
+ * most `maxGrow` rows, so the columns of a page end together instead of
+ * leaving a hole under a short tile. A report page's visuals reach its bottom
+ * edge; this keeps that on the App grid.
+ */
+export function fillGridBottom<T extends GridBox>(items: T[], maxGrow = 3): T[] {
+  const bottom = items.reduce((most, item) => Math.max(most, item.y + item.h), 0);
+  return items.map((item) => {
+    const gap = bottom - (item.y + item.h);
+    if (gap <= 0 || gap > maxGrow || item.h + gap > MAX_TILE_ROWS) return item;
+    const below = items.some((other) => other.i !== item.i && other.y >= item.y + item.h && other.x < item.x + item.w && item.x < other.x + other.w);
+    return below ? item : { ...item, h: item.h + gap };
+  });
+}
+
+/** What a tile is, for laying out a new page: a number card, a chart, a table or text. */
+export type ComposeTileKind = 'kpi' | 'chart' | 'table' | 'text';
+
+export interface ComposeTile {
+  i: string;
+  kind: ComposeTileKind;
+  /** The rows a chart or table will show when known (a top-N limit): sizes the tile for them. */
+  rows?: number;
+}
+
+/** Rows for a chart or table: room for `rows` bars or table rows, else for about 25, within 5 to 10. */
+function contentRows(tile: ComposeTile): number {
+  if (tile.rows === undefined || !Number.isFinite(tile.rows) || tile.rows <= 0) return 7;
+  // About 22 px a bar (or 33 px a table row, up to 15 shown) plus the title, badge and axis, in 92 px rows.
+  const pixels = tile.kind === 'table' ? Math.min(tile.rows, 15) * 33 + 150 : tile.rows * 22 + 110;
+  return Math.min(10, Math.max(5, Math.ceil(pixels / 92)));
+}
+
+/**
+ * Lay out a new page the way a report reads (R2, gap M2): charts and tables
+ * on the left, number cards stacked down a 3-column strip on the right, and
+ * text under the cards, so no card sits alone on a row with empty columns
+ * beside it. A row's tiles share one height and every column ends on the same
+ * row. Without charts or tables, the cards share a row (up to four), with
+ * text below. Boxes start at row `top`, in the order given within each kind.
+ */
+export function composeGridLayout(tiles: ComposeTile[], cols = 12, top = 0): GridBox[] {
+  const columnCount = Math.max(4, Math.floor(cols));
+  const cards = tiles.filter((tile) => tile.kind === 'kpi');
+  const content = tiles.filter((tile) => tile.kind === 'chart' || tile.kind === 'table');
+  const texts = tiles.filter((tile) => tile.kind === 'text');
+  const out: GridBox[] = [];
+  if (content.length === 0) {
+    let y = top;
+    for (let start = 0; start < cards.length; start += 4) {
+      const row = cards.slice(start, start + 4);
+      const w = Math.floor(columnCount / row.length);
+      row.forEach((card, index) => out.push({ i: card.i, x: index * w, y, w: index === row.length - 1 ? columnCount - index * w : w, h: 2 }));
+      y += 2;
+    }
+    texts.forEach((text) => { out.push({ i: text.i, x: 0, y, w: columnCount, h: 3 }); y += 3; });
+    return out;
+  }
+  // More than four cards read better as a band across the top than as a tall strip.
+  const strip = cards.length > 0 && cards.length <= 4;
+  let y = top;
+  if (!strip && cards.length > 0) {
+    const band = composeGridLayout(cards, columnCount, y);
+    out.push(...band);
+    y = band.reduce((most, box) => Math.max(most, box.y + box.h), y);
+  }
+  const sideTexts = strip ? texts : [];
+  const area = strip || sideTexts.length ? columnCount - 3 : columnCount;
+  const rowsStart = y;
+  // Charts and tables two to a row in the area: a chart beside a table takes two thirds; two charts split it.
+  for (let start = 0; start < content.length; start += 2) {
+    const row = content.slice(start, start + 2);
+    const h = Math.max(...row.map(contentRows));
+    if (row.length === 1) {
+      out.push({ i: row[0]!.i, x: 0, y, w: area, h });
+    } else {
+      const [first, second] = row as [ComposeTile, ComposeTile];
+      const wide = first.kind === 'chart' && second.kind === 'table' ? Math.round(area * 2 / 3) : Math.ceil(area / 2);
+      out.push({ i: first.i, x: 0, y, w: wide, h }, { i: second.i, x: wide, y, w: area - wide, h });
+    }
+    y += h;
+  }
+  if (strip) {
+    // The cards stacked down the strip, sharing the first row's height, at least 2 rows each; text below them.
+    const firstRow = out.find((box) => box.y === rowsStart && box.x === 0)?.h ?? 4;
+    const textRows = sideTexts.length * 3;
+    const each = Math.max(2, Math.floor((firstRow - textRows) / cards.length));
+    let cardY = rowsStart;
+    cards.forEach((card, index) => {
+      const h = index === cards.length - 1 ? Math.max(each, firstRow - textRows - each * index) : each;
+      out.push({ i: card.i, x: area, y: cardY, w: columnCount - area, h });
+      cardY += h;
+    });
+    sideTexts.forEach((text) => { out.push({ i: text.i, x: area, y: cardY, w: columnCount - area, h: 3 }); cardY += 3; });
+  } else {
+    texts.forEach((text) => { out.push({ i: text.i, x: 0, y, w: columnCount, h: 3 }); y += 3; });
+  }
+  return fillGridBottom(settleGridLayout(out, columnCount), 4);
+}

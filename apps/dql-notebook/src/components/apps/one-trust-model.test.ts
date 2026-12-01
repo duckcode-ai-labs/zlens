@@ -84,3 +84,13 @@ describe('one trust model: one count everywhere (T2)', () => {
     }
   });
 });
+
+describe('the Apps card warns as the page does (bug 16)', () => {
+  it('shows a tile that differs from its old report next to All tiles certified', () => {
+    const seal = appCardSeal({ lifecycle: 'certified', certification: 'certified', draftCount: 0, publishedTrust: { certified: 4, total: 4, differing: 1 } });
+    expect(seal).toMatchObject({ certified: true, label: 'All tiles certified', warning: '1 tile differs from its old report' });
+    // A page run in this session says it too, and a run with none clears it.
+    expect(appCardSeal({ lifecycle: 'certified', certification: 'certified', draftCount: 0, runTrust: { certified: 4, total: 4, differing: 2 } }).warning).toBe('2 tiles differ from their old reports');
+    expect(appCardSeal({ lifecycle: 'certified', certification: 'certified', draftCount: 0, runTrust: { certified: 4, total: 4 }, publishedTrust: { certified: 4, total: 4, differing: 1 } }).warning).toBeUndefined();
+  });
+});

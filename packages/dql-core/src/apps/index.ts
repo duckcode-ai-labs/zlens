@@ -46,6 +46,7 @@ export {
   inferDisplayValueKind,
   isIdentifierColumn,
   formatIdentifierValue,
+  alignedColumnMeta,
   type NumberFormatSpec,
   type DisplayColumnMeta,
   type DisplayValueKind,
@@ -53,7 +54,10 @@ export {
 export {
   clampGridBox,
   compactGridLayout,
+  composeGridLayout,
+  fillGridBottom,
   firstFreeGridCell,
+  flowGridLayout,
   gridBoxesOverlap,
   moveGridItem,
   nudgeGridItem,
@@ -62,7 +66,7 @@ export {
   settleGridLayout,
   MAX_TILE_ROWS,
 } from './grid-layout.js';
-export type { GridBox } from './grid-layout.js';
+export type { ComposeTile, ComposeTileKind, GridBox } from './grid-layout.js';
 export type {
   DashboardVizStyle,
   DashboardVizReferenceLine,

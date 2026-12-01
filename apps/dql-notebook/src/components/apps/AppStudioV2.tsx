@@ -84,7 +84,7 @@ import {
   type StudioAddOrigin,
 } from './builder/canvas-interactions';
 import { tableRowsPerPage } from '@zlens/core/apps/viz-style';
-import { firstFreeGridCell, moveGridItem, nudgeGridItem, placeGridCopy, resizeGridItem, settleGridLayout } from '@zlens/core/apps/grid-layout';
+import { firstFreeGridCell, flowGridLayout, moveGridItem, nudgeGridItem, placeGridCopy, resizeGridItem, settleGridLayout } from '@zlens/core/apps/grid-layout';
 import { projectProposal, type ProposedPage } from './builder/proposal-preview';
 import { EMPTY_TILE_QUERY, autoTileView, defaultTileTitle, descriptorTimeField, descriptorTimeGrain, isTimeField, tileVisualization, toggleFieldInQuery, vizTypeForEncoding } from './builder/field-query';
 import { addFieldByClick, encodingFromQuery, encodingHas, queryFromEncoding, removeField } from '@zlens/core/apps/viz-encoding';
@@ -977,7 +977,7 @@ export function AppStudioV2({
     const columns = breakpoint === 'wide' ? 12 : breakpoint === 'medium' ? 6 : 1;
     const items = collapseTemplateIntroductions(projection?.items ?? activePage.layout.items, draft?.template);
     // Desktop shows the author's placement; tablet and phone stay derived.
-    return breakpoint === 'wide' ? settleGridLayout(items, CANVAS_COLUMNS) : packStudioItems(items, columns);
+    return breakpoint === 'wide' ? settleGridLayout(items, CANVAS_COLUMNS) : flowGridLayout(items, columns);
   }, [activePage, breakpoint, draft?.template]);
   const canvasItems = gesture && gesture.pageId === activePage?.id ? gesture.items : visibleItems;
   const rowPx = canvasRowHeight(activePage?.layout.rowHeight);
@@ -2231,7 +2231,7 @@ export function AppStudioV2({
 
   const arrangePage = async () => {
     if (!activePage || !draft) return;
-    const items = packStudioItems(collapseTemplateIntroductions(activePage.layout.items, draft.template), 12);
+    const items = flowGridLayout(collapseTemplateIntroductions(activePage.layout.items, draft.template), 12);
     const next = await mutate([{ type: 'set_layout', pageId: activePage.id, layout: { ...activePage.layout, items } }]);
     if (next) setSavedMessage('Page arranged · preview preserved');
   };
@@ -5585,7 +5585,7 @@ function studioTemplatePage(
     return {
       ...page,
       sections: [],
-      layout: { ...page.layout, items: packStudioItems(contentItems, 12) },
+      layout: { ...page.layout, items: flowGridLayout(contentItems, 12) },
     };
   }
   const introId = `template-${template}-introduction`;
@@ -5618,7 +5618,7 @@ function studioTemplatePage(
   return {
     ...page,
     sections,
-    layout: { ...page.layout, items: packStudioItems([intro, ...contentItems], 12) },
+    layout: { ...page.layout, items: flowGridLayout([intro, ...contentItems], 12) },
   };
 }
 
@@ -5633,34 +5633,6 @@ function collapseTemplateIntroductions(
   const preferredId = activeTemplate && activeTemplate !== 'blank' ? `template-${activeTemplate}-introduction` : undefined;
   const preferred = introductions.find((item) => item.i === preferredId) ?? introductions[introductions.length - 1];
   return items.filter((item) => !(item.i.startsWith(introductionPrefix) && item.i.endsWith(introductionSuffix)) || item.i === preferred.i);
-}
-
-function packStudioItems(items: AppStudioBuildDraft['pages'][number]['layout']['items'], columns: number): AppStudioBuildDraft['pages'][number]['layout']['items'] {
-  const cols = Math.max(1, Math.floor(columns));
-  let x = 0;
-  let y = 0;
-  let rowHeight = 0;
-  return items
-    .map((item, index) => ({ item, index }))
-    .sort((left, right) => left.item.y - right.item.y || left.item.x - right.item.x || left.index - right.index)
-    .map(({ item }) => {
-    const width = Math.min(cols, Math.max(1, item.w));
-    const height = Math.max(1, item.h);
-    if (x + width > cols) {
-      x = 0;
-      y += rowHeight || height;
-      rowHeight = 0;
-    }
-    const packed = { ...item, x, y, w: width, h: height };
-    x += width;
-    rowHeight = Math.max(rowHeight, height);
-    if (x >= cols) {
-      x = 0;
-      y += rowHeight;
-      rowHeight = 0;
-    }
-    return packed;
-  });
 }
 
 /**

@@ -81,7 +81,7 @@ export function AskAboutApp({ scope, onAsk, aiConnected }: {
       className="dql-app-ask-about"
       aria-label={`Ask about ${scope.appName}`}
       onSubmit={submit}
-      style={{ display: 'grid', gap: 6, margin: '4px 0 12px', padding: '10px 12px', border: '1px solid var(--border-subtle)', borderRadius: 10, background: 'var(--bg-2)' }}
+      style={{ display: 'grid', gap: 4, margin: '2px 0 10px', padding: '8px 12px', border: '1px solid var(--border-subtle)', borderRadius: 10, background: 'var(--bg-2)' }}
     >
       <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
         <MessageSquare size={14} aria-hidden="true" style={{ color: 'var(--text-muted)', flexShrink: 0 }} />
@@ -97,13 +97,14 @@ export function AskAboutApp({ scope, onAsk, aiConnected }: {
           <SendHorizontal size={13} /> Ask
         </button>
       </div>
-      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, fontSize: 11.5, color: 'var(--text-secondary)' }} aria-label="What the question is scoped to">
+      {/* One line under the question (R2): its scope, any filters, and what it reads. */}
+      <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'baseline', gap: 6, fontSize: 11.5, color: 'var(--text-secondary)' }} aria-label="What the question is scoped to">
         <span>{askAboutAppScopeLine(scope.appName, scope.pageTitle)}</span>
         {chips.map((chip) => (
           <span key={chip} style={{ padding: '1px 7px', borderRadius: 999, border: '1px solid var(--border-subtle)', background: 'var(--bg-1)' }}>{chip}</span>
         ))}
+        <span className="dql-app-ask-capability" style={{ color: 'var(--text-tertiary)' }}>{askAboutAppCapability(scope)}</span>
       </div>
-      <div className="dql-app-ask-capability" style={{ fontSize: 11.5, color: 'var(--text-tertiary)' }}>{askAboutAppCapability(scope)}</div>
     </form>
   );
 }

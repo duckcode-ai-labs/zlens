@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { formatChartValue, formatDisplayValue, inferDisplayValueKind, isIdentifierColumn } from './value-format.js';
+import { alignedColumnMeta, formatChartValue, formatDisplayValue, inferDisplayValueKind, isIdentifierColumn } from './value-format.js';
 
 describe('semantic value formatting', () => {
   it('renders monetary measures consistently', () => {
@@ -96,3 +96,18 @@ describe('a unit chosen on the tile', () => {
   });
 });
 
+
+describe('a table column’s numbers line up (R2)', () => {
+  it('gives every row the decimals the column has, up to two', () => {
+    const values = [1_362_123_458.19, 1_329_226_030.4, 1_326_055_452];
+    const meta = alignedColumnMeta('Net revenue', values, { kind: 'number' });
+    expect(values.map((value) => formatDisplayValue('Net revenue', value, values, { meta }))).toEqual(['1,362,123,458.19', '1,329,226,030.40', '1,326,055,452.00']);
+  });
+
+  it('leaves whole numbers, money, codes, years and an author’s own format alone', () => {
+    expect(alignedColumnMeta('line_items', [911_395, 30_199])).toBeUndefined();
+    expect(alignedColumnMeta('revenue', [1.5, 2])).toBeUndefined();
+    expect(alignedColumnMeta('store_id', [1.5, 2], { kind: 'number' })).toBeUndefined();
+    expect(alignedColumnMeta('share', [1.5, 2], { kind: 'number', fixedDecimals: 0 })).toBeUndefined();
+  });
+});

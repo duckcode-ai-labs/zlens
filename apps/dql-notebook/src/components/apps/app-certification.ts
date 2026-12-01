@@ -91,6 +91,8 @@ export function appLifecycleLabel(
 export interface AppRunTrust {
   certified: number;
   total: number;
+  /** Certified tiles whose old report differs since they were certified (bug 16). */
+  differing?: number;
 }
 
 /**
@@ -110,7 +112,21 @@ export function appCardSeal(input: {
   /** Who published the App as certified, and when. */
   certifiedBy?: string;
   certifiedAt?: string;
-}): { certified: boolean; label: string } {
+}): { certified: boolean; label: string; warning?: string } {
+  // The card says what the page says (bug 16): "All tiles certified" never stands alone over a tile that differs.
+  // A page run in this session is the latest evidence; else the count the Apps list worked out.
+  const differing = input.runTrust && input.runTrust.total > 0 ? input.runTrust.differing ?? 0 : input.publishedTrust?.differing ?? 0;
+  const warning = differing > 0 ? differingTilesText(differing) : undefined;
+  const seal = appCardSealWords(input);
+  return warning ? { ...seal, warning } : seal;
+}
+
+/** "1 tile differs from its old report", short enough for an App card. */
+export function differingTilesText(count: number): string {
+  return count === 1 ? '1 tile differs from its old report' : `${count} tiles differ from their old reports`;
+}
+
+function appCardSealWords(input: Parameters<typeof appCardSeal>[0]): { certified: boolean; label: string } {
   const lifecycleCertified = input.certification === 'certified' || input.lifecycle === 'certified';
   const pending = input.draftCount > 0 ? ` · ${unpublishedChangesText(input.draftCount)}` : '';
   const run = input.runTrust;
@@ -132,5 +148,7 @@ export function appCardSeal(input: {
 export function appRunTrustAcrossPages(pages: Record<string, AppRunTrust> | undefined): AppRunTrust | null {
   const entries = Object.values(pages ?? {});
   if (entries.length === 0) return null;
-  return entries.reduce((sum, page) => ({ certified: sum.certified + page.certified, total: sum.total + page.total }), { certified: 0, total: 0 });
+  const sum = entries.reduce((total, page) => ({ certified: total.certified + page.certified, total: total.total + page.total }), { certified: 0, total: 0 });
+  const differing = entries.reduce((total, page) => total + (page.differing ?? 0), 0);
+  return differing > 0 ? { ...sum, differing } : sum;
 }

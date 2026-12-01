@@ -1,5 +1,6 @@
 import type { ReportPageRecord, ReportPageVisual } from './report-drafts.js';
 import type { BiVisualFormat, BiVisualPosition } from './types.js';
+import { fillGridBottom, settleGridLayout } from '@zlens/core';
 
 /**
  * Build this page (Migration v1, M1, approved 30 Nov 2026): an imported Power
@@ -35,10 +36,12 @@ export interface ReportTilePlan {
 /** The App grid's columns. */
 export const PAGE_COLUMNS = 12;
 /**
- * Rows for a page as tall as it is wide. App rows are shorter than its
- * columns are wide, so a page keeps about its shape at 1.4 rows per column.
+ * App rows per App column, so a visual keeps the shape it had in the report.
+ * At 1440 px an App column steps about 114 px (102 px and a 12 px gap) and a
+ * row 92 px (80 px and the gap): 1.25 rows per column. The earlier 1.4 drew
+ * every visual about an eighth taller than the report did.
  */
-const ROWS_PER_COLUMN = 1.4;
+const ROWS_PER_COLUMN = 1.25;
 
 const MIN_SIZE: Record<ReportTileKind, { w: number; h: number }> = {
   bar: { w: 3, h: 4 },
@@ -144,26 +147,16 @@ export function planReportPage(page: ReportPageRecord): ReportTilePlan[] {
     const x = Math.max(0, Math.min(start, PAGE_COLUMNS - w));
     const y = Math.max(0, Math.round((position.y - top) / rowHeight));
     const h = Math.max(Math.round(position.height / rowHeight), min.h);
-    tiles.push(settle({ ...item.plan, x, y, w, h }, tiles));
+    tiles.push({ ...item.plan, x, y, w, h });
   }
-  for (const item of without) {
+  const bottom = tiles.reduce((most, tile) => Math.max(most, tile.y + tile.h), 0);
+  without.forEach((item, index) => {
     const size = DEFAULT_SIZE[item.plan.kind];
-    tiles.push(settle({ ...item.plan, x: 0, y: bottom(tiles), w: size.w, h: size.h }, tiles));
-  }
-  return tiles;
-}
-
-const bottom = (tiles: ReportTilePlan[]) => tiles.reduce((most, tile) => Math.max(most, tile.y + tile.h), 0);
-
-const overlaps = (a: ReportTilePlan, b: ReportTilePlan) => a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
-
-/** The tile moved down until it overlaps none already placed. */
-function settle(tile: ReportTilePlan, placed: ReportTilePlan[]): ReportTilePlan {
-  let next = tile;
-  for (let guard = 0; guard < 1000; guard += 1) {
-    const hit = placed.find((other) => overlaps(next, other));
-    if (!hit) return next;
-    next = { ...next, y: hit.y + hit.h };
-  }
-  return { ...next, y: bottom(placed) };
+    tiles.push({ ...item.plan, x: 0, y: bottom + index, w: size.w, h: size.h });
+  });
+  // The one placement engine (R2): a tile that grew to its smallest size and
+  // now overlaps another moves down, no row is left empty, and the columns
+  // end together as the report's visuals reach its bottom edge.
+  const settled = settleGridLayout(tiles.map((tile) => ({ ...tile, i: tile.id })), PAGE_COLUMNS);
+  return fillGridBottom(settled).map(({ i: _i, ...tile }) => tile);
 }

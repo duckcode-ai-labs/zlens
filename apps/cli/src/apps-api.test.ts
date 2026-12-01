@@ -641,7 +641,7 @@ describe('Apps command center API helpers', () => {
     expect(plannedPageIntro('Coach page', [intro], sources)).toBeUndefined();
   });
 
-  it('applies a Describe with AI plan with its title, an intro from its picks, every pick covering a question, and a line kept in time order', async () => {
+  it('applies a Describe with AI plan with its title, no intro repeating the request, every pick covering a question, and a line kept in time order', async () => {
     const root = createProject();
     writeBlock(root, 'warriors-ppg.dql', {
       name: 'warriors_ppg_regular_vs_playoffs_2016', domain: 'nba', status: 'certified', tags: ['nba'], chart: 'bar',
@@ -670,8 +670,10 @@ describe('Apps command center API helpers', () => {
     const page = proposal.operations.find((operation: any) => operation.type === 'upsert_page').page;
     const tile = page.layout.items.find((item: any) => item.sourceId === ppg.sourceId);
     expect(tile.viz).toEqual({ type: 'line', style: { labels: 'all' } });
-    expect(page.layout.items.find((item: any) => item.text).text.markdown)
-      .toBe('# Warriors 2016 PPG: Regular vs Playoffs\n\nThis page shows Warriors PPG: Regular Season vs Playoffs (2016), from the certified saved query Warriors PPG Regular vs Playoffs 2016.');
+    // The page starts with its tile (R2): no intro block, and no description that is the request again.
+    expect(page.layout.items.some((item: any) => item.text)).toBe(false);
+    expect(page.metadata.description).toBeUndefined();
+    expect(tile).toMatchObject({ x: 0, y: 0, w: 12 });
 
     const composed = await invokeAppsApi(root, `/api/app-builds/${draft.id}/compose`, 'POST', {
       mode: 'ai', expectedRevision: draft.revision, expectedProposalHash: draft.proposalHash, proposalId: proposal.id, selectedSourceIds: proposal.defaultSelectedSourceIds,

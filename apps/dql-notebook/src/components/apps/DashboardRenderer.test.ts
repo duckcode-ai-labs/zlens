@@ -658,3 +658,22 @@ describe('App story wording follows source trust (F2)', () => {
     expect(storySourceChipLabel({ generatedBy: 'ai', trustState: 'review_required' })).not.toMatch(/verified/i);
   });
 });
+
+describe('the line under a tile reads like the tile (R2)', () => {
+  const rows = [{ nation: 'FRANCE', net_revenue: 1_362_123_458.19 }, { nation: 'JORDAN', net_revenue: 1_359_041_606.25 }];
+  const tile = { status: 'ok', result: { columns: ['nation', 'net_revenue'], rows, rowCount: 2, executionTime: 1, columnsMeta: [{ name: 'nation', kind: 'text' }, { name: 'net_revenue', kind: 'number' }] } } as any;
+
+  it('uses the tile’s own units: 1,362.1M under bars that say 1,362.1M, not 1.4B', async () => {
+    const { computeTileInsight } = await dashboardHelpers();
+    const bar = { i: 'bar', x: 0, y: 0, w: 6, h: 9, viz: { type: 'bar', style: { units: 'millions', decimals: 1 } } } as any;
+    expect(computeTileInsight(tile, bar)).toBe('FRANCE leads Net Revenue at 1,362.1M.');
+    // A table's line keeps the table's full number.
+    expect(computeTileInsight(tile, { ...bar, viz: { type: 'table' } })).toBe('FRANCE leads Net Revenue at 1,362,123,458.19.');
+  });
+
+  it('adds no line repeating a number tile’s figure, whatever its data', async () => {
+    const { computeTileInsight } = await dashboardHelpers();
+    const total = { status: 'ok', result: { columns: ['TOTAL'], rows: [{ TOTAL: 33_116_752_392.08 }], rowCount: 1, executionTime: 1 } } as any;
+    expect(computeTileInsight(total, { i: 'card', x: 9, y: 0, w: 3, h: 2, viz: { type: 'kpi' }, block: { blockId: 'Total Net Revenue, 1997' } } as any)).toBeNull();
+  });
+});
