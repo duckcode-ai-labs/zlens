@@ -2,7 +2,8 @@ import { getDialect } from '@zlens/core';
 import { sqlNamer } from '../import-metric-drafts.js';
 import { sqlLogicFingerprint } from '../sql-import-script.js';
 import { conditionColumns, questionWords, reportQuestionPath } from './powerbi-report.js';
-import type { BiLiteral, BiReport, BiReportCondition, BiReportQuestion, BiReportText, BiVisualFormat, BiVisualPosition, ExtractedSqlSource, ReportDraftMetadata } from './types.js';
+import type { BiLiteral, BiReport, BiReportCondition, BiReportQuestion, BiReportText, BiVisualFormat, BiVisualPosition, ExtractedSqlSource, ReportDomainSource, ReportDraftMetadata } from './types.js';
+import type { ReportDomainEvidence } from './report-domain.js';
 import { andNames } from './types.js';
 
 /**
@@ -298,12 +299,16 @@ export function reportDraftSources(input: {
   tables: ReportDatabaseTable[] | null;
   picks?: Record<string, string>;
   driver: string;
-  /** The Import screen's domain. Without one, every draft of the report takes the report's name as its domain. */
-  domain?: string;
+  /**
+   * The report's one domain and where it came from (the Import screen, or an
+   * existing project domain). Without one, the report's file name stands in
+   * until the AI's domain for its first draft replaces it.
+   */
+  domain?: { name: string; from: Exclude<ReportDomainSource, 'report-name'> };
 }): ReportDrafts {
   const { report, displayPath } = input;
   const fileName = displayPath.split('/').pop() ?? displayPath;
-  const domain = input.domain?.trim() || reportDomain(fileName);
+  const domain = input.domain?.name.trim() ? { name: input.domain.name.trim(), from: input.domain.from } : { name: reportDomain(fileName), from: 'report-name' as const };
   const matches = matchReportTables(report, input.tables, input.picks ?? {}, input.driver);
   const result: ReportDrafts = { sources: [], skipped: [], tables: matches, drafts: [], pages: reportPages(report, fileName) };
   const byEntity = new Map(matches.map((match) => [match.entity, match]));
@@ -354,7 +359,7 @@ export function reportDraftSources(input: {
       ...notes.map((note) => `-- zlens-note: ${note}`),
     ];
     // Named, placed and described by the report (M9): the same on every import of the file.
-    const fromReport: ReportDraftMetadata = { name: group.name, domain, entities: reportEntities(primary) };
+    const fromReport: ReportDraftMetadata = { report: fileName, name: group.name, domain: domain.name, domainFrom: domain.from, entities: reportEntities(primary) };
     result.sources.push({ path, content: `${header.join('\n')}\n${sql}\n`, sourceKind: 'powerbi-project', parameters: [], fromReport });
     result.drafts.push({
       fingerprints: [sqlLogicFingerprint(sql)],
@@ -408,8 +413,21 @@ function sharedQuestions(questions: BiReportQuestion[]): Array<{ primary: BiRepo
 }
 
 /**
- * The one domain of a report's drafts when the Import screen names none: the
- * report's file name, as a domain is written (`net-revenue-by-nation-1997`).
+ * What a report's drafts read and say, to find the project domain they fit:
+ * the tables its visuals were matched to, and the visuals' titles and column
+ * names.
+ */
+export function reportDomainEvidence(drafted: Pick<ReportDrafts, 'tables' | 'pages'>): ReportDomainEvidence {
+  const tables = drafted.tables.filter((match) => match.table && (match.status === 'matched' || match.status === 'picked')).map((match) => match.table!.label);
+  const visuals = drafted.pages.flatMap((page) => page.visuals).filter((visual) => visual.draft);
+  const words = visuals.flatMap((visual) => [visual.title, ...visual.groupBy, ...visual.values]);
+  return { tables, words: Array.from(new Set(words.filter(Boolean))) };
+}
+
+/**
+ * A report's domain when nothing else names one (no Import screen domain, no
+ * project domain it fits, no AI model): the report's file name, as a domain
+ * is written (`net-revenue-by-nation-1997`).
  */
 export function reportDomain(fileName: string): string {
   const stem = fileName.split('/').pop()!.replace(/\.[^.]+$/, '');

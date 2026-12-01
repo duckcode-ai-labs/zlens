@@ -2,7 +2,8 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { readPowerBiReportQuestions } from './powerbi-report.js';
-import { LEAVE_OUT, matchReportTables, reportDomain, reportDraftSources, reportQuestionKey, reportQuestionSql, type ReportDatabaseTable } from './report-drafts.js';
+import { LEAVE_OUT, matchReportTables, reportDomain, reportDomainEvidence, reportDraftSources, reportQuestionKey, reportQuestionSql, type ReportDatabaseTable } from './report-drafts.js';
+import { existingDomainFor, fittingProjectDomain, type ProjectDomains } from './report-domain.js';
 import type { BiReportCondition, BiReportQuestion } from './types.js';
 
 const FIXTURE = join(__dirname, '..', '..', 'test', 'fixtures', 'powerbi-pbix', 'net-revenue-by-nation-1997', 'Report');
@@ -182,20 +183,53 @@ describe("a report's visuals as query drafts", () => {
     ]);
   });
 
-  it("names, places and gives entities to each draft from the report, the same on every import (M9)", () => {
+  it("names each draft and gives it entities from the report, the same on every import, with one domain for the report (M9)", () => {
     const drafted = reportDraftSources({ report: demoReport(), displayPath: 'reports/net-revenue-by-nation-1997.pbix', tables: [NATION, REVENUE], driver: 'snowflake' });
-    // The visual's own title as the report writes it; one domain for the report, its name; what each visual groups by.
+    // The visual's own title as the report writes it; what each visual groups by. With no domain chosen yet, the
+    // report's name stands in until the AI's domain for its first draft replaces it.
+    const report = 'net-revenue-by-nation-1997.pbix';
+    const standIn = { report, domain: 'net-revenue-by-nation-1997', domainFrom: 'report-name' };
     expect(drafted.sources.map((source) => source.fromReport)).toEqual([
-      { name: 'Net revenue by nation, 1997', domain: 'net-revenue-by-nation-1997', entities: ['Nation'] },
-      { name: 'Line items shipped, 1997', domain: 'net-revenue-by-nation-1997', entities: [] },
-      { name: 'Total net revenue, 1997', domain: 'net-revenue-by-nation-1997', entities: [] },
+      { ...standIn, name: 'Net revenue by nation, 1997', entities: ['Nation'] },
+      { ...standIn, name: 'Line items shipped, 1997', entities: [] },
+      { ...standIn, name: 'Total net revenue, 1997', entities: [] },
     ]);
     // Again: nothing changes.
     const again = reportDraftSources({ report: demoReport(), displayPath: 'reports/net-revenue-by-nation-1997.pbix', tables: [NATION, REVENUE], driver: 'snowflake' });
     expect(again.sources.map((source) => source.fromReport)).toEqual(drafted.sources.map((source) => source.fromReport));
-    // The Import screen's domain, when the person gave one, is every draft's.
-    const finance = reportDraftSources({ report: demoReport(), displayPath: 'r.pbix', tables: [REVENUE], driver: 'snowflake', domain: 'finance' });
-    expect(new Set(finance.sources.map((source) => source.fromReport?.domain))).toEqual(new Set(['finance']));
+    // A domain chosen for the report (the Import screen's) is every draft's.
+    const finance = reportDraftSources({ report: demoReport(), displayPath: 'r.pbix', tables: [REVENUE], driver: 'snowflake', domain: { name: 'finance', from: 'import' } });
+    expect(new Set(finance.sources.map((source) => `${source.fromReport?.domain}/${source.fromReport?.domainFrom}`))).toEqual(new Set(['finance/import']));
+  });
+
+  it("fits a report to the project domain whose saved queries or source systems read its tables, then whose terms its titles use", () => {
+    const evidence = reportDomainEvidence(reportDraftSources({ report: demoReport(), displayPath: 'r.pbix', tables: [REVENUE], driver: 'snowflake' }));
+    expect(evidence.tables).toEqual(['TPCH.TPCH_REVENUE']);
+    expect(evidence.words).toEqual(expect.arrayContaining(['Net revenue by nation, 1997', 'Nation', 'Net revenue', 'Total net revenue, 1997']));
+    const project = (extra: Partial<ProjectDomains>): ProjectDomains => ({
+      domains: [{ id: 'finance', name: 'Finance' }, { id: 'marketing', name: 'Marketing' }, { id: 'sales', name: 'Sales' }],
+      blocks: [],
+      terms: [],
+      ...extra,
+    });
+    // Nothing fits: no project domain.
+    expect(fittingProjectDomain(project({}), evidence)).toBeUndefined();
+    // A saved query in the domain reads the table, wherever its database is.
+    expect(fittingProjectDomain(project({ blocks: [{ domain: 'sales', tables: ['analytics.tpch.tpch_revenue'] }, { domain: 'marketing', tables: ['tpch.campaigns'] }] }), evidence)).toBe('sales');
+    // The domain declares the table's schema as a source system.
+    expect(fittingProjectDomain(project({ domains: [{ id: 'finance', name: 'Finance', sourceSystems: ['snowflake:tpch'] }, { id: 'sales' }] }), evidence)).toBe('finance');
+    // A glossary term of the domain is said in the drafts' titles or columns, by name or synonym.
+    expect(fittingProjectDomain(project({ terms: [{ domain: 'finance', name: 'Net revenue' }, { domain: 'marketing', name: 'Campaign', synonyms: ['nation'] }] }), evidence)).toBe('finance');
+    // Tables count before terms; a tie goes to the first by id.
+    expect(fittingProjectDomain(project({ blocks: [{ domain: 'sales', tables: ['TPCH_REVENUE'] }], terms: [{ domain: 'finance', name: 'Net revenue' }] }), evidence)).toBe('sales');
+    expect(fittingProjectDomain(project({ terms: [{ domain: 'sales', name: 'Nation' }, { domain: 'finance', name: 'Net revenue' }] }), evidence)).toBe('finance');
+  });
+
+  it("keeps the AI's domain to the project's own domain of that name", () => {
+    const project: ProjectDomains = { domains: [{ id: 'finance', name: 'Finance & Accounting' }, { id: 'sales_ops', name: 'Sales' }], blocks: [], terms: [] };
+    expect(existingDomainFor(project, 'Finance')).toBe('finance');
+    expect(existingDomainFor(project, 'sales')).toBe('sales_ops');
+    expect(existingDomainFor(project, 'Revenue')).toBeUndefined();
   });
 
   it('names a shared draft by the first visual in the report with a title of its own', () => {

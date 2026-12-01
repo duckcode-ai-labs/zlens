@@ -16,18 +16,30 @@ export interface ExtractedSqlSource {
 
 /**
  * What a Power BI visual's draft is called and where it belongs (Migration,
- * M9). Read from the report, never guessed, so importing the same file again
- * gives the same names, one domain and the same entities. AI writes only the
- * description.
+ * M9). Its name and entities are read from the report, never guessed, so
+ * importing the same file again gives the same names and entities. Every
+ * draft of a report has one domain, chosen once per import. AI writes the
+ * description, and the domain only when nothing else names one.
  */
 export interface ReportDraftMetadata {
+  /** The report's file name: the drafts that share one domain. */
+  report: string;
   /** The visual's own title, as the report writes it. */
   name: string;
-  /** One domain for every draft of the report: the Import screen's, else the report's name. */
+  /** One domain for every draft of the report. */
   domain: string;
+  /** Where the domain came from, in the order it is chosen. */
+  domainFrom: ReportDomainSource;
   /** What the visual groups by, as the draft names those columns; none for a card. */
   entities: string[];
 }
+
+/**
+ * How a report's one domain was chosen: the Import screen's Domain field; an
+ * existing project domain its tables or terms fit; the AI's domain for its
+ * first draft; or, with no AI model, the report's file name.
+ */
+export type ReportDomainSource = 'import' | 'project' | 'ai' | 'report-name';
 
 export interface ExtractedBiFile {
   sources: ExtractedSqlSource[];

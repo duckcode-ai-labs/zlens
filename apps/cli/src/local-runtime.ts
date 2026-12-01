@@ -862,7 +862,8 @@ import {
   type DqlCandidateRecommendedAction,
   type DqlParameterDecision,
 } from './block-studio-import.js';
-import { blockQueryText, findImportedReportDraft, findImportedWorksheet, readBlockStudioImportCalculations } from './block-studio-import.js';
+import { blockQueryText, findImportedReportDraft, findImportedWorksheet, importDomainName, readBlockStudioImportCalculations, readProjectDomains } from './block-studio-import.js';
+import { existingDomainFor, type ProjectDomains } from './bi-import/report-domain.js';
 import { buildReportPageApp, reportPageSavedQuery, reuseImportCandidate } from './migrate-page-app.js';
 import { comparisonLayer, compareOptionProblem, ComparisonStopped, ExportRefused, MAX_EXPORT_ROWS, queryFingerprint, runComparison } from './report-match/run.js';
 import { readExportAside } from './report-match/read-export-aside.js';
@@ -46245,7 +46246,12 @@ async function processDqlGenerationSessionForProject(
     return null;
   });
   const contextObjectCount = sharedContextPack?.objects.length ?? 0;
-  const nextCandidates = await mapWithConcurrency(session.candidates, 3, async (candidate): Promise<DqlGenerationCandidate> => {
+  // A report no domain was named for yet takes the AI's domain for its first draft, once, for all its drafts (M9).
+  const firstDraftPatches = new Map<string, DqlGenerationPatch | null>();
+  const candidates = provider
+    ? await chooseReportDomainsWithAi(projectRoot, session, provider, sharedContextPack, firstDraftPatches, warnings)
+    : session.candidates;
+  const nextCandidates = await mapWithConcurrency(candidates, 3, async (candidate): Promise<DqlGenerationCandidate> => {
     try {
     const contextPack = sharedContextPack;
     const evidence = contextPack ? dqlGenerationEvidenceFromContext(contextPack, candidate) : deterministicDqlGenerationEvidence(candidate);
@@ -46266,7 +46272,8 @@ async function processDqlGenerationSessionForProject(
       };
       generatorName = 'certified-reuse';
     } else if (provider) {
-      const aiPatch = await buildAiDqlGenerationPatch(provider, candidate, evidence, contextPack).catch((error) => {
+      // A report's first draft was already asked, for the report's domain: its answer is used, not asked again.
+      const aiPatch = firstDraftPatches.has(candidate.id) ? firstDraftPatches.get(candidate.id) ?? null : await buildAiDqlGenerationPatch(provider, candidate, evidence, contextPack).catch((error) => {
         warnings.push(`AI generation fell back for ${candidate.name}: ${error instanceof Error ? error.message : String(error)}`);
         return null;
       });
@@ -46379,6 +46386,53 @@ async function processDqlGenerationSessionForProject(
   writeBlockStudioImportSession(projectRoot, generationSession);
   if (generationSession.generation.createdDrafts > 0) await refreshLocalMetadataCatalog(projectRoot);
   return generationSession;
+}
+
+/**
+ * The one domain of each imported report that neither the Import screen nor an
+ * existing project domain named (Migration, M9): the AI's domain for the
+ * report's first draft, kept to the project's own domain of that name when it
+ * has one, given to every draft of the report. Asked once per report, before
+ * the drafts are written up, so one import never splits a report across
+ * domains. Without an answer the report keeps its file name as its domain.
+ * The first draft's answer is kept in `firstDraftPatches` for its write-up.
+ */
+async function chooseReportDomainsWithAi(
+  projectRoot: string,
+  session: BlockStudioImportSession,
+  provider: AgentProvider,
+  contextPack: LocalContextPack | null,
+  firstDraftPatches: Map<string, DqlGenerationPatch | null>,
+  warnings: string[],
+): Promise<BlockStudioImportCandidate[]> {
+  const reports = new Map<string, BlockStudioImportCandidate[]>();
+  for (const candidate of session.candidates) {
+    if (candidate.fromReport?.domainFrom !== 'report-name') continue;
+    reports.set(candidate.fromReport.report, [...(reports.get(candidate.fromReport.report) ?? []), candidate]);
+  }
+  if (reports.size === 0) return session.candidates;
+  let project: ProjectDomains | undefined;
+  const domains = new Map<string, string>();
+  for (const [report, drafts] of reports) {
+    const first = drafts[0]!;
+    const evidence = contextPack ? dqlGenerationEvidenceFromContext(contextPack, first) : deterministicDqlGenerationEvidence(first);
+    const aiPatch = await buildAiDqlGenerationPatch(provider, first, evidence, contextPack).catch((error) => {
+      warnings.push(`AI generation fell back for ${first.name}: ${error instanceof Error ? error.message : String(error)}`);
+      return null;
+    });
+    firstDraftPatches.set(first.id, aiPatch);
+    const named = aiPatch?.domain?.trim();
+    if (named) domains.set(report, existingDomainFor(project ??= readProjectDomains(projectRoot), named) ?? importDomainName(named));
+  }
+  return session.candidates.map((candidate) => {
+    const domain = candidate.fromReport?.domainFrom === 'report-name' ? domains.get(candidate.fromReport.report) : undefined;
+    if (!domain || !candidate.fromReport) return candidate;
+    const fromReport = { ...candidate.fromReport, domain, domainFrom: 'ai' as const };
+    const stored = { ...readBlockStudioImportCandidate(projectRoot, session.id, candidate.id), domain, fromReport };
+    stored.dqlSource = candidateToDqlSource(stored);
+    writeBlockStudioImportCandidate(projectRoot, session.id, stored);
+    return { ...candidate, domain, fromReport, dqlSource: stored.dqlSource };
+  });
 }
 
 async function mapWithConcurrency<T, R>(

@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { writeWarehouseCatalog } from '@zlens/core';
@@ -298,7 +298,8 @@ describe('importing a .pbix', () => {
     // Named by each visual's own title, as the report writes it (M9). The bar chart and the table ask the same,
     // so they share one draft (M7), named by the first of them: three drafts for four visuals.
     expect(session.candidates.map((candidate) => candidate.name)).toEqual(['Net revenue by nation, 1997', 'Line items shipped, 1997', 'Total net revenue, 1997']);
-    // One domain for the whole report, its name; the entities are what each visual groups by (a card, none).
+    // One domain for the whole report: with no AI and no project domain to fit, its name. The entities are what
+    // each visual groups by (a card, none).
     expect(session.candidates.map((candidate) => candidate.domain)).toEqual(['net-revenue-by-nation-1997', 'net-revenue-by-nation-1997', 'net-revenue-by-nation-1997']);
     expect(session.candidates.map((candidate) => candidate.entities)).toEqual([['Nation'], [], []]);
     expect(session.candidates[0]!.dqlSource).toContain('entities = ["Nation"]');
@@ -348,6 +349,13 @@ describe('importing a .pbix', () => {
     const finance = createBlockStudioImportSession(root, { ...upload, domain: 'Finance' });
     expect(new Set(finance.candidates.map((candidate) => candidate.domain))).toEqual(new Set(['finance']));
     expect(finance.candidates.map((candidate) => candidate.name)).toEqual(first.candidates.map((candidate) => candidate.name));
+    // With no Import screen domain, an existing project domain whose source systems hold the report's table.
+    mkdirSync(join(root, 'domains', 'revenue'), { recursive: true });
+    writeFileSync(join(root, 'domains', 'revenue', 'domain.dql'), '// dql-format: 1\n\ndomain "Revenue" {\n  id = "revenue"\n  owner = "Finance"\n  sourceSystems = ["snowflake:tpch"]\n}\n');
+    const fitted = createBlockStudioImportSession(root, upload);
+    expect(fitted.candidates.map((candidate) => [candidate.domain, candidate.fromReport?.domainFrom])).toEqual([['revenue', 'project'], ['revenue', 'project'], ['revenue', 'project']]);
+    // The Import screen's domain still comes first.
+    expect(new Set(createBlockStudioImportSession(root, { ...upload, domain: 'Finance' }).candidates.map((candidate) => candidate.domain))).toEqual(new Set(['finance']));
   });
 
   it("keeps the import when no table matches, so the person can pick one, then drafts with the pick", () => {

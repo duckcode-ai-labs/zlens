@@ -1,10 +1,11 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { basename, dirname, extname, join, relative, resolve, sep } from 'node:path';
-import { readWarehouseCatalog } from '@zlens/core';
+import { buildManifest, readWarehouseCatalog } from '@zlens/core';
 import { biSourceKind, isBiImportFile, readBiFile, readTmdlFolder, unreadableBiFile, type ExtractedBiFile } from './bi-import/index.js';
 import { classifyCalculations, type BiCalculation } from './bi-import/calculations.js';
-import { reportDraftSources, type ReportDatabaseTable, type ReportDraftRecord, type ReportPageRecord, type ReportTableMatch } from './bi-import/report-drafts.js';
+import { reportDomainEvidence, reportDraftSources, type ReportDatabaseTable, type ReportDraftRecord, type ReportPageRecord, type ReportTableMatch } from './bi-import/report-drafts.js';
+import { fittingProjectDomain, NO_PROJECT_DOMAINS, type ProjectDomains } from './bi-import/report-domain.js';
 import type { BiCalculationModel, BiWorksheet, ReportDraftMetadata } from './bi-import/types.js';
 import { currentRecordOwner, ownedBy } from './host/record-owner.js';
 import {
@@ -1861,14 +1862,23 @@ function collectSqlSources(projectRoot: string, options: CreateBlockStudioImport
   };
   // The tables a report's visuals are matched against, read once: given, else ZLens's catalog.
   let databaseTables: { tables: ReportDatabaseTable[] | null; driver: string } | undefined;
+  // The project's domains, read once, for the domain a report's drafts fit.
+  let project: ProjectDomains | undefined;
   const reportTables = () => (databaseTables ??= options.reportTables ? { tables: options.reportTables.tables, driver: options.reportTables.driver } : catalogTables(projectRoot));
   /** A report's visuals become SQL sources once their tables are matched; the rest are listed with why. */
   const withReportDrafts = (extracted: ExtractedBiFile, displayName: string): ExtractedBiFile => {
     if (!extracted.report) return extracted;
     const { tables, driver } = reportTables();
-    // One domain for every draft of the report (M9): the Import screen's, else the report's name.
-    const domain = importDomainChosen(options.domain) ? sanitizeDomain(options.domain!) : undefined;
-    const drafted = reportDraftSources({ report: extracted.report, displayPath: displayName, tables, picks: options.reportPicks ?? {}, driver, ...(domain ? { domain } : {}) });
+    // One domain for every draft of the report (M9): the Import screen's; else an existing project domain its
+    // tables or terms fit; else, until the AI's domain for its first draft replaces it, the report's name.
+    const chosen = importDomainChosen(options.domain) ? sanitizeDomain(options.domain!) : undefined;
+    let drafted = reportDraftSources({ report: extracted.report, displayPath: displayName, tables, picks: options.reportPicks ?? {}, driver, ...(chosen ? { domain: { name: chosen, from: 'import' as const } } : {}) });
+    if (!chosen && drafted.sources.length) {
+      const fit = fittingProjectDomain(project ??= readProjectDomains(projectRoot), reportDomainEvidence(drafted));
+      if (fit) {
+        drafted = { ...drafted, sources: drafted.sources.map((source) => (source.fromReport ? { ...source, fromReport: { ...source.fromReport, domain: fit, domainFrom: 'project' as const } } : source)) };
+      }
+    }
     calculations.reportTables!.push(...drafted.tables.map((table) => ({ ...table, file: displayName })));
     calculations.reportPages!.push(...drafted.pages);
     // The import makes literals parameters (`SHIP_YEAR = ${ship_year}`): the saved query is found either way.
@@ -2037,10 +2047,33 @@ export function uploadedFilesWords(paths: string[]): string {
   return names.length <= 3 ? names.join(', ') : `${names.slice(0, 3).join(', ')} and ${names.length - 3} more`;
 }
 
+/**
+ * The project's authored domains, its saved queries' tables and its glossary
+ * terms, each with their domain: what an imported report's domain is chosen
+ * from. Empty when the project cannot be read.
+ */
+export function readProjectDomains(projectRoot: string): ProjectDomains {
+  try {
+    const manifest = buildManifest({ projectRoot });
+    return {
+      domains: Object.values(manifest.domains ?? {}).map((domain) => ({ id: domain.id ?? domain.name, name: domain.name, ...(domain.sourceSystems?.length ? { sourceSystems: domain.sourceSystems } : {}) })),
+      blocks: Object.values(manifest.blocks ?? {}).map((block) => ({ ...(block.domain ? { domain: block.domain } : {}), tables: block.tableDependencies ?? [] })),
+      terms: Object.values(manifest.terms ?? {}).map((term) => ({ ...(term.domain ? { domain: term.domain } : {}), name: term.name, ...(term.synonyms?.length ? { synonyms: term.synonyms } : {}) })),
+    };
+  } catch {
+    return NO_PROJECT_DOMAINS;
+  }
+}
+
 /** Whether the person named a domain on the Import screen: not blank, and not the default the import falls back to. */
 function importDomainChosen(domain: string | undefined): boolean {
   const written = domain?.trim().toLowerCase() ?? '';
   return Boolean(written) && written !== 'imported' && written !== 'auto';
+}
+
+/** A domain as an import writes it (`Net Revenue` → `net-revenue`). */
+export function importDomainName(domain: string): string {
+  return sanitizeDomain(domain);
 }
 
 function sanitizeDomain(domain: string): string {
