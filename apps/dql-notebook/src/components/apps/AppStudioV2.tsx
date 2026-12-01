@@ -5502,8 +5502,12 @@ export function StudioTilePreview({
           ? <KpiCard result={shownResult} query={tile.query} style={tile.viz.style} label={tile.title ?? 'This KPI'} />
           : chart === 'pivot' && tile.query && !tile.query.detail
           ? <PivotTable result={shownResult} layout={pivotLayout(tile.viz.encoding ?? encodingFromQuery(tile.query, 'pivot'), tile.query)} themeMode={themeMode} conditionalFormats={tile.viz.style?.conditional} maxHeight={placed ? chartHeight : height} {...(onRowSelect ? { onCellClick: onRowSelect } : {})} />
+          // On the placed canvas the table fills the tile's body, as readers see it: its rows scroll
+          // down and sideways inside the tile, and the pager stays in view. Rows as tall as the body,
+          // under the table's toolbar, ran past the body's bottom, which cut off the sideways scrollbar,
+          // so a narrow tile in Edit showed "1,362,123,45" with no way to see the rest (new-user test V18 p10).
           : chart === 'table' || chart === 'pivot'
-          ? <TableOutput result={shownResult} themeMode={themeMode} maxHeight={placed ? chartHeight : height} key={`rows-${tile.viz.style?.rowsPerPage ?? 'auto'}`} initialPageSize={tableRowsPerPage(tile.viz.style, shownResult.rows.length)} onRowClick={onRowSelect} conditionalFormats={tile.viz.style?.conditional} />
+          ? <TableOutput result={shownResult} themeMode={themeMode} fill={placed} maxHeight={placed ? chartHeight : height} key={`rows-${tile.viz.style?.rowsPerPage ?? 'auto'}`} initialPageSize={tableRowsPerPage(tile.viz.style, shownResult.rows.length)} onRowClick={onRowSelect} conditionalFormats={tile.viz.style?.conditional} />
           : <>
             <BarCapNote cap={barCap} showAll={barShowAll} onShowAll={setBarShowAll} />
             <ChartOutput result={barCap?.result ?? shownResult} themeMode={themeMode} chartConfig={withBarCategoryLimit({ ...chartConfig, title: undefined }, barCap)} availableHeight={barCap?.cappable ? Math.max(96, chartHeight - 24) : chartHeight} availableWidth={width} onMarkSelect={onRowSelect} />

@@ -1,7 +1,7 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import { HostUiProvider, type HostUi } from '../../host/host-ui';
-import { pageSizeChoices, TableOutput } from './TableOutput';
+import { pageSizeChoices, showsPageSizeChoice, TableOutput } from './TableOutput';
 
 /**
  * RFC 0010 HH-17: with a host, a download is a file made on the server under
@@ -46,6 +46,51 @@ describe('a number column reads the same decimals on every row (new-user test V1
     expect(markup).not.toContain('>1,355,017,930.9<');
     expect(markup).toContain('>1,364,501,605.47<');
     expect(markup).toContain('>ROMANIA<');
+  });
+});
+
+describe('rows per page only when there is something to page (new-user test V18 p10)', () => {
+  const table = (count: number, initialPageSize: number) => renderToStaticMarkup(<TableOutput
+    result={{ columns: ['nation', 'revenue'], rows: Array.from({ length: count }, (_, index) => ({ nation: `N${index}`, revenue: 1362123458.19 - index })), rowCount: count }}
+    themeMode="paper"
+    initialPageSize={initialPageSize}
+    fill
+  />);
+
+  it('a filter that leaves 1 row shows the row and its count, with no "1 / page" choice and no pager', () => {
+    // An App tile asks for every row up to 50, so 1 row opens at 1 a page.
+    const markup = table(1, 1);
+    expect(markup).toContain('Showing 1–1 of 1 row');
+    expect(markup).toContain('>N0<');
+    expect(markup).not.toContain('/ page');
+    expect(markup).not.toContain('aria-label="Rows per page"');
+    expect(markup).not.toContain('>›</button>');
+  });
+
+  it('a table that fits in the smallest page shows no choice either', () => {
+    const markup = table(8, 8);
+    expect(markup).toContain('Showing 1–8 of 8 rows');
+    expect(markup).not.toContain('/ page');
+  });
+
+  it('offers the choice when the rows fill more than the smallest page, and keeps the tile\'s own size chosen', () => {
+    // 25 nations on one page: 10 a page is one pick away.
+    const all = table(25, 25);
+    expect(all).toContain('aria-label="Rows per page"');
+    expect(all).toMatch(/<option value="25" selected="">25 \/ page<\/option>/);
+    expect(all).not.toContain('>›</button>');
+    // The tile's saved Rows per page of 10: chosen, with one pager under the table.
+    const paged = table(25, 10);
+    expect(paged).toMatch(/<option value="10" selected="">10 \/ page<\/option>/);
+    expect(paged).toContain('Showing 1–10 of 25 rows');
+    expect(paged.match(/>›<\/button>/g)).toHaveLength(1);
+  });
+
+  it('decides on every row loaded and the pages they take', () => {
+    expect(showsPageSizeChoice({ rows: 1, pages: 1 })).toBe(false);
+    expect(showsPageSizeChoice({ rows: 10, pages: 1 })).toBe(false);
+    expect(showsPageSizeChoice({ rows: 11, pages: 1 })).toBe(true);
+    expect(showsPageSizeChoice({ rows: 3, pages: 2 })).toBe(true);
   });
 });
 
