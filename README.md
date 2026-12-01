@@ -5,7 +5,7 @@
   </picture>
 </p>
 
-<h3 align="center">Certified, or it says so.</h3>
+<h3 align="center">Certified agentic analytics.</h3>
 
 <p align="center">
   Certified answers on your warehouse.<br>
