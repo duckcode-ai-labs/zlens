@@ -1794,6 +1794,11 @@ export const APP_STUDIO_V2_STYLES = `
 @container (max-width: 240px) {
   .studio-component-card > header .tile-tools { order:-1; flex:1 0 100%; justify-content:flex-end; margin-left:0; }
 }
+/* On a narrow tile a drift warning takes its own line under the title, as the reader's tile shows trust,
+   instead of squeezing the title beside it to "Net re…" (new-user test V18 p10). */
+@container (max-width: 360px) {
+  .studio-component-card > header .tile-trust-warning { order:1; flex:1 0 100%; border-radius:8px; }
+}
 .tile-filter-notice > span { min-width:0; overflow-wrap:anywhere; }
 /* A notice is one short line (its full text is in its tooltip), so it never
    pushes a KPI's value or a chart out of a tile at its default size. */

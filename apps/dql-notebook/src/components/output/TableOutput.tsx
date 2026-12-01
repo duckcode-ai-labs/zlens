@@ -76,6 +76,16 @@ export function pageSizeChoices(current: number): number[] {
   return (PAGE_SIZES as readonly number[]).includes(current) ? [...PAGE_SIZES] : [...PAGE_SIZES, current].sort((a, b) => a - b);
 }
 
+/**
+ * Whether the rows-per-page choice is worth showing: only when the table takes
+ * more than one page, or holds more rows than the smallest size, so a reader
+ * could page it. A filtered table with 1 row never offers "1 / page"
+ * (new-user test V18 p10).
+ */
+export function showsPageSizeChoice(input: { rows: number; pages: number }): boolean {
+  return input.pages > 1 || input.rows > PAGE_SIZES[0];
+}
+
 type SortDir = 'asc' | 'desc' | null;
 
 function isNumeric(value: unknown): boolean {
@@ -324,25 +334,30 @@ export function TableOutput({ result, themeMode, maxHeight = 440, initialPageSiz
           </>
         )}
 
-        {/* Page size selector */}
-        <select
-          value={pageSize}
-          onChange={(e) => { setPageSize(Number(e.target.value)); setPage(0); }}
-          style={{
-            background: t.inputBg, border: `1px solid ${t.inputBorder}`, borderRadius: 3,
-            color: t.textSecondary, fontSize: 11, fontFamily: t.font, padding: '2px 4px', outline: 'none',
-          }}
-        >
-          {pageSizeChoices(pageSize).map((s) => (
-            <option key={s} value={s}>{s} / page</option>
-          ))}
-        </select>
+        {/* Page size selector: only when there is something to page. Every row
+            loaded counts, so typing in the filter box does not make it come and go. */}
+        {showsPageSizeChoice({ rows: result.rows.length, pages: totalPages }) ? (
+          <select
+            aria-label="Rows per page"
+            value={pageSize}
+            onChange={(e) => { setPageSize(Number(e.target.value)); setPage(0); }}
+            style={{
+              background: t.inputBg, border: `1px solid ${t.inputBorder}`, borderRadius: 3,
+              color: t.textSecondary, fontSize: 11, fontFamily: t.font, padding: '2px 4px', outline: 'none',
+            }}
+          >
+            {pageSizeChoices(pageSize).map((s) => (
+              <option key={s} value={s}>{s} / page</option>
+            ))}
+          </select>
+        ) : null}
 
         {/* One pager, under the table, with page numbers: a second one up here read as two tables. */}
       </div>
 
-      {/* Table */}
+      {/* Table: the rows scroll here, down and sideways, so a narrow box never cuts a value. */}
       <div
+        className="dql-table-scroll"
         style={fill ? { flex: '1 1 auto', minHeight: 0, overflow: 'auto', position: 'relative' } : { maxHeight, overflow: 'auto', position: 'relative' }}
         onScroll={(e) => setScrolled((e.target as HTMLDivElement).scrollTop > 0)}
       >

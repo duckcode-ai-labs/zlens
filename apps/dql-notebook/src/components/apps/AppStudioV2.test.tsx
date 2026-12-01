@@ -54,6 +54,44 @@ describe('Describe with AI example text', () => {
   });
 });
 
+// New-user test V18 p10: a narrow table tile in Edit cut its numbers to "1,362,123,45" (and "1," with Tile
+// settings open). The table sat at a fixed height under its toolbar, taller than the tile's body, so the body
+// cut off the sideways scrollbar. On the placed canvas it now fills the body and scrolls inside it.
+describe('a table tile in the editor never cuts its numbers', () => {
+  const tableTile = {
+    i: 'net-revenue-by-nation', x: 7, y: 0, w: 3, h: 8,
+    sourceId: 'source.nation-revenue', sourceRevision: 'sha256:source-a',
+    title: 'Net revenue by Nation',
+    viz: { type: 'table' },
+  } as any;
+  const tableRun = {
+    tileId: 'net-revenue-by-nation', status: 'ok', tileType: 'block',
+    result: {
+      columns: ['NATION', 'NET_REVENUE'],
+      rows: [{ NATION: 'FRANCE', NET_REVENUE: 1362123458.19 }, { NATION: 'INDONESIA', NET_REVENUE: 1360964193.12 }],
+      rowCount: 2,
+      executionTime: 1,
+    },
+  } as any;
+
+  it('fills the tile body on the placed canvas, so its rows scroll down and sideways inside the tile', async () => {
+    const StudioTilePreview = await studioTilePreview();
+    const markup = renderToStaticMarkup(<StudioTilePreview tile={tableTile} run={tableRun} loading={false} themeMode="paper" chartHeight={180} />);
+    expect(markup).toContain('<div class="live-component-body"><div style="display:flex;flex-direction:column;height:100%;min-height:0">');
+    expect(markup).toContain('class="dql-table-scroll" style="flex:1 1 auto;min-height:0;overflow:auto;position:relative"');
+    // No fixed height that the toolbar would push past the bottom of the tile.
+    expect(markup).not.toContain('max-height:180px');
+    // The whole value is in the cell (its currency sign is the formatter's business).
+    expect(markup).toContain('1,362,123,458.19<');
+  });
+
+  it('keeps its own height off the placed canvas, where the tile grows with it', async () => {
+    const StudioTilePreview = await studioTilePreview();
+    const markup = renderToStaticMarkup(<StudioTilePreview tile={tableTile} run={tableRun} loading={false} themeMode="paper" />);
+    expect(markup).toMatch(/class="dql-table-scroll" style="max-height:\d+px;overflow:auto;position:relative"/);
+  });
+});
+
 describe('Studio Dataset mark interaction (APP-041)', () => {
   it('passes the source-qualified row callback into an interactive bar mark', async () => {
     const onSelectDatasetMark = vi.fn();

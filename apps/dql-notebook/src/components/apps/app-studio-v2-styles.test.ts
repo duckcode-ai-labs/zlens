@@ -89,6 +89,17 @@ describe('App Studio 2.0 styles (UI-022, E2E-020)', () => {
     expect(APP_STUDIO_V2_STYLES).toContain('.studio-right, .dql-studio-v2 .studio-copilot-panel { position:fixed;');
   });
 
+  // New-user test V18 p10: a narrow table tile in Edit cut "1,362,123,458.19" to "1,362,123,45" and its title to "Net re…".
+  it('clips a placed tile at its body, where the table inside fills it and scrolls down and sideways', () => {
+    expect(APP_STUDIO_V2_STYLES).toContain('.studio-page-grid.placed .live-component-preview > .live-component-body { flex:1 1 0; height:auto; min-height:0; overflow:hidden; }');
+    expect(APP_STUDIO_V2_STYLES).toContain('.live-component-preview > .live-component-body, .live-component-body > div { width:100%; height:100%; }');
+    expect(APP_STUDIO_V2_STYLES).toContain('.live-component-preview, .live-component-body, .studio-tile-preview-interactions { min-width:0; }');
+  });
+
+  it('puts a drift warning on its own line on a narrow tile, so the title beside it is not cut to "Net re…"', () => {
+    expect(APP_STUDIO_V2_STYLES).toMatch(/@container \(max-width: 360px\) \{\s*\.studio-component-card > header \.tile-trust-warning \{ order:1; flex:1 0 100%;/);
+  });
+
   it('keeps Studio text readable (no sub-11px type)', () => {
     const sizes = [...APP_STUDIO_V2_STYLES.matchAll(/font-size:(\d+(?:\.\d+)?)px/g)].map((match) => Number(match[1]));
     expect(Math.min(...sizes)).toBeGreaterThanOrEqual(11);

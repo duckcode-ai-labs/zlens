@@ -309,6 +309,19 @@ test('the editor marks unlinked tiles, finds a value past the first 200, and map
   // More than 50 rows: 25 a page (R1).
   await expect(spendTile.getByText(/Showing 1–25 of 261 rows/)).toBeVisible({ timeout: 60_000 });
   await expect(itemsTile.getByText('Showing 1–4 of 4 rows')).toBeVisible({ timeout: 60_000 });
+  // In Edit the table fills the tile's body and scrolls inside it, down and sideways: its bottom edge, where
+  // the sideways scrollbar is, stays in the tile. A table taller than the body cut a narrow tile's numbers
+  // to "1,362,123,45" (new-user test V18 p10). Rows per page is offered: 261 rows take 11 pages.
+  const tableFit = await spendTile.evaluate((tile) => {
+    const body = tile.querySelector('.live-component-body')!.getBoundingClientRect();
+    const scroller = tile.querySelector<HTMLElement>('.dql-table-scroll')!;
+    const box = scroller.getBoundingClientRect();
+    return { inside: box.bottom <= body.bottom + 1 && box.right <= body.right + 1, overflowX: getComputedStyle(scroller).overflowX };
+  });
+  expect(tableFit).toEqual({ inside: true, overflowX: 'auto' });
+  await expect(spendTile.getByLabel('Rows per page')).toBeVisible();
+  // 4 rows fit on one page: no rows-per-page choice.
+  await expect(itemsTile.getByLabel('Rows per page')).toHaveCount(0);
 
   // A Contact Name filter links only its own data; the Order items tile is
   // marked "Not filtered by Contact Name" while editing, before any value.
@@ -331,6 +344,8 @@ test('the editor marks unlinked tiles, finds a value past the first 200, and map
   await searched;
   await contactControl.getByRole('button', { name: 'Zelda Zimmer', exact: true }).click();
   await expect(spendTile.getByText(/Showing 1–1 of 1 rows?/)).toBeVisible({ timeout: 60_000 });
+  // One row: no "1 / page" choice (new-user test V18 p10).
+  await expect(spendTile.getByLabel('Rows per page')).toHaveCount(0);
   await expect(itemsTile.getByText('Not filtered by Contact Name')).toBeVisible();
   if (shotsDir) await page.screenshot({ path: join(shotsDir, '12-editor-not-filtered.png') });
   // Preview shows readers' view: the selected value still marks the unlinked tile.
@@ -383,6 +398,8 @@ test('the editor marks unlinked tiles, finds a value past the first 200, and map
   }
   await page.getByRole('option', { name: 'Zelda Zimmer', exact: true }).click();
   await expect(page.getByText(/Showing 1–1 of 1 rows?/)).toBeVisible({ timeout: 60_000 });
+  // The reader's 1-row table offers no "1 / page" either; the other table has 4 rows.
+  await expect(page.getByLabel('Rows per page')).toHaveCount(0);
   await expect(page.getByText('Not filtered by Contact Name')).toBeVisible();
 });
 
