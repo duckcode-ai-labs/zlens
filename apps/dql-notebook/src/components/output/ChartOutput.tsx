@@ -3,7 +3,8 @@ import { themes } from '../../themes/notebook-theme';
 import type { ThemeMode } from '../../themes/notebook-theme';
 import { TableOutput } from './TableOutput';
 import type { QueryResult, CellChartConfig } from '../../store/types';
-import { CHART_PALETTE_OPTIONS, getPalette, selectedPaletteOption } from './chart-palettes';
+import { getPalette } from './chart-palettes';
+import { ChartStyleFields } from './ChartStyleFields';
 import { EChartsChart, type MarkPointer } from './echarts/EChartsChart';
 import { KpiCard } from './KpiCard';
 import { ECHARTS_CHART_TYPES } from './echarts/viz-option';
@@ -55,10 +56,6 @@ export const CHART_TYPE_OPTIONS: { value: ChartType; label: string }[] = [
   { value: 'gauge', label: 'Gauge' },
   { value: 'kpi', label: 'KPI' },
 ];
-
-
-/** The most categories a chart shows unless its settings ask for more (the settings popover). */
-const DEFAULT_MAX_ITEMS = 20;
 
 // ─── Histogram ────────────────────────────────────────────────────────────────
 
@@ -423,19 +420,6 @@ function ChartConfigPopover({
   onClose: () => void;
   t: typeof themes['dark'];
 }) {
-  const inputStyle: React.CSSProperties = {
-    background: t.inputBg,
-    border: `1px solid ${t.inputBorder}`,
-    borderRadius: 4,
-    color: t.textPrimary,
-    fontSize: 11,
-    fontFamily: t.font,
-    padding: '4px 8px',
-    outline: 'none',
-    width: '100%',
-    boxSizing: 'border-box' as const,
-  };
-
   return (
     <div
       style={{
@@ -458,40 +442,7 @@ function ChartConfigPopover({
         <span style={{ fontSize: 11, fontWeight: 600, color: t.textPrimary, fontFamily: t.font }}>Chart Settings</span>
         <button onClick={onClose} style={{ background: 'none', border: 'none', color: t.textMuted, cursor: 'pointer', fontSize: 14 }}>&times;</button>
       </div>
-      <label style={{ fontSize: 11, color: t.textMuted, fontFamily: t.font }}>
-        Title
-        <input value={config.title ?? ''} onChange={(e) => onChange({ title: e.target.value || undefined })} placeholder="Chart title" style={{ ...inputStyle, marginTop: 2 }} />
-      </label>
-      <label style={{ fontSize: 11, color: t.textMuted, fontFamily: t.font }}>
-        X-axis label
-        <input value={config.xLabel ?? ''} onChange={(e) => onChange({ xLabel: e.target.value || undefined })} placeholder="Auto" style={{ ...inputStyle, marginTop: 2 }} />
-      </label>
-      <label style={{ fontSize: 11, color: t.textMuted, fontFamily: t.font }}>
-        Y-axis label
-        <input value={config.yLabel ?? ''} onChange={(e) => onChange({ yLabel: e.target.value || undefined })} placeholder="Auto" style={{ ...inputStyle, marginTop: 2 }} />
-      </label>
-      <label style={{ fontSize: 11, color: t.textMuted, fontFamily: t.font }}>
-        Legend
-        <select value={config.legendPosition ?? 'top'} onChange={(e) => onChange({ legendPosition: e.target.value as CellChartConfig['legendPosition'] })} style={{ ...inputStyle, marginTop: 2 }}>
-          <option value="top">Top</option>
-          <option value="bottom">Bottom</option>
-          <option value="left">Left</option>
-          <option value="right">Right</option>
-          <option value="none">Hidden</option>
-        </select>
-      </label>
-      <label style={{ fontSize: 11, color: t.textMuted, fontFamily: t.font }}>
-        Color palette
-        <select value={selectedPaletteOption(config.colorPalette)} onChange={(e) => onChange({ colorPalette: e.target.value as CellChartConfig['colorPalette'] })} style={{ ...inputStyle, marginTop: 2 }}>
-          {CHART_PALETTE_OPTIONS.map((option) => (
-            <option key={option.value} value={option.value}>{option.label}</option>
-          ))}
-        </select>
-      </label>
-      <label style={{ fontSize: 11, color: t.textMuted, fontFamily: t.font }}>
-        Max items
-        <input type="number" value={config.maxItems ?? DEFAULT_MAX_ITEMS} min={5} max={200} onChange={(e) => onChange({ maxItems: parseInt(e.target.value) || DEFAULT_MAX_ITEMS })} style={{ ...inputStyle, marginTop: 2 }} />
-      </label>
+      <ChartStyleFields config={config} onChange={onChange} t={t} />
     </div>
   );
 }

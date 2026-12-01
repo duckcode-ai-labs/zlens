@@ -45,6 +45,14 @@ function slugify(name: string): string {
     .slice(0, 64);
 }
 
+/**
+ * The notebook's name as the person typed it, spaces tidied and no longer than its file name may be, so the
+ * server makes the same file name from it (64 characters, as `slugify`).
+ */
+export function notebookTitleFor(name: string): string {
+  return name.trim().replace(/\s+/g, ' ').slice(0, 64).trim();
+}
+
 function validateName(name: string): string | null {
   if (!name.trim()) return 'Name is required.';
   if (!/^[a-zA-Z0-9\-_ ]+$/.test(name)) return 'Only letters, numbers, hyphens, underscores, and spaces allowed.';
@@ -92,18 +100,22 @@ export function NewNotebookModal({ onFileOpened }: NewNotebookModalProps) {
     setCreating(true);
     setError(null);
 
-    const slug = slugify(name);
-    const stem = notebookFileStem(slug);
+    // The notebook keeps the name the person typed ("p8 chart check"); its file name is a slug of it
+    // (p8_chart_check.dqlnb). Sending the slug made the notebook's own title "p8-chart-check" while the list
+    // and breadcrumb said "p8_chart_check" (new-user test V18 p8).
+    const title = notebookTitleFor(name);
+    const stem = notebookFileStem(slugify(title));
     const cells = buildTemplateCells(template);
 
     try {
-      const result = await api.createNotebook(slug, template, {
+      const result = await api.createNotebook(title, template, {
         ...(ownerDomain ? { ownerDomain, usesDomains: [ownerDomain] } : {}),
         visibility,
       });
       const file: NotebookFile = {
-        name: `${stem}.dqlnb`,
+        name: result.path.split('/').pop() || `${stem}.dqlnb`,
         path: result.path,
+        title,
         type: 'notebook',
         folder: 'notebooks',
         isNew: true,
@@ -114,7 +126,7 @@ export function NewNotebookModal({ onFileOpened }: NewNotebookModalProps) {
         type: 'OPEN_FILE',
         file,
         cells,
-        title: name.trim(),
+        title,
       });
       dispatch({ type: 'CLOSE_NEW_NOTEBOOK_MODAL' });
       onFileOpened(file);
@@ -124,6 +136,7 @@ export function NewNotebookModal({ onFileOpened }: NewNotebookModalProps) {
       const file: NotebookFile = {
         name: `${stem}.dqlnb`,
         path,
+        title,
         type: 'notebook',
         folder: 'notebooks',
         isNew: true,
@@ -134,7 +147,7 @@ export function NewNotebookModal({ onFileOpened }: NewNotebookModalProps) {
         type: 'OPEN_FILE',
         file,
         cells,
-        title: name.trim(),
+        title,
       });
       dispatch({ type: 'CLOSE_NEW_NOTEBOOK_MODAL' });
       onFileOpened(file);

@@ -119,4 +119,25 @@ describe('a table column’s numbers line up (R2)', () => {
     expect(alignedColumnMeta('store_id', [1.5, 2], { kind: 'number' })).toBeUndefined();
     expect(alignedColumnMeta('share', [1.5, 2], { kind: 'number', fixedDecimals: 0 })).toBeUndefined();
   });
+
+  // New-user test V18 p8: an Ask answer's NET_REVENUE came back as numeric strings described as text, and
+  // ROMANIA read 1,355,017,930.9 under 1,364,501,605.47.
+  it('lines up a column described as text whose every value is a number, keeping the trailing zero', () => {
+    const values = ['1364501605.47', '1360438784.09', '1355461540.82', '1355017930.9', '1342843920.06'];
+    const text = { kind: 'text' as const };
+    expect(values.map((value) => formatDisplayValue('NET_REVENUE', value, values, { meta: text }))[3]).toBe('1,355,017,930.9');
+    const meta = alignedColumnMeta('NET_REVENUE', values, text);
+    expect(meta).toEqual({ kind: 'number', fixedDecimals: 2 });
+    expect(values.map((value) => formatDisplayValue('NET_REVENUE', value, values, { meta }))).toEqual(['1,364,501,605.47', '1,360,438,784.09', '1,355,461,540.82', '1,355,017,930.90', '1,342,843,920.06']);
+    expect(alignedColumnMeta('NET_REVENUE', [1_355_017_930.9, null, 1_342_843_920.06], text)).toEqual({ kind: 'number', fixedDecimals: 2 });
+  });
+
+  it('leaves real text, whole numbers and codes described as text alone', () => {
+    const text = { kind: 'text' as const };
+    expect(alignedColumnMeta('nation', ['FRANCE', 'PERU'], text)).toBeUndefined();
+    expect(alignedColumnMeta('version', ['1.5', 'beta'], text)).toBeUndefined();
+    expect(alignedColumnMeta('orders', ['12', '30'], text)).toBeUndefined();
+    expect(alignedColumnMeta('nation_key', ['1.5', '2'], text)).toBeUndefined();
+    expect(alignedColumnMeta('notes', [null, ''], text)).toBeUndefined();
+  });
 });

@@ -22,7 +22,12 @@ export const ECHARTS_CHART_TYPES: ReadonlySet<ChartType> = new Set<ChartType>([
 
 /** At most eight series: the validated palette has eight colours and never cycles. */
 export const MAX_SERIES = 8;
-const DEFAULT_MAX_CATEGORIES = 20;
+/**
+ * The most categories a chart draws unless its settings say otherwise. An App's bar chart draws every category
+ * up to 50 too (`BAR_CATEGORY_CAP_ABOVE` in sort-top-n); a notebook chart of 25 nations drew 20 with no note
+ * (new-user test V18 p8).
+ */
+export const DEFAULT_MAX_CATEGORIES = 50;
 const TIME_NAME_RE = /(^|_)(date|day|week|month|quarter|year|time|period)(_|$)/i;
 
 export interface VizOptionInput {
@@ -44,6 +49,11 @@ export interface VizOptionOutput {
   categoryLabels: string[];
   /** Series left out because a chart shows at most eight. */
   droppedSeries: number;
+  /**
+   * The categories in the data when the chart drew fewer, because of its item limit: the chart says
+   * "Showing 50 of 120". Unset when every category is drawn.
+   */
+  totalCategories?: number;
   /**
    * The height the chart needs to label every category (horizontal bars). A
    * shorter tile scrolls the chart instead of skipping labels.
@@ -175,7 +185,9 @@ function cartesianOption(
   // Queries need not return periods in order; a time axis is drawn oldest
   // to newest unless the author chose a sort for bars.
   if (ordered && (isLine || !sorted)) categories = ordered;
-  if (!isLine) categories = categories.slice(0, config?.maxItems ?? DEFAULT_MAX_CATEGORIES);
+  const allCategories = categories.length;
+  if (!isLine) categories = categories.slice(0, itemLimit(config));
+  const totalCategories = categories.length < allCategories ? categoryTotal(result, allCategories) : undefined;
   // Long category lists read better as horizontal bars; dates stay on x.
   // Shelves (RFC 0009) set the orientation: a dimension on Rows lists
   // down (horizontal bars). Lines always run along x.
@@ -295,21 +307,25 @@ function cartesianOption(
     axisLabel: { color: tokens.muted, fontSize: 11, hideOverlap: true, formatter: (value: number) => axisTickLabel(axisFormat(value)) },
     splitLine: { lineStyle: { color: tokens.grid } },
   };
-  // A tile's style wins; a notebook chart's own settings (axis names, legend place) come next.
+  // A tile's style wins; a notebook chart's own settings (axis titles, legend place) come next.
   const legendAt = style.legend ?? config?.legendPosition ?? 'top';
   const showLegend = series.length > 1 && legendAt !== 'none';
   const axisName = (axis: Record<string, unknown>, name: string | undefined, vertical: boolean) => (name
     ? { ...axis, name, nameLocation: 'middle', nameGap: vertical ? 44 : 28, nameTextStyle: { color: tokens.muted, fontSize: 11 } }
     : axis);
-  const xAxis = axisName(horizontal ? valueAxis : categoryAxis, config?.xLabel, false);
-  const yAxis = axisName(horizontal ? categoryAxis : valueAxis, config?.yLabel, true);
+  // The X-axis title names the X field's axis and the Y-axis title the values' axis, whichever way the bars run:
+  // a horizontal bar of nations has its X field (Nation) down the left.
+  const bottomTitle = horizontal ? config?.yLabel : config?.xLabel;
+  const leftTitle = horizontal ? config?.xLabel : config?.yLabel;
+  const xAxis = axisName(horizontal ? valueAxis : categoryAxis, bottomTitle, false);
+  const yAxis = axisName(horizontal ? categoryAxis : valueAxis, leftTitle, true);
   const option: EChartsOption = {
     ...base,
     grid: {
-      left: config?.yLabel ? 28 : 8,
+      left: leftTitle ? 28 : 8,
       right: 24,
       top: showLegend && legendAt === 'top' ? 36 : 16,
-      bottom: config?.xLabel ? 28 : 8,
+      bottom: bottomTitle ? 28 : 8,
       containLabel: true,
     },
     legend: showLegend ? legendOption(legendAt, tokens) : { show: false },
@@ -337,7 +353,22 @@ function cartesianOption(
   };
   // Horizontal bars need room for one readable row per category.
   const minHeight = horizontal && labelEveryBar ? categories.length * BAR_ROW_PX + 32 : undefined;
-  return { option, categories, rowForCategory, categoryLabels, droppedSeries, rowAt, ...(minHeight ? { minHeight } : {}) };
+  return { option, categories, rowForCategory, categoryLabels, droppedSeries, rowAt, ...(minHeight ? { minHeight } : {}), ...(totalCategories ? { totalCategories } : {}) };
+}
+
+/** How many categories a chart draws: its own setting, else 50. */
+function itemLimit(config: CellChartConfig | undefined): number {
+  const chosen = config?.maxItems;
+  return typeof chosen === 'number' && Number.isFinite(chosen) && chosen > 0 ? Math.floor(chosen) : DEFAULT_MAX_CATEGORIES;
+}
+
+/**
+ * The real number of categories behind a cut chart: the distinct ones in its rows, or the warehouse's row count
+ * when the rows are the first of a larger result with one row per category.
+ */
+function categoryTotal(result: QueryResult, distinct: number): number {
+  const onePerCategory = distinct === result.rows.length;
+  return onePerCategory && typeof result.rowCount === 'number' && result.rowCount > distinct ? result.rowCount : distinct;
 }
 
 /** The height one labelled horizontal bar needs. */
@@ -485,13 +516,15 @@ function funnelOption(
   config?: CellChartConfig,
 ): VizOptionOutput {
   const rowForCategory = new Map<string, Record<string, unknown>>();
-  const stages = result.rows.flatMap((row) => {
+  const allStages = result.rows.flatMap((row) => {
     const value = chartNumericValue(row[valueCol]);
     const name = String(row[labelCol] ?? '');
     if (value === null) return [];
     if (!rowForCategory.has(name)) rowForCategory.set(name, row);
     return [{ name, value }];
-  }).slice(0, config?.maxItems ?? DEFAULT_MAX_CATEGORIES);
+  });
+  const stages = allStages.slice(0, itemLimit(config));
+  const totalCategories = stages.length < allStages.length ? categoryTotal(result, allStages.length) : undefined;
   const top = stages[0]?.value || 1;
   const option: EChartsOption = {
     ...base,
@@ -522,7 +555,7 @@ function funnelOption(
     }],
   };
   const categories = stages.map((stage) => stage.name);
-  return { option, categories, rowForCategory, categoryLabels: categories, droppedSeries: 0, rowAt: (_series, index) => rowForCategory.get(categories[index] ?? '') };
+  return { option, categories, rowForCategory, categoryLabels: categories, droppedSeries: 0, rowAt: (_series, index) => rowForCategory.get(categories[index] ?? ''), ...(totalCategories ? { totalCategories } : {}) };
 }
 
 // ─── Two measures, and magnitude over two categories ─────────────────────────

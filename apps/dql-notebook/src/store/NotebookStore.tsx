@@ -407,8 +407,11 @@ function reduceNotebook(state: NotebookState, action: NotebookAction): NotebookS
     case 'TOGGLE_SIDEBAR':
       return { ...state, sidebarOpen: !state.sidebarOpen };
 
-    case 'SET_FILES':
-      return { ...state, files: action.files };
+    case 'SET_FILES': {
+      // The file list names files only; a notebook's own name, once known, stays with it.
+      const known = new Map(state.files.filter((file) => file.title).map((file) => [file.path, file.title!]));
+      return { ...state, files: known.size ? action.files.map((file) => (file.title || !known.has(file.path) ? file : { ...file, title: known.get(file.path) })) : action.files };
+    }
 
     case 'SET_FILES_LOADING':
       return { ...state, filesLoading: action.loading };
@@ -435,10 +438,15 @@ function reduceNotebook(state: NotebookState, action: NotebookAction): NotebookS
         lineageFocusNodeId: `${action.file.type}:${action.file.name.replace(/\.(dqlnb|dql)$/i, '')}`,
       };
 
-    case 'OPEN_FILE':
+    case 'OPEN_FILE': {
+      // A notebook is shown by the name it was given ("p8 chart check"), in the list as well as the header.
+      const title = action.file.type === 'notebook' && action.title.trim() ? action.title : undefined;
       return {
         ...state,
-        activeFile: action.file,
+        activeFile: title && action.file.title !== title ? { ...action.file, title } : action.file,
+        files: title
+          ? state.files.map((file) => (file.path === action.file.path && file.title !== title ? { ...file, title } : file))
+          : state.files,
         cells: ensureUniqueCellIds(action.cells),
         notebookTitle: action.title,
         notebookMetadata: action.metadata ?? {},
@@ -454,6 +462,7 @@ function reduceNotebook(state: NotebookState, action: NotebookAction): NotebookS
         lineageFullscreen: false,
         lineageFocusNodeId: null,
       };
+    }
 
     case 'OPEN_BLOCK_STUDIO':
       return {

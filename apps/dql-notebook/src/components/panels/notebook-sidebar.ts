@@ -16,6 +16,11 @@ export function notebookDomains(files: NotebookFile[], domains: readonly Domain[
   ];
 }
 
+/** A notebook as the list names it: the name it was given when known ("p8 chart check"), else its file name. */
+export function notebookDisplayName(file: Pick<NotebookFile, 'name' | 'title'>): string {
+  return file.title?.trim() || file.name.replace(/\.(dqlnb|dqln|dql|ipynb)$/i, '');
+}
+
 export function filterNotebookFiles(files: NotebookFile[], search: string, domain = '', domains: readonly Domain[] = []): NotebookFile[] {
   const needle = search.trim().toLowerCase();
   const authoredIds = authoredDomainIds(domains);
@@ -32,6 +37,7 @@ export function filterNotebookFiles(files: NotebookFile[], search: string, domai
           : authoredIds.has(domain) && relatedDomains.includes(domain));
       return domainMatches && (!needle
         || file.name.toLowerCase().includes(needle)
+        || Boolean(file.title?.toLowerCase().includes(needle))
         || file.path.toLowerCase().includes(needle)
         || file.ownerDomain?.toLowerCase().includes(needle)
         || file.usesDomains?.some((value) => value.toLowerCase().includes(needle)));

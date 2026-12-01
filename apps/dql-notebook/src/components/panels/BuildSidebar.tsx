@@ -16,7 +16,7 @@ import { buildNotebookSemanticBlock } from './semantic-notebook-source';
 import { blockFolderLabel, blockRowMeta, buildBlockLibraryTree, type BlockLibraryTreeNode } from './block-library-tree';
 import { buildFileLibraryTree, type FileLibraryTreeNode } from './file-library-tree';
 import { DomainScopeSelect } from './DomainScopeSelect';
-import { filterNotebookFiles, notebookDomains } from './notebook-sidebar';
+import { filterNotebookFiles, notebookDisplayName, notebookDomains } from './notebook-sidebar';
 import { authoredDomainOptions } from '../domains/authored-domain-options';
 import { DbtDatabaseList } from './DbtDatabaseList';
 import { useSnowflakeApp } from '../../snowflake-app/snowflake-app-mode';
@@ -492,7 +492,7 @@ export function NotebookFileRow({
       >
         <FileText size={13} color={t.textMuted} style={{ flexShrink: 0 }} />
         <span style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontSize: 12.5 }}>
-          {file.name.replace(/\.(dqlnb|dqln|dql|ipynb)$/i, '')}
+          {notebookDisplayName(file)}
         </span>
         {isPrivate ? (
           <span

@@ -6,6 +6,7 @@ import { inferColumnKind, columnKindToChartRole, type ChartColumnRole } from '..
 import { classifyColumns } from '../../utils/semantic-fields';
 import { NoSemanticBindingNote } from './SemanticFieldPicker';
 import { CellEmptyState } from './CellEmptyState';
+import { ChartStyleFields } from '../output/ChartStyleFields';
 
 interface ChartCellProps {
   cell: Cell;
@@ -13,6 +14,8 @@ interface ChartCellProps {
   index: number;
   themeMode: ThemeMode;
   onUpdate: (updates: Partial<Cell>) => void;
+  /** The tab the chart builder opens on (Data). */
+  initialTab?: ChartBuilderTab;
 }
 
 type ColumnKind = ChartColumnRole;
@@ -43,6 +46,9 @@ const SLOTS: SlotKey[] = [
 
 const DEFAULT_CHART_CONFIG: CellChartConfig = { chart: 'bar' };
 
+/** The chart builder's two tabs: the fields on its axes, and how it looks. */
+export type ChartBuilderTab = 'data' | 'style';
+
 const COLUMN_DRAG_MIME = 'application/x-dql-chart-column';
 
 type DragPayload = { column: string; fromSlot?: SlotKey['key'] };
@@ -63,10 +69,11 @@ function readDragPayload(dt: DataTransfer): DragPayload | null {
   }
 }
 
-export function ChartCell({ cell, cells, index, themeMode, onUpdate }: ChartCellProps) {
+export function ChartCell({ cell, cells, index, themeMode, onUpdate, initialTab = 'data' }: ChartCellProps) {
   const t: Theme = themes[themeMode];
   const config = cell.chartConfig ?? DEFAULT_CHART_CONFIG;
   const chartType = (config.chart ?? 'bar') as ChartType;
+  const [tab, setTab] = useState<ChartBuilderTab>(initialTab);
 
   const upstream = useMemo(() => {
     const name = cell.upstream;
@@ -243,7 +250,7 @@ export function ChartCell({ cell, cells, index, themeMode, onUpdate }: ChartCell
           />
         </div>
 
-        {/* Middle: Data tab with axis slots */}
+        {/* Middle: the Data tab's axis slots, or the Style tab's titles, legend and palette */}
         <div
           style={{
             borderRight: `1px solid ${t.cellBorder}`,
@@ -251,29 +258,35 @@ export function ChartCell({ cell, cells, index, themeMode, onUpdate }: ChartCell
             display: 'flex',
             flexDirection: 'column',
             gap: 8,
+            overflow: 'auto',
           }}
         >
-          <div style={{ display: 'flex', gap: 4, borderBottom: `1px solid ${t.cellBorder}`, paddingBottom: 4 }}>
-            <TabPill label="Data" active theme={t} />
-            <TabPill label="Style" theme={t} />
-          </div>
-          {SLOTS.map((slot) => (
-            <AxisSlot
-              key={slot.key}
-              slotKey={slot.key}
-              label={slot.label}
-              value={config[slot.key]}
-              columns={result.columns}
-              kinds={columnKinds}
-              theme={t}
-              onAssign={(column, fromSlot) => {
-                const patch: Partial<CellChartConfig> = { [slot.key]: column };
-                if (fromSlot && fromSlot !== slot.key) patch[fromSlot] = undefined;
-                updateConfig(patch);
-              }}
-              onClear={() => updateConfig({ [slot.key]: undefined })}
-            />
-          ))}
+          <ChartBuilderTabs tab={tab} onTab={setTab} theme={t} idPrefix={cell.id} />
+          {tab === 'style' ? (
+            <div role="tabpanel" id={`${cell.id}-chart-style`} aria-labelledby={`${cell.id}-chart-style-tab`}>
+              <ChartStyleFields config={config} onChange={updateConfig} t={t} />
+            </div>
+          ) : (
+            <div role="tabpanel" id={`${cell.id}-chart-data`} aria-labelledby={`${cell.id}-chart-data-tab`} style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+              {SLOTS.map((slot) => (
+                <AxisSlot
+                  key={slot.key}
+                  slotKey={slot.key}
+                  label={slot.label}
+                  value={config[slot.key]}
+                  columns={result.columns}
+                  kinds={columnKinds}
+                  theme={t}
+                  onAssign={(column, fromSlot) => {
+                    const patch: Partial<CellChartConfig> = { [slot.key]: column };
+                    if (fromSlot && fromSlot !== slot.key) patch[fromSlot] = undefined;
+                    updateConfig(patch);
+                  }}
+                  onClear={() => updateConfig({ [slot.key]: undefined })}
+                />
+              ))}
+            </div>
+          )}
         </div>
 
         {/* Right: live preview */}
@@ -373,22 +386,43 @@ function ColumnGroup({
   );
 }
 
-function TabPill({ label, active, theme }: { label: string; active?: boolean; theme: Theme }) {
+/**
+ * The Data and Style tabs. Style was a label that did nothing (cursor "not-allowed", no click handler) since
+ * the chart builder was added, so a notebook chart had no way to set its axis titles or legend (new-user
+ * test V18 p8). No hooks, so a test can click it without a DOM.
+ */
+export function ChartBuilderTabs({ tab, onTab, theme, idPrefix = 'chart' }: { tab: ChartBuilderTab; onTab: (tab: ChartBuilderTab) => void; theme: Theme; idPrefix?: string }) {
+  const tabs: Array<{ id: ChartBuilderTab; label: string }> = [{ id: 'data', label: 'Data' }, { id: 'style', label: 'Style' }];
   return (
-    <span
-      style={{
-        fontSize: 11,
-        fontFamily: theme.font,
-        fontWeight: 600,
-        color: active ? theme.textPrimary : theme.textMuted,
-        padding: '3px 10px',
-        borderRadius: 3,
-        background: active ? theme.tableHeaderBg : 'transparent',
-        cursor: active ? 'default' : 'not-allowed',
-      }}
-    >
-      {label}
-    </span>
+    <div role="tablist" aria-label="Chart settings" style={{ display: 'flex', gap: 4, borderBottom: `1px solid ${theme.cellBorder}`, paddingBottom: 4 }}>
+      {tabs.map((entry) => {
+        const active = entry.id === tab;
+        return (
+          <button
+            key={entry.id}
+            type="button"
+            role="tab"
+            id={`${idPrefix}-chart-${entry.id}-tab`}
+            aria-selected={active}
+            aria-controls={`${idPrefix}-chart-${entry.id}`}
+            onClick={() => onTab(entry.id)}
+            style={{
+              fontSize: 11,
+              fontFamily: theme.font,
+              fontWeight: 600,
+              color: active ? theme.textPrimary : theme.textMuted,
+              padding: '3px 10px',
+              border: 'none',
+              borderRadius: 3,
+              background: active ? theme.tableHeaderBg : 'transparent',
+              cursor: 'pointer',
+            }}
+          >
+            {entry.label}
+          </button>
+        );
+      })}
+    </div>
   );
 }
 

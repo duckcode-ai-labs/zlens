@@ -43,6 +43,26 @@ export function echartsHeight(availableHeight?: number): number {
   return Math.max(120, (availableHeight ?? 264) - 4);
 }
 
+/** The tallest a chart with no measured box (a notebook cell, an answer) grows to label its bars. */
+export const UNMEASURED_CHART_MAX_HEIGHT = 640;
+
+/**
+ * The height a chart is drawn in. A measured tile keeps its height; a chart with no measured box grows to
+ * give every bar a readable row, up to 640 px (25 nations in 482 px, 50 in 640 px), instead of a short box
+ * that scrolls.
+ */
+export function chartBoxHeight(availableHeight: number | undefined, minHeight: number | undefined): number {
+  const height = echartsHeight(availableHeight);
+  if (availableHeight !== undefined || !minHeight || minHeight <= height) return height;
+  return Math.min(UNMEASURED_CHART_MAX_HEIGHT, minHeight);
+}
+
+/** "Showing 50 of 120": a chart that drew fewer categories than its data has says so. */
+export function categoryNoteWords(built: Pick<VizOptionOutput, 'categories' | 'totalCategories'>): string | null {
+  if (!built.totalCategories || built.totalCategories <= built.categories.length) return null;
+  return `Showing ${built.categories.length.toLocaleString('en-US')} of ${built.totalCategories.toLocaleString('en-US')}`;
+}
+
 /**
  * Draws a chart with ECharts from the DQL chart settings. Without a DOM (tests,
  * server rendering, exports) it renders the same option to SVG markup; in the
@@ -59,7 +79,7 @@ export function EChartsChart(props: EChartsChartProps): JSX.Element | null {
   // Callers pass a height that does not depend on the chart's own size (a
   // fixed tile frame, or the tile's grid rows), so the chart cannot grow the
   // box it was measured from.
-  const height = echartsHeight(availableHeight);
+  const height = chartBoxHeight(availableHeight, built?.minHeight);
   // Bars that need more room than the tile are drawn in it with smaller labels
   // while each row still reads; only beyond that does the chart scroll.
   const shown = useMemo(() => (built ? fitBarRows(built, height) ?? built : null), [built, height]);
@@ -67,6 +87,7 @@ export function EChartsChart(props: EChartsChartProps): JSX.Element | null {
   // Every bar keeps its label: when a tile is far shorter than the bars need,
   // the chart keeps its full height and scrolls inside the tile.
   const chartHeight = shown.minHeight && shown.minHeight > height ? shown.minHeight : height;
+  const categoryNote = categoryNoteWords(shown);
   const chart = serverRender
     ? <div className="dql-echart" style={{ height: chartHeight }} dangerouslySetInnerHTML={{ __html: renderOptionToSvg(shown, availableWidth ?? 600, chartHeight) }} />
     : <InteractiveChart built={shown} height={chartHeight} onMarkSelect={onMarkSelect} />;
@@ -76,6 +97,9 @@ export function EChartsChart(props: EChartsChartProps): JSX.Element | null {
         ? <div className="dql-echart-scroll" style={{ height, overflowY: 'auto', overflowX: 'hidden' }}>{chart}</div>
         : chart}
       {onMarkSelect ? <MarkButtons built={shown} onMarkSelect={onMarkSelect} /> : null}
+      {categoryNote
+        ? <p data-testid="chart-category-note" style={{ margin: '4px 8px 0', fontSize: 11, color: 'var(--text-tertiary, #6b6e76)' }}>{categoryNote}</p>
+        : null}
       {shown.droppedSeries > 0
         ? <p style={{ margin: '4px 8px 0', fontSize: 11, color: 'var(--text-tertiary, #6b6e76)' }}>
           {shown.droppedSeries} more {shown.droppedSeries === 1 ? 'series is' : 'series are'} not shown; a chart shows at most eight.
