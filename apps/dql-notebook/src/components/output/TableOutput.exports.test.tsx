@@ -33,3 +33,18 @@ describe('rows per page an App tile asks for', () => {
   });
 });
 
+
+describe('a number column reads the same decimals on every row (new-user test V18 p8)', () => {
+  it('an Ask answer whose revenue came back as text shows ROMANIA as 1,355,017,930.90, as its neighbours', () => {
+    const rows = [
+      { NATION: 'UNITED STATES', NET_REVENUE: '1364501605.47' },
+      { NATION: 'FRANCE', NET_REVENUE: '1355461540.82' },
+      { NATION: 'ROMANIA', NET_REVENUE: '1355017930.9' },
+    ];
+    const markup = renderToStaticMarkup(<TableOutput result={{ columns: ['NATION', 'NET_REVENUE'], rows, rowCount: 3, columnsMeta: [{ name: 'NATION', kind: 'text' }, { name: 'NET_REVENUE', kind: 'text' }] }} themeMode="paper" readableHeaders />);
+    expect(markup).toContain('>1,355,017,930.90<');
+    expect(markup).not.toContain('>1,355,017,930.9<');
+    expect(markup).toContain('>1,364,501,605.47<');
+    expect(markup).toContain('>ROMANIA<');
+  });
+});

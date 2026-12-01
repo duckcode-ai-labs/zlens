@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { QueryResult } from '../../../store/types';
 import { DQL_SERIES_DARK, DQL_SERIES_LIGHT } from '../chart-palettes';
-import { axisTickLabel, buildVizOption, chronological, chronologicalOrder, fitBarRows, MAX_SERIES, MIN_BAR_ROW_PX } from './viz-option';
+import { axisTickLabel, buildVizOption, chronological, chronologicalOrder, DEFAULT_MAX_CATEGORIES, fitBarRows, MAX_SERIES, MIN_BAR_ROW_PX } from './viz-option';
 import { renderOptionToSvg } from './EChartsChart';
 
 const monthly: QueryResult = {
@@ -299,5 +299,60 @@ describe('a chart whose value field is not in its result (V11)', () => {
       expect(() => buildVizOption({ chartType, result: names, themeMode: 'light', config: { chart: chartType, x: 'customer_name', y: 'lifetime_spend' } }), chartType).not.toThrow();
       expect(buildVizOption({ chartType, result: names, themeMode: 'light', config: { chart: chartType, x: 'customer_name', y: 'lifetime_spend' } }), chartType).toBeUndefined();
     }
+  });
+});
+
+describe('how many categories a chart draws (new-user test V18 p8: a notebook chart drew 20 of 25 nations)', () => {
+  const ranked = (count: number, rowCount = count): QueryResult => ({
+    columns: ['nation', 'net_revenue'],
+    rows: Array.from({ length: count }, (_, index) => ({ nation: `NATION ${index + 1}`, net_revenue: 10_000 - index })),
+    rowCount,
+    executionTime: 1,
+  });
+
+  it('draws up to 50 categories by default, as an App does, with nothing to say', () => {
+    expect(DEFAULT_MAX_CATEGORIES).toBe(50);
+    const built = buildVizOption({ chartType: 'bar', result: ranked(25), themeMode: 'paper', config: { chart: 'bar' } })!;
+    expect(built.categories).toHaveLength(25);
+    expect(built.totalCategories).toBeUndefined();
+    expect(buildVizOption({ chartType: 'bar', result: ranked(50), themeMode: 'paper', config: { chart: 'bar' } })!.totalCategories).toBeUndefined();
+  });
+
+  it('says the real numbers when it cuts: 50 of 120, or the warehouse total behind the first rows', () => {
+    const cut = buildVizOption({ chartType: 'bar', result: ranked(120), themeMode: 'paper', config: { chart: 'bar' } })!;
+    expect(cut.categories).toHaveLength(50);
+    expect(cut.totalCategories).toBe(120);
+    const chosen = buildVizOption({ chartType: 'bar', result: ranked(120), themeMode: 'paper', config: { chart: 'bar', maxItems: 10 } })!;
+    expect([chosen.categories.length, chosen.totalCategories]).toEqual([10, 120]);
+    const firstRows = buildVizOption({ chartType: 'bar', result: ranked(200, 935), themeMode: 'paper', config: { chart: 'bar' } })!;
+    expect([firstRows.categories.length, firstRows.totalCategories]).toEqual([50, 935]);
+    const funnel = buildVizOption({ chartType: 'funnel', result: ranked(60), themeMode: 'paper', config: { chart: 'funnel' } })!;
+    expect([funnel.categories.length, funnel.totalCategories]).toEqual([50, 60]);
+  });
+
+  it('an App bar the cap already cut to its top 25 draws all 25 and adds no note of its own', () => {
+    // As DashboardRenderer passes it: the top 25 rows of 935, with maxItems from withBarCategoryLimit.
+    const capped = { ...ranked(25), rowCount: 935 };
+    const built = buildVizOption({ chartType: 'bar', result: capped, themeMode: 'paper', config: { chart: 'bar', maxItems: 25 } })!;
+    expect(built.categories).toHaveLength(25);
+    expect(built.totalCategories).toBeUndefined();
+  });
+
+  it('a line keeps every point', () => {
+    const days: QueryResult = { columns: ['order_date', 'revenue'], rows: Array.from({ length: 90 }, (_, index) => ({ order_date: new Date(Date.UTC(2026, 0, 1 + index)).toISOString().slice(0, 10), revenue: index })), rowCount: 90, executionTime: 1 };
+    const built = buildVizOption({ chartType: 'line', result: days, themeMode: 'paper', config: { chart: 'line' } })!;
+    expect([built.categories.length, built.totalCategories]).toEqual([90, undefined]);
+  });
+
+  it('the X-axis title names the X field\'s axis, whichever way the bars run', () => {
+    const titles = { xLabel: 'Country', yLabel: 'Net revenue' };
+    const across = buildVizOption({ chartType: 'bar', result: regions, themeMode: 'paper', config: { chart: 'bar', ...titles } })!.option as any;
+    expect([across.yAxis.type, across.yAxis.name, across.xAxis.type, across.xAxis.name]).toEqual(['category', 'Country', 'value', 'Net revenue']);
+    expect(across.grid).toMatchObject({ left: 28, bottom: 28 });
+    const upright = buildVizOption({ chartType: 'bar', result: regions, themeMode: 'paper', config: { chart: 'bar', orientation: 'vertical', ...titles } })!.option as any;
+    expect([upright.xAxis.type, upright.xAxis.name, upright.yAxis.type, upright.yAxis.name]).toEqual(['category', 'Country', 'value', 'Net revenue']);
+    const line = buildVizOption({ chartType: 'line', result: monthly, themeMode: 'paper', config: { chart: 'line', xLabel: 'Month' } })!.option as any;
+    expect([line.xAxis.name, line.yAxis.name]).toEqual(['Month', undefined]);
+    expect(line.grid).toMatchObject({ left: 8, bottom: 28 });
   });
 });

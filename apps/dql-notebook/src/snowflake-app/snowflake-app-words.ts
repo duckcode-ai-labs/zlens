@@ -33,14 +33,18 @@ export function notebookAiScopeHint(cell: boolean, snowflakeApp: boolean): strin
     : `${scope} + dbt, semantic metadata, certified saved queries, prior AI history`;
 }
 
-/** A notebook's breadcrumb: its file path, or in the app for Snowflake its place and title (no ".dqlnb"). */
-export function notebookBreadcrumbParts(path: string, snowflakeApp: boolean): string[] {
+/**
+ * A notebook's breadcrumb: its file path, or in the app for Snowflake its place and title (no ".dqlnb"). The
+ * notebook's own name, when given, ends it in both: "p8 chart check", never the file's "p8_chart_check".
+ */
+export function notebookBreadcrumbParts(path: string, snowflakeApp: boolean, title?: string): string[] {
   const parts = path.split('/').filter(Boolean);
-  if (!snowflakeApp || parts.length === 0) return parts;
+  const named = title?.trim();
+  if (parts.length === 0) return parts;
   const last = parts.length - 1;
   return parts.map((part, index) => {
-    if (index === last) return part.replace(/\.(dqlnb|dql|ipynb)$/i, '');
-    if (index === 0 && part === 'notebooks') return 'Notebooks';
+    if (index === last) return named || (snowflakeApp ? part.replace(/\.(dqlnb|dql|ipynb)$/i, '') : part);
+    if (snowflakeApp && index === 0 && part === 'notebooks') return 'Notebooks';
     return part;
   });
 }
@@ -132,14 +136,14 @@ export function editedSavedQueryTags(edited: readonly string[], previous: readon
 
 /** A notebook row's tooltip: its file path, or in the app for Snowflake its title (no folder, no ".dqlnb"). */
 export function notebookRowTooltip(
-  file: { name: string; path: string; ownerDomain?: string; visibility?: string },
+  file: { name: string; path: string; title?: string; ownerDomain?: string; visibility?: string },
   snowflakeApp: boolean,
 ): string {
   const owner = file.ownerDomain ? ` · Owner domain: ${file.ownerDomain}` : '';
   if (!snowflakeApp) {
     return `${file.path}${owner}${file.visibility === 'private' ? ' · Private: not in Git until you publish it' : ''}`;
   }
-  const title = file.name.replace(/\.(dqlnb|dqln|dql|ipynb)$/i, '');
+  const title = file.title?.trim() || file.name.replace(/\.(dqlnb|dqln|dql|ipynb)$/i, '');
   return `${title}${owner}${file.visibility === 'private' ? ' · Private: only you see it until you publish it' : ''}`;
 }
 

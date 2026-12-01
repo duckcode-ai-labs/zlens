@@ -424,10 +424,15 @@ function formatDate(value: string): string | undefined {
  * 1,329,226,030.40 sits under 1,362,123,458.19 instead of 1,329,226,030.4.
  * Money already keeps its cents; a column with units, decimals or short
  * numbers chosen by its author is left as it is. Undefined when nothing changes.
+ *
+ * A column whose contract says text but whose every value is a number (a
+ * warehouse NUMBER read back as strings) lines up too: an Ask answer showed
+ * ROMANIA as 1,355,017,930.9 under 1,362,123,458.19 (new-user test V18 p8).
  */
 export function alignedColumnMeta<Meta extends DisplayColumnMeta>(column: string, values: unknown[], meta?: Meta): Meta | DisplayColumnMeta | undefined {
   if (meta && (meta.fixedDecimals !== undefined || meta.units || meta.notation)) return undefined;
-  const kind = meta ? kindFromMeta(meta) : inferDisplayValueKind(column, values);
+  const declared = meta ? kindFromMeta(meta) : inferDisplayValueKind(column, values);
+  const kind = declared === 'text' && meta && allNumeric(values) ? 'number' : declared;
   if (kind !== 'number' || isIdentifierColumn(column) || isYearLikeColumn(column)) return undefined;
   let decimals = 0;
   for (const value of values) {
@@ -438,5 +443,11 @@ export function alignedColumnMeta<Meta extends DisplayColumnMeta>(column: string
     if (decimals >= 2) break;
   }
   if (decimals === 0) return undefined;
-  return { ...(meta ?? { kind: 'number' as const }), fixedDecimals: decimals };
+  return { ...(meta ?? { kind: 'number' as const }), ...(declared === 'text' ? { kind: 'number' as const } : {}), fixedDecimals: decimals };
+}
+
+/** Every value present is a number or a numeric string, and at least one is present. */
+function allNumeric(values: unknown[]): boolean {
+  const present = values.filter((value) => value !== null && value !== undefined && value !== '');
+  return present.length > 0 && present.every((value) => numericValue(value) !== undefined);
 }

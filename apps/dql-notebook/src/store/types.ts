@@ -813,8 +813,11 @@ export interface Cell {
 }
 
 export interface NotebookFile {
+  /** The file name, a slug of the notebook's name (`p8_chart_check.dqlnb`). */
   name: string;
   path: string;
+  /** The name the person gave the notebook ("p8 chart check"), once known: shown instead of the file name. */
+  title?: string;
   type: 'notebook' | 'workbook' | 'block' | 'dashboard' | 'term' | 'business_view';
   folder: string;
   /** Canonical ProductDomainContext for virtual Domain folders in the UI. */

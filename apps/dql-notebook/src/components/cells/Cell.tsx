@@ -53,6 +53,7 @@ import {
   CHART_TYPE_OPTIONS,
 } from "../output/ChartOutput";
 import type { ChartType } from "../output/ChartOutput";
+import { LEGEND_POSITION_OPTIONS } from "../output/ChartStyleFields";
 import { ErrorOutput } from "../output/ErrorOutput";
 import { CellLineage } from "./CellLineage";
 import type { Cell, BlockBinding, BlockParameterDefinition } from "../../store/types";
@@ -3518,6 +3519,39 @@ function ChartConfigPanel({
           placeholder="Chart title"
           onChange={(e) => onChange({ title: e.target.value || undefined })}
         />
+      </div>
+      {/* Axis titles and legend: the chart draws them (viz-option.ts); this row offered none (new-user test V18 p8). */}
+      <div style={{ display: 'flex', alignItems: 'center', gap: 6, flex: 1, minWidth: 150 }}>
+        <span style={labelStyle}>X-axis title</span>
+        <input
+          aria-label="X-axis title"
+          style={{ ...selectStyle, fontFamily: t.font }}
+          value={chartConfig?.xLabel ?? ''}
+          placeholder="None"
+          onChange={(e) => onChange({ xLabel: e.target.value.trim() ? e.target.value : undefined })}
+        />
+      </div>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 6, flex: 1, minWidth: 150 }}>
+        <span style={labelStyle}>Y-axis title</span>
+        <input
+          aria-label="Y-axis title"
+          style={{ ...selectStyle, fontFamily: t.font }}
+          value={chartConfig?.yLabel ?? ''}
+          placeholder="None"
+          onChange={(e) => onChange({ yLabel: e.target.value.trim() ? e.target.value : undefined })}
+        />
+      </div>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+        <span style={labelStyle}>Legend</span>
+        <select
+          aria-label="Legend"
+          title="Shown when the chart has two or more series."
+          style={selectStyle}
+          value={chartConfig?.legendPosition ?? 'top'}
+          onChange={(e) => onChange({ legendPosition: e.target.value as NonNullable<import('../../store/types').CellChartConfig['legendPosition']> })}
+        >
+          {LEGEND_POSITION_OPTIONS.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
+        </select>
       </div>
     </div>
   );

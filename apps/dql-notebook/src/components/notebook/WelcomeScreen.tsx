@@ -5,6 +5,7 @@ import { useNotebook } from '../../store/NotebookStore';
 import { themes } from '../../themes/notebook-theme';
 import { hostReadOnly, useHostUi } from '../../host/host-ui';
 import type { NotebookFile } from '../../store/types';
+import { notebookDisplayName } from '../panels/notebook-sidebar';
 import { useSnowflakeApp } from '../../snowflake-app/snowflake-app-mode';
 import { notebookWriteWords } from '../../snowflake-app/snowflake-app-words';
 import {
@@ -504,7 +505,7 @@ function ResearchQueueRow({
   const missingFile = !item.file;
   const color = missingFile ? t.warning : researchSummaryColor(item.summary, t);
   const disabled = missingFile;
-  const name = item.file?.name.replace(/\.(dqlnb|dql)$/i, '') || item.summary.title;
+  const name = (item.file ? notebookDisplayName(item.file) : '') || item.summary.title;
   const detail = missingFile
     ? `Missing notebook file · ${notebookResearchSummaryDetail(item.summary)}`
     : notebookResearchSummaryDetail(item.summary);
@@ -736,7 +737,7 @@ function RecentFile({
     >
       <Icon size={15} strokeWidth={2} color={hovered ? t.accent : t.textMuted} aria-hidden="true" />
       <span style={{ flex: 1, minWidth: 0, textAlign: 'left', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-        {file.name.replace(/\.(dqlnb|dql)$/i, '')}
+        {notebookDisplayName(file)}
       </span>
       {researchSummary && researchSummary.total > 0 && (
         <span

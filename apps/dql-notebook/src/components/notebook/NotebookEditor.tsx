@@ -1283,13 +1283,16 @@ function historyRunTone(run: NotebookResearchRun, t: Theme): string {
 
 function Breadcrumb({ t }: { t: Theme }) {
   const activeFile = useNotebookStore((state) => state.activeFile);
+  const notebookTitle = useNotebookStore((state) => state.notebookTitle);
   const snowflakeApp = useSnowflakeApp();
   if (!activeFile) return null;
 
-  const parts = notebookBreadcrumbParts(activeFile.path, snowflakeApp);
+  // The notebook's own name, as in the header; outside the app for Snowflake the file path is the tooltip.
+  const parts = notebookBreadcrumbParts(activeFile.path, snowflakeApp, activeFile.type === 'notebook' ? notebookTitle : undefined);
 
   return (
     <div
+      title={snowflakeApp ? undefined : activeFile.path}
       style={{
         display: 'flex',
         alignItems: 'center',
