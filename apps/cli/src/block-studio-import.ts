@@ -1621,7 +1621,7 @@ function inferStatementBusinessMetadata(sql: string, sourcePath: string, sourceT
   const orderByAliases = extractOrderByAliases(sql);
   const metric = aggregateAliases[0] || orderByAliases.find((alias) => /total|sum|count|avg|score|point|revenue|amount|sales|games?/i.test(alias)) || aggregateAliases[0] || '';
   const dimension = dimensionAliases.find((alias) => !/^row_?number$/i.test(alias)) || '';
-  const years = extractYearFilters(sql);
+  const years = sqlFilterYears(sql);
   const tableLabel = sourceTables[0] || sourcePath;
   const tableEntity = businessEntityFromIdentifier(tableLabel.split('.').pop() || tableLabel);
   const metricLabel = metric ? titleizeName(metric) : '';
@@ -1730,7 +1730,12 @@ function extractOrderByAliases(sql: string): string[] {
     .filter(Boolean);
 }
 
-function extractYearFilters(sql: string): string[] {
+/**
+ * The years a statement keeps to: `EXTRACT(YEAR FROM d) = 2017`, `year = 2016`, `season IN (2015, 2016)`, and a
+ * column named for its year such as `SHIP_YEAR = 1996` or `fiscal_year = 2026` (V18 p10: SHIP_YEAR was not read as a
+ * year, so a pasted query's name had its year only when AI happened to write it).
+ */
+export function sqlFilterYears(sql: string): string[] {
   const years = new Set<string>();
   const cleaned = stripSqlComments(sql);
   let match: RegExpExecArray | null;
@@ -1739,11 +1744,23 @@ function extractYearFilters(sql: string): string[] {
     const raw = match[1] || match[2] || '';
     for (const year of raw.match(/[12][0-9]{3}/g) ?? []) years.add(year);
   }
-  const namedYear = /\b(?:year|season)\b\s*(?:=|in\s*\()\s*([^)\s]+(?:\s*,\s*[^)\s]+)*)/gi;
+  const namedYear = /\b(?:[a-z0-9]+_)*(?:year|season)\b["`\]]?\s*(?:=|in\s*\()\s*([^),\s]+(?:\s*,\s*[^),\s]+)*)/gi;
   while ((match = namedYear.exec(cleaned))) {
     for (const year of match[1].match(/[12][0-9]{3}/g) ?? []) years.add(year);
   }
   return Array.from(years).sort();
+}
+
+/**
+ * A draft's name with the years its SQL keeps to, when the name says none of them: "Net revenue by nation" for
+ * `WHERE SHIP_YEAR = 1996` is "Net revenue by nation, 1996". The year is what makes the question specific; AI does
+ * not always keep it (V18 p9 named the draft "Net revenue by nation, 1996", p10 "Net revenue by nation").
+ */
+export function nameWithFilterYears(name: string, sql: string): string {
+  const years = sqlFilterYears(sql);
+  if (years.length === 0 || years.some((year) => new RegExp(`(?<!\\d)${year}(?!\\d)`).test(name))) return name;
+  const said = years.length === 1 ? years[0]! : `${years.slice(0, -1).join(', ')} and ${years[years.length - 1]}`;
+  return `${name.trim()}, ${said}`;
 }
 
 function businessEntityFromIdentifier(identifier: string): string {

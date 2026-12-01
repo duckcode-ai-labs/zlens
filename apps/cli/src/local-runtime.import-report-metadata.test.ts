@@ -245,3 +245,71 @@ describe("the Import screen's Domain on pasted SQL (V18 p9)", () => {
     for (const candidate of session.candidates) expect(candidate.tags).not.toContain('tpch');
   }, 60_000);
 });
+
+/**
+ * V18 p10, Import › Paste SQL: p9 named the first of the two pasted statements "Net revenue by nation, 1996", p10
+ * "Net revenue by nation". The name is AI's whenever it writes one, and nothing kept the year: AI drops it on some
+ * runs, and the name read from the SQL had none either, because `SHIP_YEAR = 1996` was not read as a year. Now a
+ * draft's name keeps the year its SQL keeps to, with a typed domain and with auto alike.
+ */
+describe('pasted SQL draft names keep their year (V18 p10)', () => {
+  const TWO_STATEMENTS = [
+    'SELECT NATION, SUM(NET_REVENUE) AS NET_REVENUE FROM ANALYTICS.TPCH.TPCH_REVENUE WHERE SHIP_YEAR = 1996 GROUP BY NATION ORDER BY NET_REVENUE DESC;',
+    'SELECT SHIP_YEAR, SUM(LINE_ITEMS) AS LINE_ITEMS FROM ANALYTICS.TPCH.TPCH_REVENUE GROUP BY SHIP_YEAR ORDER BY SHIP_YEAR;',
+  ].join('\n');
+  const paste = (root: string, domain: string, provider = 'openai') => createDqlGenerationSessionForProject(root, {
+    inputMode: 'paste',
+    sourceKind: 'raw-sql',
+    sources: [{ path: 'pasted.sql', content: TWO_STATEMENTS }],
+    domain,
+    owner: 'DATA_LEAD',
+    provider,
+    persistence: 'session-only',
+  });
+
+  /** A model that names each statement as it is told to, with or without the year (p10's model left it out). */
+  function namingModel(nationName: string): void {
+    vi.stubGlobal('fetch', vi.fn(async (_url: unknown, init?: { body?: unknown }) => {
+      const sent = JSON.parse(String(init?.body ?? '{}')) as { messages?: Array<{ content?: string }> };
+      const asked = sent.messages?.map((message) => message.content ?? '').join('\n') ?? '';
+      const nation = asked.includes('GROUP BY NATION');
+      return new Response(JSON.stringify({
+        choices: [{ message: { content: JSON.stringify({
+          name: nation ? nationName : 'Line items shipped by ship year',
+          domain: 'revenue',
+          description: nation
+            ? 'Total net revenue for each nation for line items shipped in a selected ship year, ranked from highest to lowest.'
+            : 'Total line items shipped for each ship year from TPCH_REVENUE.',
+        }) } }],
+      }), { status: 200, headers: { 'content-type': 'application/json' } });
+    }));
+  }
+  const names = (session: Awaited<ReturnType<typeof paste>>) => session.candidates.map((candidate) => candidate.name);
+
+  for (const domain of ['finance', '', 'auto']) {
+    it(`keeps the ship year in the name AI wrote without it (Domain ${domain ? `"${domain}"` : 'empty'})`, async () => {
+      const root = project();
+      namingModel('Net revenue by nation');
+      const session = await paste(root, domain);
+      expect(session.candidates.every((candidate) => candidate.generationMode === 'ai')).toBe(true);
+      // The year is added to the name filtered on it; the per-year query filters on no year and keeps AI's name.
+      expect(names(session)).toEqual(['Net revenue by nation, 1996', 'Line items shipped by ship year']);
+      expect(session.candidates[0]!.dqlSource).toContain('block "Net revenue by nation, 1996"');
+      expect(domainsOf(session)).toEqual(domain === 'finance' ? ['finance'] : ['revenue']);
+    }, 60_000);
+  }
+
+  it('does not add the year again when AI kept it', async () => {
+    const root = project();
+    namingModel('Net revenue by nation, 1996');
+    const session = await paste(root, 'finance');
+    expect(names(session)).toEqual(['Net revenue by nation, 1996', 'Line items shipped by ship year']);
+  }, 60_000);
+
+  it('names the year with no AI model too', async () => {
+    const root = project({ ai: false });
+    const session = await paste(root, 'finance', 'deterministic');
+    expect(session.candidates.every((candidate) => candidate.generationMode === 'deterministic')).toBe(true);
+    expect(names(session)).toEqual(['Net revenue by nation 1996', 'Line items by ship year']);
+  }, 60_000);
+});
