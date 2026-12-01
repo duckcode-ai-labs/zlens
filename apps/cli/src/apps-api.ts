@@ -39,6 +39,7 @@ import {
   suggestAppId,
   projectAppIdentities,
   uniqueNewAppIdentity,
+  appNameTaken,
   appNameFromGoal,
   appNameFromGoalParts,
   createAppBuildDraft,
@@ -4536,7 +4537,15 @@ export function plannedAppName(
   };
   const chosen = plannerTitle ?? (fromGoal.cut ? fromPicks() : undefined);
   if (!chosen || chosen.toLowerCase() === current.toLowerCase()) return undefined;
-  return uniqueNewAppIdentity(chosen, { appIds: [], names: takenAppIdentities(projectRoot, draft.id).names }, 'app-name-only').name;
+  const taken = takenAppIdentities(projectRoot, draft.id).names;
+  if (!appNameTaken(chosen, taken)) return chosen;
+  // Another App reads the same once case, punctuation and spacing are set aside (V18 p9: "Net revenue by nation,
+  // 1997" beside the migrated "Net revenue by nation 1997"). A name of its own first: the request's, kept when it
+  // is whole and free, then one from its picks. A number only when neither is.
+  if (!fromGoal.cut && draft.name.trim() === current && !appNameTaken(current, taken)) return undefined;
+  const picks = fromPicks();
+  if (picks && picks.toLowerCase() !== current.toLowerCase() && !appNameTaken(picks, taken)) return picks;
+  return uniqueNewAppIdentity(chosen, { appIds: [], names: taken }, 'app-name-only').name;
 }
 
 /** How a page's intro names one of its sources. */

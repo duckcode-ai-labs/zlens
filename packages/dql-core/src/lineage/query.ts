@@ -347,17 +347,28 @@ function buildFocusedSubgraph(
   upstreamDepth?: number,
   downstreamDepth?: number,
 ): LineageGraph {
-  const includedIds = new Set<string>([focusId]);
+  const upstream = new Set<string>([focusId]);
+  const downstream = new Set<string>([focusId]);
 
-  walkDirection(graph, focusId, 'upstream', normalizeDepth(upstreamDepth), includedIds);
-  walkDirection(graph, focusId, 'downstream', normalizeDepth(downstreamDepth), includedIds);
+  walkDirection(graph, focusId, 'upstream', normalizeDepth(upstreamDepth), upstream);
+  walkDirection(graph, focusId, 'downstream', normalizeDepth(downstreamDepth), downstream);
+  const includedIds = new Set<string>([...upstream, ...downstream]);
   // A retired block and its replacement are shown side by side: the focus's
   // own `replaced_by` neighbours join the view, without walking past them.
   for (const edge of [...graph.getOutgoingEdges(focusId), ...graph.getIncomingEdges(focusId)]) {
     if (edge.type === 'replaced_by') includedIds.add(edge.source === focusId ? edge.target : edge.source);
   }
 
-  return graph.subgraph((node) => includedIds.has(node.id));
+  // Only the edges of a path through the focus: toward it from what it reads, or on from it to what reads it.
+  // An edge from something it reads straight to something that reads it skips the focus and is not its lineage
+  // (new-user test V18 p9: the revenue domain holds both the saved query and an App two steps after it, and that
+  // domain-to-App edge, drawn across the canvas behind an App not published yet, read as one App feeding the other).
+  return graph.subgraph(
+    (node) => includedIds.has(node.id),
+    (edge) => !isDataFlowEdge(edge)
+      || (upstream.has(edge.source) && upstream.has(edge.target))
+      || (downstream.has(edge.source) && downstream.has(edge.target)),
+  );
 }
 
 function walkDirection(

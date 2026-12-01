@@ -743,6 +743,7 @@ import {
   appDraftsForLineage,
 } from './apps-api.js';
 import { withAppDraftLineage } from './app-draft-lineage.js';
+import { withImportedReportVisuals } from './report-visual-origin.js';
 import { listStoryEditions, recordStoryEdition, storyEditionScope } from './story/story-editions.js';
 import { editionFingerprint, followsPage, homePersonKey, movedOnPage, pageFiguresFrom, readHomeState, readPublishedEdition, recordPageVisit, recordPublishedEdition, setLocalFollow } from './home/home-state.js';
 import { addPageMonitor, listPageMonitors, MonitorStoreError, removePageMonitor } from './schedule/app-monitor-store.js';
@@ -8585,7 +8586,10 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
     relatedTablesState = { checkedAt: Date.now(), key, context, manifest: snapshot.manifest };
     return relatedTablesState;
   };
-  const unregisterRelatedFields = registerAppSourceRecordDecorator(projectRoot, (record) => {
+  // A saved query drafted from a report carries that report's visuals (V18 p9), then a table Dataset the fields of
+  // the tables it reaches (design D2).
+  const unregisterRelatedFields = registerAppSourceRecordDecorator(projectRoot, (imported) => {
+    const record = withImportedReportVisuals(projectRoot, imported);
     const descriptor = record.capabilities.dataset;
     if (record.kind !== 'block' || !descriptor || descriptor.kind !== 'block' || descriptor.result) return record;
     let state = currentRelatedTables();

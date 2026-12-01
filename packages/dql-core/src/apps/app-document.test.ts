@@ -8,6 +8,7 @@ import {
   findAppDocuments,
   suggestAppId,
   uniqueNewAppIdentity,
+  appNameTaken,
   projectAppIdentities,
   type AppDocument,
 } from './app-document.js';
@@ -290,6 +291,17 @@ describe('uniqueNewAppIdentity', () => {
     expect(uniqueNewAppIdentity('Other!', taken)).toEqual({ name: 'Other! (2)', appId: 'other-2' });
     // "… (2)" taken goes on to "… (3)", not "… (2) (2)".
     expect(uniqueNewAppIdentity('Warriors seasons (2)', taken)).toEqual({ name: 'Warriors seasons (3)', appId: 'warriors-seasons-3' });
+  });
+
+  // V18 p9: "Net revenue by nation, 1997" beside "Net revenue by nation 1997" in the Apps list.
+  it('tells names apart only by their letters and numbers, not case, punctuation or spacing', () => {
+    const names = ['Net revenue by nation 1997'];
+    expect(appNameTaken('Net revenue by nation, 1997', names)).toBe(true);
+    expect(appNameTaken('net-revenue  by NATION 1997!', names)).toBe(true);
+    expect(appNameTaken('Net revenue by nation, 1998', names)).toBe(false);
+    expect(appNameTaken('Same numbers as the Power BI report', names)).toBe(false);
+    expect(uniqueNewAppIdentity('Net revenue by nation, 1997', { appIds: [], names }, 'app-name-only'))
+      .toEqual({ name: 'Net revenue by nation, 1997 (2)', appId: 'app-name-only-2' });
   });
 
   it('reads the project\'s Apps: their ids, folder names and names', () => {

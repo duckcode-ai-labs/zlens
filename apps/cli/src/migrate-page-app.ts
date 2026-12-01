@@ -1,6 +1,6 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import type { DashboardGridItem } from '@zlens/core';
+import { appNameTaken, type DashboardGridItem } from '@zlens/core';
 import { planReportPage, type ReportTileKind, type ReportTilePlan } from './bi-import/report-page.js';
 import type { ReportPageRecord } from './bi-import/report-drafts.js';
 import {
@@ -13,7 +13,7 @@ import {
   writeImportBuiltApp,
   type BlockStudioImportCandidate,
 } from './block-studio-import.js';
-import { appExists, listSavedQueries, writeNewAppPackage } from './apps-api.js';
+import { appExists, listSavedQueries, takenAppIdentities, writeNewAppPackage } from './apps-api.js';
 import { sqlLogicFingerprint } from './sql-import-script.js';
 
 /**
@@ -207,8 +207,10 @@ export function buildReportPageApp(projectRoot: string, importId: string, option
   const domains = session.candidates.map((candidate) => candidate.domain).filter(Boolean);
   const domain = mostCommon(domains) ?? session.defaults.domain ?? 'imported';
   const base = reportAppName(report);
+  // Never a name another App or App draft reads as, once case, punctuation and spacing are set aside (V18 p9).
+  const takenNames = takenAppIdentities(projectRoot).names;
   let name = base;
-  for (let index = 2; appExists(projectRoot, name); index += 1) name = `${base} ${index}`;
+  for (let index = 2; appExists(projectRoot, name) || appNameTaken(name, takenNames); index += 1) name = `${base} ${index}`;
   const written = writeNewAppPackage(projectRoot, {
     name,
     domain,

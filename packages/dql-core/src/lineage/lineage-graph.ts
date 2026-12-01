@@ -285,9 +285,9 @@ export class LineageGraph {
 
   /**
    * Extract a subgraph containing only nodes matching a filter and
-   * edges between those nodes.
+   * edges between those nodes (those `edgeFilter` keeps, when given).
    */
-  subgraph(filter: (node: LineageNode) => boolean): LineageGraph {
+  subgraph(filter: (node: LineageNode) => boolean, edgeFilter?: (edge: LineageEdge) => boolean): LineageGraph {
     const sub = new LineageGraph();
     const included = new Set<string>();
 
@@ -299,7 +299,7 @@ export class LineageGraph {
     }
 
     for (const edge of this.edges) {
-      if (included.has(edge.source) && included.has(edge.target)) {
+      if (included.has(edge.source) && included.has(edge.target) && (!edgeFilter || edgeFilter(edge))) {
         sub.addEdge(edge);
       }
     }

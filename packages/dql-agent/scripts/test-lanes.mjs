@@ -248,10 +248,12 @@ const EXPECTED_TEST_FILES = 204;
 // 2984 with V18 p8: Describe with AI picks the certified queries drafted from the report a request names, a KPI for a
 // one-number query, a bar by its label, and a reason of each pick's own (app-builder-imported-report.test.ts +8), and
 // the shortlist puts them first with where they came from (app-source-catalog.test.ts +1).
-const EXPECTED_TESTS = 2984;
+// 2989 with V18 p9: Describe with AI lays the queries drafted from a named report out as the report's own visuals,
+// one tile each, in its order and on one page, a one-number query still a KPI (app-builder-imported-report.test.ts +5).
+const EXPECTED_TESTS = 2989;
 // The heavy lane's share of EXPECTED_TESTS (catalog.test.ts 77 + project-state.test.ts 4), pinned so
 // a lane run on its own (CI runs the two lanes as separate steps) is audited as exactly as both together.
-// The ordinary lane's share is the difference: 2894.
+// The ordinary lane's share is the difference: 2908.
 const EXPECTED_HEAVY_TESTS = 81;
 
 const LANES = ['all', 'ordinary', 'heavy'];

@@ -779,14 +779,29 @@ export function projectAppIdentities(projectRoot: string): TakenAppIdentities {
   return { appIds, names };
 }
 
+/**
+ * An App name as people tell two Apps apart: case, punctuation and spacing do not count, so "Net revenue by
+ * nation, 1997" is "Net revenue by nation 1997" (new-user test V18 p9: the Apps list showed both).
+ */
 function appNameKey(name: string): string {
-  return name.replace(/\s+/g, ' ').trim().toLowerCase();
+  const key = name.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
+  return key || name.replace(/\s+/g, ' ').trim().toLowerCase();
+}
+
+/** Whether `name` reads as one of `names`, whatever their case, punctuation and spacing. */
+export function appNameTaken(name: string, names: Iterable<string>): boolean {
+  const key = appNameKey(name);
+  for (const other of names) {
+    if (appNameKey(other) === key) return true;
+  }
+  return false;
 }
 
 /**
  * A new App's name and id, never another App's or another draft's (V11: Describe with AI named a new App after
  * the description, which an existing App already had; its draft took that App's id and hid that App's own
- * draft). When the name or the id is taken, both get the same number: "Sales (2)" and `sales-2`.
+ * draft). Names are told apart as people read them (see `appNameKey`). When the name or the id is taken, both
+ * get the same number: "Sales (2)" and `sales-2`.
  */
 export function uniqueNewAppIdentity(
   name: string,
