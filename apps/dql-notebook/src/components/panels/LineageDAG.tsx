@@ -33,6 +33,7 @@ import {
   TECHNICAL_LINEAGE_NODE_TYPES,
   DOMAIN_LINEAGE_NODE_TYPES,
   getNodeLayer,
+  lineageNodeTypeTitle,
   type LineageNode,
   type LineageEdge,
   type LineageLayerName,
@@ -66,11 +67,11 @@ const LINEAGE_PRESETS = [
 
 // The canvas always scopes to ONE of these — a block, app, or notebook the user
 // picks — rather than showing the whole (noisy) project graph. Ordered as tabs.
+// An App's pages are traced through their App: static dashboards are retired (#413).
 const FOCUSABLE_TYPES = [
   { type: 'block', label: 'Saved queries' },
   { type: 'app', label: 'Apps' },
   { type: 'notebook', label: 'Notebooks' },
-  { type: 'dashboard', label: 'Dashboards' },
 ] as const;
 
 function layoutGraph(nodes: Node[], edges: Edge[], mode: LayoutMode = 'flow', direction: Direction = 'LR') {
@@ -145,7 +146,7 @@ function DagNode({ data, selected }: NodeProps) {
           {data.label as string}
         </span>
         <span style={{ fontSize: 9.5, fontWeight: 700, letterSpacing: '0.04em', textTransform: 'uppercase', color }}>
-          {TYPE_TITLES[nodeType] ?? nodeType}
+          {data.unpublished ? lineageNodeTypeTitle({ type: nodeType, metadata: { published: false } }) : TYPE_TITLES[nodeType] ?? nodeType}
         </span>
       </span>
       {certified ? <ShieldCheck size={12} color="var(--status-success)" strokeWidth={2} style={{ flexShrink: 0 }} /> : null}
@@ -322,6 +323,7 @@ export function LineageDAG() {
         nodeType: node.type,
         domain: node.domain,
         status: node.status,
+        unpublished: node.metadata?.published === false,
         layer: getNodeLayer(node),
         dimmed: dimConnected ? !dimConnected.has(node.id) : false,
       },
@@ -377,7 +379,7 @@ export function LineageDAG() {
   const focalName = focalNode?.name ?? entities.find((entity) => entity.id === focalId)?.name ?? focalId ?? '';
   const focalType = focalNode?.type ?? entities.find((entity) => entity.id === focalId)?.type ?? 'block';
 
-  // Toolbar search — matches any block/app/notebook/dashboard by name.
+  // Toolbar search: matches any block, App or notebook by name.
   const switchQ = switchQuery.trim().toLowerCase();
   const switchResults = (switchQ ? entities.filter((entity) => entity.name.toLowerCase().includes(switchQ)) : entities).slice(0, 40);
 
@@ -396,7 +398,7 @@ export function LineageDAG() {
         <div style={{ width: 'min(560px, 100%)', border: `1px solid ${t.headerBorder}`, borderRadius: 14, background: t.cellBg, padding: '22px 22px 18px', boxShadow: '0 1px 4px rgba(26,26,26,0.05)' }}>
           <div style={{ fontSize: 16, fontWeight: 700, color: t.textPrimary, fontFamily: t.font }}>Trace lineage</div>
           <div style={{ fontSize: 12.5, color: t.textMuted, marginTop: 3, lineHeight: 1.5, fontFamily: t.font }}>
-            Pick a saved query, app, or notebook to see its upstream sources and downstream consumers — no project-wide noise.
+            Pick a saved query, App or notebook to see where its data comes from and what uses it.
           </div>
           <div style={{ marginTop: 16 }}>
             <EntityPicker

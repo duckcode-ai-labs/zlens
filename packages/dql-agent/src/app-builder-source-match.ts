@@ -172,6 +172,20 @@ export function sourceEvidenceAnswersQuestion(
 }
 
 /**
+ * Whether a source's own words (name, description, fields) name every subject word of a question: "Net revenue
+ * by nation, 1997" is answered by "Net revenue by nation, 1997", never by "Total net revenue, 1997" (no nation).
+ * Used where ZLens says a source answers a question in so many words.
+ */
+export function sourceWordsCoverQuestion(
+  question: string,
+  candidate: Pick<AppSourceCatalogRecord, 'title' | 'name' | 'description' | 'capabilities'> & { reasons?: readonly string[] },
+): boolean {
+  const asked = subjectWords(question);
+  if (asked.size === 0) return false;
+  return share(asked, subjectWords(sourceEvidence(candidate))) === 1;
+}
+
+/**
  * The names a question gives (capitalised words after its first: "Golden State Warriors", "Lakers"). A question
  * the planner wrote is the person's own only when it names nothing, or names something the request names too
  * (V13: "What was the Golden State Warriors' points per game in the 2016 playoffs?" for "Show the top scorers in
@@ -231,4 +245,48 @@ export function readableSourceTitle(title: string): string {
     if (/^[a-z]{2,4}$/.test(lower) && !/[aeiouy]/.test(lower)) return lower.toUpperCase();
     return lower.charAt(0).toUpperCase() + lower.slice(1);
   }).join(' ').replace(/^./, (first) => first.toUpperCase());
+}
+
+/** The BI tools an import reads reports from, by the `sourceKind` an import records, and the words that name each. */
+const IMPORT_TOOLS: Array<{ kinds: RegExp; words: RegExp; name: string }> = [
+  { kinds: /^powerbi/i, words: /\bpower\s*-?\s*bi\b|\.?\bpbi[xt]\b/i, name: 'Power BI' },
+  { kinds: /^tableau/i, words: /\btableau\b|\.?\btwbx?\b/i, name: 'Tableau' },
+  { kinds: /^looker/i, words: /\blooker\b|\blookml\b/i, name: 'Looker' },
+];
+
+/** The file an import read a saved query from, as a person names it: `reports/Revenue.pbix#Page 1` reads `Revenue.pbix`. */
+export function importedFileName(path: string | undefined): string | undefined {
+  if (!path) return undefined;
+  return path.split('#')[0]!.split(/[\\/]/).filter(Boolean).pop() || undefined;
+}
+
+/** "the Power BI report net-revenue-by-nation-1997.pbix": where an import read a saved query from, in words. */
+export function importOriginWords(importedFrom: AppSourceCatalogRecord['importedFrom']): string | undefined {
+  if (!importedFrom) return undefined;
+  const tool = IMPORT_TOOLS.find((entry) => entry.kinds.test(importedFrom.kind));
+  const file = importedFileName(importedFrom.path);
+  if (tool) return `the ${tool.name} report${file ? ` ${file}` : ''}`;
+  return file ? `the imported file ${file}` : undefined;
+}
+
+/**
+ * Whether a request names where a saved query was imported from (V18 p8: "the same numbers as the Power BI report"
+ * picked none of the 3 certified queries drafted from that report): its BI tool ("Power BI", "pbix"), every word of
+ * its file's name, or "the report" / "the old report" for a query drafted from a BI report.
+ */
+export function importOriginNamedInRequest(
+  request: string,
+  candidate: Pick<AppSourceCatalogRecord, 'importedFrom'>,
+): boolean {
+  const origin = candidate.importedFrom;
+  if (!origin) return false;
+  const tool = IMPORT_TOOLS.find((entry) => entry.kinds.test(origin.kind));
+  if (tool && tool.words.test(request)) return true;
+  const file = importedFileName(origin.path)?.replace(/\.[A-Za-z0-9]+$/, '');
+  if (file) {
+    const fileWords = file.toLowerCase().split(/[^a-z0-9]+/).filter((word) => word.length > 1);
+    const asked = new Set(request.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean));
+    if (fileWords.length > 0 && fileWords.every((word) => asked.has(word))) return true;
+  }
+  return Boolean(tool) && /\b(?:(?:the|that|our|this)\s+(?:old\s+|existing\s+|original\s+|imported\s+)?|old\s+)reports?\b/i.test(request);
 }

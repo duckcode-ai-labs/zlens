@@ -1094,7 +1094,7 @@ export const APP_STUDIO_V2_STYLES = `
 
 .studio-topbar { background:var(--bg-2); }
 .studio-workspace { background:var(--bg-canvas); }
-.live-component-preview .dql-kpi-card { align-items:flex-start !important; justify-content:flex-end !important; padding:4px 6px 10px !important; }
+.live-component-preview .dql-kpi-card { align-items:flex-start !important; justify-content:center !important; padding:4px 6px !important; }
 .live-component-preview .dql-kpi-value { font-family:inherit !important; font-size:min(clamp(26px,2.4vw,34px), var(--kpi-fit, 99px)) !important; font-weight:600 !important; letter-spacing:-.02em; color:var(--text-primary) !important; }
 .dataset-mark-controls.marks { position:absolute; width:1px; height:1px; margin:-1px; padding:0; overflow:hidden; clip:rect(0 0 0 0); border:0; }
 .dataset-mark-controls.marks:focus-within { position:static; width:auto; height:auto; margin:6px 0 0; overflow:visible; clip:auto; padding:6px 0 0; border-top:1px solid var(--border-subtle); }

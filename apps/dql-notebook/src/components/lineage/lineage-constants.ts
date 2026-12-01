@@ -72,7 +72,8 @@ export const TYPE_LABELS: Record<string, string> = {
   domain: 'DOM',
   chart: 'CHT',
   notebook: 'NB',
-  dashboard: 'DASH',
+  // An App's page (`apps/<id>/dashboards/*.dqld`): static DQL dashboards are retired (#413), so never "Dashboard".
+  dashboard: 'PAGE',
   app: 'APP',
 };
 
@@ -90,7 +91,7 @@ export const TYPE_TITLES: Record<string, string> = {
   domain: 'Domain',
   chart: 'Chart',
   notebook: 'Notebook',
-  dashboard: 'Dashboard',
+  dashboard: 'App page',
   app: 'App',
 };
 
@@ -243,4 +244,10 @@ export function getNodeLayer(node: LineageNode): LineageLayerName {
 export function formatNodeLabel(node: LineageNode): string {
   const label = TYPE_LABELS[node.type] ?? node.type.slice(0, 3).toUpperCase();
   return `[${label}] ${node.name}`;
+}
+
+/** A node's type in words: an App not published yet says so (V18 p8), since only you can see it. */
+export function lineageNodeTypeTitle(node: Pick<LineageNode, 'type' | 'metadata'>): string {
+  if (node.type === 'app' && node.metadata?.published === false) return 'App, not published';
+  return TYPE_TITLES[node.type] ?? node.type;
 }

@@ -386,4 +386,33 @@ describe('AppSourceCatalogService', () => {
     expect(withReview.sources).toHaveLength(all.length);
     expect(withReview.sources.find((source) => source.trustState === 'review_required')).toMatchObject({ reviewStatus: 'required' });
   });
+
+  it('V18 p8 shortlists the certified queries drafted from the Power BI report a request names, first, with where they came from', async () => {
+    const write = (file: string, name: string, sql: string, imported: boolean) => {
+      mkdirSync(join(projectRoot, 'blocks', 'revenue'), { recursive: true });
+      const blockPath = `blocks/revenue/${file}.dql`;
+      writeFileSync(join(projectRoot, blockPath), `block "${name}" {
+  domain = "revenue"
+  status = "certified"
+  owner = "DATA_LEAD"
+  description = "${name}"
+  query = """${sql}"""
+}`);
+      if (!imported) return;
+      const companion = blockCompanionRelativePath(projectRoot, blockPath)!;
+      mkdirSync(join(projectRoot, companion, '..'), { recursive: true });
+      writeFileSync(join(projectRoot, companion), `name: ${file}\nblock: ${file}\ndomain: revenue\nimport:\n  importId: imp_1\n  sourceKind: powerbi-project\n  sourcePath: "reports/net-revenue-by-nation-1997.pbix#Page 1"\n`);
+    };
+    write('net-revenue-by-nation-1997', 'Net revenue by nation, 1997', 'SELECT NATION AS "Nation", SUM(NET_REVENUE) AS "Net revenue" FROM tpch_revenue GROUP BY NATION', true);
+    write('total-net-revenue-1997', 'Total net revenue, 1997', 'SELECT SUM(NET_REVENUE) AS "Total net revenue" FROM tpch_revenue', true);
+    write('line-items-shipped-1997', 'Line items shipped, 1997', 'SELECT COUNT(*) AS "Line items shipped" FROM tpch_revenue', true);
+    // Words that match the request better, but nothing was drafted from the report.
+    write('same-numbers', 'Same numbers report', 'SELECT 1 AS same_numbers', false);
+    await ensureAgentProjectReady(projectRoot);
+
+    const shortlist = shortlistAppSources(projectRoot, 'the same numbers as the Power BI report', { sourcePolicy: 'governed_only' }).items;
+    expect(shortlist.slice(0, 3).map((item) => item.title).sort()).toEqual(['Line items shipped, 1997', 'Net revenue by nation, 1997', 'Total net revenue, 1997']);
+    expect(shortlist[0]!.importedFrom).toEqual({ kind: 'powerbi-project', path: 'reports/net-revenue-by-nation-1997.pbix#Page 1' });
+    expect(shortlist.find((item) => item.title === 'Same numbers report')?.importedFrom).toBeUndefined();
+  });
 });

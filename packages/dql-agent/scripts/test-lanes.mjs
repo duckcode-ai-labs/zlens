@@ -82,7 +82,8 @@ const REQUIRED_TEST_FILES = [
 // 201 with the V2 Ask answer fixes (ask-pipeline/v2-answers.test.ts, +1 file, +8 tests).
 // 202 with the Ask readiness check (providers/cortex-ask-readiness.test.ts, +1 file, +7 tests).
 // 203 with R3, one number formatter (number-format-parity.test.ts, +1 file, +4 tests).
-const EXPECTED_TEST_FILES = 203;
+// 204 with Describe with AI picking the queries drafted from a named Power BI report (app-builder-imported-report.test.ts, +1 file, +8 tests).
+const EXPECTED_TEST_FILES = 204;
 // Keep the aggregate receipt exact. The Ask pipeline suites (intent contract,
 // vocabulary, governed defaults and host proofs, prepare tiers), the engine,
 // observability, retrieval, semantic-proof, research-ledger, conversation and
@@ -244,7 +245,10 @@ const EXPECTED_TEST_FILES = 203;
 // V18 test).
 // 2975 with R3: answer prose, narration, follow-up and story figures pinned to their outputs on the one core
 // formatter (number-format-parity.test.ts +4).
-const EXPECTED_TESTS = 2975;
+// 2984 with V18 p8: Describe with AI picks the certified queries drafted from the report a request names, a KPI for a
+// one-number query, a bar by its label, and a reason of each pick's own (app-builder-imported-report.test.ts +8), and
+// the shortlist puts them first with where they came from (app-source-catalog.test.ts +1).
+const EXPECTED_TESTS = 2984;
 // The heavy lane's share of EXPECTED_TESTS (catalog.test.ts 77 + project-state.test.ts 4), pinned so
 // a lane run on its own (CI runs the two lanes as separate steps) is audited as exactly as both together.
 // The ordinary lane's share is the difference: 2894.

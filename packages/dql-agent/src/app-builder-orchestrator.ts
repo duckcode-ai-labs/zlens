@@ -18,13 +18,17 @@ import {
 import type { AppSourceCatalogRecord } from './app-source-catalog.js';
 import { readPlannerJson } from './app-builder-planner-json.js';
 import { readDashboardVizStyle, type DashboardVizStyle } from '@zlens/core';
+import { asIsResultShape } from './app-builder-result-shape.js';
 import {
+  importOriginNamedInRequest,
+  importOriginWords,
   namedInRequest,
   namedInRequestFirst,
   questionGroundedInRequest,
   readableSourceTitle,
   sourceAnswersQuestion,
   sourceEvidenceAnswersQuestion,
+  sourceWordsCoverQuestion,
   subjectWords,
 } from './app-builder-source-match.js';
 
@@ -46,6 +50,11 @@ export interface AppBuilderPlannedComponent {
   view: AppBuilderComponentView;
   /** Optional chart styling, validated like a page file's `viz.style`. */
   style?: DashboardVizStyle;
+  /**
+   * For a saved query shown as it is: the result column a bar or line is drawn by (`x`) and the number it draws
+   * or a KPI shows (`y`), so a tile never guesses them from a quoted alias (V18 p8).
+   */
+  axes?: { x?: string; y?: string };
   rationale: string;
 }
 
@@ -221,7 +230,7 @@ export async function planAppBuildBrief(input: PlanAppBuildBriefInput): Promise<
   ]).slice(0, 12);
   if (!input.complete || candidates.length === 0) {
     return ensureAppBuildStructure(
-      ensureRequiredSources(deterministicBrief(input, candidates), candidates, requiredSourceIds),
+      withAsIsShapes(withImportedReportAnswers(ensureRequiredSources(deterministicBrief(input, candidates), candidates, requiredSourceIds), candidates, prompt), candidates),
       candidates,
     );
   }
@@ -248,7 +257,7 @@ export async function planAppBuildBrief(input: PlanAppBuildBriefInput): Promise<
   // That is "no planner configured", not a malformed answer: plan offline.
   if (completion === undefined) {
     return ensureAppBuildStructure(
-      ensureRequiredSources(deterministicBrief(input, candidates), candidates, requiredSourceIds),
+      withAsIsShapes(withImportedReportAnswers(ensureRequiredSources(deterministicBrief(input, candidates), candidates, requiredSourceIds), candidates, prompt), candidates),
       candidates,
     );
   }
@@ -324,7 +333,7 @@ export async function planAppBuildBrief(input: PlanAppBuildBriefInput): Promise<
     filters: [],
   }));
   const appTitle = plannerAppTitle(objectValue(parsed.frame)?.title ?? parsed.title, prompt);
-  return ensureAppBuildStructure(withCertifiedAnswers(ensureRequiredSources({
+  return ensureAppBuildStructure(withAsIsShapes(withImportedReportAnswers(withCertifiedAnswers(ensureRequiredSources({
     version: 1,
     planningMode: 'ai',
     plannerProvenance: {
@@ -345,7 +354,7 @@ export async function planAppBuildBrief(input: PlanAppBuildBriefInput): Promise<
     candidateSourceIds: candidates.map((candidate) => candidate.sourceId),
     warnings: truncated ? [plannedComponents.length === 0 && components.length > 0 ? APP_BUILDER_TRUNCATED_PICKED_NOTE : APP_BUILDER_TRUNCATED_NOTE] : [],
     ...(appTitle ? { appTitle } : {}),
-  }, candidates, requiredSourceIds), candidates, prompt), candidates, parsed);
+  }, candidates, requiredSourceIds), candidates, prompt), candidates, prompt), candidates), candidates, parsed);
 }
 
 /**
@@ -606,7 +615,9 @@ function ensureRequiredSources(
     if (!candidate) {
       throw new Error(`APP_BUILD_REQUIRED_SOURCE_MISSING: required source was not retained in the bounded candidate cards: ${sourceId}`);
     }
-    const match = brief.requirements.find((requirement) => candidateSatisfiesStructuredRequirement(requirement, candidate));
+    // The question this source answers by its own fields or words, or by the report it was drafted from: never
+    // one it only shares a tag or a domain word with (V18 p8: every pick's "Why" quoted the nation query).
+    const match = brief.requirements.find((requirement) => requiredSourceAnswers(requirement, candidate));
     let componentId = `required-${candidate.sourceId.replace(/[^a-z0-9]+/gi, '-').replace(/^-|-$/g, '').toLowerCase() || 'source'}`;
     for (let suffix = 2; componentIds.has(componentId); suffix += 1) {
       componentId = `${componentId.replace(/-\d+$/, '')}-${suffix}`;
@@ -632,9 +643,7 @@ function ensureRequiredSources(
       ...(query ? { query } : {}),
       role,
       view: inferView(candidate, components.length),
-      rationale: match
-        ? `You added it, and its fields match “${match.question}” · ${sourceKindAndTrust(candidate)}`
-        : `You added it · ${sourceKindAndTrust(candidate)}`,
+      rationale: addedSourceRationale(candidate, match),
     });
     if (!match) {
       warnings.push(`You added ${plannerSourceName(candidate.title)}, but its fields don't match anything you asked for yet.`);
@@ -645,6 +654,133 @@ function ensureRequiredSources(
     components,
     selectedSourceIds: Array.from(new Set(components.map((component) => component.sourceId))),
     warnings,
+  };
+}
+
+/** Whether a requirement asks for the report this certified source was drafted from, and no fields of its own. */
+function requirementNamesImportOrigin(requirement: AppBuildRequirement, candidate: AppSourceCatalogRecord): boolean {
+  return candidate.trust === 'certified'
+    && requirement.measures.length === 0
+    && requirement.dimensions.length === 0
+    && importOriginNamedInRequest(requirement.question, candidate);
+}
+
+/**
+ * Whether a source the author added answers a requirement: by the report it was drafted from, by the fields the
+ * requirement declares, or, for a question with no fields, by its own name, description or fields (a word it
+ * shares only through a tag or its domain is not enough).
+ */
+function requiredSourceAnswers(requirement: AppBuildRequirement, candidate: AppSourceCatalogRecord): boolean {
+  if (requirementNamesImportOrigin(requirement, candidate)) return true;
+  if (!candidateSatisfiesStructuredRequirement(requirement, candidate)) return false;
+  const structured = requirement.measures.length > 0 || requirement.dimensions.length > 0 || requirement.filters.length > 0;
+  return structured || sourceWordsCoverQuestion(requirement.question, candidate);
+}
+
+/** Why a source the author added is in the plan, naming that source: never another pick's question. */
+function addedSourceRationale(candidate: AppSourceCatalogRecord, match: AppBuildRequirement | undefined): string {
+  const name = `“${readableSourceTitle(candidate.title)}”`;
+  const trust = sourceKindAndTrust(candidate);
+  if (match && requirementNamesImportOrigin(match, candidate)) {
+    const origin = importOriginWords(candidate.importedFrom);
+    return `You added ${name}${origin ? `, drafted from ${origin}` : ''} · ${trust}`;
+  }
+  if (match) return `You added ${name}, and it answers “${match.question}” · ${trust}`;
+  return `You added ${name} · ${trust}`;
+}
+
+/**
+ * The certified saved queries drafted from the report a request names ("the same numbers as the Power BI
+ * report"), each as its own tile (V18 p8: AI picked 0 of the 3 certified queries drafted from that .pbix, even
+ * after Try again). A query the plan already shows keeps its tile and answers the request too.
+ */
+function withImportedReportAnswers(
+  brief: AppBuilderBuildBrief,
+  candidates: AppSourceCatalogRecord[],
+  prompt: string,
+): AppBuilderBuildBrief {
+  const fromReport = candidates.filter((candidate) => candidate.trust === 'certified'
+    && candidate.eligibility.localPreview
+    && !(candidate.capabilities.dataset && !candidate.capabilities.dataset.result)
+    && importOriginNamedInRequest(prompt, candidate));
+  if (fromReport.length === 0) return brief;
+  const answeredBy = (candidate: AppSourceCatalogRecord) => brief.requirements
+    .filter((requirement) => requirementNamesImportOrigin(requirement, candidate))
+    .map((requirement) => requirement.id);
+  const reportIds = new Set(fromReport.map((candidate) => candidate.sourceId));
+  const byId = new Map(fromReport.map((candidate) => [candidate.sourceId, candidate]));
+  const components = brief.components.map((component) => {
+    const candidate = reportIds.has(component.sourceId) ? byId.get(component.sourceId) : undefined;
+    if (!candidate) return component;
+    const requirementIds = Array.from(new Set([...component.requirementIds, ...answeredBy(candidate)]));
+    return requirementIds.length === component.requirementIds.length ? component : { ...component, requirementIds };
+  });
+  const planned = new Set(components.map((component) => component.sourceId));
+  const taken = new Set(components.map((component) => component.id));
+  for (const candidate of fromReport) {
+    if (planned.has(candidate.sourceId) || components.length >= 6) continue;
+    let id = `report-${candidate.sourceId.replace(/[^a-z0-9]+/gi, '-').replace(/^-|-$/g, '').toLowerCase() || 'source'}`;
+    for (let suffix = 2; taken.has(id); suffix += 1) id = `${id.replace(/-\d+$/, '')}-${suffix}`;
+    taken.add(id);
+    planned.add(candidate.sourceId);
+    const view = asIsResultShape(candidate)?.view ?? 'table';
+    const origin = importOriginWords(candidate.importedFrom);
+    components.push({
+      id,
+      title: readableSourceTitle(candidate.title),
+      sourceId: candidate.sourceId,
+      requirementIds: answeredBy(candidate),
+      role: view === 'kpi' ? 'kpi' : view === 'line' ? 'trend' : view === 'bar' ? 'breakdown' : 'detail',
+      view,
+      rationale: `“${readableSourceTitle(candidate.title)}”${origin ? ` is drafted from ${origin}` : ' answers the report you named'} · ${sourceKindAndTrust(candidate)}`,
+    });
+  }
+  return {
+    ...brief,
+    components,
+    selectedSourceIds: Array.from(new Set(components.map((component) => component.sourceId))),
+  };
+}
+
+/** The view a saved query shown as it is gets for its result's shape (see `asIsResultShape`). */
+function asIsView(view: AppBuilderComponentView, shape: NonNullable<ReturnType<typeof asIsResultShape>>): AppBuilderComponentView {
+  // One number is a KPI, whatever was planned: a bar of it has nothing to draw, a table of it is one cell.
+  if (shape.view === 'kpi') return 'kpi';
+  if (shape.view === 'table') return view === 'kpi' ? 'table' : view;
+  // Rows by a label: a KPI would add them up.
+  return view === 'kpi' ? shape.view : view;
+}
+
+/**
+ * Each saved query shown as it is gets the tile its result can draw, with the columns to draw it by: a one-number
+ * query a KPI, a nation-and-value query a bar (or the table planned) by Nation and Net revenue (V18 p8: two Bar
+ * tiles of one-number queries said "its data has no number column"). A tile that then repeats another is dropped.
+ */
+function withAsIsShapes(brief: AppBuilderBuildBrief, candidates: AppSourceCatalogRecord[]): AppBuilderBuildBrief {
+  const byId = new Map(candidates.map((candidate) => [candidate.sourceId, candidate]));
+  let changed = false;
+  const shaped = brief.components.map((component): AppBuilderPlannedComponent => {
+    if (component.query) return component;
+    const candidate = byId.get(component.sourceId);
+    const shape = candidate ? asIsResultShape(candidate) : undefined;
+    if (!shape) return component;
+    const view = asIsView(component.view, shape);
+    const axes = view === 'kpi'
+      ? (shape.y ? { y: shape.y } : undefined)
+      : (view === 'bar' || view === 'line') && shape.x && shape.y ? { x: shape.x, y: shape.y } : undefined;
+    if (view === component.view && !axes) return component;
+    changed = true;
+    const role: AppBuilderComponentRole = view === component.view
+      ? component.role
+      : view === 'kpi' ? 'kpi' : view === 'line' ? 'trend' : view === 'bar' ? 'breakdown' : 'detail';
+    return { ...component, view, role, ...(axes ? { axes } : {}) };
+  });
+  if (!changed) return brief;
+  const components = withoutRepeatedComponents(shaped);
+  return {
+    ...brief,
+    components,
+    selectedSourceIds: Array.from(new Set(components.map((component) => component.sourceId))),
   };
 }
 
@@ -992,6 +1128,8 @@ export function plannedComponentCoversRequirement(
   candidate: AppSourceCatalogRecord,
 ): boolean {
   const descriptor = candidate.capabilities.dataset;
+  // "The same numbers as the Power BI report" is answered by the certified queries drafted from that report, as they are.
+  if (!component.query && requirementNamesImportOrigin(requirement, candidate)) return true;
   const structured = requirement.measures.length > 0 || requirement.dimensions.length > 0 || requirement.filters.length > 0;
   const exact = sourceAnswersQuestion(requirement.question, candidate) === 'exact';
   const shown = component.query
@@ -1390,7 +1528,7 @@ function appBuilderSystemPrompt(): string {
     'navigation: [{fromComponentId,toPageId}]. crossFilters: [{fromComponentId,fromField,toComponentId,toField}], where fromField is an exact selected dimension output and toField is an exact approved physical target field on the same page.',
     'detailDrills: [{pageId,componentId,fields[]}], where every field is an exact approved physical Dataset field. Never write SQL, joins, source revisions, results, or trust claims.',
     'Prefer the fewest components that cover the request, at most 6, and never two that show the same numbers. Prefer data already limited to what the request names over adding filters. Ask a clarification only when a material choice cannot be made from supplied evidence.',
-    'A card with answersPartOfRequest true is certified data whose name and description match a part of the request: when it answers that part, use it for that part with a query of its own columns as they are. Give each part of a request with several parts its own requirement and its own component.',
+    'A card with answersPartOfRequest true is certified data whose name and description match a part of the request, or that was drafted from the report the request names (its importedFrom): when it answers that part, use it for that part with a query of its own columns as they are. Give each part of a request with several parts its own requirement and its own component.',
     'Each requirement question is a part of the request in its words: never a question about something the request does not name. When no card answers a part, keep the requirement and give it no component.',
   ].join('\n');
 }
@@ -1412,7 +1550,8 @@ function appBuilderUserPrompt(input: PlanAppBuildBriefInput, candidates: AppSour
       lifecycle: candidate.lifecycle,
       trust: candidate.trust,
       eligibleForLocalPreview: candidate.eligibility.localPreview,
-      ...(candidate.trust === 'certified' && namedInRequest(input.prompt, candidate) ? { answersPartOfRequest: true } : {}),
+      ...(importOriginWords(candidate.importedFrom) ? { importedFrom: importOriginWords(candidate.importedFrom) } : {}),
+      ...(candidate.trust === 'certified' && (namedInRequest(input.prompt, candidate) || importOriginNamedInRequest(input.prompt, candidate)) ? { answersPartOfRequest: true } : {}),
       capabilities: plannerCapabilities(candidate),
       evidence: candidate.reasons,
     })),

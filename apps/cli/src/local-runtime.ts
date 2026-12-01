@@ -698,6 +698,7 @@ import {
   createAgentRunCancellationError,
 } from '@zlens/agent';
 import { addSqlResultFilter, dashboardFilterableResultColumns, filterableResultColumns, replaceBlockStudioSql } from './sql-result-filter.js';
+import { matchSqlOutputColumn } from './sql-output-columns.js';
 import {
   parseDashboardViewerFilters,
   viewerFilterBindingsForBlockTile,
@@ -739,7 +740,9 @@ import {
   type SemanticTileConversionPreviewResponse,
   setAppAudience,
   thisPerson,
+  appDraftsForLineage,
 } from './apps-api.js';
+import { withAppDraftLineage } from './app-draft-lineage.js';
 import { listStoryEditions, recordStoryEdition, storyEditionScope } from './story/story-editions.js';
 import { editionFingerprint, followsPage, homePersonKey, movedOnPage, pageFiguresFrom, readHomeState, readPublishedEdition, recordPageVisit, recordPublishedEdition, setLocalFollow } from './home/home-state.js';
 import { addPageMonitor, listPageMonitors, MonitorStoreError, removePageMonitor } from './schedule/app-monitor-store.js';
@@ -42293,7 +42296,12 @@ export function applyDashboardFiltersToBlockExecution(input: {
       skippedFilters.push({ filter: filter.id, reason: `block "${input.block.name}" does not declare a compatible filter binding`, code: 'not_linked' });
       continue;
     }
-    const expression = dashboardFilterExpression(binding);
+    const expression = dashboardFilterExpression(binding, input.sql);
+    if (expression === 'missing') {
+      // The tile's result has no such column: it says "Not filtered by", never a SQL error.
+      skippedFilters.push({ filter: filter.id, reason: `this tile's result has no ${dashboardOutputColumn(binding) ?? binding} column`, code: 'not_linked' });
+      continue;
+    }
     if (!expression) {
       skippedFilters.push({ filter: filter.id, reason: `filter binding "${binding}" is not safe for runtime predicate injection`, code: 'unsupported' });
       continue;
@@ -42470,15 +42478,17 @@ function resolveDashboardFilterBinding(
   return null;
 }
 
-function dashboardFilterExpression(binding: string): string | null {
+function dashboardFilterExpression(binding: string, sql?: string): string | null | 'missing' {
   const trimmed = binding.trim();
   const yearMatch = trimmed.match(/^([A-Za-z_][A-Za-z0-9_.]*)\.year$/i);
-  if (yearMatch) {
-    const base = dashboardOutputColumn(yearMatch[1]);
-    return base ? `EXTRACT(YEAR FROM _dql_filter.${base})` : null;
-  }
-  const column = dashboardOutputColumn(trimmed);
-  return column ? `_dql_filter.${column}` : null;
+  const base = dashboardOutputColumn(yearMatch ? yearMatch[1]! : trimmed);
+  if (!base) return null;
+  // The wrapper names the result column the way the query wrote it: `NATION AS "Nation"` is `"Nation"`,
+  // which Snowflake reads case-sensitively (V18 p8: `_dql_filter.NATION` was an invalid identifier).
+  const match = sql ? matchSqlOutputColumn(sql, base) : { kind: 'unknown' as const };
+  if (match.kind === 'missing') return 'missing';
+  const column = match.kind === 'found' ? match.column.written : base;
+  return yearMatch ? `EXTRACT(YEAR FROM _dql_filter.${column})` : `_dql_filter.${column}`;
 }
 
 function dashboardOutputColumn(binding: string): string | null {
@@ -51045,10 +51055,19 @@ const _lineageCache = new Map<string, {
 function buildProjectLineageGraph(projectRoot: string, semanticLayer: SemanticLayer | null | undefined) {
   const source = lineageSourceState(projectRoot);
   const cached = _lineageCache.get(projectRoot);
-  if (cached?.signature === source.signature) return cached.graph;
+  if (cached?.signature === source.signature) return withUnpublishedApps(projectRoot, cached.graph);
   const graph = buildProjectLineageGraphUncached(projectRoot, semanticLayer, source.emittedManifestCurrent);
   _lineageCache.set(projectRoot, { signature: source.signature, graph });
-  return graph;
+  return withUnpublishedApps(projectRoot, graph);
+}
+
+/** The compiled graph with this person's Apps not published yet (V18 p8), read fresh: they live in App Studio's store. */
+function withUnpublishedApps(projectRoot: string, graph: ReturnType<typeof buildProjectLineageGraphUncached>) {
+  try {
+    return withAppDraftLineage(graph, appDraftsForLineage(projectRoot));
+  } catch {
+    return graph;
+  }
 }
 
 /**
