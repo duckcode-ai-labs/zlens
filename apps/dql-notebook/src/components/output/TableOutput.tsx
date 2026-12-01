@@ -338,18 +338,7 @@ export function TableOutput({ result, themeMode, maxHeight = 440, initialPageSiz
           ))}
         </select>
 
-        {/* Pagination controls */}
-        {totalPages > 1 && (
-          <div style={{ display: 'flex', alignItems: 'center', gap: 2 }}>
-            <PagBtn disabled={safePage === 0} onClick={() => setPage(0)} t={t}>«</PagBtn>
-            <PagBtn disabled={safePage === 0} onClick={() => setPage(safePage - 1)} t={t}>‹</PagBtn>
-            <span style={{ fontSize: 11, color: t.textSecondary, fontFamily: t.font, padding: '0 4px' }}>
-              {safePage + 1}/{totalPages}
-            </span>
-            <PagBtn disabled={safePage >= totalPages - 1} onClick={() => setPage(safePage + 1)} t={t}>›</PagBtn>
-            <PagBtn disabled={safePage >= totalPages - 1} onClick={() => setPage(totalPages - 1)} t={t}>»</PagBtn>
-          </div>
-        )}
+        {/* One pager, under the table, with page numbers: a second one up here read as two tables. */}
       </div>
 
       {/* Table */}
