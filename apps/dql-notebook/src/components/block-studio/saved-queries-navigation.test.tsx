@@ -5,6 +5,17 @@ import { BackToSavedQueriesButton } from './BlockStudio';
 import { SavedQueryListRow, type SavedQueryRow } from './SavedQueriesHome';
 import { themes } from '../../themes/notebook-theme';
 
+/** The text of rendered markup: tags removed until none are left. */
+const textOf = (html: string): string => {
+  let text = html;
+  let before;
+  do {
+    before = text;
+    text = text.replace(/<[^>]*>/g, '');
+  } while (text !== before);
+  return text;
+};
+
 /**
  * Power BI runs 2 and 3: the title of a row in Saved queries did not open the query (only Review or Open did),
  * and the saved query page's way back could not be clicked by name: it was one of three buttons called
@@ -67,7 +78,7 @@ describe("the saved query page's way back", () => {
     expect(onClick).toHaveBeenCalledTimes(1);
     const html = renderToStaticMarkup(tree);
     // It still reads "Saved queries", inside the name it is found by.
-    expect(html.replace(/<[^>]+>/g, '').trim()).toBe('Saved queries');
+    expect(textOf(html).trim()).toBe('Saved queries');
     expect(html.match(/aria-label="Back to Saved queries"/g)).toHaveLength(1);
   });
 });

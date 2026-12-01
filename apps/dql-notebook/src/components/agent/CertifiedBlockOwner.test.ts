@@ -4,6 +4,17 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { themes } from '../../themes/notebook-theme';
 import type * as PanelModule from './UnifiedAgentRunPanel';
 
+/** The text of rendered markup: tags removed until none are left. */
+const textOf = (html: string): string => {
+  let text = html;
+  let before;
+  do {
+    before = text;
+    text = text.replace(/<[^>]*>/g, '');
+  } while (text !== before);
+  return text;
+};
+
 let certifiedBlockSourceFromRun: typeof PanelModule.certifiedBlockSourceFromRun;
 let CertifiedBlockSource: typeof PanelModule.CertifiedBlockSource;
 let savedQueryPathForName: typeof PanelModule.savedQueryPathForName;
@@ -91,7 +102,7 @@ describe("a Certified answer's saved query opens from its name (Power BI runs 2 
     link?.props.onClick?.();
     expect(onOpen).toHaveBeenCalledTimes(1);
     const markup = renderToStaticMarkup(tree);
-    expect(markup.replace(/<[^>]+>/g, '')).toBe('from Net revenue by nation, 1997 · Owner: DATA_LEAD');
+    expect(textOf(markup)).toBe('from Net revenue by nation, 1997 · Owner: DATA_LEAD');
     expect(markup).toContain('title="Open the saved query Net revenue by nation, 1997"');
     expect(renderToStaticMarkup(createElement(CertifiedBlockSource, { source, t: themes.paper }))).not.toContain('<button');
   });
