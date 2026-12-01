@@ -245,11 +245,44 @@ export function plainFilter(where: string): string | null {
   return more > 0 ? `${shown.join(', ')} and ${more} more condition${more === 1 ? '' : 's'}` : listWords(shown);
 }
 
+/** What a run of the saved query showed: the rows it shows, and whether there were more than that. */
+export interface SavedQueryRunRows {
+  shown: number;
+  /** More rows than are shown: the result was cut. */
+  cut?: boolean;
+}
+
+/**
+ * Ask runs its statement for one row more than it shows (`LIMIT 501` to show 500), to tell whether there were more:
+ * a check of its own, kept on a saved Ask answer, never a limit anyone asked for. A LIMIT one past a round hundred
+ * (101, 501, 1001) is read as that check.
+ */
+export function isRowCheckLimit(limit: number): boolean {
+  return Number.isSafeInteger(limit) && limit > 100 && (limit - 1) % 100 === 0;
+}
+
+/**
+ * What a statement's LIMIT adds to How it's worked out. Ask's one-row-more check says nothing unless a run shows
+ * the rows were cut, and then the rows shown, never the check's number (V18 p9: "the first 501" for 25 nations).
+ * A LIMIT someone wrote (a top 10) is said as before, unless a run shows it cut nothing.
+ */
+export function rowLimitWords(limit: number, run?: SavedQueryRunRows): string {
+  const shown = run && Number.isFinite(run.shown) && run.shown >= 0 ? Math.floor(run.shown) : undefined;
+  if (isRowCheckLimit(limit)) {
+    if (shown === undefined || !(run!.cut || shown >= limit)) return '';
+    const kept = Math.min(shown, limit - 1);
+    return ` (only the first ${kept.toLocaleString('en-US')} ${kept === 1 ? 'row is' : 'rows are'} shown; there are more)`;
+  }
+  if (shown !== undefined && !run!.cut && shown < limit) return '';
+  return ` (the first ${limit})`;
+}
+
 /**
  * One line, in plain words, on how a saved query's result is worked out: the tables it reads, the rows it keeps,
- * and what one row of the result is. Null when there is no SQL to read.
+ * and what one row of the result is. `run` is what its last run showed, when it has run. Null when there is no
+ * SQL to read.
  */
-export function howItsWorkedOut(sql: string): string | null {
+export function howItsWorkedOut(sql: string, run?: SavedQueryRunRows): string | null {
   const text = withoutComments(sql).replace(/\s+/g, ' ').trim().replace(/;\s*$/, '');
   if (!text) return null;
   const steps = /^with\b/i.test(text)
@@ -286,7 +319,7 @@ export function howItsWorkedOut(sql: string): string | null {
     parts.push('and lists those rows');
   }
   const sentence = parts.length > 2 ? `${parts.slice(0, -1).join(', ')}, ${parts[parts.length - 1]}` : parts.join(', ');
-  return `${sentence}${limit ? ` (the first ${limit})` : ''}.`;
+  return `${sentence}${limit ? rowLimitWords(Number(limit), run) : ''}.`;
 }
 
 /** A saved query built from metrics, in the same plain words. */

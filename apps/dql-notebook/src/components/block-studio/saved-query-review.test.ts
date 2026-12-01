@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { answerShortName, howItsWorkedOut, howSemanticIsWorkedOut, plainFilter, savedQueryChecks, sqlAnswerShape } from './saved-query-review';
+import { answerShortName, howItsWorkedOut, howSemanticIsWorkedOut, isRowCheckLimit, plainFilter, rowLimitWords, savedQueryChecks, sqlAnswerShape } from './saved-query-review';
 
 /** The trust flow approved 2026-11-27: a saved query's page says how it is worked out, and lists its checks. */
 describe('how a saved query is worked out, in one line', () => {
@@ -34,6 +34,41 @@ describe('how a saved query is worked out, in one line', () => {
     expect(howItsWorkedOut('  -- nothing\n ')).toBeNull();
     expect(howSemanticIsWorkedOut({ metrics: ['revenue', 'orders'], dimensions: ['store'], timeDimension: 'month' }))
       .toBe('Works out revenue and orders from the certified metrics, one row per store and month.');
+  });
+});
+
+describe("a row limit in How it's worked out (V18 p9)", () => {
+  // The order-year answer saved from Ask: Ask's statement keeps its one-row-more check, LIMIT 501.
+  const ORDER_YEAR = 'SELECT NATION, SUM(NET_REVENUE) AS NET_REVENUE FROM ZLENS_REVIEW.TPCH.TPCH_REVENUE WHERE ORDER_YEAR = 1997 GROUP BY NATION ORDER BY NET_REVENUE DESC NULLS LAST\nLIMIT 501';
+  const SAID = 'Reads TPCH_REVENUE, keeps the rows where ORDER_YEAR is 1997, and gives one row per NATION.';
+
+  it("never says Ask's 501: not before a run, and not when the rows came back shorter", () => {
+    expect(howItsWorkedOut(ORDER_YEAR)).toBe(SAID);
+    expect(howItsWorkedOut(ORDER_YEAR, { shown: 25 })).toBe(SAID);
+    expect(howItsWorkedOut(ORDER_YEAR, { shown: 500 })).toBe(SAID);
+    expect(howItsWorkedOut(ORDER_YEAR)).not.toContain('501');
+  });
+
+  it('says plainly when the rows were cut, with the rows shown', () => {
+    expect(howItsWorkedOut(ORDER_YEAR, { shown: 500, cut: true }))
+      .toBe('Reads TPCH_REVENUE, keeps the rows where ORDER_YEAR is 1997, and gives one row per NATION (only the first 500 rows are shown; there are more).');
+    // A run that showed every row of the statement still never names the check's extra row.
+    expect(howItsWorkedOut(ORDER_YEAR, { shown: 501 })).toContain('(only the first 500 rows are shown; there are more)');
+    expect(howItsWorkedOut('SELECT id FROM big LIMIT 1001', { shown: 1000, cut: true })).toBe('Reads big, and lists those rows (only the first 1,000 rows are shown; there are more).');
+  });
+
+  it("keeps a LIMIT someone wrote, unless a run shows it cut nothing", () => {
+    expect(howItsWorkedOut('SELECT name FROM players ORDER BY points DESC LIMIT 10')).toBe('Reads players, and lists those rows (the first 10).');
+    expect(howItsWorkedOut('SELECT name FROM players ORDER BY points DESC LIMIT 10', { shown: 10 })).toBe('Reads players, and lists those rows (the first 10).');
+    expect(howItsWorkedOut('SELECT name FROM players ORDER BY points DESC LIMIT 10', { shown: 7 })).toBe('Reads players, and lists those rows.');
+    expect(howItsWorkedOut('SELECT name FROM players LIMIT 500', { shown: 500, cut: true })).toBe('Reads players, and lists those rows (the first 500).');
+  });
+
+  it('reads a LIMIT one past a round hundred as the check', () => {
+    expect([101, 501, 1001, 10001].every(isRowCheckLimit)).toBe(true);
+    expect([1, 10, 25, 100, 500, 502, 1000].some(isRowCheckLimit)).toBe(false);
+    expect(rowLimitWords(501)).toBe('');
+    expect(rowLimitWords(501, { shown: 1, cut: true })).toBe(' (only the first 1 row is shown; there are more)');
   });
 });
 

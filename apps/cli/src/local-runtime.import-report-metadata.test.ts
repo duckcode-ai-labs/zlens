@@ -119,6 +119,11 @@ describe("a .pbix import's draft metadata (M9)", () => {
     const session = await importPbix(root, { domain: 'finance' });
     expect(domainsOf(session)).toEqual(['finance']);
     expect(session.candidates.every((candidate) => candidate.fromReport?.domainFrom === 'import')).toBe(true);
+    // The domain is each draft's Domain, not one of its Tags too (V18 p9).
+    for (const candidate of session.candidates) {
+      expect(candidate.tags).not.toContain('finance');
+      expect(candidate.dqlSource).toContain('domain = "finance"');
+    }
   }, 60_000);
 
   it('takes an existing project domain the report fits over the AI\'s, the same on every import', async () => {
@@ -164,5 +169,79 @@ describe("a .pbix import's draft metadata (M9)", () => {
     expect(candidate.name).toMatch(/^total_net_revenue_\d$/);
     expect(candidate.domain).toBe('revenue-1');
     expect(candidate.fromReport).toBeUndefined();
+  }, 60_000);
+});
+
+/**
+ * V18 p9, Import › Paste SQL: the tester typed "finance" in Domain for two statements. Both drafts got the AI's
+ * domain "revenue", and "finance" went into their Tags. A domain the person gives is every draft's domain and is
+ * not a tag; AI's domain is used only when the box is left empty (or says "auto").
+ */
+describe("the Import screen's Domain on pasted SQL (V18 p9)", () => {
+  const TWO_STATEMENTS = [
+    'SELECT NATION, SUM(NET_REVENUE) AS NET_REVENUE FROM ANALYTICS.TPCH.TPCH_REVENUE WHERE SHIP_YEAR = 1996 GROUP BY NATION ORDER BY NET_REVENUE DESC;',
+    'SELECT SHIP_YEAR, SUM(LINE_ITEMS) AS LINE_ITEMS FROM ANALYTICS.TPCH.TPCH_REVENUE GROUP BY SHIP_YEAR ORDER BY SHIP_YEAR;',
+  ].join('\n');
+  const paste = (root: string, domain?: string) => createDqlGenerationSessionForProject(root, {
+    inputMode: 'paste',
+    sourceKind: 'raw-sql',
+    sources: [{ path: 'pasted.sql', content: TWO_STATEMENTS }],
+    ...(domain !== undefined ? { domain } : {}),
+    owner: 'DATA_LEAD',
+    provider: 'openai',
+    persistence: 'session-only',
+  });
+
+  it('files every draft under the typed domain, whatever domain AI says, and keeps it out of Tags', async () => {
+    const root = project();
+    const model = stubModel();
+    const session = await paste(root, 'finance');
+    expect(session.candidates).toHaveLength(2);
+    // AI was asked and wrote the drafts up, with a domain of its own each time.
+    expect(model.said).toHaveLength(2);
+    expect(session.candidates.every((candidate) => candidate.generationMode === 'ai')).toBe(true);
+    expect(domainsOf(session)).toEqual(['finance']);
+    expect(session.defaults.domain).toBe('finance');
+    for (const candidate of session.candidates) {
+      expect(candidate.dqlSource).toContain('domain = "finance"');
+      expect(candidate.tags).not.toContain('finance');
+      expect(candidate.tags).toContain('review-required');
+    }
+  }, 60_000);
+
+  it('keeps a typed domain as written for the drafts (Net Revenue → net-revenue)', async () => {
+    const root = project();
+    stubModel();
+    const session = await paste(root, 'Net Revenue');
+    expect(domainsOf(session)).toEqual(['net-revenue']);
+    for (const candidate of session.candidates) expect(candidate.tags.some((tag) => tag.replace(/[^a-z]/g, '') === 'netrevenue')).toBe(false);
+  }, 60_000);
+
+  for (const left of ['', 'auto', 'AUTO ']) {
+    it(`lets AI place each draft when the box is ${left.trim() ? `"${left}"` : 'empty'}`, async () => {
+      const root = project();
+      stubModel();
+      const session = await paste(root, left);
+      expect(session.defaults.domain).toBe('imported');
+      // Each draft took the AI's domain for it (the model says a different one on every call).
+      expect(session.candidates.map((candidate) => candidate.domain).sort()).toEqual(['revenue-1', 'revenue-2']);
+      for (const candidate of session.candidates) expect(candidate.tags).not.toContain(candidate.domain);
+    }, 60_000);
+  }
+
+  it('keeps the typed domain with no AI model too, and out of Tags', async () => {
+    const root = project({ ai: false });
+    const session = await createDqlGenerationSessionForProject(root, {
+      inputMode: 'paste',
+      sourceKind: 'raw-sql',
+      sources: [{ path: 'pasted.sql', content: TWO_STATEMENTS }],
+      domain: 'tpch',
+      owner: 'DATA_LEAD',
+      provider: 'deterministic',
+      persistence: 'session-only',
+    });
+    expect(domainsOf(session)).toEqual(['tpch']);
+    // TPCH_REVENUE's schema word is the domain here: it is not repeated as a tag.
+    for (const candidate of session.candidates) expect(candidate.tags).not.toContain('tpch');
   }, 60_000);
 });

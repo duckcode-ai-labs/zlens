@@ -3260,7 +3260,14 @@ export function BlockDetailView({
     document.addEventListener('keydown', escape);
     return () => { document.removeEventListener('mousedown', close); document.removeEventListener('keydown', escape); };
   }, [menuOpen]);
-  const workedOut = semanticFields ? howSemanticIsWorkedOut(semanticFields) : howItsWorkedOut(queryBody);
+  // What the last run showed, so a row limit is said only when it cut rows (V18 p9: "(the first 501)" for 25 rows).
+  const runRows = preview
+    ? {
+        shown: preview.result.rows.length,
+        cut: (preview.result as { truncated?: boolean }).truncated === true || (preview.result.rowCount ?? preview.result.rows.length) > preview.result.rows.length,
+      }
+    : lastRun ? { shown: lastRun.rowCount } : undefined;
+  const workedOut = semanticFields ? howSemanticIsWorkedOut(semanticFields) : howItsWorkedOut(queryBody, runRows);
   const checks = savedQueryChecks({
     ran: Boolean(preview || lastRun),
     runFailed,
@@ -4388,22 +4395,50 @@ function sessionMemory(): DomainMemory | undefined {
   }
 }
 
+// The Domain as last left on this page, for a browser that keeps no session storage: Import opened again must not
+// go back to "auto" (V18 p9).
+let importDomainLeft = '';
+
 /** The Import screen's Domain as the person last left it this session; empty ("auto") when they never set one. */
 export function rememberedImportDomain(storage: DomainMemory | undefined = sessionMemory()): string {
   try {
-    return storage?.getItem(IMPORT_DOMAIN_KEY) ?? '';
+    const stored = storage?.getItem(IMPORT_DOMAIN_KEY);
+    if (typeof stored === 'string') return stored;
   } catch {
-    return '';
+    // Storage refused: the page's own memory.
   }
+  return importDomainLeft;
 }
 
 export function rememberImportDomain(domain: string, storage: DomainMemory | undefined = sessionMemory()): void {
+  importDomainLeft = domain.trim() ? domain : '';
   try {
     if (domain.trim()) storage?.setItem(IMPORT_DOMAIN_KEY, domain);
     else storage?.removeItem(IMPORT_DOMAIN_KEY);
   } catch {
-    // Not kept: the next import starts on "auto".
+    // Kept only in the page's memory.
   }
+}
+
+/** The domain an import was given on the Import screen, as the server filed it; empty when it was left to auto. */
+export function importSessionDomain(session: { defaults?: { domain?: string } } | null | undefined): string {
+  const domain = session?.defaults?.domain?.trim() ?? '';
+  return /^(?:imported|auto)$/i.test(domain) ? '' : domain;
+}
+
+/** A domain as an import files it: "Net Revenue" and "net-revenue" are one domain. */
+function importDomainKey(domain: string): string {
+  return domain.trim().toLowerCase().replace(/[^a-z0-9/_-]+/g, '-').replace(/^\/+|\/+$/g, '');
+}
+
+/**
+ * What the Domain box shows once an import is open: the domain that import was given, so Source › Edit says what its
+ * drafts are filed under (V18 p9: it went back to "auto" after "finance"); else what the box holds.
+ */
+export function importDomainBoxValue(current: string, session: { defaults?: { domain?: string } } | null | undefined): string {
+  const given = importSessionDomain(session);
+  if (!given || importDomainKey(current) === importDomainKey(given)) return current;
+  return given;
 }
 
 export function BlockStudioImportWorkspace({
@@ -4594,6 +4629,13 @@ export function BlockStudioImportWorkspace({
   useEffect(() => {
     setSourceOpen(!session?.candidates.length);
   }, [session?.id, session?.candidates.length]);
+
+  // An open import's Domain box says the domain its drafts were given, also after Import is opened again.
+  useEffect(() => {
+    const next = importDomainBoxValue(domain, session);
+    if (next !== domain) setDomain(next);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [session?.id]);
 
   useEffect(() => {
     if (!session) {

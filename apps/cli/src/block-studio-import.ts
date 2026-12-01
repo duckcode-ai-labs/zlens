@@ -330,7 +330,8 @@ export function planBlockStudioImport(
 
   const now = new Date().toISOString();
   const defaults = {
-    domain: sanitizeDomain(options.domain || 'imported'),
+    // "auto" (the Domain box's placeholder, typed) is no domain, as an empty box is.
+    domain: importDomainChosen(options.domain) ? sanitizeDomain(options.domain!) : 'imported',
     owner: options.owner?.trim() ?? '',
     tags: normalizeTags(['imported', 'raw-sql', ...(options.tags ?? [])]),
   };
@@ -2092,8 +2093,11 @@ export function savedQueryProjectDomain(projectRoot: string, input: { source: st
   return fittingProjectDomain(withSavedQueryDomains(project ?? readProjectDomains(projectRoot)), { tables, words: (input.words ?? []).filter(Boolean) });
 }
 
-/** Whether the person named a domain on the Import screen: not blank, and not the default the import falls back to. */
-function importDomainChosen(domain: string | undefined): boolean {
+/**
+ * Whether the person named a domain on the Import screen (or in a `-- domain:` header): not blank, and not the
+ * default the import falls back to. Such a domain is every draft's: AI never replaces it (V18 p9).
+ */
+export function importDomainChosen(domain: string | undefined): boolean {
   const written = domain?.trim().toLowerCase() ?? '';
   return Boolean(written) && written !== 'imported' && written !== 'auto';
 }

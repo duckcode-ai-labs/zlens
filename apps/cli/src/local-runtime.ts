@@ -865,7 +865,7 @@ import {
   type DqlCandidateRecommendedAction,
   type DqlParameterDecision,
 } from './block-studio-import.js';
-import { blockQueryText, findImportedReportDraft, findImportedWorksheet, importDomainName, readBlockStudioImportCalculations, readProjectDomains, savedQueryProjectDomain } from './block-studio-import.js';
+import { blockQueryText, findImportedReportDraft, findImportedWorksheet, importDomainChosen, importDomainName, readBlockStudioImportCalculations, readProjectDomains, savedQueryProjectDomain } from './block-studio-import.js';
 import { existingDomainFor, type ProjectDomains } from './bi-import/report-domain.js';
 import { buildReportPageApp, reportPageSavedQuery, reuseImportCandidate } from './migrate-page-app.js';
 import { comparisonLayer, compareOptionProblem, ComparisonStopped, ExportRefused, MAX_EXPORT_ROWS, queryFingerprint, runComparison } from './report-match/run.js';
@@ -46300,7 +46300,10 @@ async function processDqlGenerationSessionForProject(
       });
       if (aiPatch) {
         // A Power BI visual's draft keeps the name, domain and entities the report gave it (M9): AI writes only its description.
-        patch = mergeDqlGenerationPatch(patch, candidate.fromReport ? reportDraftAiPatch(aiPatch) : aiPatch, candidate, evidence);
+        // A domain the person gave (the Import screen's, or a `-- domain:` header) stays every draft's domain: AI's
+        // domain is used only when they left it to auto (V18 p9: "finance" was typed, both drafts got "revenue").
+        const aiWrites = candidate.fromReport ? reportDraftAiPatch(aiPatch) : importDomainGiven(candidate.domain) ? withoutAiDomain(aiPatch) : aiPatch;
+        patch = mergeDqlGenerationPatch(patch, aiWrites, candidate, evidence);
         generatorName = provider.name;
         generationMode = 'ai';
       }
@@ -46319,7 +46322,7 @@ async function processDqlGenerationSessionForProject(
       domain: patch.domain,
       description: patch.description,
       owner: patch.owner,
-      tags: patch.tags,
+      tags: tagsWithoutDomain(patch.tags, patch.domain ?? candidate.domain),
       terms: patch.terms,
       pattern: patch.pattern,
       grain: patch.grain,
@@ -48357,16 +48360,16 @@ function dqlGenerationBusinessTags(
   const sourceTokens = candidate.lineage.sourceTables
     .flatMap((table) => table.split('.').slice(-2))
     .flatMap((part) => part.split(/[_\s.-]+/));
+  // The domain is the draft's Domain, not one of its tags (V18 p9).
   const tags = [
     ...candidate.tags.filter((tag) => !generic.has(tag)),
-    domain,
     ...sourceTokens,
     'review-required',
   ].map((tag) => tag.trim().toLowerCase())
     .filter((tag) => tag.length > 1 && !generic.has(tag) && !stopTags.has(tag))
     .map((tag) => tag.replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, ''))
     .filter(Boolean);
-  return Array.from(new Set(tags)).slice(0, 12);
+  return tagsWithoutDomain(Array.from(new Set(tags)), domain)!.slice(0, 12);
 }
 
 function deterministicDqlGenerationContext(
@@ -48605,12 +48608,20 @@ function splitDqlGenerationSqlList(value: string): string[] {
   return parts.map((part) => part.trim()).filter(Boolean);
 }
 
+/**
+ * Whether an imported draft's domain is one the person gave (the Import screen's, or a `-- domain:` header), not the
+ * import's fallback: "", "imported", "auto" (the box's placeholder, typed) or the old "general".
+ */
+function importDomainGiven(domain: string | undefined): boolean {
+  return importDomainChosen(domain) && domain!.trim().toLowerCase() !== 'general';
+}
+
 function inferDqlGenerationDomain(candidate: BlockStudioImportCandidate): string {
   const current = candidate.domain?.trim();
-  if (current && current !== 'imported' && current !== 'general') return current;
+  if (current && importDomainGiven(current)) return current;
   const firstTable = candidate.lineage.sourceTables[0];
   const schema = firstTable?.split('.').filter(Boolean).slice(-2, -1)[0];
-  return schema?.replace(/[^a-z0-9/_-]+/gi, '-').toLowerCase() || current || 'imported';
+  return schema?.replace(/[^a-z0-9/_-]+/gi, '-').toLowerCase() || (current && importDomainChosen(current) ? current : 'imported');
 }
 
 async function buildAiDqlGenerationPatch(
@@ -48773,6 +48784,23 @@ function mergeGroundedDqlGenerationTerms(
  */
 function reportDraftAiPatch(aiPatch: DqlGenerationPatch): DqlGenerationPatch {
   return aiPatch.description ? { description: aiPatch.description } : {};
+}
+
+/** What AI may change on a draft whose domain the person gave: everything it may write but the domain. */
+function withoutAiDomain(aiPatch: DqlGenerationPatch): DqlGenerationPatch {
+  const { domain: _domain, ...rest } = aiPatch;
+  return rest;
+}
+
+/**
+ * A draft's tags without its domain: the domain is the draft's Domain, never one of its Tags too (V18 p9: the
+ * typed domain "finance" showed in Tags while the Domain said "revenue").
+ */
+function tagsWithoutDomain(tags: string[] | undefined, domain: string | undefined): string[] | undefined {
+  if (!tags) return tags;
+  const key = (value: string) => value.trim().toLowerCase().replace(/[^a-z0-9]+/g, '');
+  const domainKey = key(domain ?? '');
+  return domainKey ? tags.filter((tag) => key(tag) !== domainKey) : tags;
 }
 
 function mergeDqlGenerationPatch(

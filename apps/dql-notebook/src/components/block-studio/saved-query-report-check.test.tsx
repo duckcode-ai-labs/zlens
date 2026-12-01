@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { BlockDetailView, certificationReceiptTechnical, CERTIFIER_NOT_RECORDED, IMPORT_SOURCE_EXPORT_HINT, importHistoryCountWords, importSourceUploadNote, receiptMoment, rememberedImportDomain, rememberImportDomain, rowsWords, savedQueryLastRunWords } from './BlockStudio';
+import { BlockDetailView, certificationReceiptTechnical, CERTIFIER_NOT_RECORDED, IMPORT_SOURCE_EXPORT_HINT, importDomainBoxValue, importHistoryCountWords, importSessionDomain, importSourceUploadNote, receiptMoment, rememberedImportDomain, rememberImportDomain, rowsWords, savedQueryLastRunWords } from './BlockStudio';
 import { CertificationReportLines, certificationReportView, comparedSinceCertified, DIFFERS_SINCE_CERTIFIED, DiffersSinceCertifiedBadge, queryReportMatchKey, RECEIPT_REBUILT_NOTE, receiptLineDay, receiptLineWords, reportCheckStatusWords, reportLineMoment, reportLineOnViewerClock, reportMatchReceipt, statusForQuery, wordsOnViewerClock } from './SavedQueryReportCheck';
 import { ComparisonResult, comparisonVerdictLine, recordedWords } from './ReportComparePanel';
 import { SavedQueryReportCheck } from './SavedQueryReportCheck';
@@ -150,6 +150,32 @@ describe('V18 p8: the small things around Import and the saved query page', () =
     // No storage, or storage that throws: "auto".
     expect(rememberedImportDomain(undefined)).toBe('');
     expect(rememberedImportDomain({ getItem: () => { throw new Error('blocked'); }, setItem: () => undefined, removeItem: () => undefined })).toBe('');
+  });
+
+  it('keeps a typed Import Domain on the page when the browser keeps no session storage (V18 p9)', () => {
+    const refused = { getItem: () => { throw new Error('blocked'); }, setItem: () => { throw new Error('blocked'); }, removeItem: () => { throw new Error('blocked'); } };
+    rememberImportDomain('finance', refused);
+    // Import opened again: still "finance", not "auto".
+    expect(rememberedImportDomain(refused)).toBe('finance');
+    expect(rememberedImportDomain(undefined)).toBe('finance');
+    rememberImportDomain('', refused);
+    expect(rememberedImportDomain(refused)).toBe('');
+  });
+
+  it("shows an open import's domain in the Domain box, as its drafts were filed (V18 p9)", () => {
+    const session = (domain: string) => ({ defaults: { domain, owner: 'DATA_LEAD', tags: [] } });
+    // The tester's case: "finance" typed, drafts made, then Source › Edit with the box back on "auto".
+    expect(importSessionDomain(session('finance'))).toBe('finance');
+    expect(importDomainBoxValue('', session('finance'))).toBe('finance');
+    // What the person typed stays as typed when it is the same domain.
+    expect(importDomainBoxValue('finance', session('finance'))).toBe('finance');
+    expect(importDomainBoxValue('Net Revenue', session('net-revenue'))).toBe('Net Revenue');
+    // An import left to auto changes nothing in the box.
+    for (const left of ['imported', 'auto', '']) {
+      expect(importSessionDomain(session(left))).toBe('');
+      expect(importDomainBoxValue('sales', session(left))).toBe('sales');
+    }
+    expect(importDomainBoxValue('sales', null)).toBe('sales');
   });
 
   it('says a compare ran the saved query, instead of "Not run yet"', () => {
