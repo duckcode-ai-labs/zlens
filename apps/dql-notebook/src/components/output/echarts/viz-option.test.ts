@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { QueryResult } from '../../../store/types';
 import { DQL_SERIES_DARK, DQL_SERIES_LIGHT } from '../chart-palettes';
-import { axisTickLabel, buildVizOption, chronological, chronologicalOrder, DEFAULT_MAX_CATEGORIES, fitBarRows, MAX_SERIES, MIN_BAR_ROW_PX } from './viz-option';
+import { axisTickLabel, buildVizOption, chronological, chronologicalOrder, DEFAULT_MAX_CATEGORIES, fitBarRows, LEGEND_ROW_PX, LEGEND_TEXT_MAX_PX, MAX_SERIES, MIN_BAR_ROW_PX, sideLegendWidth } from './viz-option';
 import { renderOptionToSvg } from './EChartsChart';
 
 const monthly: QueryResult = {
@@ -354,5 +354,110 @@ describe('how many categories a chart draws (new-user test V18 p8: a notebook ch
     const line = buildVizOption({ chartType: 'line', result: monthly, themeMode: 'paper', config: { chart: 'line', xLabel: 'Month' } })!.option as any;
     expect([line.xAxis.name, line.yAxis.name]).toEqual(['Month', undefined]);
     expect(line.grid).toMatchObject({ left: 8, bottom: 28 });
+  });
+});
+
+// New-user test V18 p10: on a Grouped Bar of two measures by nation, Legend = Left drew "NET REVENUE M" and
+// "LINE ITEMS K" over BRAZIL and the first bars.
+describe('a legend beside the chart gets its own room', () => {
+  const NATIONS = ['ALGERIA', 'ARGENTINA', 'BRAZIL', 'CANADA', 'CHINA'];
+  const twoMeasures: QueryResult = {
+    columns: ['NATION', 'NET_REVENUE_M', 'LINE_ITEMS_K'],
+    rows: NATIONS.map((NATION, index) => ({ NATION, NET_REVENUE_M: 1333.63 - index * 5, LINE_ITEMS_K: 36 + (index % 2) })),
+    rowCount: NATIONS.length,
+    executionTime: 1,
+  };
+  const twoLines: QueryResult = {
+    columns: ['order_month', 'revenue', 'cost'],
+    rows: monthly.rows.map((row) => ({ order_month: row.order_month, revenue: row.revenue, cost: Number(row.revenue) / 2 })),
+    rowCount: 4,
+    executionTime: 1,
+  };
+  const legendWidth = sideLegendWidth(['NET REVENUE M', 'LINE ITEMS K']);
+  const built = (chartType: 'grouped-bar' | 'bar' | 'line', result: QueryResult, extra: Record<string, unknown>) =>
+    buildVizOption({ chartType, result, themeMode: 'paper', config: { chart: chartType, ...extra } as never, animate: false })!;
+  const grid = (output: ReturnType<typeof built>) => (output.option as any).grid as { left: number; right: number; top: number; bottom: number };
+  /** The right edge of the legend's box as drawn, from its background rect: `M-5 -5l<width> 0` at translate(<x> …). */
+  const drawnLegendRight = (output: ReturnType<typeof built>) => {
+    const svg = renderOptionToSvg(output, 600, 264);
+    const box = /<path d="M-5 -5l([\d.]+) 0[^"]*"[^>]*transform="translate\(([\d.]+) /.exec(svg);
+    expect(box, 'legend box').not.toBeNull();
+    return Number(box![2]) - 5 + Number(box![1]);
+  };
+
+  it('moves the plot and its labels right of a left legend: horizontal bars, vertical bars and lines', () => {
+    const cases = [
+      built('grouped-bar', twoMeasures, { x: 'NATION', legendPosition: 'left' }),
+      built('bar', twoMeasures, { x: 'NATION', y: 'NET_REVENUE_M', metrics: ['NET_REVENUE_M', 'LINE_ITEMS_K'], orientation: 'vertical', legendPosition: 'left' }),
+      built('line', twoLines, { x: 'order_month', legendPosition: 'left' }),
+    ];
+    for (const output of cases) {
+      expect((output.option as any).legend).toMatchObject({ show: true, orient: 'vertical', left: 0 });
+      // The grid's left edge is where the axis labels start (containLabel): after the legend and a gap.
+      expect(grid(output).left).toBeGreaterThanOrEqual(sideLegendWidth((output.option as any).series.map((entry: { name: string }) => entry.name)) + 8);
+      expect(drawnLegendRight(output)).toBeLessThan(grid(output).left);
+    }
+    expect(grid(cases[0]!).left).toBe(8 + legendWidth + 8);
+    // The names have the width the room was made for, so the legend is never wider than its room.
+    expect((cases[0]!.option as any).legend.textStyle).toMatchObject({ width: legendWidth - 25, overflow: 'truncate' });
+  });
+
+  it('keeps room for a left axis title too, and for a right legend on the right', () => {
+    const titled = built('grouped-bar', twoMeasures, { x: 'NATION', legendPosition: 'left', xLabel: 'Nation' });
+    expect(grid(titled).left).toBe(28 + legendWidth + 8);
+    const right = built('grouped-bar', twoMeasures, { x: 'NATION', legendPosition: 'right' });
+    expect(grid(right)).toMatchObject({ left: 8, right: 24 + legendWidth + 8 });
+    expect((right.option as any).legend).toMatchObject({ orient: 'vertical', right: 0 });
+    const svg = renderOptionToSvg(right, 600, 264);
+    const legendLeft = Number(/<path d="M-5 -5l[\d.]+ 0[^"]*"[^>]*transform="translate\(([\d.]+) /.exec(svg)![1]) - 5;
+    expect(legendLeft).toBeGreaterThan(600 - grid(right).right);
+  });
+
+  it('leaves a row under the chart for a bottom legend, and keeps the top legend and a one-series chart as they were', () => {
+    expect(grid(built('grouped-bar', twoMeasures, { x: 'NATION', legendPosition: 'bottom' }))).toMatchObject({ left: 8, right: 24, top: 16, bottom: 8 + LEGEND_ROW_PX });
+    expect(grid(built('grouped-bar', twoMeasures, { x: 'NATION', legendPosition: 'top' }))).toMatchObject({ left: 8, right: 24, top: 36, bottom: 8 });
+    expect(grid(built('grouped-bar', twoMeasures, { x: 'NATION' }))).toMatchObject({ left: 8, right: 24, top: 36, bottom: 8 });
+    const one = built('bar', twoMeasures, { x: 'NATION', y: 'NET_REVENUE_M', legendPosition: 'left' });
+    expect((one.option as any).legend.show).toBe(false);
+    expect(grid(one)).toMatchObject({ left: 8, right: 24, top: 16, bottom: 8 });
+  });
+
+  it('gives an App tile\'s legend the same room, and cuts a very long name instead of growing without end', () => {
+    const app = built('grouped-bar', twoMeasures, { x: 'NATION', style: { legend: 'left' }, valueLabels: 'auto' });
+    expect(grid(app).left).toBe(8 + legendWidth + 8);
+    const long: QueryResult = { ...twoMeasures, columns: ['NATION', 'NET_REVENUE_IN_MILLIONS_OF_LOCAL_CURRENCY_BEFORE_DISCOUNTS', 'LINE_ITEMS_K'], rows: twoMeasures.rows.map((row) => ({ NATION: row.NATION, NET_REVENUE_IN_MILLIONS_OF_LOCAL_CURRENCY_BEFORE_DISCOUNTS: row.NET_REVENUE_M, LINE_ITEMS_K: row.LINE_ITEMS_K })) };
+    const capped = built('grouped-bar', long, { x: 'NATION', legendPosition: 'left' });
+    expect((capped.option as any).legend.textStyle.width).toBe(LEGEND_TEXT_MAX_PX);
+    expect((capped.option as any).legend.tooltip).toEqual({ show: true });
+    expect(grid(capped).left).toBe(8 + LEGEND_TEXT_MAX_PX + 25 + 8);
+  });
+});
+
+// New-user test V18 p10: a plain Bar's Y shelf took one measure; a second replaced the first.
+describe('a Bar of the measures on a notebook chart\'s Y shelf', () => {
+  const twoMeasures: QueryResult = {
+    columns: ['NATION', 'NET_REVENUE_M', 'LINE_ITEMS_K'],
+    rows: [{ NATION: 'ALGERIA', NET_REVENUE_M: 1333.63, LINE_ITEMS_K: 37 }, { NATION: 'BRAZIL', NET_REVENUE_M: 1344.88, LINE_ITEMS_K: 37 }],
+    rowCount: 2,
+    executionTime: 1,
+  };
+
+  it('draws every measure on the shelf as its own bar, side by side, with a legend', () => {
+    const output = buildVizOption({ chartType: 'bar', result: twoMeasures, themeMode: 'paper', config: { chart: 'bar', x: 'NATION', y: 'NET_REVENUE_M', metrics: ['NET_REVENUE_M', 'LINE_ITEMS_K'] } })!;
+    expect(series(output.option).map((entry) => [entry.name, entry.type, entry.stack])).toEqual([['NET REVENUE M', 'bar', undefined], ['LINE ITEMS K', 'bar', undefined]]);
+    expect(series(output.option)[1].data).toEqual([37, 37]);
+    expect((output.option as any).legend.show).toBe(true);
+  });
+
+  it('draws one measure exactly as before', () => {
+    const before = buildVizOption({ chartType: 'bar', result: twoMeasures, themeMode: 'paper', config: { chart: 'bar', x: 'NATION', y: 'NET_REVENUE_M' }, animate: false })!;
+    const shelf = buildVizOption({ chartType: 'bar', result: twoMeasures, themeMode: 'paper', config: { chart: 'bar', x: 'NATION', y: 'NET_REVENUE_M', metrics: ['NET_REVENUE_M'] }, animate: false })!;
+    // The same drawing, apart from the renderer's per-instance class names.
+    const drawn = (output: typeof before) => renderOptionToSvg(output, 600, 264).replace(/zr\d+-cls-\d+/g, 'zr-cls');
+    expect(drawn(shelf)).toBe(drawn(before));
+    expect(series(before.option).map((entry) => entry.name)).toEqual(['NET REVENUE M']);
+    // Measures listed by some other contract, not led by the chosen value, leave the one value alone.
+    const other = buildVizOption({ chartType: 'bar', result: twoMeasures, themeMode: 'paper', config: { chart: 'bar', x: 'NATION', y: 'NET_REVENUE_M', metrics: ['LINE_ITEMS_K', 'NET_REVENUE_M'] } })!;
+    expect(series(other.option).map((entry) => entry.name)).toEqual(['NET REVENUE M']);
   });
 });

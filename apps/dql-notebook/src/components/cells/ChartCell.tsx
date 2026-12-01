@@ -7,6 +7,7 @@ import { classifyColumns } from '../../utils/semantic-fields';
 import { NoSemanticBindingNote } from './SemanticFieldPicker';
 import { CellEmptyState } from './CellEmptyState';
 import { ChartStyleFields } from '../output/ChartStyleFields';
+import { withDeclaredCurrencyOnly } from '../output/chart-helpers';
 
 interface ChartCellProps {
   cell: Cell;
@@ -69,6 +70,54 @@ function readDragPayload(dt: DataTransfer): DragPayload | null {
   }
 }
 
+/** Chart types whose Y shelf holds several measures, one series each: a Bar draws them side by side. */
+const MULTI_MEASURE_CHARTS: ReadonlySet<string> = new Set(['bar', 'grouped-bar', 'stacked-bar', 'line', 'area']);
+
+function takesSeveralMeasures(config: CellChartConfig): boolean {
+  return MULTI_MEASURE_CHARTS.has(String(config.chart ?? 'bar').toLowerCase().replace(/_/g, '-'));
+}
+
+/**
+ * The fields on a slot, in order. The Y shelf keeps its measures in `metrics`, the first also as `y`, which
+ * is how the chart reads a value shelf (viz-option.ts); one measure is just `y`, as before.
+ */
+export function slotColumns(config: CellChartConfig, slot: SlotKey['key']): string[] {
+  if (slot === 'y' && config.y && takesSeveralMeasures(config) && (config.metrics?.length ?? 0) > 1 && config.metrics![0] === config.y) {
+    return [...config.metrics!];
+  }
+  const value = config[slot];
+  return value ? [value] : [];
+}
+
+function yShelf(columns: string[]): Partial<CellChartConfig> {
+  return { y: columns[0], metrics: columns.length > 1 ? columns : undefined };
+}
+
+/** The settings once a field leaves a slot: the other measures on the Y shelf stay. */
+export function removeFromSlot(config: CellChartConfig, slot: SlotKey['key'], column: string): Partial<CellChartConfig> {
+  if (slot === 'y') return yShelf(slotColumns(config, 'y').filter((value) => value !== column));
+  return { [slot]: undefined };
+}
+
+/**
+ * The settings once a field lands on a slot. A measure on the Y shelf of a Bar, a line or an area joins the
+ * measures already there, and the Bar draws them side by side (new-user test V18 p10: a second measure
+ * replaced the first, so two series needed the Grouped Bar type). Anything else takes the slot, as before.
+ * A field dragged from another slot leaves that one.
+ */
+export function assignToSlot(
+  config: CellChartConfig,
+  slot: SlotKey['key'],
+  column: string,
+  { fromSlot, isMeasure }: { fromSlot?: SlotKey['key']; isMeasure: (column: string) => boolean },
+): Partial<CellChartConfig> {
+  const patch: Partial<CellChartConfig> = fromSlot && fromSlot !== slot ? removeFromSlot(config, fromSlot, column) : {};
+  if (slot !== 'y') return { ...patch, [slot]: column };
+  const current = slotColumns({ ...config, ...patch }, 'y');
+  const joins = takesSeveralMeasures(config) && isMeasure(column) && current.length > 0 && current.every(isMeasure);
+  return { ...patch, ...yShelf(joins ? (current.includes(column) ? current : [...current, column]) : [column]) };
+}
+
 export function ChartCell({ cell, cells, index, themeMode, onUpdate, initialTab = 'data' }: ChartCellProps) {
   const t: Theme = themes[themeMode];
   const config = cell.chartConfig ?? DEFAULT_CHART_CONFIG;
@@ -119,6 +168,8 @@ export function ChartCell({ cell, cells, index, themeMode, onUpdate, initialTab 
   const updateConfig = (patch: Partial<CellChartConfig>) => {
     onUpdate({ chartConfig: { ...config, ...patch } });
   };
+  const isMeasure = (column: string) => columnKinds.get(column) === 'measure';
+  const severalMeasures = takesSeveralMeasures(config);
 
   if (!cell.upstream || !result) {
     return (
@@ -237,8 +288,8 @@ export function ChartCell({ cell, cells, index, themeMode, onUpdate, initialTab 
             columns={measures}
             kinds={columnKinds}
             theme={t}
-            onPick={(col) => updateConfig({ y: col })}
-            pickHint="Y-axis"
+            onPick={(col) => updateConfig(assignToSlot(config, 'y', col, { isMeasure }))}
+            pickHint={severalMeasures ? 'add to the Y-axis' : 'set as Y-axis'}
           />
           <ColumnGroup
             label="Dimensions"
@@ -246,7 +297,7 @@ export function ChartCell({ cell, cells, index, themeMode, onUpdate, initialTab 
             kinds={columnKinds}
             theme={t}
             onPick={(col) => updateConfig({ x: col })}
-            pickHint="X-axis"
+            pickHint="set as X-axis"
           />
         </div>
 
@@ -273,16 +324,13 @@ export function ChartCell({ cell, cells, index, themeMode, onUpdate, initialTab 
                   key={slot.key}
                   slotKey={slot.key}
                   label={slot.label}
-                  value={config[slot.key]}
+                  values={slotColumns(config, slot.key)}
+                  addsMeasures={slot.key === 'y' && severalMeasures}
                   columns={result.columns}
                   kinds={columnKinds}
                   theme={t}
-                  onAssign={(column, fromSlot) => {
-                    const patch: Partial<CellChartConfig> = { [slot.key]: column };
-                    if (fromSlot && fromSlot !== slot.key) patch[fromSlot] = undefined;
-                    updateConfig(patch);
-                  }}
-                  onClear={() => updateConfig({ [slot.key]: undefined })}
+                  onAssign={(column, fromSlot) => updateConfig(assignToSlot(config, slot.key, column, { fromSlot, isMeasure }))}
+                  onRemove={(column) => updateConfig(removeFromSlot(config, slot.key, column))}
                 />
               ))}
             </div>
@@ -291,7 +339,7 @@ export function ChartCell({ cell, cells, index, themeMode, onUpdate, initialTab 
 
         {/* Right: live preview */}
         <div style={{ padding: 10, minWidth: 0, overflow: 'hidden' }}>
-          {renderChart(chartType, result, themeMode, config)}
+          {renderChart(chartType, withDeclaredCurrencyOnly(result, config), themeMode, config)}
         </div>
       </div>
     </div>
@@ -339,7 +387,7 @@ function ColumnGroup({
             onClick={() => onPick(col)}
             draggable
             onDragStart={(e) => writeDragPayload(e.dataTransfer, { column: col })}
-            title={`Drag to an axis slot, or click to set as ${pickHint}`}
+            title={`Drag to an axis slot, or click to ${pickHint}`}
             style={{
               display: 'flex',
               alignItems: 'center',
@@ -426,28 +474,36 @@ export function ChartBuilderTabs({ tab, onTab, theme, idPrefix = 'chart' }: { ta
   );
 }
 
+/**
+ * One axis slot. A slot holds one field; the Y shelf of a Bar, a line or an area (`addsMeasures`) lists every
+ * measure on it, each with its own ✕, and offers "+ add measure" under them.
+ */
 function AxisSlot({
   slotKey,
   label,
-  value,
+  values,
+  addsMeasures = false,
   columns,
   kinds,
   theme,
   onAssign,
-  onClear,
+  onRemove,
 }: {
   slotKey: SlotKey['key'];
   label: string;
-  value: string | undefined;
+  values: string[];
+  addsMeasures?: boolean;
   columns: string[];
   kinds: Map<string, ColumnKind>;
   theme: Theme;
   onAssign: (column: string, fromSlot?: SlotKey['key']) => void;
-  onClear: () => void;
+  onRemove: (column: string) => void;
 }) {
   const [open, setOpen] = useState(false);
   const [dragOver, setDragOver] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
+  const value = values[0];
+  const listed = addsMeasures && values.length > 0;
 
   useEffect(() => {
     if (!open) return;
@@ -473,9 +529,56 @@ function AxisSlot({
     onAssign(payload.column, payload.fromSlot);
     setOpen(false);
   };
+  const dropTarget = { onDragOver: handleDragOver, onDragEnter: handleDragOver, onDragLeave: handleDragLeave, onDrop: handleDrop };
 
-  const slotBorder = dragOver ? theme.accent : value ? `${theme.accent}77` : theme.cellBorder;
-  const slotBg = dragOver ? `${theme.accent}22` : value ? `${theme.accent}10` : theme.editorBg;
+  const filled = Boolean(value) && !listed;
+  const slotBorder = dragOver ? theme.accent : filled ? `${theme.accent}77` : theme.cellBorder;
+  const slotBg = dragOver ? `${theme.accent}22` : filled ? `${theme.accent}10` : theme.editorBg;
+  const slotStyle: React.CSSProperties = {
+    width: '100%',
+    display: 'flex',
+    alignItems: 'center',
+    gap: 6,
+    padding: '5px 8px',
+    background: slotBg,
+    border: `1px dashed ${slotBorder}`,
+    borderRadius: 4,
+    cursor: 'pointer',
+    color: filled ? theme.textPrimary : theme.textMuted,
+    fontFamily: theme.fontMono,
+    fontSize: 11,
+    textAlign: 'left',
+    transition: 'background 0.1s, border-color 0.1s',
+    boxSizing: 'border-box',
+  };
+  const chip = (column: string) => (
+    <>
+      <span
+        draggable
+        onDragStart={(e) => {
+          e.stopPropagation();
+          writeDragPayload(e.dataTransfer, { column, fromSlot: slotKey });
+        }}
+        style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flex: 1, cursor: 'grab', minWidth: 0 }}
+      >
+        <span style={{ color: kindColor(kinds.get(column) ?? 'dimension', theme), fontWeight: 700, width: 14 }}>
+          {kindIcon(kinds.get(column) ?? 'dimension')}
+        </span>
+        <span style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{column}</span>
+      </span>
+      <span
+        onClick={(e) => {
+          e.stopPropagation();
+          onRemove(column);
+          setOpen(false);
+        }}
+        title={listed ? `Remove ${column}` : 'Clear'}
+        style={{ color: theme.textMuted, fontSize: 10, padding: '0 4px', cursor: 'pointer' }}
+      >
+        ✕
+      </span>
+    </>
+  );
 
   return (
     <div ref={ref} style={{ position: 'relative' }}>
@@ -492,60 +595,26 @@ function AxisSlot({
       >
         {label}
       </div>
-      <button
-        onClick={() => setOpen((v) => !v)}
-        onDragOver={handleDragOver}
-        onDragEnter={handleDragOver}
-        onDragLeave={handleDragLeave}
-        onDrop={handleDrop}
-        style={{
-          width: '100%',
-          display: 'flex',
-          alignItems: 'center',
-          gap: 6,
-          padding: '5px 8px',
-          background: slotBg,
-          border: `1px dashed ${slotBorder}`,
-          borderRadius: 4,
-          cursor: 'pointer',
-          color: value ? theme.textPrimary : theme.textMuted,
-          fontFamily: theme.fontMono,
-          fontSize: 11,
-          textAlign: 'left',
-          transition: 'background 0.1s, border-color 0.1s',
-        }}
-      >
-        {value ? (
-          <>
-            <span
-              draggable
-              onDragStart={(e) => {
-                e.stopPropagation();
-                writeDragPayload(e.dataTransfer, { column: value, fromSlot: slotKey });
-              }}
-              style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flex: 1, cursor: 'grab', minWidth: 0 }}
+      {listed ? (
+        <div data-testid={`chart-slot-${slotKey}-list`} style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+          {values.map((column) => (
+            <div
+              key={column}
+              {...dropTarget}
+              style={{ ...slotStyle, cursor: 'default', color: theme.textPrimary, background: `${theme.accent}10`, border: `1px dashed ${theme.accent}77` }}
             >
-              <span style={{ color: kindColor(kinds.get(value) ?? 'dimension', theme), fontWeight: 700, width: 14 }}>
-                {kindIcon(kinds.get(value) ?? 'dimension')}
-              </span>
-              <span style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{value}</span>
-            </span>
-            <span
-              onClick={(e) => {
-                e.stopPropagation();
-                onClear();
-                setOpen(false);
-              }}
-              title="Clear"
-              style={{ color: theme.textMuted, fontSize: 10, padding: '0 4px' }}
-            >
-              ✕
-            </span>
-          </>
-        ) : (
-          <span>{dragOver ? 'drop to set' : '+ drop column'}</span>
-        )}
-      </button>
+              {chip(column)}
+            </div>
+          ))}
+          <button type="button" onClick={() => setOpen((v) => !v)} {...dropTarget} style={slotStyle}>
+            <span>{dragOver ? 'drop to add' : '+ add measure'}</span>
+          </button>
+        </div>
+      ) : (
+        <button onClick={() => setOpen((v) => !v)} {...dropTarget} style={slotStyle}>
+          {value ? chip(value) : <span>{dragOver ? 'drop to set' : '+ drop column'}</span>}
+        </button>
+      )}
       {open && (
         <div
           style={{
@@ -563,7 +632,7 @@ function AxisSlot({
             overflow: 'auto',
           }}
         >
-          {columns.map((col) => (
+          {(listed ? columns.filter((col) => kinds.get(col) === 'measure' && !values.includes(col)) : columns).map((col) => (
             <button
               key={col}
               onClick={() => {

@@ -1,5 +1,5 @@
 import type { QueryResult, CellChartConfig, ResultColumnMeta } from '../../store/types';
-import { formatChartValue } from '@zlens/core/apps/value-format';
+import { formatChartValue, isCurrencyOnlyByName } from '@zlens/core/apps/value-format';
 
 /**
  * Data-side chart helpers shared by the SVG charts in ChartOutput and the
@@ -155,6 +155,28 @@ export function chartNumericValue(value: unknown): number | null {
 /** The units contract for one column, when the result carries one. */
 export function metaFor(result: QueryResult | undefined, column: string | undefined): ResultColumnMeta | undefined {
   return column ? result?.columnsMeta?.find((meta) => meta.name === column) : undefined;
+}
+
+const DECLARED_CURRENCY_ONLY = new WeakMap<QueryResult, QueryResult>();
+
+/**
+ * A notebook result as the notebook shows it, in its tables and charts: a currency only where one is declared.
+ * A number column that only its name makes money (NET_REVENUE_M, in millions, with no currency) is described as
+ * a plain number, as an App tile's Dataset field is, instead of "$1,333.63" and a "$0 … $1.5K" axis (new-user test
+ * V18 p10). The result's own contract, and a chart's number format, still decide. Returns the same result when
+ * nothing changes, and the same new result each time for the same result, so a table's memos hold.
+ */
+export function withDeclaredCurrencyOnly(result: QueryResult, chartConfig?: Pick<CellChartConfig, 'format' | 'style'>): QueryResult {
+  // A chart whose settings choose a number format shows it as chosen.
+  if (chartConfig?.format || chartConfig?.style?.format) return result;
+  const cached = DECLARED_CURRENCY_ONLY.get(result);
+  if (cached) return cached;
+  const plain = result.columns.filter((column) => isCurrencyOnlyByName(column, result.rows.map((row) => row[column]), metaFor(result, column)));
+  const shown = plain.length
+    ? { ...result, columnsMeta: [...(result.columnsMeta ?? []), ...plain.map((name): ResultColumnMeta => ({ name, kind: 'number' }))] }
+    : result;
+  DECLARED_CURRENCY_ONLY.set(result, shown);
+  return shown;
 }
 
 export function formatDateLabel(val: string, maxLen = 8, monthBucket = false): string {

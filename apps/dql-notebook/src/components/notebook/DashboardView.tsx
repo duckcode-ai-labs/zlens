@@ -3,6 +3,7 @@ import { useNotebook } from '../../store/NotebookStore';
 import { themes } from '../../themes/notebook-theme';
 import { TableOutput } from '../output/TableOutput';
 import { renderChart, resolveChartType } from '../output/ChartOutput';
+import { withDeclaredCurrencyOnly } from '../output/chart-helpers';
 import type { Cell } from '../../store/types';
 
 /**
@@ -204,9 +205,9 @@ function DashboardCard({ cell }: { cell: Cell }) {
       {/* Output */}
       <div style={{ padding: isChart ? '16px 20px' : 0 }}>
         {isChart ? (
-          renderChart(chartType, cell.result, state.themeMode, cell.chartConfig)
+          renderChart(chartType, withDeclaredCurrencyOnly(cell.result, cell.chartConfig), state.themeMode, cell.chartConfig)
         ) : (
-          <TableOutput result={cell.result} themeMode={state.themeMode} />
+          <TableOutput result={withDeclaredCurrencyOnly(cell.result)} themeMode={state.themeMode} />
         )}
       </div>
     </div>

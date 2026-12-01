@@ -55,6 +55,7 @@ import {
 import type { ChartType } from "../output/ChartOutput";
 import { LEGEND_POSITION_OPTIONS } from "../output/ChartStyleFields";
 import { ErrorOutput } from "../output/ErrorOutput";
+import { withDeclaredCurrencyOnly } from "../output/chart-helpers";
 import { CellLineage } from "./CellLineage";
 import type { Cell, BlockBinding, BlockParameterDefinition } from "../../store/types";
 import type { CellResearchState } from "../../utils/notebook-research";
@@ -2515,7 +2516,7 @@ function CellComponentInner({ cell, index, onStartResearch, researchState }: Cel
                     <ResultProfile cell={cell} t={t} />
                   ) : viewMode === "chart" && selectedChartType ? (
                     <>
-                      {renderChart(selectedChartType, cell.result, state.themeMode, cell.chartConfig)}
+                      {renderChart(selectedChartType, withDeclaredCurrencyOnly(cell.result, cell.chartConfig), state.themeMode, cell.chartConfig)}
                       {chartConfigOpen && (
                         <ChartConfigPanel
                           columns={cell.result.columns}
@@ -2527,7 +2528,7 @@ function CellComponentInner({ cell, index, onStartResearch, researchState }: Cel
                     </>
                   ) : (
                     <TableOutput
-                      result={cell.result}
+                      result={withDeclaredCurrencyOnly(cell.result)}
                       themeMode={state.themeMode}
                       onExport={hostedExport && cell.type === 'sql' && cell.content.trim()
                         ? (format) => exportQuery({ sql: cell.content, format, ...(cell.name ? { title: cell.name } : {}), ...(cell.executionTarget ? { executionTarget: cell.executionTarget } : {}) })
