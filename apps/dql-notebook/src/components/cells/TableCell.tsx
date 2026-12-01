@@ -2,6 +2,7 @@ import React, { useMemo } from 'react';
 import { themes, type Theme } from '../../themes/notebook-theme';
 import type { Cell, QueryResult, TableCellConfig, ThemeMode } from '../../store/types';
 import { TableOutput } from '../output/TableOutput';
+import { withDeclaredCurrencyOnly } from '../output/chart-helpers';
 import { CellEmptyState } from './CellEmptyState';
 
 interface TableCellProps {
@@ -121,7 +122,7 @@ export function TableCell({ cell, cells, index, themeMode, onUpdate }: TableCell
         </span>
       </div>
 
-      <TableOutput result={projected} themeMode={themeMode} />
+      <TableOutput result={withDeclaredCurrencyOnly(projected)} themeMode={themeMode} />
     </div>
   );
 }

@@ -310,6 +310,10 @@ function cartesianOption(
   // A tile's style wins; a notebook chart's own settings (axis titles, legend place) come next.
   const legendAt = style.legend ?? config?.legendPosition ?? 'top';
   const showLegend = series.length > 1 && legendAt !== 'none';
+  const legendNames = seriesOptions.map((entry) => entry.name);
+  // A legend beside the chart gets its own room: the plot and its axis labels move over, so a left legend is
+  // never drawn over BRAZIL and the first bars (new-user test V18 p10).
+  const sideRoom = showLegend && (legendAt === 'left' || legendAt === 'right') ? sideLegendWidth(legendNames) + LEGEND_GAP_PX : 0;
   const axisName = (axis: Record<string, unknown>, name: string | undefined, vertical: boolean) => (name
     ? { ...axis, name, nameLocation: 'middle', nameGap: vertical ? 44 : 28, nameTextStyle: { color: tokens.muted, fontSize: 11 } }
     : axis);
@@ -322,13 +326,13 @@ function cartesianOption(
   const option: EChartsOption = {
     ...base,
     grid: {
-      left: leftTitle ? 28 : 8,
-      right: 24,
+      left: (leftTitle ? 28 : 8) + (legendAt === 'left' ? sideRoom : 0),
+      right: 24 + (legendAt === 'right' ? sideRoom : 0),
       top: showLegend && legendAt === 'top' ? 36 : 16,
-      bottom: bottomTitle ? 28 : 8,
+      bottom: (bottomTitle ? 28 : 8) + (showLegend && legendAt === 'bottom' ? LEGEND_ROW_PX : 0),
       containLabel: true,
     },
-    legend: showLegend ? legendOption(legendAt, tokens) : { show: false },
+    legend: showLegend ? legendOption(legendAt, tokens, legendNames) : { show: false },
     tooltip: {
       ...(base.tooltip as object),
       trigger: 'axis',
@@ -701,8 +705,9 @@ function heatmapOption(base: EChartsOption, result: QueryResult, themeMode: Them
 const SINGLE_VALUE_CHARTS: ReadonlySet<ChartType> = new Set<ChartType>(['bar', 'line', 'area']);
 
 function seriesMeasures(result: QueryResult, labelCol: string, valueCol: string, chartType: ChartType, config?: CellChartConfig): string[] {
-  // Measures on the value shelf are the series, in shelf order.
-  if (config?.orientation && config.metrics?.length) {
+  // Measures on the value shelf are the series, in shelf order: an App tile's shelves, or a notebook chart's
+  // Y shelf, which keeps its first measure as `y` (a Bar of two measures draws them side by side, V18 p10).
+  if ((config?.orientation || (config?.y !== undefined && config.metrics?.[0] === config.y)) && config?.metrics?.length) {
     const onShelf = config.metrics.filter((metric) => result.columns.includes(metric));
     if (onShelf.length) return onShelf;
   }
@@ -740,10 +745,40 @@ function numberFormatter(result: QueryResult, valueCol: string, style: Dashboard
   };
 }
 
-function legendOption(position: 'top' | 'right' | 'bottom' | 'left' | 'none', tokens: Tokens): EChartsOption['legend'] {
+/** A legend's swatch, the gap after it and the legend's padding on both sides. */
+const LEGEND_SWATCH_PX = 10 + 5 + 2 * 5;
+/** The widest a side legend's names get; a longer name is cut with "…" and shows whole on hover. */
+export const LEGEND_TEXT_MAX_PX = 120;
+/** Space between a side legend and the chart's axis labels. */
+const LEGEND_GAP_PX = 8;
+/** The room a legend under the chart takes. */
+export const LEGEND_ROW_PX = 28;
+
+/** How wide a legend name is in 11 px Inter, a little generously so it is never cut when it fits. */
+function legendTextPx(name: string): number {
+  let width = 0;
+  for (const char of name) {
+    width += /[MWmw]/.test(char) ? 9.5 : /[A-Z]/.test(char) ? 7.6 : /[0-9]/.test(char) ? 7 : /[\sil.,:;'|!]/.test(char) ? 3.5 : 6.2;
+  }
+  return Math.ceil(width);
+}
+
+/** The text width a side legend gives every name: the longest one's, up to LEGEND_TEXT_MAX_PX. */
+function sideLegendTextPx(names: string[]): number {
+  return Math.min(LEGEND_TEXT_MAX_PX, Math.max(0, ...names.map(legendTextPx)));
+}
+
+/** How wide a legend beside the chart is drawn: its text, its swatch and its padding. */
+export function sideLegendWidth(names: string[]): number {
+  return sideLegendTextPx(names) + LEGEND_SWATCH_PX;
+}
+
+function legendOption(position: 'top' | 'right' | 'bottom' | 'left' | 'none', tokens: Tokens, names: string[] = []): EChartsOption['legend'] {
   const common = { show: true, icon: 'roundRect', itemWidth: 10, itemHeight: 10, textStyle: { color: tokens.muted, fontSize: 11 } };
-  if (position === 'right') return { ...common, orient: 'vertical', right: 0, top: 'middle' };
-  if (position === 'left') return { ...common, orient: 'vertical', left: 0, top: 'middle' };
+  // A side legend's names have a set width, so the room the grid leaves for it is exact.
+  const side = { ...common, orient: 'vertical' as const, top: 'middle', tooltip: { show: true }, textStyle: { ...common.textStyle, width: sideLegendTextPx(names), overflow: 'truncate' as const } };
+  if (position === 'right') return { ...side, right: 0 };
+  if (position === 'left') return { ...side, left: 0 };
   if (position === 'bottom') return { ...common, bottom: 0, left: 'center' };
   return { ...common, top: 0, left: 0 };
 }

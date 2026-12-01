@@ -230,6 +230,18 @@ export function inferDisplayValueKind(column: string, values: unknown[] = [], fo
   return 'text';
 }
 
+/**
+ * A column that would read as money only because of its name (NET_REVENUE_M, TOTAL_PRICE): no units contract,
+ * no format asking for one, every value a number. Nothing says it is money, or in which currency: a column of
+ * revenue in millions read "$1,333.63" in the notebook while the App tile beside it read 1,333.63 (new-user
+ * test V18 p10). A reader that shows only declared currencies describes such a column as a plain number; the
+ * name rule itself is unchanged for results that keep it.
+ */
+export function isCurrencyOnlyByName(column: string, values: unknown[], meta?: DisplayColumnMeta, format?: string): boolean {
+  if (meta || explicitKind(format) || isIdentifierColumn(column)) return false;
+  return allNumeric(values) && inferDisplayValueKind(column, values) === 'currency';
+}
+
 function numberSpec(compact: boolean, integer = false, significantDigits?: number): NumberFormatSpec {
   if (compact && significantDigits !== undefined) return { notation: 'compact', significantDigits };
   return compact ? { notation: 'compact', maxDecimals: 1 } : { maxDecimals: integer ? 0 : 2 };

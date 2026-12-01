@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { alignedColumnMeta, formatChartValue, formatDisplayValue, inferDisplayValueKind, isIdentifierColumn } from './value-format.js';
+import { alignedColumnMeta, formatChartValue, formatDisplayValue, inferDisplayValueKind, isCurrencyOnlyByName, isIdentifierColumn } from './value-format.js';
 
 describe('semantic value formatting', () => {
   it('renders monetary measures consistently', () => {
@@ -139,5 +139,30 @@ describe('a table column’s numbers line up (R2)', () => {
     expect(alignedColumnMeta('orders', ['12', '30'], text)).toBeUndefined();
     expect(alignedColumnMeta('nation_key', ['1.5', '2'], text)).toBeUndefined();
     expect(alignedColumnMeta('notes', [null, ''], text)).toBeUndefined();
+  });
+});
+
+// New-user test V18 p10: a notebook column NET_REVENUE_M (in millions, no currency) read "$1,333.63", and its
+// chart axis "$0 … $1.5K", while the App tile beside it read 1,333.63.
+describe('a currency only its name suggests', () => {
+  const values = [1333.63, 1329.23, 1344.88];
+
+  it('is a number column whose name alone reads as money, with nothing declared', () => {
+    expect(isCurrencyOnlyByName('NET_REVENUE_M', values)).toBe(true);
+    expect(isCurrencyOnlyByName('avg_price', ['10.5', '12'])).toBe(true);
+    // Declared money, a declared number, or a format asked for: the declaration decides.
+    expect(isCurrencyOnlyByName('NET_REVENUE_M', values, { kind: 'currency', unit: 'USD' })).toBe(false);
+    expect(isCurrencyOnlyByName('NET_REVENUE_M', values, { kind: 'number' })).toBe(false);
+    expect(isCurrencyOnlyByName('NET_REVENUE_M', values, undefined, 'currency')).toBe(false);
+    // Names read some other way, codes, and columns that are not all numbers are not money guesses.
+    for (const column of ['LINE_ITEMS_K', 'margin_pct', 'order_year', 'price_id']) expect(isCurrencyOnlyByName(column, [1, 2]), column).toBe(false);
+    expect(isCurrencyOnlyByName('price_band', ['low', 'high'])).toBe(false);
+    expect(isCurrencyOnlyByName('revenue', [null, ''])).toBe(false);
+  });
+
+  it('reads as a plain number once described as one, and the name rule is unchanged for results that keep it', () => {
+    expect(values.map((value) => formatDisplayValue('NET_REVENUE_M', value, values, { meta: { kind: 'number' } }))).toEqual(['1,333.63', '1,329.23', '1,344.88']);
+    expect(formatChartValue('NET_REVENUE_M', 1500, undefined, { kind: 'number' })).toBe('1.5K');
+    expect(formatDisplayValue('NET_REVENUE_M', 1333.63, values)).toBe('$1,333.63');
   });
 });

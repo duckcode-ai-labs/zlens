@@ -45,6 +45,7 @@ export {
   formatDisplayValue,
   formatChartValue,
   inferDisplayValueKind,
+  isCurrencyOnlyByName,
   isIdentifierColumn,
   formatIdentifierValue,
   alignedColumnMeta,
