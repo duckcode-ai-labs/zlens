@@ -5,5 +5,5 @@ export { resolveRepoSource, pullCachedRepo } from './repo-resolver.js';
 export type { RepoResolveResult } from './repo-resolver.js';
 export { DbtProvider } from './dbt-provider.js';
 export { CubejsProvider } from './cubejs-provider.js';
-export { SnowflakeSemanticProvider } from './snowflake-provider.js';
-export type { SnowflakeQueryExecutor, SnowflakeQueryResult } from './snowflake-provider.js';
+export { SnowflakeSemanticProvider, SNOWFLAKE_SEMI_ADDITIVE_METRIC_TYPE, snowflakeMetricFacts } from './snowflake-provider.js';
+export type { SnowflakeQueryExecutor, SnowflakeQueryResult, SnowflakeSemanticViewRef, SnowflakeSemanticProviderOptions, SnowflakeViewReport, SnowflakeLeftOut, SnowflakeMetricFacts, SnowflakeNonAdditiveDimension } from './snowflake-provider.js';

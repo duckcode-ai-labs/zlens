@@ -1,0 +1,866 @@
+{
+ "about": "DESC SEMANTIC VIEW and SHOW SEMANTIC DIMENSIONS ... FOR METRIC rows exactly as Snowflake returned them on 2 Dec 2026, read from inside a Native App (owner's rights) holding USAGE on the database and schema and SELECT on the semantic view. The database name is replaced with FLIGHTS_DB; nothing else is changed.",
+ "view": {
+  "database": "FLIGHTS_DB",
+  "schema": "AA_FLIGHTS",
+  "name": "FLIGHT_OPS"
+ },
+ "desc_semantic_view": [
+  {
+   "object_kind": null,
+   "object_name": null,
+   "parent_entity": null,
+   "property": "COMMENT",
+   "property_value": "Phase 0 test: US flight operations (BTS on-time data)"
+  },
+  {
+   "object_kind": "CUSTOM_INSTRUCTION",
+   "object_name": null,
+   "parent_entity": null,
+   "property": "AI_SQL_GENERATION",
+   "property_value": "A flight is cancelled when CANCELLED = 1. Months are calendar months."
+  },
+  {
+   "object_kind": "AI_VERIFIED_QUERY",
+   "object_name": "CX_BY_AIRLINE_DEC_2022",
+   "parent_entity": null,
+   "property": "VERIFIED_AT",
+   "property_value": "1796169600"
+  },
+  {
+   "object_kind": "AI_VERIFIED_QUERY",
+   "object_name": "CX_BY_AIRLINE_DEC_2022",
+   "parent_entity": null,
+   "property": "SQL",
+   "property_value": "SELECT airline_name, SUM(cancelled_flag) AS cancelled_flights FROM __flights JOIN __airlines USING (airline_code) WHERE flight_date BETWEEN '2022-12-01' AND '2022-12-31' GROUP BY airline_name"
+  },
+  {
+   "object_kind": "AI_VERIFIED_QUERY",
+   "object_name": "CX_BY_AIRLINE_DEC_2022",
+   "parent_entity": null,
+   "property": "QUESTION",
+   "property_value": "How many flights did each airline cancel in December 2022?"
+  },
+  {
+   "object_kind": "AI_VERIFIED_QUERY",
+   "object_name": "CX_BY_AIRLINE_DEC_2022",
+   "parent_entity": null,
+   "property": "ONBOARDING_QUESTION",
+   "property_value": "TRUE"
+  },
+  {
+   "object_kind": "DERIVED_METRIC",
+   "object_name": "CANCELLATION_RATE",
+   "parent_entity": null,
+   "property": "EXPRESSION",
+   "property_value": "flights.cancelled_flights / NULLIF(flights.flight_count, 0)"
+  },
+  {
+   "object_kind": "DERIVED_METRIC",
+   "object_name": "CANCELLATION_RATE",
+   "parent_entity": null,
+   "property": "DATA_TYPE",
+   "property_value": "NUMBER(21,6)"
+  },
+  {
+   "object_kind": "DERIVED_METRIC",
+   "object_name": "CANCELLATION_RATE",
+   "parent_entity": null,
+   "property": "COMMENT",
+   "property_value": "Share of scheduled flights that were cancelled"
+  },
+  {
+   "object_kind": "DERIVED_METRIC",
+   "object_name": "CANCELLATION_RATE",
+   "parent_entity": null,
+   "property": "ACCESS_MODIFIER",
+   "property_value": "PUBLIC"
+  },
+  {
+   "object_kind": "TABLE",
+   "object_name": "AIRLINES",
+   "parent_entity": null,
+   "property": "BASE_TABLE_DATABASE_NAME",
+   "property_value": "FLIGHTS_DB"
+  },
+  {
+   "object_kind": "TABLE",
+   "object_name": "AIRLINES",
+   "parent_entity": null,
+   "property": "BASE_TABLE_SCHEMA_NAME",
+   "property_value": "AA_FLIGHTS"
+  },
+  {
+   "object_kind": "TABLE",
+   "object_name": "AIRLINES",
+   "parent_entity": null,
+   "property": "BASE_TABLE_NAME",
+   "property_value": "AIRLINES"
+  },
+  {
+   "object_kind": "TABLE",
+   "object_name": "AIRLINES",
+   "parent_entity": null,
+   "property": "SYNONYMS",
+   "property_value": "[\"carriers\"]"
+  },
+  {
+   "object_kind": "TABLE",
+   "object_name": "AIRLINES",
+   "parent_entity": null,
+   "property": "PRIMARY_KEY",
+   "property_value": "[\"AIRLINE_CODE\"]"
+  },
+  {
+   "object_kind": "TABLE",
+   "object_name": "AIRLINES",
+   "parent_entity": null,
+   "property": "COMMENT",
+   "property_value": "Reporting carriers"
+  },
+  {
+   "object_kind": "DIMENSION",
+   "object_name": "AIRLINE_NAME",
+   "parent_entity": "AIRLINES",
+   "property": "TABLE",
+   "property_value": "AIRLINES"
+  },
+  {
+   "object_kind": "DIMENSION",
+   "object_name": "AIRLINE_NAME",
+   "parent_entity": "AIRLINES",
+   "property": "EXPRESSION",
+   "property_value": "AIRLINE_NAME"
+  },
+  {
+   "object_kind": "DIMENSION",
+   "object_name": "AIRLINE_NAME",
+   "parent_entity": "AIRLINES",
+   "property": "DATA_TYPE",
+   "property_value": "VARCHAR(16777216)"
+  },
+  {
+   "object_kind": "DIMENSION",
+   "object_name": "AIRLINE_NAME",
+   "parent_entity": "AIRLINES",
+   "property": "SYNONYMS",
+   "property_value": "[\"carrier name\"]"
+  },
+  {
+   "object_kind": "DIMENSION",
+   "object_name": "AIRLINE_NAME",
+   "parent_entity": "AIRLINES",
+   "property": "COMMENT",
+   "property_value": "Airline name from BTS"
+  },
+  {
+   "object_kind": "DIMENSION",
+   "object_name": "AIRLINE_NAME",
+   "parent_entity": "AIRLINES",
+   "property": "ACCESS_MODIFIER",
+   "property_value": "PUBLIC"
+  },
+  {
+   "object_kind": "TABLE",
+   "object_name": "FLIGHTS",
+   "parent_entity": null,
+   "property": "BASE_TABLE_DATABASE_NAME",
+   "property_value": "FLIGHTS_DB"
+  },
+  {
+   "object_kind": "TABLE",
+   "object_name": "FLIGHTS",
+   "parent_entity": null,
+   "property": "BASE_TABLE_SCHEMA_NAME",
+   "property_value": "AA_FLIGHTS"
+  },
+  {
+   "object_kind": "TABLE",
+   "object_name": "FLIGHTS",
+   "parent_entity": null,
+   "property": "BASE_TABLE_NAME",
+   "property_value": "FLIGHTS"
+  },
+  {
+   "object_kind": "TABLE",
+   "object_name": "FLIGHTS",
+   "parent_entity": null,
+   "property": "SYNONYMS",
+   "property_value": "[\"flight legs\",\"scheduled flights\"]"
+  },
+  {
+   "object_kind": "TABLE",
+   "object_name": "FLIGHTS",
+   "parent_entity": null,
+   "property": "COMMENT",
+   "property_value": "One row per scheduled domestic flight"
+  },
+  {
+   "object_kind": "RELATIONSHIP",
+   "object_name": "FLIGHTS_TO_AIRLINES",
+   "parent_entity": "FLIGHTS",
+   "property": "TABLE",
+   "property_value": "FLIGHTS"
+  },
+  {
+   "object_kind": "RELATIONSHIP",
+   "object_name": "FLIGHTS_TO_AIRLINES",
+   "parent_entity": "FLIGHTS",
+   "property": "REF_TABLE",
+   "property_value": "AIRLINES"
+  },
+  {
+   "object_kind": "RELATIONSHIP",
+   "object_name": "FLIGHTS_TO_AIRLINES",
+   "parent_entity": "FLIGHTS",
+   "property": "FOREIGN_KEY",
+   "property_value": "[\"AIRLINE_CODE\"]"
+  },
+  {
+   "object_kind": "RELATIONSHIP",
+   "object_name": "FLIGHTS_TO_AIRLINES",
+   "parent_entity": "FLIGHTS",
+   "property": "REF_KEY",
+   "property_value": "[\"AIRLINE_CODE\"]"
+  },
+  {
+   "object_kind": "RELATIONSHIP",
+   "object_name": "FLIGHTS_TO_REASONS",
+   "parent_entity": "FLIGHTS",
+   "property": "TABLE",
+   "property_value": "FLIGHTS"
+  },
+  {
+   "object_kind": "RELATIONSHIP",
+   "object_name": "FLIGHTS_TO_REASONS",
+   "parent_entity": "FLIGHTS",
+   "property": "REF_TABLE",
+   "property_value": "REASONS"
+  },
+  {
+   "object_kind": "RELATIONSHIP",
+   "object_name": "FLIGHTS_TO_REASONS",
+   "parent_entity": "FLIGHTS",
+   "property": "FOREIGN_KEY",
+   "property_value": "[\"CANCELLATION_CODE\"]"
+  },
+  {
+   "object_kind": "RELATIONSHIP",
+   "object_name": "FLIGHTS_TO_REASONS",
+   "parent_entity": "FLIGHTS",
+   "property": "REF_KEY",
+   "property_value": "[\"CANCELLATION_CODE\"]"
+  },
+  {
+   "object_kind": "METRIC",
+   "object_name": "AVG_DEP_DELAY",
+   "parent_entity": "FLIGHTS",
+   "property": "TABLE",
+   "property_value": "FLIGHTS"
+  },
+  {
+   "object_kind": "METRIC",
+   "object_name": "AVG_DEP_DELAY",
+   "parent_entity": "FLIGHTS",
+   "property": "EXPRESSION",
+   "property_value": "AVG(flights.dep_delay)"
+  },
+  {
+   "object_kind": "METRIC",
+   "object_name": "AVG_DEP_DELAY",
+   "parent_entity": "FLIGHTS",
+   "property": "DATA_TYPE",
+   "property_value": "NUMBER(26,8)"
+  },
+  {
+   "object_kind": "METRIC",
+   "object_name": "AVG_DEP_DELAY",
+   "parent_entity": "FLIGHTS",
+   "property": "COMMENT",
+   "property_value": "Average departure delay, minutes"
+  },
+  {
+   "object_kind": "METRIC",
+   "object_name": "AVG_DEP_DELAY",
+   "parent_entity": "FLIGHTS",
+   "property": "ACCESS_MODIFIER",
+   "property_value": "PUBLIC"
+  },
+  {
+   "object_kind": "FACT",
+   "object_name": "CANCELLED_FLAG",
+   "parent_entity": "FLIGHTS",
+   "property": "TABLE",
+   "property_value": "FLIGHTS"
+  },
+  {
+   "object_kind": "FACT",
+   "object_name": "CANCELLED_FLAG",
+   "parent_entity": "FLIGHTS",
+   "property": "EXPRESSION",
+   "property_value": "CANCELLED"
+  },
+  {
+   "object_kind": "FACT",
+   "object_name": "CANCELLED_FLAG",
+   "parent_entity": "FLIGHTS",
+   "property": "DATA_TYPE",
+   "property_value": "NUMBER(3,0)"
+  },
+  {
+   "object_kind": "FACT",
+   "object_name": "CANCELLED_FLAG",
+   "parent_entity": "FLIGHTS",
+   "property": "COMMENT",
+   "property_value": "1 when the flight was cancelled"
+  },
+  {
+   "object_kind": "FACT",
+   "object_name": "CANCELLED_FLAG",
+   "parent_entity": "FLIGHTS",
+   "property": "ACCESS_MODIFIER",
+   "property_value": "PUBLIC"
+  },
+  {
+   "object_kind": "METRIC",
+   "object_name": "CANCELLED_FLIGHTS",
+   "parent_entity": "FLIGHTS",
+   "property": "TABLE",
+   "property_value": "FLIGHTS"
+  },
+  {
+   "object_kind": "METRIC",
+   "object_name": "CANCELLED_FLIGHTS",
+   "parent_entity": "FLIGHTS",
+   "property": "EXPRESSION",
+   "property_value": "SUM(flights.cancelled_flag)"
+  },
+  {
+   "object_kind": "METRIC",
+   "object_name": "CANCELLED_FLIGHTS",
+   "parent_entity": "FLIGHTS",
+   "property": "DATA_TYPE",
+   "property_value": "NUMBER(15,0)"
+  },
+  {
+   "object_kind": "METRIC",
+   "object_name": "CANCELLED_FLIGHTS",
+   "parent_entity": "FLIGHTS",
+   "property": "SYNONYMS",
+   "property_value": "[\"cancellations\"]"
+  },
+  {
+   "object_kind": "METRIC",
+   "object_name": "CANCELLED_FLIGHTS",
+   "parent_entity": "FLIGHTS",
+   "property": "COMMENT",
+   "property_value": "Cancelled flights"
+  },
+  {
+   "object_kind": "METRIC",
+   "object_name": "CANCELLED_FLIGHTS",
+   "parent_entity": "FLIGHTS",
+   "property": "ACCESS_MODIFIER",
+   "property_value": "PUBLIC"
+  },
+  {
+   "object_kind": "FACT",
+   "object_name": "DEP_DELAY",
+   "parent_entity": "FLIGHTS",
+   "property": "TABLE",
+   "property_value": "FLIGHTS"
+  },
+  {
+   "object_kind": "FACT",
+   "object_name": "DEP_DELAY",
+   "parent_entity": "FLIGHTS",
+   "property": "EXPRESSION",
+   "property_value": "DEP_DELAY_MINUTES"
+  },
+  {
+   "object_kind": "FACT",
+   "object_name": "DEP_DELAY",
+   "parent_entity": "FLIGHTS",
+   "property": "DATA_TYPE",
+   "property_value": "NUMBER(8,2)"
+  },
+  {
+   "object_kind": "FACT",
+   "object_name": "DEP_DELAY",
+   "parent_entity": "FLIGHTS",
+   "property": "COMMENT",
+   "property_value": "Departure delay in minutes (private)"
+  },
+  {
+   "object_kind": "FACT",
+   "object_name": "DEP_DELAY",
+   "parent_entity": "FLIGHTS",
+   "property": "ACCESS_MODIFIER",
+   "property_value": "PRIVATE"
+  },
+  {
+   "object_kind": "METRIC",
+   "object_name": "FLIGHTS_ON_LAST_DAY",
+   "parent_entity": "FLIGHTS",
+   "property": "TABLE",
+   "property_value": "FLIGHTS"
+  },
+  {
+   "object_kind": "METRIC",
+   "object_name": "FLIGHTS_ON_LAST_DAY",
+   "parent_entity": "FLIGHTS",
+   "property": "EXPRESSION",
+   "property_value": "SUM(flights.flight_one)"
+  },
+  {
+   "object_kind": "METRIC",
+   "object_name": "FLIGHTS_ON_LAST_DAY",
+   "parent_entity": "FLIGHTS",
+   "property": "DATA_TYPE",
+   "property_value": "NUMBER(13,0)"
+  },
+  {
+   "object_kind": "METRIC",
+   "object_name": "FLIGHTS_ON_LAST_DAY",
+   "parent_entity": "FLIGHTS",
+   "property": "COMMENT",
+   "property_value": "Flights scheduled on the last day in the selection (semi-additive over date)"
+  },
+  {
+   "object_kind": "METRIC",
+   "object_name": "FLIGHTS_ON_LAST_DAY",
+   "parent_entity": "FLIGHTS",
+   "property": "ACCESS_MODIFIER",
+   "property_value": "PUBLIC"
+  },
+  {
+   "object_kind": "METRIC",
+   "object_name": "FLIGHTS_ON_LAST_DAY",
+   "parent_entity": "FLIGHTS",
+   "property": "NON_ADDITIVE_DIMENSIONS",
+   "property_value": "[{\"table\":\"FLIGHTS\",\"dimension\":\"FLIGHT_DATE\",\"order\":\"DESCENDING\",\"null_order\":\"LAST\"}]"
+  },
+  {
+   "object_kind": "METRIC",
+   "object_name": "FLIGHT_COUNT",
+   "parent_entity": "FLIGHTS",
+   "property": "TABLE",
+   "property_value": "FLIGHTS"
+  },
+  {
+   "object_kind": "METRIC",
+   "object_name": "FLIGHT_COUNT",
+   "parent_entity": "FLIGHTS",
+   "property": "EXPRESSION",
+   "property_value": "SUM(flights.flight_one)"
+  },
+  {
+   "object_kind": "METRIC",
+   "object_name": "FLIGHT_COUNT",
+   "parent_entity": "FLIGHTS",
+   "property": "DATA_TYPE",
+   "property_value": "NUMBER(13,0)"
+  },
+  {
+   "object_kind": "METRIC",
+   "object_name": "FLIGHT_COUNT",
+   "parent_entity": "FLIGHTS",
+   "property": "SYNONYMS",
+   "property_value": "[\"number of flights\"]"
+  },
+  {
+   "object_kind": "METRIC",
+   "object_name": "FLIGHT_COUNT",
+   "parent_entity": "FLIGHTS",
+   "property": "COMMENT",
+   "property_value": "Scheduled flights"
+  },
+  {
+   "object_kind": "METRIC",
+   "object_name": "FLIGHT_COUNT",
+   "parent_entity": "FLIGHTS",
+   "property": "ACCESS_MODIFIER",
+   "property_value": "PUBLIC"
+  },
+  {
+   "object_kind": "DIMENSION",
+   "object_name": "FLIGHT_DATE",
+   "parent_entity": "FLIGHTS",
+   "property": "TABLE",
+   "property_value": "FLIGHTS"
+  },
+  {
+   "object_kind": "DIMENSION",
+   "object_name": "FLIGHT_DATE",
+   "parent_entity": "FLIGHTS",
+   "property": "EXPRESSION",
+   "property_value": "FLIGHT_DATE"
+  },
+  {
+   "object_kind": "DIMENSION",
+   "object_name": "FLIGHT_DATE",
+   "parent_entity": "FLIGHTS",
+   "property": "DATA_TYPE",
+   "property_value": "DATE"
+  },
+  {
+   "object_kind": "DIMENSION",
+   "object_name": "FLIGHT_DATE",
+   "parent_entity": "FLIGHTS",
+   "property": "SYNONYMS",
+   "property_value": "[\"day\",\"date\"]"
+  },
+  {
+   "object_kind": "DIMENSION",
+   "object_name": "FLIGHT_DATE",
+   "parent_entity": "FLIGHTS",
+   "property": "COMMENT",
+   "property_value": "Scheduled flight date"
+  },
+  {
+   "object_kind": "DIMENSION",
+   "object_name": "FLIGHT_DATE",
+   "parent_entity": "FLIGHTS",
+   "property": "ACCESS_MODIFIER",
+   "property_value": "PUBLIC"
+  },
+  {
+   "object_kind": "DIMENSION",
+   "object_name": "FLIGHT_MONTH",
+   "parent_entity": "FLIGHTS",
+   "property": "TABLE",
+   "property_value": "FLIGHTS"
+  },
+  {
+   "object_kind": "DIMENSION",
+   "object_name": "FLIGHT_MONTH",
+   "parent_entity": "FLIGHTS",
+   "property": "EXPRESSION",
+   "property_value": "DATE_TRUNC('month', FLIGHT_DATE)"
+  },
+  {
+   "object_kind": "DIMENSION",
+   "object_name": "FLIGHT_MONTH",
+   "parent_entity": "FLIGHTS",
+   "property": "DATA_TYPE",
+   "property_value": "DATE"
+  },
+  {
+   "object_kind": "DIMENSION",
+   "object_name": "FLIGHT_MONTH",
+   "parent_entity": "FLIGHTS",
+   "property": "COMMENT",
+   "property_value": "Month of the flight"
+  },
+  {
+   "object_kind": "DIMENSION",
+   "object_name": "FLIGHT_MONTH",
+   "parent_entity": "FLIGHTS",
+   "property": "ACCESS_MODIFIER",
+   "property_value": "PUBLIC"
+  },
+  {
+   "object_kind": "FACT",
+   "object_name": "FLIGHT_ONE",
+   "parent_entity": "FLIGHTS",
+   "property": "TABLE",
+   "property_value": "FLIGHTS"
+  },
+  {
+   "object_kind": "FACT",
+   "object_name": "FLIGHT_ONE",
+   "parent_entity": "FLIGHTS",
+   "property": "EXPRESSION",
+   "property_value": "1"
+  },
+  {
+   "object_kind": "FACT",
+   "object_name": "FLIGHT_ONE",
+   "parent_entity": "FLIGHTS",
+   "property": "DATA_TYPE",
+   "property_value": "NUMBER(1,0)"
+  },
+  {
+   "object_kind": "FACT",
+   "object_name": "FLIGHT_ONE",
+   "parent_entity": "FLIGHTS",
+   "property": "ACCESS_MODIFIER",
+   "property_value": "PUBLIC"
+  },
+  {
+   "object_kind": "DIMENSION",
+   "object_name": "ORIGIN_AIRPORT",
+   "parent_entity": "FLIGHTS",
+   "property": "TABLE",
+   "property_value": "FLIGHTS"
+  },
+  {
+   "object_kind": "DIMENSION",
+   "object_name": "ORIGIN_AIRPORT",
+   "parent_entity": "FLIGHTS",
+   "property": "EXPRESSION",
+   "property_value": "ORIGIN_AIRPORT"
+  },
+  {
+   "object_kind": "DIMENSION",
+   "object_name": "ORIGIN_AIRPORT",
+   "parent_entity": "FLIGHTS",
+   "property": "DATA_TYPE",
+   "property_value": "VARCHAR(16777216)"
+  },
+  {
+   "object_kind": "DIMENSION",
+   "object_name": "ORIGIN_AIRPORT",
+   "parent_entity": "FLIGHTS",
+   "property": "SYNONYMS",
+   "property_value": "[\"departure airport\"]"
+  },
+  {
+   "object_kind": "DIMENSION",
+   "object_name": "ORIGIN_AIRPORT",
+   "parent_entity": "FLIGHTS",
+   "property": "ACCESS_MODIFIER",
+   "property_value": "PUBLIC"
+  },
+  {
+   "object_kind": "DIMENSION",
+   "object_name": "ORIGIN_STATE",
+   "parent_entity": "FLIGHTS",
+   "property": "TABLE",
+   "property_value": "FLIGHTS"
+  },
+  {
+   "object_kind": "DIMENSION",
+   "object_name": "ORIGIN_STATE",
+   "parent_entity": "FLIGHTS",
+   "property": "EXPRESSION",
+   "property_value": "ORIGIN_STATE"
+  },
+  {
+   "object_kind": "DIMENSION",
+   "object_name": "ORIGIN_STATE",
+   "parent_entity": "FLIGHTS",
+   "property": "DATA_TYPE",
+   "property_value": "VARCHAR(16777216)"
+  },
+  {
+   "object_kind": "DIMENSION",
+   "object_name": "ORIGIN_STATE",
+   "parent_entity": "FLIGHTS",
+   "property": "ACCESS_MODIFIER",
+   "property_value": "PUBLIC"
+  },
+  {
+   "object_kind": "METRIC",
+   "object_name": "TOTAL_DEP_DELAY",
+   "parent_entity": "FLIGHTS",
+   "property": "TABLE",
+   "property_value": "FLIGHTS"
+  },
+  {
+   "object_kind": "METRIC",
+   "object_name": "TOTAL_DEP_DELAY",
+   "parent_entity": "FLIGHTS",
+   "property": "EXPRESSION",
+   "property_value": "SUM(flights.dep_delay)"
+  },
+  {
+   "object_kind": "METRIC",
+   "object_name": "TOTAL_DEP_DELAY",
+   "parent_entity": "FLIGHTS",
+   "property": "DATA_TYPE",
+   "property_value": "NUMBER(20,2)"
+  },
+  {
+   "object_kind": "METRIC",
+   "object_name": "TOTAL_DEP_DELAY",
+   "parent_entity": "FLIGHTS",
+   "property": "ACCESS_MODIFIER",
+   "property_value": "PRIVATE"
+  },
+  {
+   "object_kind": "TABLE",
+   "object_name": "REASONS",
+   "parent_entity": null,
+   "property": "BASE_TABLE_DATABASE_NAME",
+   "property_value": "FLIGHTS_DB"
+  },
+  {
+   "object_kind": "TABLE",
+   "object_name": "REASONS",
+   "parent_entity": null,
+   "property": "BASE_TABLE_SCHEMA_NAME",
+   "property_value": "AA_FLIGHTS"
+  },
+  {
+   "object_kind": "TABLE",
+   "object_name": "REASONS",
+   "parent_entity": null,
+   "property": "BASE_TABLE_NAME",
+   "property_value": "CANCELLATION_REASONS"
+  },
+  {
+   "object_kind": "TABLE",
+   "object_name": "REASONS",
+   "parent_entity": null,
+   "property": "PRIMARY_KEY",
+   "property_value": "[\"CANCELLATION_CODE\"]"
+  },
+  {
+   "object_kind": "TABLE",
+   "object_name": "REASONS",
+   "parent_entity": null,
+   "property": "COMMENT",
+   "property_value": "Cancellation reason codes"
+  },
+  {
+   "object_kind": "DIMENSION",
+   "object_name": "REASON",
+   "parent_entity": "REASONS",
+   "property": "TABLE",
+   "property_value": "REASONS"
+  },
+  {
+   "object_kind": "DIMENSION",
+   "object_name": "REASON",
+   "parent_entity": "REASONS",
+   "property": "EXPRESSION",
+   "property_value": "REASON"
+  },
+  {
+   "object_kind": "DIMENSION",
+   "object_name": "REASON",
+   "parent_entity": "REASONS",
+   "property": "DATA_TYPE",
+   "property_value": "VARCHAR(16777216)"
+  },
+  {
+   "object_kind": "DIMENSION",
+   "object_name": "REASON",
+   "parent_entity": "REASONS",
+   "property": "COMMENT",
+   "property_value": "Why the flight was cancelled"
+  },
+  {
+   "object_kind": "DIMENSION",
+   "object_name": "REASON",
+   "parent_entity": "REASONS",
+   "property": "ACCESS_MODIFIER",
+   "property_value": "PUBLIC"
+  }
+ ],
+ "show_semantic_dimensions_for_metric": {
+  ".cancellation_rate": [
+   {
+    "table_name": "AIRLINES",
+    "name": "AIRLINE_NAME",
+    "data_type": "VARCHAR(16777216)",
+    "required": "false",
+    "synonyms": "[\"carrier name\"]",
+    "comment": "Airline name from BTS",
+    "labels": null
+   },
+   {
+    "table_name": "FLIGHTS",
+    "name": "FLIGHT_DATE",
+    "data_type": "DATE",
+    "required": "false",
+    "synonyms": "[\"day\",\"date\"]",
+    "comment": "Scheduled flight date",
+    "labels": null
+   },
+   {
+    "table_name": "FLIGHTS",
+    "name": "FLIGHT_MONTH",
+    "data_type": "DATE",
+    "required": "false",
+    "synonyms": null,
+    "comment": "Month of the flight",
+    "labels": null
+   },
+   {
+    "table_name": "FLIGHTS",
+    "name": "ORIGIN_AIRPORT",
+    "data_type": "VARCHAR(16777216)",
+    "required": "false",
+    "synonyms": "[\"departure airport\"]",
+    "comment": null,
+    "labels": null
+   },
+   {
+    "table_name": "FLIGHTS",
+    "name": "ORIGIN_STATE",
+    "data_type": "VARCHAR(16777216)",
+    "required": "false",
+    "synonyms": null,
+    "comment": null,
+    "labels": null
+   },
+   {
+    "table_name": "REASONS",
+    "name": "REASON",
+    "data_type": "VARCHAR(16777216)",
+    "required": "false",
+    "synonyms": null,
+    "comment": "Why the flight was cancelled",
+    "labels": null
+   }
+  ],
+  "flights.flights_on_last_day": [
+   {
+    "table_name": "AIRLINES",
+    "name": "AIRLINE_NAME",
+    "data_type": "VARCHAR(16777216)",
+    "required": "false",
+    "synonyms": "[\"carrier name\"]",
+    "comment": "Airline name from BTS",
+    "labels": null
+   },
+   {
+    "table_name": "FLIGHTS",
+    "name": "FLIGHT_DATE",
+    "data_type": "DATE",
+    "required": "false",
+    "synonyms": "[\"day\",\"date\"]",
+    "comment": "Scheduled flight date",
+    "labels": null
+   },
+   {
+    "table_name": "FLIGHTS",
+    "name": "FLIGHT_MONTH",
+    "data_type": "DATE",
+    "required": "false",
+    "synonyms": null,
+    "comment": "Month of the flight",
+    "labels": null
+   },
+   {
+    "table_name": "FLIGHTS",
+    "name": "ORIGIN_AIRPORT",
+    "data_type": "VARCHAR(16777216)",
+    "required": "false",
+    "synonyms": "[\"departure airport\"]",
+    "comment": null,
+    "labels": null
+   },
+   {
+    "table_name": "FLIGHTS",
+    "name": "ORIGIN_STATE",
+    "data_type": "VARCHAR(16777216)",
+    "required": "false",
+    "synonyms": null,
+    "comment": null,
+    "labels": null
+   },
+   {
+    "table_name": "REASONS",
+    "name": "REASON",
+    "data_type": "VARCHAR(16777216)",
+    "required": "false",
+    "synonyms": null,
+    "comment": "Why the flight was cancelled",
+    "labels": null
+   }
+  ]
+ }
+}
