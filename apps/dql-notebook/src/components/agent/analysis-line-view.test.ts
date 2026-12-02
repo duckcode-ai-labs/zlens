@@ -125,13 +125,22 @@ describe('the investigation report with and without the second line', () => {
     expect(html).toContain('Each part moved in line with its size, by Category, Location.');
   });
 
+  it('keeps a month\'s capital when it says why there is no line', () => {
+    const report = view.investigationReportOf({ kind: 'investigation', investigation })!;
+    const html = renderToStaticMarkup(createElement(reportModule.InvestigationReport, {
+      report, t, themeMode: 'light',
+      analysis: analysisOf({ analysis: { version: 1, trust: 'governed', checks: [], withheld: 'August 2025 and July 2025 cannot be compared exactly.' } }),
+    }));
+    expect(html).toContain('Not an exact breakdown. August 2025 and July 2025 cannot be compared exactly.');
+  });
+
   it('says why there is no line when a check failed', () => {
     const report = view.investigationReportOf({ kind: 'investigation', investigation })!;
     const html = renderToStaticMarkup(createElement(reportModule.InvestigationReport, {
       report, t, themeMode: 'light',
       analysis: analysisOf({ analysis: { version: 1, trust: 'governed', checks: [], withheld: 'By Category, the parts do not add up to the change exactly.' } }),
     }));
-    expect(html).toContain('Not an exact breakdown: by Category, the parts do not add up to the change exactly.');
+    expect(html).toContain('Not an exact breakdown. By Category, the parts do not add up to the change exactly.');
     expect(html).not.toContain('This shows where the change is');
   });
 

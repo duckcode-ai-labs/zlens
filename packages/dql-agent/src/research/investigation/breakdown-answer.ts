@@ -369,7 +369,7 @@ export function certifiedBreakdownChecks(report: InvestigationReportV1, analysis
   const prior = decimal(report.headline.prior?.value);
   const topLevel = (report.breakdowns ?? []).filter((entry) => !entry.within && entry.reconciles !== undefined);
   let addsUp = Boolean(analysis.line) && topLevel.length > 0 && current !== undefined && prior !== undefined;
-  let addsUpWhy = !analysis.line ? `It is not an exact breakdown${analysis.withheld ? `: ${analysis.withheld.charAt(0).toLowerCase()}${analysis.withheld.slice(1)}` : '.'}` : !topLevel.length ? 'No breakdown adds up to a total: the metric has no parts that sum.' : '';
+  let addsUpWhy = !analysis.line ? `It is not an exact breakdown.${analysis.withheld ? ` ${analysis.withheld}` : ''}` : !topLevel.length ? 'No breakdown adds up to a total: the metric has no parts that sum.' : '';
   if (addsUp) {
     for (const entry of topLevel) {
       const totals = breakdownPeriodTotals(report, entry);

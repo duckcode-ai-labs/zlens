@@ -83,7 +83,7 @@ export function AnalysisLineNote({ analysis, t, sentenceShown }: { analysis: Ana
           {checked ? <span style={{ fontSize: 11, lineHeight: 1.45, color: t.textMuted }}>{checked}</span> : null}
         </>
       ) : analysis.withheld ? (
-        <span style={{ fontSize: 11.5, lineHeight: 1.45, color: t.textSecondary }}>Not an exact breakdown: {analysis.withheld.charAt(0).toLowerCase()}{analysis.withheld.slice(1)}</span>
+        <span style={{ fontSize: 11.5, lineHeight: 1.45, color: t.textSecondary }}>Not an exact breakdown. {analysis.withheld}</span>
       ) : null}
     </div>
   );
