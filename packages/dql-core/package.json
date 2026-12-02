@@ -107,6 +107,10 @@
       "types": "./dist/apps/show-me.d.ts",
       "import": "./dist/apps/show-me.js"
     },
+    "./semantic/metric-expression": {
+      "types": "./dist/semantic/metric-expression.d.ts",
+      "import": "./dist/semantic/metric-expression.js"
+    },
     "./trust/analysis-lines": {
       "types": "./dist/trust/analysis-lines.d.ts",
       "import": "./dist/trust/analysis-lines.js"

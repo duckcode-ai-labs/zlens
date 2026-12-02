@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { areaLabel } from './model-map-levels';
 import { Blocks, BookOpen, Boxes, CheckCircle2, Columns3, Download, EyeOff, FileSearch, FolderTree, GitBranch, GraduationCap, Link2, Maximize2, MessageCircle, MessageSquareText, Network, PanelRightClose, PanelRightOpen, Plus, RefreshCw, RotateCcw, Search, Settings2, ShieldCheck, SlidersHorizontal, Sparkles, XCircle } from 'lucide-react';
 import { DEFAULT_MODEL_AREA_ID } from '@zlens/core/modeling-ids';
+import { checkCalculatedMetric, isCalculationColumnName, type CalculatedMetricAggregation } from '@zlens/core/semantic/metric-expression';
 import type { DbtMetricAuthoringInput, DbtMetricPatchPreview, ExistingSemanticModel, DbtNodeAuthoringDetail, DbtSourceAuthoringInput, DbtSourcePatchPreview, ManifestModelArea, ManifestModelEntity, ManifestModelRelationship, ModelingAuthoringChange, ModelingChangePreview } from '@zlens/core';
 import { hostAllows, hostReadOnly, readOnlyReason, useHostUi, type HostUiState } from '../../host/host-ui';
 import { api, type AgentRunArtifact, type ContextAuthoringProposalV1, type DbtFirstModelingResponse, type DraftScopeRequest, type WaitingWarehouseDrafts } from '../../api/client';
@@ -2407,6 +2408,16 @@ const domainActionCard = (t: Theme): React.CSSProperties => ({
   cursor: 'pointer',
   fontFamily: t.font,
 });
+const calculationChip = (t: Theme): React.CSSProperties => ({
+  border: `1px solid ${t.headerBorder}`,
+  background: t.cellBg,
+  color: t.textPrimary,
+  borderRadius: 5,
+  padding: '3px 7px',
+  fontSize: 11,
+  fontFamily: 'var(--font-mono, ui-monospace, monospace)',
+  cursor: 'pointer',
+});
 const flowRow = (t: Theme): React.CSSProperties => ({
   display: 'flex',
   alignItems: 'center',
@@ -2433,6 +2444,10 @@ const flowStep = (t: Theme): React.CSSProperties => ({
  * RFC 0007: without dbt, metrics live in DQL's own semantic layer
  * (semantic-layer/metrics). A metric is an aggregation of a column of one
  * table; the table and column come from the synced warehouse catalog.
+ *
+ * Opt-in second path: an aggregation of a calculation over the columns of one
+ * table (revenue = SUM(quantity * price)). It is checked as it is typed and
+ * again by the server, and saved as the same kind of file (`sql` + `type`).
  */
 function NewMetricDrawer({ data, domain, t, onClose, onSaved }: { data: DbtFirstModelingResponse; domain: string | null; t: Theme; onClose: () => void; onSaved: (path: string) => void }) {
   const tables = useMemo(() => Object.values(data.dbtProvenance.nodes)
@@ -2443,6 +2458,10 @@ function NewMetricDrawer({ data, domain, t, onClose, onSaved }: { data: DbtFirst
   const [columns, setColumns] = useState<Array<{ name: string; type?: string }>>([]);
   const [aggregation, setAggregation] = useState('sum');
   const [column, setColumn] = useState('');
+  const [measure, setMeasure] = useState<'column' | 'calculation'>('column');
+  const [calculationAggregation, setCalculationAggregation] = useState<CalculatedMetricAggregation>('sum');
+  const [calculation, setCalculation] = useState('');
+  const calculationInput = useRef<HTMLTextAreaElement>(null);
   const [name, setName] = useState('');
   const [label, setLabel] = useState('');
   const [description, setDescription] = useState('');
@@ -2462,12 +2481,46 @@ function NewMetricDrawer({ data, domain, t, onClose, onSaved }: { data: DbtFirst
   const relation = tables.find((node) => node.uniqueId === nodeId)?.relation ?? '';
   const expression = aggregation === 'count' && !column ? '*' : column;
   const slugName = name.trim().toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '');
-  const ready = Boolean(relation && slugName && expression && metricDomain.trim());
+  const calculated = measure === 'calculation';
+  const calculationCheck = calculated && relation && calculation.trim()
+    ? checkCalculatedMetric({ aggregation: calculationAggregation, expression: calculation, columns: columns.map((item) => item.name), table: relation })
+    : undefined;
+  const ready = calculated
+    ? Boolean(relation && slugName && calculationCheck?.ok && metricDomain.trim())
+    : Boolean(relation && slugName && expression && metricDomain.trim());
+  const usableColumns = columns.filter((item) => isCalculationColumnName(item.name));
+  const unusableColumns = columns.filter((item) => !isCalculationColumnName(item.name));
+  // The catalog's column types, when it has them: arithmetic on a text or date column is almost always a mistake.
+  const textColumnWarnings = calculationCheck?.ok && calculationAggregation !== 'count'
+    ? calculationCheck.columns
+      .map((name) => columns.find((item) => item.name === name))
+      .filter((item): item is { name: string; type?: string } => Boolean(item?.type && !/(int|decimal|float|double|numeric|number|real|money)/i.test(item.type)))
+      .map((item) => `${item.name} holds ${item.type}, not numbers; check that this is the column you mean.`)
+    : [];
+  /** Put a column or an operator where the cursor is, with a space on each side. */
+  const insertIntoCalculation = (text: string) => {
+    const input = calculationInput.current;
+    const start = input?.selectionStart ?? calculation.length;
+    const end = input?.selectionEnd ?? calculation.length;
+    const before = calculation.slice(0, start);
+    const after = calculation.slice(end);
+    const left = before && !/\s$/.test(before) ? `${before} ` : before;
+    const right = after && !/^\s/.test(after) ? ` ${after}` : after;
+    const next = `${left}${text}${right || ' '}`;
+    setCalculation(next);
+    const caret = left.length + text.length + 1;
+    requestAnimationFrame(() => {
+      calculationInput.current?.focus();
+      calculationInput.current?.setSelectionRange(caret, caret);
+    });
+  };
   const save = async () => {
     setBusy(true);
     setError(null);
     try {
-      const result = await api.createMetric({ name: slugName, label: label.trim() || titleCase(slugName), description: description.trim(), domain: metricDomain.trim(), sql: expression, type: aggregation, table: relation, ifAbsent: true });
+      const result = calculated && calculationCheck?.ok
+        ? await api.createMetric({ name: slugName, label: label.trim() || titleCase(slugName), description: description.trim(), domain: metricDomain.trim(), sql: calculationCheck.sql, type: calculationCheck.aggregation, table: relation, ifAbsent: true, calculation: { aggregation: calculationAggregation, expression: calculation, nodeId } })
+        : await api.createMetric({ name: slugName, label: label.trim() || titleCase(slugName), description: description.trim(), domain: metricDomain.trim(), sql: expression, type: aggregation, table: relation, ifAbsent: true });
       if (!result.ok || !result.path) throw new Error(result.error ?? 'The metric could not be saved.');
       await api.reloadSemanticLayer().catch(() => undefined);
       onSaved(result.path);
@@ -2484,23 +2537,82 @@ function NewMetricDrawer({ data, domain, t, onClose, onSaved }: { data: DbtFirst
           <b style={{ flex: 1, fontSize: 15 }}>New metric</b>
           <IconButton t={t} title="Close" onClick={onClose}><XCircle size={15} /></IconButton>
         </div>
-        <Message text="A metric aggregates one column of one table. It is saved to semantic-layer/metrics as a reviewable file, and Ask and saved queries can use it as soon as it is saved." t={t} />
+        {calculated
+          ? <Message text="A calculated metric aggregates a value worked out on every row of one table, such as quantity × price. It is saved to semantic-layer/metrics as a reviewable file, and Ask and saved queries can use it as soon as it is saved. Its answers are From Metrics; it becomes Certified only through the usual check and sign-off." t={t} />
+          : <Message text="A metric aggregates one column of one table. It is saved to semantic-layer/metrics as a reviewable file, and Ask and saved queries can use it as soon as it is saved." t={t} />}
         <Field label="Table">
           <Select value={nodeId} onChange={setNodeId} values={tables.map((node) => node.uniqueId)} labels={Object.fromEntries(tables.map((node) => [node.uniqueId, node.relation ?? node.name]))} t={t} />
         </Field>
-        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1.4fr', gap: 10 }}>
-          <Field label="Aggregation">
-            <Select value={aggregation} onChange={(value) => setAggregation(value || 'sum')} values={['sum', 'count', 'count_distinct', 'avg', 'min', 'max']} labels={{ sum: 'Sum', count: 'Count rows', count_distinct: 'Count distinct', avg: 'Average', min: 'Minimum', max: 'Maximum' }} t={t} />
-          </Field>
-          <Field label={aggregation === 'count' ? 'Column (optional)' : 'Column'}>
-            <Select value={column} onChange={setColumn} values={columns.map((item) => item.name)} labels={Object.fromEntries(columns.map((item) => [item.name, item.type ? `${item.name} (${item.type})` : item.name]))} t={t} />
-          </Field>
+        <div role="radiogroup" aria-label="What the metric measures" style={{ display: 'flex', gap: 14, fontSize: 11.5 }}>
+          <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, cursor: 'pointer' }}>
+            <input type="radio" name="new-metric-measure" value="column" checked={!calculated} onChange={() => setMeasure('column')} />
+            One column
+          </label>
+          <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, cursor: 'pointer' }}>
+            <input type="radio" name="new-metric-measure" value="calculation" checked={calculated} onChange={() => setMeasure('calculation')} />
+            A calculation over columns
+          </label>
         </div>
+        {calculated ? (
+          <div style={{ display: 'grid', gap: 10 }}>
+            <Field label="Aggregation">
+              <Select value={calculationAggregation} onChange={(value) => setCalculationAggregation((value || 'sum') as CalculatedMetricAggregation)} values={['sum', 'avg', 'min', 'max', 'count']} labels={{ sum: 'Sum', avg: 'Average', min: 'Minimum', max: 'Maximum', count: 'Count rows with a value' }} t={t} />
+            </Field>
+            <Field label="Calculation for each row">
+              <textarea
+                ref={calculationInput}
+                aria-label="Calculation for each row"
+                value={calculation}
+                onChange={(event) => setCalculation(event.target.value)}
+                placeholder="quantity * price"
+                rows={2}
+                spellCheck={false}
+                style={{ ...inputStyle(t), fontFamily: 'var(--font-mono, ui-monospace, monospace)', resize: 'vertical' }}
+              />
+            </Field>
+            {calculationCheck ? (
+              <div aria-live="polite" style={{ display: 'grid', gap: 4 }}>
+                {calculationCheck.ok ? (
+                  <>
+                    <code style={{ fontSize: 11, color: t.textSecondary }}>{`${calculationCheck.aggregateSql} FROM ${relation}`}</code>
+                    <span style={{ fontSize: 11, color: t.textSecondary }}>{calculationCheck.additivity === 'additive'
+                      ? 'Adds up: the totals for countries, products or months sum to the whole, so Research can break a change down by them.'
+                      : 'Does not add up: an average, a minimum or a maximum of groups is not the figure for the whole, so Research never sums it.'}</span>
+                    {[...textColumnWarnings, ...calculationCheck.warnings].map((warning) => <span key={warning} style={{ fontSize: 11, color: t.textMuted }}>{warning}</span>)}
+                  </>
+                ) : <span style={{ fontSize: 11.5, color: 'var(--status-error)' }}>{calculationCheck.message}</span>}
+              </div>
+            ) : null}
+            {relation ? (
+              <div style={{ display: 'grid', gap: 6 }}>
+                <div aria-label="Insert into the calculation" style={{ display: 'flex', flexWrap: 'wrap', gap: 5 }}>
+                  {usableColumns.map((item) => (
+                    <button key={item.name} type="button" onClick={() => insertIntoCalculation(item.name)} title={item.type ? `${item.name} (${item.type})` : item.name} style={calculationChip(t)}>{item.name}</button>
+                  ))}
+                  {([['+', '+'], ['−', '-'], ['×', '*'], ['÷', '/'], ['(', '('], [')', ')']] as const).map(([shown, inserted]) => (
+                    <button key={inserted} type="button" aria-label={`Insert ${inserted}`} onClick={() => insertIntoCalculation(inserted)} style={{ ...calculationChip(t), minWidth: 26 }}>{shown}</button>
+                  ))}
+                </div>
+                <span style={{ fontSize: 10.5, color: t.textMuted }}>Columns of this table, numbers, + − × ÷ and parentheses. Also COALESCE, NULLIF, ABS and ROUND(value, decimals).</span>
+                {unusableColumns.length ? <span style={{ fontSize: 10.5, color: t.textMuted }}>{`Not usable in a calculation (the name needs quotes or is an SQL word): ${unusableColumns.map((item) => item.name).join(', ')}.`}</span> : null}
+              </div>
+            ) : null}
+          </div>
+        ) : (
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1.4fr', gap: 10 }}>
+            <Field label="Aggregation">
+              <Select value={aggregation} onChange={(value) => setAggregation(value || 'sum')} values={['sum', 'count', 'count_distinct', 'avg', 'min', 'max']} labels={{ sum: 'Sum', count: 'Count rows', count_distinct: 'Count distinct', avg: 'Average', min: 'Minimum', max: 'Maximum' }} t={t} />
+            </Field>
+            <Field label={aggregation === 'count' ? 'Column (optional)' : 'Column'}>
+              <Select value={column} onChange={setColumn} values={columns.map((item) => item.name)} labels={Object.fromEntries(columns.map((item) => [item.name, item.type ? `${item.name} (${item.type})` : item.name]))} t={t} />
+            </Field>
+          </div>
+        )}
         <Field label="Metric name"><Input value={name} onChange={setName} t={t} placeholder="total_revenue" /></Field>
         <Field label="Label"><Input value={label} onChange={setLabel} t={t} placeholder="Total revenue" /></Field>
         <Field label="What it measures"><Input value={description} onChange={setDescription} t={t} placeholder="Sum of order amounts, before refunds." /></Field>
         <Field label="Domain"><Input value={metricDomain} onChange={setMetricDomain} t={t} placeholder="sales" /></Field>
-        {relation && expression ? <code style={{ fontSize: 11, color: t.textSecondary }}>{`${aggregation === 'count_distinct' ? 'COUNT(DISTINCT ' : `${aggregation.toUpperCase()}(`}${expression}) FROM ${relation}`}</code> : null}
+        {!calculated && relation && expression ? <code style={{ fontSize: 11, color: t.textSecondary }}>{`${aggregation === 'count_distinct' ? 'COUNT(DISTINCT ' : `${aggregation.toUpperCase()}(`}${expression}) FROM ${relation}`}</code> : null}
         {error ? <p role="alert" style={{ margin: 0, color: 'var(--status-error)', fontSize: 11.5 }}>{error}</p> : null}
         <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
           <Button t={t} onClick={onClose} disabled={busy}>Cancel</Button>

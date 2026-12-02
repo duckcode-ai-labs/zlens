@@ -8184,6 +8184,8 @@ export const api = {
     tags?: string[];
     /** Refuse to replace an existing metric of the same name. */
     ifAbsent?: boolean;
+    /** A calculation over the columns of one table; the server checks it against that table before saving. */
+    calculation?: { aggregation: string; expression: string; nodeId: string };
   }): Promise<{ ok: boolean; path?: string; error?: string }> {
     try {
       return await request<{ ok: boolean; path: string }>('/api/semantic-layer/metric', {
