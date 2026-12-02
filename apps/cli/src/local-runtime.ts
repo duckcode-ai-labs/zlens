@@ -88,6 +88,7 @@ import { ZLENS_FAVICON_SVG } from './brand-page.js';
 import { SNOWFLAKE_USER_HEADER, sameOriginAsHost, snowflakeIngressFromEnv, snowflakeIngressRefusal, snowflakeIngressRefusalPage, snowflakeSignedInUser, withSnowflakeUser, type SnowflakeIngress } from './snowflake-ingress.js';
 import { keepSseStreamAlive } from './sse-keep-alive.js';
 import { LONG_REQUEST_PATH, answerLongRequest, handleLongRequestPoll, longRequestsRunning } from './long-request.js';
+import { chosenViews as chosenSemanticViews, importSemanticViews as importSnowflakeSemanticViews, listSemanticViews as listSnowflakeSemanticViews } from './snowflake-semantic-views.js';
 import { IdleSuspender, SnowflakeAppSettings, chooseDatabase, countsAsUse, idleSuspendFromEnv, snowflakeAppSettingsFromEnv, snowflakeAppSetupPage, stoppingEventFrame, tellPagesOnStopSignal, type SnowflakeAppQuery, type SnowflakeAppSettingsOptions, type ZLensStoppingNotice } from './snowflake-app-settings.js';
 import { SnowflakeAppBackups } from './snowflake-app-backups.js';
 import { HistoryService } from './history/history-service.js';
@@ -16399,6 +16400,48 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
         startSetupCheck();
       }
       send(202, { managed: true, ...snowflakeAppSetupView(), operation: currentSetupOperation() });
+      return;
+    }
+
+    // Import my Snowflake semantic views (decision D14): the app for Snowflake only. List what the app can see, then
+    // import the chosen views into the model (a long request: one statement per metric can outlast the ingress).
+    if (path === '/api/snowflake-app/semantic-views' || path === '/api/snowflake-app/semantic-views/import') {
+      const send = (status: number, body: unknown) => {
+        res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(serializeJSON(body));
+      };
+      if (!snowflakeApp) {
+        send(404, { managed: false, error: 'Importing semantic views from this screen is part of the ZLens app for Snowflake. On a laptop, run zlens semantic import snowflake.' });
+        return;
+      }
+      const executeQuery = async (sql: string) => ({ rows: (await executor.executeQuery(sql, [], {}, requireActiveConnection())).rows });
+      if (req.method === 'GET' && path === '/api/snowflake-app/semantic-views') {
+        const granted = await snowflakeApp.current().then((state) => state.databases).catch(() => undefined);
+        send(200, await listSnowflakeSemanticViews({ executeQuery, projectRoot, ...(snowflakeAppOptions?.appName ? { appName: snowflakeAppOptions.appName } : {}), ...(granted ? { databases: granted } : {}) }));
+        return;
+      }
+      if (req.method === 'POST' && path === '/api/snowflake-app/semantic-views/import') {
+        await answerLongRequest(req, res as unknown as ServerResponse, async () => {
+          const choice = chosenSemanticViews(await readJSON(req).catch(() => ({})));
+          if ('error' in choice) return { status: 400, body: { error: choice.error } };
+          try {
+            const granted = await snowflakeApp.current().then((state) => state.databases).catch(() => undefined);
+            const imported = await importSnowflakeSemanticViews({ executeQuery, projectRoot, views: choice.views, ...(granted ? { grantedDatabases: granted } : {}) });
+            const projSemConfig = loadProjectConfig(projectRoot)?.semanticLayer ?? { provider: 'dql', path: './semantic-layer' };
+            const refreshed = await resolveSemanticLayerAsync(projSemConfig, projectRoot);
+            semanticLayer = refreshed.layer;
+            semanticLayerErrors = refreshed.errors;
+            semanticDetectedProvider = refreshed.detectedProvider ?? 'dql';
+            semanticImportManifest = loadSemanticImportManifest(projectRoot);
+            semanticLastSyncTime = semanticImportManifest?.importedAt ?? semanticLastSyncTime;
+            return { status: 200, body: { managed: true, ...imported } };
+          } catch (error) {
+            return { status: 500, body: { error: (error instanceof Error ? error.message : String(error)).split('\n')[0] } };
+          }
+        }, { serialize: serializeJSON });
+        return;
+      }
+      send(405, { error: 'Use GET to list semantic views and POST .../import to import them.' });
       return;
     }
 

@@ -11,6 +11,7 @@ import { ConnectionRuntimeSettings } from '../settings/SettingsPage';
 import { DbtProjectEditor, type DbtProjectConfigured } from '../settings/DbtProjectEditor';
 import { DraftMeaningsCard } from '../modeling/MeaningsPanel';
 import { DraftModelsCard, ExistingProjectSyncCard, ModelSourceChooser } from './ModelSourceChooser';
+import { SemanticViewImportCard } from './SemanticViewImportCard';
 import {
   draftErrorMessage,
   draftOutcome,
@@ -522,6 +523,8 @@ export function SetupOnboarding({
                   if (result.warehouseCatalog?.relations && !result.warehouseCatalog.error) setCatalogReady(true);
                 }}
               />
+              {/* The app for Snowflake only (D14): next to reading tables, import the semantic views a customer already has. */}
+              {appSetup ? <SemanticViewImportCard t={t} /> : null}
               {ossStaged ? (
                 <DraftModelsCard
                   staged
