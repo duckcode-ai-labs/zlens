@@ -97,6 +97,7 @@ import { AskRunChecks, AskRunDataUsed, AskRunFlow } from './AskRunFlow';
 import { InvestigationFlow } from './InvestigationFlow';
 import { InvestigationReport } from './InvestigationReport';
 import { analysisOf, runAnalysisOf } from './analysis-line-view';
+import { ANALYSIS_FOLLOW_UP_QUESTIONS, analysisFollowUpsOf } from './analysis-follow-ups';
 import { explainInvestigation, investigationActiveLabel, investigationReportOf, isInvestigationReceipt } from './investigation-view';
 import type { AgentConversationDqlArtifact } from '../../llm/types';
 import { addAskResultFilter, askArtifactStateKey, askResultFilterCandidates } from '../../utils/ask-runtime-parameters';
@@ -1182,6 +1183,12 @@ export function UnifiedAgentRunPanel({
     }
     if (action.id === 'research-deeper' || action.id === 'investigate-drivers') {
       void submit(run.question, 'research', undefined, undefined, run);
+      return;
+    }
+    // Advanced analytics (the app for Snowflake only): a follow-up about this answer, in this thread, from the answer.
+    const analysisFollowUp = Object.prototype.hasOwnProperty.call(ANALYSIS_FOLLOW_UP_QUESTIONS, action.id) ? ANALYSIS_FOLLOW_UP_QUESTIONS[action.id] : undefined;
+    if (analysisFollowUp) {
+      void submit(analysisFollowUp.question, analysisFollowUp.mode, undefined, undefined, run);
       return;
     }
     // A conversational suggestion chip carries the whole question as its label — run it.
@@ -3375,6 +3382,8 @@ function AskRunCard(props: AskRunCardProps) {
   const presentationAnswer = blocked && acceptedAnswer ? withoutConfigHints(acceptedAnswer) : acceptedAnswer;
   // What the answer proves (the app for Snowflake only): the server's second label line.
   const analysis = cancelled || blocked ? undefined : runAnalysisOf(run);
+  // The follow-ups the server offers on an answered number (the app for Snowflake only).
+  const analysisFollowUps = cancelled || blocked ? [] : analysisFollowUpsOf(run);
   const outcomeLabel = cancelled
     ? 'Stopped by user'
     : blocked
@@ -3571,6 +3580,15 @@ function AskRunCard(props: AskRunCardProps) {
 
       {/* Saved from here with Save as saved query: a draft, reviewed and certified in Saved queries. */}
       {savedDraftPath ? <SavedDraftNotice path={savedDraftPath} t={t} onOpenBlock={onOpenBlock} /> : null}
+
+      {/* Advanced analytics (the app for Snowflake only): the questions this number invites, offered by the server. */}
+      {analysisFollowUps.length ? (
+        <div role="group" aria-label="Follow-up questions" data-testid="ask-analysis-follow-ups" style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+          {analysisFollowUps.map((action) => (
+            <button key={action.id} type="button" className="dql-hover dql-lift" onClick={() => onNextAction(action)} style={suggestionChipStyle(t)}>{action.label}</button>
+          ))}
+        </div>
+      ) : null}
 
       {/* Quiet action row */}
       {(presentationAnswer || failureMessage || insertionPayload || pinnable || canSaveBlock || showResearchDeeper || primaryArtifact) ? (

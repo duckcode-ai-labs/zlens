@@ -1,0 +1,150 @@
+/**
+ * "WHY" INSIDE ASK (advanced analytics Phase 1, decision D7). The ZLens app for
+ * Snowflake only: every function here is called only when the server's
+ * `advancedAnalytics` switch is on (advanced-analytics.ts). With it off, Ask
+ * declines "why" and offers Research, exactly as before.
+ *
+ * - A "why did it change" question in Ask runs as the Research breakdown, in
+ *   the same thread, with Research's time budget: the answer comes back inline
+ *   with both label lines. Long runs keep Ask's own stream and its reconnect by
+ *   run id after a proxy cuts a quiet connection (the Snowflake ingress cuts at
+ *   90 s; see `streamAgentRunResponse` on the page).
+ * - A question about a cause, or "what if we change the price", is answered
+ *   "Not in this data", with one line on what the data would need. No model
+ *   reads it and nothing runs.
+ * - An answered number with a time field offers the follow-up "Why did it
+ *   change?". "Is this unusual?" and "What's next?" join ANALYSIS_FOLLOW_UPS
+ *   when their engines are wired (Phase 2).
+ */
+import {
+  classifyAnalysisQuestion,
+  notInThisDataText,
+  type AgentRouteExecutorResult,
+  type AgentRunNextAction,
+  type AgentRunRequest,
+  type AnalysisQuestionV1,
+  type PipelineReceipt,
+} from '@zlens/agent';
+
+/** A follow-up an answered number offers, and the engine that answers it. */
+export interface AnalysisFollowUp {
+  id: string;
+  label: string;
+  engine: 'breakdown' | 'unusual' | 'forecast';
+}
+
+/**
+ * The follow-ups an answered number with a time field offers. Phase 2 adds
+ * `{ id: 'is-this-unusual', label: 'Is this unusual?', engine: 'unusual' }` and
+ * `{ id: 'whats-next', label: "What's next?", engine: 'forecast' }` here once
+ * their engines are wired, and the page's ANALYSIS_FOLLOW_UP_QUESTIONS (same
+ * ids) says how each one runs.
+ */
+export const ANALYSIS_FOLLOW_UPS: readonly AnalysisFollowUp[] = [
+  { id: 'why-did-it-change', label: 'Why did it change?', engine: 'breakdown' },
+];
+
+const ORDINARY_ASK = new Set<string | undefined>([undefined, 'auto', 'ask']);
+
+const recordOf = (value: unknown): Record<string, unknown> | undefined =>
+  (value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : undefined);
+
+/** Whether a request is an ordinary Ask question (not Research, SQL, a block, an App or modeling). */
+export function isOrdinaryAsk(request: Pick<AgentRunRequest, 'requestedMode'>): boolean {
+  return ORDINARY_ASK.has(request.requestedMode);
+}
+
+/**
+ * Route a "why did it change" question in Ask to the breakdown: the request
+ * becomes a Research request before its time budget is set, and records why.
+ * Returns the classification it acted on, or undefined when nothing changed.
+ */
+export function routeAskWhyToBreakdown(request: AgentRunRequest): AnalysisQuestionV1 | undefined {
+  if (!isOrdinaryAsk(request)) return undefined;
+  // A clarification answers an earlier question: the earlier question decides.
+  const question = request.clarificationSourceQuestion ?? request.question;
+  const classified = classifyAnalysisQuestion(question);
+  if (classified.kind !== 'where_changed') return undefined;
+  request.requestedMode = 'research';
+  request.workspaceContext = { ...(request.workspaceContext ?? {}), askAnalysis: { kind: classified.kind, ...(classified.matched ? { matched: classified.matched } : {}) } };
+  return classified;
+}
+
+/**
+ * "Not in this data" for a question about a cause or a price-change "what
+ * if": the data cannot prove one, so nothing runs. Undefined for any other
+ * question.
+ */
+export function notInThisDataResult(runId: string, request: Pick<AgentRunRequest, 'question' | 'requestedMode' | 'clarificationSourceQuestion'>): AgentRouteExecutorResult | undefined {
+  if (!isOrdinaryAsk(request)) return undefined;
+  const classified = classifyAnalysisQuestion(request.clarificationSourceQuestion ?? request.question);
+  const text = notInThisDataText(classified);
+  if (!text) return undefined;
+  const message = classified.need!;
+  // Its own record, as the Ask pipeline keeps one: what was read, and that nothing ran and no model was asked.
+  const receipt: PipelineReceipt = {
+    version: 1, vocabularyFingerprint: 'not-read', dispatches: [], candidates: [], refusals: [], tiers: [], timings: { total: 0 },
+    story: [{
+      version: 1, phase: 'read', state: 'done', at: Date.now(),
+      title: classified.kind === 'cause' ? 'Read the question as one about a cause' : 'Read the question as one about what a change would do',
+      detail: `${message} Nothing was run and no AI model read the question.`,
+    }],
+  };
+  return {
+    summary: text,
+    answer: text,
+    status: 'blocked',
+    trustState: 'blocked',
+    stopReason: 'blocked',
+    resolvedRoute: 'generated_answer',
+    answerRefusalCode: 'modeling_gap',
+    artifacts: [{
+      id: `${runId}:gap`,
+      kind: 'answer',
+      title: 'Not in this data',
+      trustState: 'blocked',
+      payload: { kind: 'no_answer', text, answer: text, gap: { kind: 'not_modeled', message, nearest: [] }, analysisQuestion: classified },
+    }],
+    evaluations: [{
+      id: 'analysis-question', label: 'What the data can show', passed: false, severity: 'info',
+      message: classified.kind === 'cause'
+        ? 'The question asks whether one thing caused another; recorded data shows where a change is, not its cause.'
+        : 'The question asks what a change would do; recorded data holds no test of that change.',
+    }],
+    nextActions: [],
+    telemetry: { version: 1, stageDurationsMs: { total: 0 }, providerRoundTrips: 0, toolCalls: 0, sqlExecutions: 0, repairs: 0, egressReceipts: 0 },
+    askPipelineReceipt: receipt,
+  };
+}
+
+/** The reading an answer settled, when it has one. */
+function answeredIntent(result: AgentRouteExecutorResult): Record<string, unknown> | undefined {
+  for (const artifact of result.artifacts ?? []) {
+    const intent = recordOf(recordOf(artifact.payload)?.askIntentV1);
+    if (intent?.kind === 'analytics') return intent;
+  }
+  return undefined;
+}
+
+/** Whether an answer is a number with a time field: a measure, and a time window, a time grouping or a date column. */
+export function answerHasTimeField(result: AgentRouteExecutorResult): boolean {
+  if (result.status !== 'completed') return false;
+  if (result.resolvedRoute !== 'certified_answer' && result.resolvedRoute !== 'semantic_answer' && result.resolvedRoute !== 'generated_answer') return false;
+  const intent = answeredIntent(result);
+  if (!intent || !Array.isArray(intent.measures) || intent.measures.length === 0) return false;
+  const time = recordOf(intent.time);
+  if (typeof time?.ref === 'string' || recordOf(time?.window)) return true;
+  if (Array.isArray(intent.groupBy) && intent.groupBy.some((group) => recordOf(group)?.role === 'time')) return true;
+  const meta = recordOf(result.result)?.columnsMeta;
+  return Array.isArray(meta) && meta.some((column) => recordOf(column)?.kind === 'date');
+}
+
+/** The answer with its analysis follow-ups, first among its next actions. */
+export function withAnalysisFollowUps(result: AgentRouteExecutorResult): AgentRouteExecutorResult {
+  if (!answerHasTimeField(result)) return result;
+  const existing = result.nextActions ?? [];
+  const followUps: AgentRunNextAction[] = ANALYSIS_FOLLOW_UPS
+    .filter((followUp) => !existing.some((action) => action.id === followUp.id))
+    .map((followUp) => ({ id: followUp.id, label: followUp.label, route: 'research' as const }));
+  return followUps.length ? { ...result, nextActions: [...followUps, ...existing] } : result;
+}

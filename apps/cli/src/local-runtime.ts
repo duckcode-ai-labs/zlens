@@ -925,6 +925,7 @@ import { withWaitingDraftRules } from './ask-pipeline-host/draft-rules.js';
 import { modelingRelationshipEdges } from './ask-pipeline-host/join-relationships.js';
 import { createInvestigationExecutor } from './research/investigation-executor.js';
 import { advancedAnalyticsEnabled } from './advanced-analytics.js';
+import { notInThisDataResult, routeAskWhyToBreakdown, withAnalysisFollowUps } from './advanced-analytics-ask.js';
 import type { AnalyticalIntentV1 } from '@zlens/agent';
 import {
   getSemanticRuntimeSettings,
@@ -9568,11 +9569,16 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
       researchKnowledge.delete(context.runId);
     }
   };
+  // Advanced analytics (the app for Snowflake only): a question about a cause or a price-change "what if" is Not in
+  // this data, and an answered number with a time field offers "Why did it change?" (advanced-analytics-ask.ts).
+  const askAnswerExecutor: AgentRouteExecutor = advancedAnalytics
+    ? async (context) => notInThisDataResult(context.runId, context.request) ?? withAnalysisFollowUps(await answerRunExecutor(context))
+    : answerRunExecutor;
   const agentRunExecutors: AgentRunExecutors = {
     conversation: conversationWithKnowledge,
-    certified_answer: answerRunExecutor,
-    semantic_answer: answerRunExecutor,
-    generated_answer: answerRunExecutor,
+    certified_answer: askAnswerExecutor,
+    semantic_answer: askAnswerExecutor,
+    generated_answer: askAnswerExecutor,
     modeling_draft: modelingAuthoringRunExecutor,
     skill_draft: skillAuthoringRunExecutor,
     research: researchWithKnowledge,
@@ -19256,6 +19262,9 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
         // "Ask about this App": the page run the person is looking at, read from this server's own evidence of it.
         const askedAppView = resolveAskedAppView(parsed.request);
         if (askedAppView) appViewByAgentRun.set(runId, askedAppView);
+        // Advanced analytics (the app for Snowflake only): "why did it change" in Ask is answered by the breakdown,
+        // inline, with Research's time budget (advanced-analytics-ask.ts).
+        if (advancedAnalytics && !askedAppView) routeAskWhyToBreakdown(parsed.request);
         if (idempotencyKey) await agentRunStore.claimRequest(idempotencyKey, runId, requestFingerprint);
         // This is host-selected rollout state, never user ingress. In
         // particular, it lets `AgentRunEngine` route explicit Research through
