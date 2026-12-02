@@ -65,7 +65,7 @@ const payloadOf = (result: any) => result.artifacts.find((artifact: any) => arti
 
 describe('certify the recipe, sign the finding', () => {
   it('off: neither action exists and an investigation says nothing about recipes or signatures (Standard OSS impact: none)', async () => {
-    const asked = await run(base.off, { question: 'revenue by month', requestedMode: 'ask' });
+    const asked = await run(base.off, { question: 'revenue by month', requestedMode: 'ask', audience: 'stakeholder' });
     const why = await research(base.off, asked.id);
     expect(payloadOf(why)).not.toHaveProperty('analysis');
     // Answered as any path the server does not have, and nothing is written.
@@ -79,7 +79,7 @@ describe('certify the recipe, sign the finding', () => {
   }, 120_000);
 
   it('on: a person approves the recipe; the next answer uses it and says whether it is Certified, with every reason', async () => {
-    const asked = await run(base.on, { question: 'revenue by month', requestedMode: 'ask' });
+    const asked = await run(base.on, { question: 'revenue by month', requestedMode: 'ask', audience: 'stakeholder' });
     const first = await research(base.on, asked.id);
     const analysis = payloadOf(first).analysis;
     expect(analysis.recipe).toMatchObject({ state: 'none' });
@@ -112,7 +112,7 @@ describe('certify the recipe, sign the finding', () => {
   }, 120_000);
 
   it('on: a person signs a finding in their own words; a later question about the same periods returns it, and no model saw it', async () => {
-    const asked = await run(base.on, { question: 'revenue by month', requestedMode: 'ask' });
+    const asked = await run(base.on, { question: 'revenue by month', requestedMode: 'ask', audience: 'stakeholder' });
     const first = await research(base.on, asked.id);
     const signed = await post(base.on, '/api/analysis/findings/sign', { runId: first.id, reason: 'We lost the Acme renewal.' });
     expect(signed.status).toBe(200);
