@@ -293,3 +293,83 @@ export function bylineDate(iso: string): string {
   if (Number.isNaN(at.getTime())) return iso;
   return at.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' });
 }
+
+/**
+ * A FORECAST RECIPE (advanced analytics Phase 2, decision D4): what a named person may approve for a forecast, the
+ * metric, its grain and horizon, the method and the range's level. The approval is a receipt like a breakdown
+ * recipe's (who, when, a hash of exactly what was approved), but it never makes a forecast Certified: the number keeps
+ * its forecast label, and History does not mark the file certified (only breakdown recipes are). An edit to the file,
+ * or a forecast whose checks now choose another method, shows "changed since approved".
+ */
+export const FORECAST_RECIPE_DIR = `${ANALYSIS_DIR}/forecasts`;
+
+export interface ForecastRecipeV1 {
+  version: 1;
+  kind: 'forecast_recipe';
+  metric: { ref: string; label: string };
+  grain: string;
+  horizon: number;
+  method: string;
+  methodLabel?: string;
+  level: number;
+  /** The restrictions the forecast was measured under, as stable JSON. */
+  filters: string;
+}
+
+export interface ForecastRecipeRecord {
+  path: string;
+  recipe: ForecastRecipeV1;
+  /** `approved` while the receipt fingerprints exactly what the file says now. */
+  state: 'approved' | 'changed';
+  approval?: CertificationReceipt;
+}
+
+/** The text a forecast recipe's receipt fingerprints: what was approved, in a fixed order. */
+export function forecastRecipeSource(recipe: Pick<ForecastRecipeV1, 'metric' | 'grain' | 'horizon' | 'method' | 'level' | 'filters'>): string {
+  return JSON.stringify({ version: 1, kind: 'forecast_recipe', metric: recipe.metric.ref, grain: recipe.grain, horizon: recipe.horizon, method: recipe.method, level: recipe.level, filters: recipe.filters });
+}
+
+export function forecastRecipePath(metricRef: string): string {
+  return `${FORECAST_RECIPE_DIR}/${slug(metricRef)}.yaml`;
+}
+
+export function readForecastRecipe(projectRoot: string, metricRef: string): ForecastRecipeRecord | undefined {
+  const path = forecastRecipePath(metricRef);
+  const record = readYaml(join(projectRoot, path));
+  const metric = recordOf(record?.metric);
+  if (!record || record.kind !== 'forecast_recipe' || text(metric?.ref) !== metricRef) return undefined;
+  const horizon = Number(record.horizon);
+  const level = Number(record.level);
+  if (!text(record.grain) || !Number.isInteger(horizon) || !Number.isFinite(level) || !text(record.method)) return undefined;
+  const recipe: ForecastRecipeV1 = {
+    version: 1, kind: 'forecast_recipe',
+    metric: { ref: metricRef, label: text(metric!.label) ?? metricRef },
+    grain: text(record.grain)!, horizon, method: text(record.method)!, ...(text(record.methodLabel) ? { methodLabel: text(record.methodLabel) } : {}),
+    level, filters: typeof record.filters === 'string' ? record.filters : '[]',
+  };
+  const approval = receiptOf(record.approval);
+  const state = approval && approval.sourceSha256 === certifiedSourceSha256(forecastRecipeSource(recipe)) ? 'approved' : 'changed';
+  return { path, recipe, state, ...(approval ? { approval } : {}) };
+}
+
+/** Approve a forecast recipe: the file with its receipt, replacing any earlier one for the metric. */
+export function approveForecastRecipe(projectRoot: string, input: {
+  recipe: Omit<ForecastRecipeV1, 'version' | 'kind'>;
+  approvedBy: string | undefined | null;
+  approvedByName?: string | undefined | null;
+  now?: Date;
+}): ForecastRecipeRecord {
+  const recipe: ForecastRecipeV1 = { version: 1, kind: 'forecast_recipe', ...input.recipe };
+  const approval = buildCertificationReceipt({
+    source: forecastRecipeSource(recipe),
+    certifiedBy: input.approvedBy,
+    certifiedByName: input.approvedByName,
+    via: 'ask',
+    checks: ['metric', 'grain', 'horizon', 'method', 'level'],
+    ...(input.now ? { now: input.now } : {}),
+  });
+  const path = forecastRecipePath(recipe.metric.ref);
+  const body = { title: `Forecast recipe: ${recipe.metric.label}`, ...recipe, status: 'approved', approval };
+  writeAtomically(join(projectRoot, path), `# A forecast recipe a person approved in ZLens. It never makes a forecast Certified. Editing it shows "Changed since approved".\n${dumpYaml(body, { lineWidth: 200, noRefs: true })}`);
+  return { path, recipe, state: 'approved', approval };
+}

@@ -10057,6 +10057,15 @@ export const api = {
   },
 
   /**
+   * Approve the forecast recipe of a stored forecast (advanced analytics Phase 2, the app for Snowflake only): its
+   * metric, grain, horizon, method and range. It never makes the forecast Certified.
+   * → POST /api/analysis/forecast-recipes/approve
+   */
+  async approveForecastRecipe(runId: string): Promise<{ ok: true; recipe: { state: 'approved'; grain: string; horizon: number; method: string; methodLabel?: string; by: string; byName?: string; at: string } }> {
+    return request('/api/analysis/forecast-recipes/approve', { method: 'POST', body: JSON.stringify({ runId }) });
+  },
+
+  /**
    * Sign one finding of a stored answer, with the reason in the person's own words (advanced analytics, the app for
    * Snowflake only). → POST /api/analysis/findings/sign
    */

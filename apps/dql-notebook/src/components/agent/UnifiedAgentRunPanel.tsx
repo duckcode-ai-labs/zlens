@@ -98,6 +98,7 @@ import { InvestigationFlow } from './InvestigationFlow';
 import { InvestigationReport } from './InvestigationReport';
 import { analysisOf, runAnalysisOf } from './analysis-line-view';
 import { ANALYSIS_FOLLOW_UP_QUESTIONS, analysisFollowUpsOf } from './analysis-follow-ups';
+import { ForecastRecipeActions } from './ForecastRecipeActions';
 import { explainInvestigation, investigationActiveLabel, investigationReportOf, isInvestigationReceipt } from './investigation-view';
 import type { AgentConversationDqlArtifact } from '../../llm/types';
 import { addAskResultFilter, askArtifactStateKey, askResultFilterCandidates } from '../../utils/ask-runtime-parameters';
@@ -3221,6 +3222,15 @@ interface AskRunCardProps {
  * correct answer about the data, shown calmly, never as an error (new-user test V12: the payroll question read
  * "Couldn't run this query" in red). A check that failed, a time-out or a warehouse error is not one.
  */
+/** The metric a forecast answer is about, from its own analysis (advanced analytics Phase 2). */
+function forecastMetricLabel(run: AgentRun): string {
+  for (const artifact of run.artifacts ?? []) {
+    const metric = recordOf(recordOf(payloadOf(artifact).analysis)?.metric);
+    if (typeof metric?.label === 'string' && metric.label.trim()) return metric.label;
+  }
+  return 'this metric';
+}
+
 export function askRunIsDataGap(run: Pick<AgentRun, 'status' | 'artifacts'> & { summary?: string; answer?: string }): boolean {
   if (run.status !== 'blocked' || askNeedsAiProvider(run as AgentRun)) return false;
   return (run.artifacts ?? []).some((artifact) => {
@@ -3582,6 +3592,11 @@ function AskRunCard(props: AskRunCardProps) {
 
       {/* Saved from here with Save as saved query: a draft, reviewed and certified in Saved queries. */}
       {savedDraftPath ? <SavedDraftNotice path={savedDraftPath} t={t} onOpenBlock={onOpenBlock} /> : null}
+
+      {/* Advanced analytics Phase 2 (the app for Snowflake only): a forecast's recipe, which a person may approve. */}
+      {analysis?.program === 'forecast' && analysis.forecast ? (
+        <ForecastRecipeActions analysis={analysis} runId={run.id} metricLabel={forecastMetricLabel(run)} t={t} />
+      ) : null}
 
       {/* Advanced analytics (the app for Snowflake only): the questions this number invites, offered by the server. */}
       {analysisFollowUps.length ? (
