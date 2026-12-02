@@ -55,6 +55,14 @@ statement at the cursor.
 There's usually nothing to grant for Ask: Snowflake gives apps access to Cortex. If ZLens says Ask isn't
 ready, it shows the one line to run.
 
+**Optional: your Snowflake semantic views.** If you already define metrics in semantic views, ZLens can
+import them (**Import my Snowflake semantic views**, when you choose your data). ZLens reads the
+views' definitions only. Their base tables need the grants in step 2. Grant the views with:
+
+```sql
+GRANT REFERENCES ON ALL SEMANTIC VIEWS IN SCHEMA MY_DB.MY_SCHEMA TO APPLICATION ZLENS_APP;
+```
+
 ## Try it on Snowflake's sample data
 
 ZLens ships no data. To try it without your own tables, copy four tables of Snowflake's TPC-H sample
