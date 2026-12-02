@@ -1,5 +1,5 @@
 import { figureLabel, type StoryBindingCatalog } from '@zlens/core/apps/story-bindings';
-import type { AppMonitorConditionV1, AppScheduleDeliveryV1 } from '../../api/client';
+import type { AppMonitorConditionV1, AppScheduleDeliveryV1, DashboardDocumentResponse } from '../../api/client';
 
 /**
  * Wording for page alerts (RFC 0008 step 10). Pure: no React, no I/O.
@@ -15,6 +15,34 @@ export const ALERT_RULES: Array<{ rule: AlertRule; label: string; unit: 'value' 
   { rule: 'changes', label: 'changes by', unit: 'percent' },
 ];
 
+/**
+ * "Is outside its expected range" (advanced analytics; ZLens for Snowflake
+ * only): offered only where the server's switch is on, beside the rules above.
+ */
+export const EXPECTED_RANGE_RULE = { rule: 'outside' as const, label: 'is outside its expected range' };
+export const EXPECTED_RANGE_LEVELS = [0.9, 0.95, 0.99] as const;
+
+export function expectedRangeCondition(level: number): AppMonitorConditionV1 {
+  return { kind: 'outside_expected_range', level };
+}
+
+type LayoutItem = DashboardDocumentResponse['dashboard']['layout']['items'][number];
+
+/**
+ * The charts an expected-range alert can watch: Dataset tiles of one measure
+ * over one date at a grain, with nothing else splitting the line. The key is
+ * `tile.measure`, the measure the page run checks.
+ */
+export function expectedRangeFigures(items: ReadonlyArray<LayoutItem>): Array<{ key: string; label: string }> {
+  return items.flatMap((item) => {
+    const query = item.query as { dimensions?: Array<{ field: string; timeGrain?: string }>; measures?: Array<{ measure: string; alias?: string }>; detail?: boolean; comparison?: unknown } | undefined;
+    if (!query || query.detail || query.comparison || query.dimensions?.length !== 1 || !query.dimensions[0]!.timeGrain) return [];
+    const measure = query.measures?.[0];
+    if (!measure) return [];
+    return [{ key: `${item.i}.${measure.alias ?? measure.measure}`, label: item.title?.trim() || item.i }];
+  });
+}
+
 export function alertCondition(rule: AlertRule, amount: number): AppMonitorConditionV1 {
   if (rule === 'below') return { kind: 'threshold', op: '<', value: amount };
   if (rule === 'above') return { kind: 'threshold', op: '>', value: amount };
@@ -25,6 +53,7 @@ const plain = (value: number) => (Math.abs(value) >= 1000 ? value.toLocaleString
 
 /** "falls below $100", "falls by 20% since the last run". */
 export function describeCondition(when: AppMonitorConditionV1, display?: string): string {
+  if (when.kind === 'outside_expected_range') return `is outside its expected range (${Math.round((when.level ?? 0.99) * 1000) / 10}% range)`;
   if (when.kind === 'threshold') {
     const word = when.op === '<' ? 'falls below' : when.op === '<=' ? 'is at or below' : when.op === '>' ? 'rises above' : 'is at or above';
     const unitless = plain(when.value);

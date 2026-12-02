@@ -21,10 +21,14 @@ function sourceFiles(directory: string): string[] {
 }
 
 describe('the series programs are not reachable yet (standard OSS unchanged)', () => {
-  it('no file outside the series folder imports from it', () => {
-    const outside = sourceFiles(sourceRoot).filter((path) => !path.startsWith(here + sep));
+  it('no file outside the series folder imports from it, except the switch-guarded App tiles', () => {
+    const outside = sourceFiles(sourceRoot).filter((path) => !path.startsWith(here + sep) && !path.endsWith('.test.ts'));
     const importers = outside.filter((path) => /from\s+['"][^'"]*\/series\/[^'"]*['"]/.test(readFileSync(path, 'utf8')));
-    expect(importers.map((path) => relative(sourceRoot, path))).toEqual([]);
+    // forecast-tiles: forecast tiles and the "unusual" marker in Apps, which the
+    // runtime calls only with its `advancedAnalytics` switch on.
+    expect(importers.map((path) => relative(sourceRoot, path).split(sep).join('/')).sort()).toEqual([
+      'datasets/forecast-tiles.ts',
+    ]);
   });
 
   it('neither the package entry nor the investigation index exports it', () => {

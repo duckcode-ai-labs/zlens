@@ -936,7 +936,9 @@ export interface ManifestApp extends ProductDomainContext {
       binding: string;
       when:
         | { kind: 'threshold'; op: '<' | '<=' | '>' | '>='; value: number }
-        | { kind: 'change'; direction: 'up' | 'down' | 'either'; percent: number };
+        | { kind: 'change'; direction: 'up' | 'down' | 'either'; percent: number }
+        /** Advanced analytics (ZLens for Snowflake only): see `AppMonitorCondition` in apps/monitors.ts. */
+        | { kind: 'outside_expected_range'; level?: number };
       label?: string;
     }>;
     /** False when the schedule only speaks when a monitor fires. */

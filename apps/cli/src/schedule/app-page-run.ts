@@ -19,8 +19,17 @@ export interface AppPageRunTile {
   raw?: Record<string, unknown>;
 }
 
+/**
+ * What a scheduled run asks the page run for beyond what a reader sees: the
+ * expected-range checks its `outside_expected_range` monitors read (advanced
+ * analytics; the runtime ignores them where the switch is off).
+ */
+export interface AppPageRunOptions {
+  expectedRangeChecks?: Array<{ tileId: string; level: number }>;
+}
+
 /** Runs one App page exactly as a reader sees it and returns every tile. */
-export type AppPageRunner = (appId: string, dashboardId: string) => Promise<AppPageRunTile[]>;
+export type AppPageRunner = (appId: string, dashboardId: string, options?: AppPageRunOptions) => Promise<AppPageRunTile[]>;
 
 /**
  * A page runner backed by a ZLens runtime. Scheduled runs go through the same
@@ -33,7 +42,7 @@ export type AppPageRunner = (appId: string, dashboardId: string) => Promise<AppP
  */
 export function createRuntimePageRunner(runtimeBase: string, fetchImpl: typeof fetch = fetch, token?: string): AppPageRunner {
   const base = runtimeBase.replace(/\/$/, '');
-  return async (appId, dashboardId) => {
+  return async (appId, dashboardId, options) => {
     const response = await fetchImpl(
       `${base}/api/apps/${encodeURIComponent(appId)}/dashboards/${encodeURIComponent(dashboardId)}/run`,
       {
@@ -43,7 +52,11 @@ export function createRuntimePageRunner(runtimeBase: string, fetchImpl: typeof f
           Accept: 'application/json',
           ...(token ? { Authorization: `Bearer ${token}` } : {}),
         },
-        body: JSON.stringify({ fullRun: true, variables: {} }),
+        body: JSON.stringify({
+          fullRun: true,
+          variables: {},
+          ...(options?.expectedRangeChecks?.length ? { expectedRangeChecks: options.expectedRangeChecks } : {}),
+        }),
       },
     );
     const payload = await response.json().catch(() => ({})) as { error?: unknown; tiles?: unknown };

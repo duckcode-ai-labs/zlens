@@ -13,6 +13,7 @@ import { dispatchNotifications, type DeliveryTarget } from './notifiers/index.js
 import { createRuntimePageRunner, summarizeAppPageRun, type AppPageRunner } from './app-page-run.js';
 import { writeDigestHtml, writeRunRecord } from './runs.js';
 import { buildAppDigest, readDigestState, writeDigestState, type DigestLayoutItem } from './app-digest.js';
+import { expectedRangeRequestsFor, expectedRangesFromTiles } from '../datasets/dashboard-forecasts.js';
 import { appPageHref, type NotifierPayload, type QueryRunResult, type RunRecord } from './types.js';
 
 export interface RunOptions {
@@ -189,15 +190,20 @@ export async function runAppDashboard(
       ephemeral = runtime;
       pageRunner = createRuntimePageRunner(runtime.url);
     }
-    const tiles = await pageRunner(appId, dashboardId);
+    const schedule = (app.schedules ?? []).find((s) => s.id === options.scheduleId);
+    const pagePath = isAbsolute(dashboard.filePath) ? dashboard.filePath : join(projectRoot, dashboard.filePath);
+    const items = (loadDashboardDocument(pagePath).document?.layout.items ?? []) as unknown as DigestLayoutItem[];
+    // An `outside_expected_range` monitor (advanced analytics) reads a check
+    // the page run computes; a runtime with the switch off ignores the ask.
+    const expectedRangeChecks = expectedRangeRequestsFor(schedule?.monitors ?? [], items.map((item) => item.i));
+    const tiles = expectedRangeChecks.length
+      ? await pageRunner(appId, dashboardId, { expectedRangeChecks })
+      : await pageRunner(appId, dashboardId);
     const summary = summarizeAppPageRun(dashboard.title, tiles, previewRows);
     queries = summary.queries;
-    const schedule = (app.schedules ?? []).find((s) => s.id === options.scheduleId);
 
     // The rendered digest and monitors read the page's bound figures, the
     // same catalog stories and snapshots use (RFC 0008 step 10).
-    const pagePath = isAbsolute(dashboard.filePath) ? dashboard.filePath : join(projectRoot, dashboard.filePath);
-    const items = (loadDashboardDocument(pagePath).document?.layout.items ?? []) as unknown as DigestLayoutItem[];
     const catalog = buildStoryBindingCatalog(
       tiles.map((tile) => (tile.raw ?? { tileId: tile.tileId, status: tile.status })) as unknown as StoryBindingTileInput[],
       Object.fromEntries(items.map((item) => [item.i, item.title])),
@@ -211,6 +217,7 @@ export async function runAppDashboard(
       tiles,
       catalog,
       monitors: schedule?.monitors ?? [],
+      ...(expectedRangeChecks.length ? { expectedRanges: expectedRangesFromTiles(schedule?.monitors ?? [], tiles) } : {}),
       previous,
       runAt: startedAt,
     });

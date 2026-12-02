@@ -114,6 +114,7 @@ import { appDraftHistoryText, parseAppDraftHistoryText } from './history/app-dra
 import { APP_STUDIO_DRAFT_FILE, appStudioDraftPath } from './history/tracked-files.js';
 import type { HistoryAppDrafts, HistoryAppSource, HistoryTrashedApp } from './history/history-service.js';
 import { historyAppIds } from './history/known-app-ids.js';
+import { advancedTileOperationProblem } from './datasets/dashboard-forecasts.js';
 
 interface Ctx {
   req: IncomingMessage;
@@ -121,6 +122,11 @@ interface Ctx {
   url: URL;
   path: string;
   projectRoot: string;
+  /**
+   * The server's `advancedAnalytics` switch (ZLens for Snowflake). Off, a
+   * Studio edit may not add a forecast tile or the "unusual" marker.
+   */
+  advancedAnalytics?: boolean;
   /** Dataset field-query authoring; on unless explicitly `false` (`apps.datasets: false`). */
   datasetsEnabled?: boolean;
   /** Read saved queries' result columns as fields, once per revision (design D1). */
@@ -648,6 +654,11 @@ export async function handleAppsApi(ctx: Ctx): Promise<boolean> {
         return true;
       }
       const body = await readJson<{ expectedRevision?: number; expectedProposalHash?: string; operations?: AppBuildDraftOperation[] }>(req);
+      const advancedProblem = ctx.advancedAnalytics ? undefined : advancedTileOperationProblem(body.operations ?? []);
+      if (advancedProblem) {
+        sendJson(res, 400, { ok: false, code: 'ADVANCED_ANALYTICS_OFF', error: advancedProblem });
+        return true;
+      }
       if (body.expectedProposalHash && body.expectedProposalHash !== current.proposalHash) {
         sendJson(res, 409, { ok: false, error: 'APP_BUILD_PROPOSAL_CONFLICT: refresh the local draft before applying changes.' });
         return true;

@@ -83,6 +83,8 @@ export interface ReaderTrustItem {
   query?: unknown;
   aiPin?: unknown;
   draftAnalysis?: unknown;
+  /** A forecast tile (advanced analytics): never Certified. */
+  forecast?: unknown;
   /** Where the tile came from: `report_visual` for a tile Build this page made from a Power BI visual. */
   sourceEvidence?: ReadonlyArray<{ kind?: string }>;
 }
@@ -106,6 +108,8 @@ export interface ReaderTrustTile {
   tileType?: string;
   repair?: unknown;
   aiPin?: { certification?: string; reviewStatus?: string } | null;
+  /** A forecast tile's result: `unavailable` where advanced analytics is off. */
+  forecast?: { status?: string } | null;
   dataset?: {
     trust?: string;
     /** ZLens checked the data and someone added it, but nobody certified it yet (receipt: "Checked, not certified yet"). */
@@ -133,6 +137,8 @@ export const CHECKED_NEEDS_CERTIFYING_LABEL = NOT_CERTIFIED_YET;
 
 /** Receipt detail for data ZLens checked that nobody certified yet. */
 export const CHECKED_NOT_CERTIFIED_DETAIL = 'Checked, not certified yet.';
+/** Receipt detail for a forecast tile: never certified, checked against past periods (D4). */
+export const FORECAST_TRUST_DETAIL = 'A forecast is never certified. Its range is checked against past periods instead.';
 /** Receipt detail for a tile on a join nobody certified. */
 export const UNCERTIFIED_JOIN_DETAIL = 'Uses a join nobody has certified.';
 
@@ -308,9 +314,11 @@ export function trustWarningText(warnings: number): string {
 }
 
 /** Text and heading tiles carry no data, so they carry no trust label. */
-export function isDataTileForTrust(item: ReaderTrustItem, tile?: Pick<ReaderTrustTile, 'tileType'>): boolean {
+export function isDataTileForTrust(item: ReaderTrustItem, tile?: Pick<ReaderTrustTile, 'tileType' | 'forecast'>): boolean {
   if (item.text || tile?.tileType === 'text') return false;
-  return Boolean(tile || item.block || item.semantic || item.query || item.aiPin || item.draftAnalysis);
+  // A forecast tile where forecasts are switched off shows no data, so it carries no trust label.
+  if (tile?.tileType === 'forecast' && tile.forecast?.status === 'unavailable') return false;
+  return Boolean(tile || item.block || item.semantic || item.query || item.aiPin || item.draftAnalysis || item.forecast);
 }
 
 export function readerTileTrust(item: ReaderTrustItem, tile?: ReaderTrustTile): ReaderTrust | null {
@@ -321,6 +329,12 @@ export function readerTileTrust(item: ReaderTrustItem, tile?: ReaderTrustTile): 
   if (tile.status === 'error') return trust('blocked', 'This tile could not run with the current source and filters.');
   if (tile.status === 'stale') return trust('review', 'This result is out of date; refresh the page.');
   if (tile.repair) return trust('review', 'This tile was repaired automatically and needs a person to check it.');
+  // A forecast is never Certified (D4): the future has no report to check it
+  // against, so its range is checked against past periods instead.
+  if (tile.tileType === 'forecast' || item.forecast) {
+    if (tile.forecast?.status === 'unavailable') return null;
+    return trust('review', FORECAST_TRUST_DETAIL);
+  }
 
   if (tile.aiPin || item.aiPin) {
     const pin = tile.aiPin;

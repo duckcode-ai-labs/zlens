@@ -1,3 +1,4 @@
+import { readForecastDefinition, readUnusualMarker, type DashboardForecastDefinition, type DashboardUnusualMarker } from './forecast-tile.js';
 import { checkCanvasHtml } from './canvas-page.js';
 import { MAX_STORY_BLOCKS, validateStoryText } from './story-bindings.js';
 /**
@@ -409,6 +410,16 @@ export type DashboardGridItem = {
   /** A driver tile over this item's Dataset (`sourceId`). */
   driver?: DashboardDriverDefinition;
   /**
+   * A forecast tile over this item's Dataset (`sourceId`). Runs only where
+   * advanced analytics is switched on; elsewhere it shows "not available here".
+   */
+  forecast?: DashboardForecastDefinition;
+  /**
+   * The "unusual" marker on this line tile's latest complete period. Drawn
+   * only where advanced analytics is switched on; elsewhere it is ignored.
+   */
+  unusual?: DashboardUnusualMarker;
+  /**
    * Canonical AppBuildDraft source binding. App Studio v3 writes this for
    * every data tile; legacy published dashboards remain readable without it.
    */
@@ -755,7 +766,7 @@ function validateDashboardV3References(
         }
         // A driver tile runs comparison queries on its source's Dataset, so it
         // follows that Dataset's filters like a field query does.
-        if (!(tile.query || tile.driver) || tile.sourceId !== dataset.sourceId || tile.sourceRevision !== dataset.sourceRevision) {
+        if (!(tile.query || tile.driver || tile.forecast) || tile.sourceId !== dataset.sourceId || tile.sourceRevision !== dataset.sourceRevision) {
           err(`filters.${filter.id}.datasetBindings.${datasetId}.tileIds tile ${tileId} does not resolve to that exact Dataset binding`);
         }
       }
@@ -1192,12 +1203,17 @@ function readLayout(raw: unknown, err: (m: string) => void): DashboardDocument['
     // A driver tile (RFC 0008 step 7) takes its data from its Dataset source;
     // its definition is read and validated below.
     const hasDriver = it.driver !== undefined && it.driver !== null;
-    if (!block && !text && !aiPin && !semantic && !draftAnalysis && !query && !hasDriver) {
+    // A forecast tile, like a driver tile, takes its data from its Dataset.
+    const hasForecast = it.forecast !== undefined && it.forecast !== null;
+    if (!block && !text && !aiPin && !semantic && !draftAnalysis && !query && !hasDriver && !hasForecast) {
       err(`layout.items[${i}] must have a block, semantic, draftAnalysis, text, or aiPin source (or a field-based query or driver)`);
       continue;
     }
     if (hasDriver && (typeof it.sourceId !== 'string' || !it.sourceId.trim() || typeof it.sourceRevision !== 'string' || !it.sourceRevision.trim())) {
       err(`layout.items[${i}].driver requires snapshot-bound sourceId and sourceRevision`);
+    }
+    if (hasForecast && (typeof it.sourceId !== 'string' || !it.sourceId.trim() || typeof it.sourceRevision !== 'string' || !it.sourceRevision.trim())) {
+      err(`layout.items[${i}].forecast requires snapshot-bound sourceId and sourceRevision`);
     }
     if (query && (typeof it.sourceId !== 'string' || !it.sourceId.trim() || typeof it.sourceRevision !== 'string' || !it.sourceRevision.trim())) {
       err(`layout.items[${i}].query requires snapshot-bound sourceId and sourceRevision`);
@@ -1239,6 +1255,9 @@ function readLayout(raw: unknown, err: (m: string) => void): DashboardDocument['
     const driver = it.driver === undefined ? undefined : readDriverDefinition(it.driver, `layout.items[${i}].driver`, err);
     if (driver && !(typeof it.sourceId === 'string' && it.sourceId)) err(`layout.items[${i}].driver needs the tile's Dataset sourceId.`);
     const owner = readTileText(it.owner, `layout.items[${i}].owner`, MAX_TILE_OWNER, err);
+    const forecast = it.forecast === undefined || it.forecast === null ? undefined : readForecastDefinition(it.forecast, `layout.items[${i}].forecast`, err);
+    const unusual = it.unusual === undefined || it.unusual === null ? undefined : readUnusualMarker(it.unusual, `layout.items[${i}].unusual`, err);
+    if (unusual && !query) err(`layout.items[${i}].unusual needs a Dataset field query`);
 
     items.push({
       i: it.i,
@@ -1270,6 +1289,8 @@ function readLayout(raw: unknown, err: (m: string) => void): DashboardDocument['
       ...(description ? { description } : {}),
       ...(owner ? { owner } : {}),
       ...(driver ? { driver } : {}),
+      ...(forecast ? { forecast } : {}),
+      ...(unusual ? { unusual } : {}),
       ...(typeof it.sectionId === 'string' && it.sectionId ? { sectionId: it.sectionId } : {}),
     });
   }

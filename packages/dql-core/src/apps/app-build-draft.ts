@@ -502,6 +502,17 @@ function reconcileCoverageReferences(draft: AppBuildDraft): AppBuildDraft {
   };
 }
 
+/**
+ * Turning off the "unusual" marker (advanced analytics) patches it to null;
+ * the tile drops the key rather than keeping a null in the page.
+ */
+export function withoutClearedSeriesKeys(tile: DashboardGridItem): DashboardGridItem {
+  const record = tile as DashboardGridItem & Record<string, unknown>;
+  if (record.unusual !== null && record.forecast !== null) return tile;
+  const { unusual, forecast, ...rest } = record;
+  return { ...rest, ...(unusual ? { unusual } : {}), ...(forecast ? { forecast } : {}) } as DashboardGridItem;
+}
+
 function operationPreservesSettledData(draft: AppBuildDraft, operation: AppBuildDraftOperation): boolean {
   if (operation.type === 'set_preview_receipt' || operation.type === 'clear_preview_receipt') return true;
   // Story text only presents results; it changes no query.
@@ -630,7 +641,7 @@ function applyOperation(draft: AppBuildDraft, operation: AppBuildDraftOperation)
           return { ...page, layout: { ...page.layout, items: [...page.layout.items, operation.tile] } };
         }
         if (operation.type === 'update_tile') {
-          return { ...page, layout: { ...page.layout, items: page.layout.items.map((tile) => tile.i === operation.tileId ? { ...tile, ...operation.patch, i: tile.i } : tile) } };
+          return { ...page, layout: { ...page.layout, items: page.layout.items.map((tile) => tile.i === operation.tileId ? withoutClearedSeriesKeys({ ...tile, ...operation.patch, i: tile.i }) : tile) } };
         }
         if (operation.type === 'remove_tile') {
           // A story block that embedded the removed tile goes with it.

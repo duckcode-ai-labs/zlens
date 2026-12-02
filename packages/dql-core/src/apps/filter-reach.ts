@@ -40,6 +40,8 @@ export type DashboardFilterReachItem = {
   viz?: { type?: string };
   query?: unknown;
   driver?: unknown;
+  /** A forecast tile's history runs on its Dataset with the same bindings (advanced analytics). */
+  forecast?: unknown;
   block?: unknown;
   semantic?: unknown;
   draftAnalysis?: unknown;
@@ -87,7 +89,7 @@ export function dashboardTileFilterChoice(
   }
   const explicit = dashboardFilterDoesNotApplyBinding(item, filter.id);
   if (explicit) return { choice: 'does_not_apply', reason: explicit.unsupportedReason?.trim() || DASHBOARD_FILTER_DOES_NOT_APPLY_REASON };
-  if ((item.query || item.driver) && item.sourceId && item.sourceRevision) {
+  if ((item.query || item.driver || item.forecast) && item.sourceId && item.sourceRevision) {
     const dataset = page.datasets?.find((candidate) => candidate.sourceId === item.sourceId && candidate.sourceRevision === item.sourceRevision);
     const binding = dataset ? filter.datasetBindings?.[dataset.id] : undefined;
     if (binding && (!binding.tileIds || binding.tileIds.includes(item.i))) return { choice: 'applies' };

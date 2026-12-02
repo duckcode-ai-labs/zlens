@@ -4,6 +4,7 @@ import type { DashboardVizStyle } from '@zlens/core/apps/viz-style';
 import type { ResultOrdering } from '@zlens/core/apps/result-measures';
 import type { TableDatasetProposal } from '@zlens/core/datasets/table-draft';
 import type { CertificationByline } from '@zlens/core/apps/reader-trust';
+import type { DashboardForecastDefinition, DashboardUnusualMarker, ForecastTileV1, UnusualTileCheckV1 } from '@zlens/core/apps/forecast-tile';
 
 export type { CertificationByline };
 
@@ -2747,6 +2748,10 @@ export interface DashboardDocumentResponse {
         owner?: string;
         /** A "Why did it move?" driver tile (RFC 0008 step 7). */
         driver?: DashboardDriverDefinitionV1;
+        /** A forecast tile (advanced analytics; runs only where it is switched on). */
+        forecast?: DashboardForecastDefinition;
+        /** The "unusual" marker on a line tile (advanced analytics). */
+        unusual?: DashboardUnusualMarker;
         sourceId?: string;
         sourceRevision?: string;
         block?: { blockId?: string; ref?: string; version?: string };
@@ -3007,9 +3012,13 @@ export interface DashboardRunResponse {
   tiles: Array<{
     tileId: string;
     status: 'ok' | 'unauthorized' | 'error' | 'unresolved' | 'stale';
-    tileType?: 'block' | 'text' | 'aiPin' | 'semantic' | 'dataset' | 'draftAnalysis' | 'driver';
+    tileType?: 'block' | 'text' | 'aiPin' | 'semantic' | 'dataset' | 'draftAnalysis' | 'driver' | 'forecast';
     /** A driver tile's analysis: the change, split by member for each dimension. */
     driver?: DashboardDriverAnalysisV1;
+    /** A forecast tile's result (advanced analytics): answered, Not in this data, or not available here. */
+    forecast?: ForecastTileV1;
+    /** A line tile's "unusual" check of its latest complete period (advanced analytics). */
+    unusual?: UnusualTileCheckV1;
     /** Per-dimension evidence for a driver tile's governed comparison queries. */
     driverEvidence?: Array<{ field: string; status: string; resultFingerprint?: string; executedSqlFingerprint?: string }>;
     blockId?: string;
@@ -3234,7 +3243,9 @@ export interface CanvasDraftResponseV1 extends Omit<StoryDraftResponseV1, 'narra
 
 export type AppMonitorConditionV1 =
   | { kind: 'threshold'; op: '<' | '<=' | '>' | '>='; value: number }
-  | { kind: 'change'; direction: 'up' | 'down' | 'either'; percent: number };
+  | { kind: 'change'; direction: 'up' | 'down' | 'either'; percent: number }
+  /** Advanced analytics: the latest complete period is outside the range its history expects. */
+  | { kind: 'outside_expected_range'; level?: number };
 
 export type AppScheduleDeliveryV1 = { kind: 'slack'; channel: string } | { kind: 'email'; to: string[] } | { kind: 'webhook'; url: string };
 

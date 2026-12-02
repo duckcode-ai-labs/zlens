@@ -3981,3 +3981,127 @@ async function request(base: string, path: string, method: 'GET' | 'POST' | 'PAT
   }
   return { status: response.status, body: parsed, text };
 }
+
+describe('Forecast tiles and the "unusual" marker over a real DuckDB Dataset (advanced analytics in Apps)', () => {
+  /**
+   * Three years of order lines up to last month, with the last complete month
+   * cut to about 60%, and two lines in the month still running. Dates follow
+   * the clock, so the latest complete month is always last month.
+   */
+  function seedWithHistory(projectRoot: string): string {
+    const seedPath = join(projectRoot, 'seeds', 'seed.json');
+    const seed = JSON.parse(readFileSync(seedPath, 'utf8'));
+    const now = new Date();
+    const season = [1.25, 0.85, 0.9, 1, 1, 1.05, 1.1, 0.95, 0.9, 1, 1.1, 1.2];
+    const rows: Array<Record<string, unknown>> = [];
+    for (let index = 0; index <= 36; index += 1) {
+      const start = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 36 + index, 1));
+      const running = index === 36;
+      let total = 10_000 * (1 + 0.012 * index) * season[start.getUTCMonth()]! * (1 + (((index * 7919) % 13) - 6) / 600);
+      if (index === 35) total *= 0.6;
+      const lines = running ? 2 : 10;
+      for (let line = 0; line < lines; line += 1) {
+        const id = `OL-${String(rows.length + 1).padStart(5, '0')}`;
+        const amount = Number(((running ? total / 30 : total) / lines).toFixed(2));
+        rows.push({ order_line_id: id, order_id: id.replace('OL', 'O'), customer_id: `C-${line % 7}`, region: ['US', 'CA', 'UK'][line % 3], order_date: new Date(Date.UTC(start.getUTCFullYear(), start.getUTCMonth(), running ? 1 : 1 + line * 2)).toISOString().slice(0, 10), net_amount: amount, cost_amount: Number((amount * 0.6).toFixed(2)), margin_amount: Number((amount * 0.4).toFixed(2)) });
+      }
+    }
+    seed.tables.order_lines.rows = rows;
+    writeFileSync(seedPath, `${JSON.stringify(seed, null, 2)}\n`);
+    const overview = JSON.parse(readFileSync(join(projectRoot, 'apps', 'commerce-pilot', 'dashboards', 'overview.dqld'), 'utf8'));
+    const dataset = overview.datasets[0];
+    const source = { sourceId: dataset.sourceId, sourceRevision: dataset.sourceRevision, sourceClass: 'certified_block' };
+    const page = {
+      version: 3,
+      id: 'forecasts',
+      metadata: { title: 'Forecasts', domain: 'commerce', audience: 'stakeholders', visibility: 'shared', lifecycle: 'certified' },
+      datasets: [dataset],
+      filters: [{ id: 'region', type: 'multiselect', label: 'Region', scope: { app: true }, datasetBindings: { [dataset.id]: { field: 'region' } } }],
+      layout: { kind: 'grid', cols: 12, rowHeight: 80, items: [
+        { i: 'trend', x: 0, y: 0, w: 6, h: 5, ...source, query: { dimensions: [{ field: 'order_date', timeGrain: 'month' }], measures: [{ measure: 'revenue' }], orderBy: [{ alias: 'order_date_month', direction: 'asc' }] }, viz: { type: 'line' }, unusual: { version: 1 }, title: 'Revenue by month' },
+        { i: 'trend-forecast', x: 6, y: 0, w: 6, h: 6, ...source, forecast: { version: 1, measure: 'revenue', timeField: 'order_date', grain: 'month', horizon: 2 }, viz: { type: 'line' }, title: 'Revenue: forecast' },
+        { i: 'short-forecast', x: 0, y: 6, w: 6, h: 4, ...source, forecast: { version: 1, measure: 'revenue', timeField: 'order_date', grain: 'month' }, filterBindings: [], viz: { type: 'line' }, title: 'Not enough history' },
+      ] },
+    };
+    writeFileSync(join(projectRoot, 'apps', 'commerce-pilot', 'dashboards', 'forecasts.dqld'), `${JSON.stringify(page, null, 2)}\n`);
+    return seedPath;
+  }
+
+  duckDbIt('forecasts from the governed series with the range its backtest earned, marks an unusual month, and does nothing of this with the switch off', async () => {
+    const connectorRoot = requireConfiguredDuckDbConnectorRoot();
+    const projectRoot = mkdtempSync(join(tmpdir(), 'dql-app-datasets-forecasts-'));
+    const databasePath = join(projectRoot, 'app-datasets-pilot.duckdb');
+    const connection: ConnectionConfig = { driver: 'duckdb', filepath: databasePath, moduleSearchPaths: [connectorRoot] };
+    const executor = new QueryExecutor();
+    let server: Server | undefined;
+    const start = async (advancedAnalytics: boolean) => `http://127.0.0.1:${await startLocalServer({
+      rootDir: projectRoot, projectRoot, executor, connection, preferredPort: 0, advancedAnalytics,
+      captureServer: (created) => { server = created; },
+    })}`;
+    const stop = async () => {
+      await new Promise<void>((done) => server ? server.close(() => done()) : done());
+      await executor.disconnect();
+    };
+    try {
+      cpSync(fixtureRoot, projectRoot, { recursive: true });
+      const projectConnectorRoot = join(projectRoot, '.dql', 'connectors');
+      mkdirSync(projectConnectorRoot, { recursive: true });
+      symlinkSync(join(connectorRoot, 'node_modules'), join(projectConnectorRoot, 'node_modules'), 'dir');
+      const seedPath = seedWithHistory(projectRoot);
+      execFileSync(process.execPath, [seedWarehouse, '--seed', seedPath, '--connector-root', connectorRoot, '--out', databasePath], { stdio: 'pipe' });
+      const now = new Date();
+      const lastMonth = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 1, 1)).toISOString().slice(0, 10);
+      const thisMonth = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1)).toISOString().slice(0, 10);
+
+      // Switch on (the app for Snowflake).
+      let base = await start(true);
+      const on = await request(base, '/api/apps/commerce-pilot/dashboards/forecasts/run', 'POST', { fullRun: true });
+      expect(on.status, on.text).toBe(200);
+      expect(on.body.tiles.map((tile: any) => tile.tileId)).toEqual(['trend', 'trend-forecast', 'short-forecast']);
+      const trend = on.body.tiles.find((tile: any) => tile.tileId === 'trend');
+      expect(trend).toMatchObject({ status: 'ok', unusual: { status: 'checked', unusual: true, direction: 'below', level: 0.99, target: { period: lastMonth }, droppedPartial: { period: thisMonth }, line: { id: 'unusual_vs_history' } } });
+      const forecast = on.body.tiles.find((tile: any) => tile.tileId === 'trend-forecast');
+      expect(forecast).toMatchObject({ status: 'ok', tileType: 'forecast', forecast: { status: 'answered', grain: 'month', horizon: 2, level: 0.8, droppedPartial: { period: thisMonth }, unit: { kind: 'currency' } } });
+      expect(['forecast_backtested', 'baseline_forecast']).toContain(forecast.forecast.line.id);
+      expect(forecast.forecast.history).toHaveLength(36);
+      expect(forecast.forecast.points.map((point: any) => point.period)[0]).toBe(thisMonth);
+      expect(forecast.dataset).toMatchObject({ trust: 'certified' });
+      expect(forecast.forecastEvidence.executedSqlFingerprint).toBeTruthy();
+      expect(forecast.result).toBeUndefined();
+      expect(JSON.stringify(forecast.forecast)).not.toMatch(/certified/i);
+      // A page filter narrows the history the forecast reads, like any Dataset tile.
+      const filtered = await request(base, '/api/apps/commerce-pilot/dashboards/forecasts/run', 'POST', { fullRun: true, variables: { region: ['US'] } });
+      expect(filtered.status, filtered.text).toBe(200);
+      const filteredForecast = filtered.body.tiles.find((tile: any) => tile.tileId === 'trend-forecast');
+      expect(filteredForecast.forecast.history[0].value).toBeLessThan(forecast.forecast.history[0].value);
+      const trendRows = trend.result.rows;
+      await stop();
+
+      // Switch off (every standard install): the forecast tile runs no query and
+      // says it is not available here; the line tile runs exactly as before.
+      base = await start(false);
+      const off = await request(base, '/api/apps/commerce-pilot/dashboards/forecasts/run', 'POST', { fullRun: true, expectedRangeChecks: [{ tileId: 'trend', level: 0.99 }] });
+      expect(off.status, off.text).toBe(200);
+      const offTrend = off.body.tiles.find((tile: any) => tile.tileId === 'trend');
+      expect(offTrend.status).toBe('ok');
+      expect(offTrend.result.rows).toEqual(trendRows);
+      expect(offTrend.unusual).toBeUndefined();
+      expect(offTrend.expectedRangeChecks).toBeUndefined();
+      const offForecast = off.body.tiles.find((tile: any) => tile.tileId === 'trend-forecast');
+      expect(offForecast).toMatchObject({
+        tileId: 'trend-forecast', tileType: 'forecast', title: 'Revenue: forecast', status: 'ok',
+        forecast: { version: 1, status: 'unavailable', message: 'Forecast tiles are not available here, so this tile shows no data. The rest of the page is unchanged.' },
+      });
+      // No query ran for it: no Dataset evidence, no rows.
+      expect(offForecast.dataset).toBeUndefined();
+      expect(offForecast.forecastEvidence).toBeUndefined();
+      expect(offForecast.result).toBeUndefined();
+      expect(off.body.incomplete).toBeUndefined();
+      const launch = await request(base, '/api/onboarding/launch', 'GET');
+      expect(launch.body).not.toHaveProperty('advancedAnalytics');
+    } finally {
+      await stop();
+      rmSync(projectRoot, { recursive: true, force: true });
+    }
+  }, 120_000);
+});

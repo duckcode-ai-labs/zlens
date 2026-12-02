@@ -370,7 +370,7 @@ export function filterTileMappingsForField(
   return pages.flatMap((page) => dataTiles(page).map((tile) => {
     const datasetMapping: { datasetId: string; field: string; type: string; role: string; mappedFrom?: string; via?: string } | null = datasetMappingForTile(page, tile, fieldId, boundSources)
       ?? overriddenDatasetMappingForTile(page, tile, fieldId, boundSources, options.fieldOverrides);
-    if (tile.query || tile.driver) {
+    if (tile.query || tile.driver || tile.forecast) {
       const sourceName = sourceNameForTile(tile, catalog, boundSources);
       if (datasetMapping) {
         return {
@@ -450,8 +450,8 @@ export function studioFilterMappingKey(pageId: string, tileId: string): string {
 }
 
 function dataTiles(page: StudioPage): StudioTile[] {
-  // A driver tile explains a Dataset tile and follows the same Dataset filters.
-  return page.layout.items.filter((tile) => Boolean(tile.block || tile.semantic || tile.draftAnalysis || tile.query || tile.driver));
+  // A driver tile explains a Dataset tile and follows the same Dataset filters; so does a forecast tile.
+  return page.layout.items.filter((tile) => Boolean(tile.block || tile.semantic || tile.draftAnalysis || tile.query || tile.driver || tile.forecast));
 }
 
 function governedFieldsForTile(
@@ -487,7 +487,7 @@ function datasetMappingForTile(
   fieldId: string,
   boundSources: AppStudioBuildDraft['sources'],
 ): { datasetId: string; field: string; type: string; role: string; via?: string } | null {
-  if (!(tile.query || tile.driver) || !tile.sourceId || !tile.sourceRevision) return null;
+  if (!(tile.query || tile.driver || tile.forecast) || !tile.sourceId || !tile.sourceRevision) return null;
   const source = boundSources.find((candidate) => candidate.id === tile.sourceId);
   const descriptor = source?.capabilities?.dataset;
   const binding = page.datasets?.find((candidate) => (
@@ -517,7 +517,7 @@ function joinPathWords(joins: DatasetJoin[], joinId: string): string {
 
 /** The Dataset behind a tile and its page binding, when both are current. */
 function tileDataset(page: StudioPage, tile: StudioTile, boundSources: AppStudioBuildDraft['sources']) {
-  if (!(tile.query || tile.driver) || !tile.sourceId || !tile.sourceRevision) return null;
+  if (!(tile.query || tile.driver || tile.forecast) || !tile.sourceId || !tile.sourceRevision) return null;
   const descriptor = boundSources.find((candidate) => candidate.id === tile.sourceId)?.capabilities?.dataset;
   const binding = page.datasets?.find((candidate) => candidate.sourceId === tile.sourceId && candidate.sourceRevision === tile.sourceRevision);
   return descriptor && binding ? { descriptor, binding } : null;
@@ -644,7 +644,7 @@ function studioTileTakesFilter(page: StudioPage, tile: StudioTile, filterId: str
   const filter = page.filters?.find((candidate) => candidate.id === filterId);
   if (!filter) return false;
   if (filter.scope?.tileIds && !filter.scope.tileIds.includes(tile.i)) return false;
-  if ((tile.query || tile.driver) && tile.sourceId && tile.sourceRevision) {
+  if ((tile.query || tile.driver || tile.forecast) && tile.sourceId && tile.sourceRevision) {
     return Boolean(page.datasets?.some((dataset) => {
       if (dataset.sourceId !== tile.sourceId || dataset.sourceRevision !== tile.sourceRevision) return false;
       const binding = filter.datasetBindings?.[dataset.id];
