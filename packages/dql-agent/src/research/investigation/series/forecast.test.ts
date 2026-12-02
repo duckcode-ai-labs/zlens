@@ -87,7 +87,7 @@ describe('forecast: the label comes from the backtest', () => {
     expect(one.method.parameters).toMatchObject({ alpha: expect.any(Number), beta: expect.any(Number), gamma: expect.any(Number), phi: expect.any(Number) });
     // A trend of 8 a month: the next January sits near 1000 + 8 * 60 + 80.
     expect(Math.abs(one.points[0]!.value - 1560)).toBeLessThan(40);
-    expect(one.text).toMatch(/^Net revenue in January 2020: about [\d,]+ \(most likely between [\d,]+ and [\d,]+, a 80% range\)\. In \d+ of the last \d+ months tested, the actual value fell inside a range this wide\. This method missed by [\d.]+% on average, against [\d.]+% for the same period last season\.$/);
+    expect(one.text).toMatch(/^Net revenue in January 2020: about [\d,]+ \(most likely between [\d,]+ and [\d,]+, an 80% range\)\. In \d+ of the last \d+ months tested, the actual value fell inside a range this wide\. This method missed by [\d.]+% on average, against [\d.]+% for the same period last season\.$/);
   }, MANY_SERIES_TIMEOUT_MS);
 
   it('the stated range holds about as often as it says: 80% of next values fall inside it', () => {
@@ -174,7 +174,7 @@ describe('forecast: what it says', () => {
     expect(Number.isInteger(Math.round(point.rounded.value / point.rounded.step * 1e6) / 1e6)).toBe(true);
     expect(result.text).not.toContain(String(point.value));
     const first = result.text.split('. ')[0]!;
-    expect(first).toMatch(/about [\d,]+ \(most likely between [\d,]+ and [\d,]+, a 80% range\)/);
+    expect(first).toMatch(/about [\d,]+ \(most likely between [\d,]+ and [\d,]+, an 80% range\)/);
   });
 
   it('every number in its text is a computed fact, it names no cause, and it never says Certified', () => {
@@ -252,7 +252,7 @@ describe('forecast: outside candidates go through the same backtest', () => {
     expect(scored.skill!).toBeGreaterThan(0.5);
     expect(scored.held).toBe(0);
     expect(result.checks.filter((check) => check.id === 'beats_baseline').map((check) => check.status)).toEqual(['passed']);
-    expect(result.checks.find((check) => check.id === 'range_held' && check.status === 'failed')?.reason).toMatch(/under the 70% a 80% range needs, so the baseline is shown/);
+    expect(result.checks.find((check) => check.id === 'range_held' && check.status === 'failed')?.reason).toMatch(/under the 70% an 80% range needs, so the baseline is shown/);
     expect(result.facts.find((fact) => fact.kind === 'forecast_backtest')?.details).toMatchObject({ baselineReason: 'model_range_did_not_hold' });
   });
 

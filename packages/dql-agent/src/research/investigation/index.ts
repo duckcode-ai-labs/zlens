@@ -14,3 +14,12 @@ export {
   ADVANCED_VERDICT_THRESHOLDS, offsettingMovers, simpsonsParadox, strongestDrillParent,
   type OffsettingMoversV1, type SimpsonsParadoxV1,
 } from './verdicts.js';
+export {
+  runSeriesInvestigation, seriesAnswerText, seriesFilters, completeSeriesEnd, SERIES_HISTORY_SPAN, BASELINE_RANGE_NOT_CHECKED, FORECAST_CERTAINTY_WORDS,
+  type SeriesAnswerV1, type SeriesFrameV1, type SeriesInvestigationOutcome, type SeriesProgramKind, type SeriesRequestV1,
+  type SeriesPointViewV1, type ForecastTrackRecordV1, type ForecastRecipeStatusV1,
+} from './series-answer.js';
+export {
+  forecastLedgerEntries, forecastTrackRecord, parseForecastLedgerEntry, sameForecastSeries, TRACK_RECORD_MAX_PERIODS,
+  type ForecastLedgerEntryV1,
+} from './forecast-ledger.js';

@@ -8195,6 +8195,8 @@ export const api = {
     tags?: string[];
     /** Refuse to replace an existing metric of the same name. */
     ifAbsent?: boolean;
+    /** A calculation over the columns of one table; the server checks it against that table before saving. */
+    calculation?: { aggregation: string; expression: string; nodeId: string };
   }): Promise<{ ok: boolean; path?: string; error?: string }> {
     try {
       return await request<{ ok: boolean; path: string }>('/api/semantic-layer/metric', {
@@ -10063,6 +10065,15 @@ export const api = {
    */
   async certifyBreakdownRecipe(runId: string, dimensions: string[]): Promise<{ ok: true; recipe: { state: 'certified'; dimensions: Array<{ ref: string; label: string }>; by: string; byName?: string; at: string } }> {
     return request('/api/analysis/recipes/certify', { method: 'POST', body: JSON.stringify({ runId, dimensions }) });
+  },
+
+  /**
+   * Approve the forecast recipe of a stored forecast (advanced analytics Phase 2, the app for Snowflake only): its
+   * metric, grain, horizon, method and range. It never makes the forecast Certified.
+   * → POST /api/analysis/forecast-recipes/approve
+   */
+  async approveForecastRecipe(runId: string): Promise<{ ok: true; recipe: { state: 'approved'; grain: string; horizon: number; method: string; methodLabel?: string; by: string; byName?: string; at: string } }> {
+    return request('/api/analysis/forecast-recipes/approve', { method: 'POST', body: JSON.stringify({ runId }) });
   },
 
   /**

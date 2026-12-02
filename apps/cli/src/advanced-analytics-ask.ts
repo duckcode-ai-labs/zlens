@@ -12,18 +12,23 @@
  * - A question about a cause, or "what if we change the price", is answered
  *   "Not in this data", with one line on what the data would need. No model
  *   reads it and nothing runs.
- * - An answered number with a time field offers the follow-up "Why did it
- *   change?". "Is this unusual?" and "What's next?" join ANALYSIS_FOLLOW_UPS
- *   when their engines are wired (Phase 2).
+ * - An answered number with a time field offers the follow-ups "Why did it
+ *   change?", "Is this unusual?" and "What's next?".
+ * - A forecast, "is this unusual" or "since when" question in Ask (Phase 2)
+ *   runs as the series programs over the metric's own history, in the same
+ *   thread, with Research's time budget (`routeAskSeriesQuestion`). With the
+ *   switch off, Ask refuses a forecast exactly as before.
  */
 import {
   classifyAnalysisQuestion,
+  classifySeriesQuestion,
   notInThisDataText,
   type AgentRouteExecutorResult,
   type AgentRunNextAction,
   type AgentRunRequest,
   type AnalysisQuestionV1,
   type PipelineReceipt,
+  type SeriesQuestionV1,
 } from '@zlens/agent';
 
 /** A follow-up an answered number offers, and the engine that answers it. */
@@ -34,14 +39,13 @@ export interface AnalysisFollowUp {
 }
 
 /**
- * The follow-ups an answered number with a time field offers. Phase 2 adds
- * `{ id: 'is-this-unusual', label: 'Is this unusual?', engine: 'unusual' }` and
- * `{ id: 'whats-next', label: "What's next?", engine: 'forecast' }` here once
- * their engines are wired, and the page's ANALYSIS_FOLLOW_UP_QUESTIONS (same
- * ids) says how each one runs.
+ * The follow-ups an answered number with a time field offers. The page's ANALYSIS_FOLLOW_UP_QUESTIONS (same ids)
+ * says how each one runs: in Research, starting from the answer it follows.
  */
 export const ANALYSIS_FOLLOW_UPS: readonly AnalysisFollowUp[] = [
   { id: 'why-did-it-change', label: 'Why did it change?', engine: 'breakdown' },
+  { id: 'is-this-unusual', label: 'Is this unusual?', engine: 'unusual' },
+  { id: 'whats-next', label: "What's next?", engine: 'forecast' },
 ];
 
 const ORDINARY_ASK = new Set<string | undefined>([undefined, 'auto', 'ask']);
@@ -69,6 +73,23 @@ export function routeAskWhyToBreakdown(request: AgentRunRequest): AnalysisQuesti
   const question = request.clarificationSourceQuestion ?? request.question;
   const classified = classifyAnalysisQuestion(question);
   if (classified.kind !== 'where_changed') return undefined;
+  request.requestedMode = 'research';
+  request.workspaceContext = { ...(request.workspaceContext ?? {}), askAnalysis: { kind: classified.kind, ...(classified.matched ? { matched: classified.matched } : {}) } };
+  return classified;
+}
+
+/**
+ * Route a forecast, "is this unusual" or "since when" question in Ask to the series programs (Phase 2): the request
+ * becomes a Research request before its time budget is set, and records which program it asks for. A question about
+ * a cause or a "what if" stays Not in this data, and a "why" question stays the breakdown. Returns the classification
+ * it acted on, or undefined when nothing changed.
+ */
+export function routeAskSeriesQuestion(request: AgentRunRequest): SeriesQuestionV1 | undefined {
+  if (!isOrdinaryAsk(request)) return undefined;
+  const question = request.clarificationSourceQuestion ?? request.question;
+  if (classifyAnalysisQuestion(question).kind !== 'none') return undefined;
+  const classified = classifySeriesQuestion(question);
+  if (classified.kind === 'none') return undefined;
   request.requestedMode = 'research';
   request.workspaceContext = { ...(request.workspaceContext ?? {}), askAnalysis: { kind: classified.kind, ...(classified.matched ? { matched: classified.matched } : {}) } };
   return classified;

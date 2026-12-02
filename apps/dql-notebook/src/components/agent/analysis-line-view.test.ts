@@ -190,3 +190,41 @@ describe('what the benchmark and Phase 0 found, on the page (the app for Snowfla
     expect(analysisOf({ analysis })?.periodsIncomplete).toBeUndefined();
   });
 });
+
+describe('a forecast, an "unusual" check and "since when", as the page reads them (Phase 2)', () => {
+  const forecast = {
+    analysis: {
+      version: 1, program: 'forecast', trust: 'governed', grain: 'month', metric: { ref: 'metric:orders.revenue', label: 'Revenue' },
+      line: { id: 'forecast_backtested', words: 'anything', sentence: 'Assumes recent patterns continue. It does not know about plans, prices or events that are not in the data.' },
+      checks: [{ id: 'backtest', passed: true, required: false, text: 'Tested from 10 origins' }],
+      forecast: { level: 0.8, horizon: 1, method: { id: 'holt_winters_additive', label: 'Holt-Winters (additive)' }, points: [] },
+      trackRecord: { scored: 6, held: 5, text: 'Track record: the actual value fell inside the forecast range in 5 of the last 6 months forecast here.' },
+      recipe: { state: 'approved', grain: 'month', horizon: 1, method: 'holt_winters_additive', methodLabel: 'Holt-Winters (additive)', by: 'DATA_LEAD', at: '2026-12-03T10:00:00.000Z' },
+    },
+  };
+
+  it('reads the program, the forecast a recipe would cover, the track record and the approved recipe', () => {
+    const view = analysisOf(forecast)!;
+    expect(view.program).toBe('forecast');
+    expect(view.line).toMatchObject({ id: 'forecast_backtested', words: 'Forecast, backtested' });
+    expect(view.forecast).toEqual({ grain: 'month', horizon: 1, method: 'holt_winters_additive', methodLabel: 'Holt-Winters (additive)', level: 0.8 });
+    expect(view.trackRecord).toMatchObject({ scored: 6, held: 5 });
+    expect(view.forecastRecipe).toMatchObject({ state: 'approved', by: 'DATA_LEAD' });
+    // A forecast recipe is not a breakdown recipe.
+    expect(view.recipe).toBeUndefined();
+  });
+
+  it('a forecast or a check against history is never Certified, whatever the payload says (D4)', () => {
+    expect(analysisOf({ analysis: { ...forecast.analysis, trust: 'certified' } })!.trust).toBe('ai_generated');
+    expect(analysisOf({ analysis: { version: 1, program: 'unusual', trust: 'certified', checks: [], line: { id: 'unusual_vs_history', sentence: 'The expected range is 1 to 2 (a 99% range).' } } })!.trust).toBe('ai_generated');
+    // A breakdown keeps its own rule (Certified only when the server says so).
+    expect(analysisOf({ analysis: { version: 1, trust: 'certified', checks: [] } })!.trust).toBe('certified');
+  });
+
+  it('an "unusual" line shows the computed sentence; a refused forecast offers nothing to approve', () => {
+    const unusual = analysisOf({ analysis: { version: 1, program: 'unusual', trust: 'governed', checks: [], line: { id: 'unusual_vs_history', sentence: 'The expected range is 1 to 2 (a 99% range); a range built this way held for 40 of 41 earlier periods checked.' } } })!;
+    expect(unusual.line).toMatchObject({ words: 'Unusual versus history', sentence: expect.stringMatching(/^The expected range is 1 to 2/) });
+    const refused = analysisOf({ analysis: { ...forecast.analysis, refused: { reason: 'short_history', message: 'x' } } })!;
+    expect(refused.forecast).toBeUndefined();
+  });
+});

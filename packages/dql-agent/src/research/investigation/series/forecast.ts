@@ -27,7 +27,7 @@ import { FORECAST_LINE_SENTENCES } from './label-lines.js';
 import { findLevelShifts } from './level-shift.js';
 import { grainWords, historyFloor, intermittency, periodAfter, periodLabel, prepareSeries, refused } from './prepare.js';
 import { fitSmoothing, seasonalNaiveForecast, seasonalNaiveScale, smoothingForecast } from './smoothing.js';
-import { fixed, formatFigure, minErrorsForLevel, roundTo, roundingStep } from './stats.js';
+import { fixed, formatFigure, minErrorsForLevel, percentArticle, roundTo, roundingStep } from './stats.js';
 import { SERIES_THRESHOLDS } from './thresholds.js';
 import type {
   BaselineReasonV1, ForecastAnsweredV1, ForecastCandidateScoreV1, ForecastPointV1, ForecastResultV1, PreparedSeriesV1,
@@ -190,10 +190,11 @@ export function forecastSeries(input: ForecastInputV1): ForecastResultV1 {
   const minErrors = minErrorsForLevel(level);
   const levelPct = fixed(level * 100, 1);
   const rangeWords = `${levelPct}% range`;
+  const aRange = `${percentArticle(levelPct)} ${rangeWords}`;
 
   if (origins.length < minErrors) {
-    checks.push({ id: 'backtest', status: 'failed', reason: `${origins.length} past ${grainWords(grain, origins.length)} could be tested; a ${rangeWords} needs ${minErrors}` });
-    return refused('too_few_tests', `Only ${origins.length} past ${grainWords(grain, origins.length)} could be tested, too few to state a ${rangeWords} (it needs ${minErrors}).`, checks);
+    checks.push({ id: 'backtest', status: 'failed', reason: `${origins.length} past ${grainWords(grain, origins.length)} could be tested; ${aRange} needs ${minErrors}` });
+    return refused('too_few_tests', `Only ${origins.length} past ${grainWords(grain, origins.length)} could be tested, too few to state ${aRange} (it needs ${minErrors}).`, checks);
   }
   checks.push({
     id: 'backtest', status: 'passed',
@@ -254,19 +255,19 @@ export function forecastSeries(input: ForecastInputV1): ForecastResultV1 {
       checks.push({
         id: 'range_held', status: 'failed',
         reason: scoredEnough(best)
-          ? `${heldWords(best)}, under the ${fixed((level - SERIES_THRESHOLDS.coverageTolerance) * 100, 0)}% a ${rangeWords} needs, so the baseline is shown`
+          ? `${heldWords(best)}, under the ${fixed((level - SERIES_THRESHOLDS.coverageTolerance) * 100, 0)}% ${aRange} needs, so the baseline is shown`
           : `the range of ${best.label} was scored only ${best.tested} times (needs ${SERIES_THRESHOLDS.backtestMinScored}), so the baseline is shown`,
       });
     }
     if (!rangeFormed(0)) {
-      checks.push({ id: 'range_held', status: 'failed', reason: `too few past tests to cut a ${rangeWords} for ${baseline.label}` });
-      return refused('too_few_tests', `Too few past ${grainWords(grain, 2)} could be tested to state a ${rangeWords}.`, checks);
+      checks.push({ id: 'range_held', status: 'failed', reason: `too few past tests to cut ${aRange} for ${baseline.label}` });
+      return refused('too_few_tests', `Too few past ${grainWords(grain, 2)} could be tested to state ${aRange}.`, checks);
     }
     if (scoredEnough(baselineScore) && coverageFarBelow(baselineScore)) {
       checks.push({ id: 'range_held', status: 'failed', reason: heldWords(baselineScore) });
       return refused(
         'range_did_not_hold',
-        `In the test, a ${rangeWords} for ${label} built from past misses held only ${baselineScore.held} of ${baselineScore.tested} times, far less often than stated, so no forecast range can be trusted.`,
+        `In the test, ${aRange} for ${label} built from past misses held only ${baselineScore.held} of ${baselineScore.tested} times, far less often than stated, so no forecast range can be trusted.`,
         checks,
       );
     }
@@ -331,7 +332,7 @@ export function forecastSeries(input: ForecastInputV1): ForecastResultV1 {
 
   const pointWords = forecastPoints.map((point) => {
     const { step } = point.rounded;
-    return `${point.label}: about ${formatFigure(point.rounded.value, step)} (most likely between ${formatFigure(point.rounded.low, step)} and ${formatFigure(point.rounded.high, step)}, a ${rangeWords})`;
+    return `${point.label}: about ${formatFigure(point.rounded.value, step)} (most likely between ${formatFigure(point.rounded.low, step)} and ${formatFigure(point.rounded.high, step)}, ${aRange})`;
   });
   const sentences = [`${capitalize(label)} in ${pointWords.join('; ')}.`];
   if (labelLine === 'baseline_forecast') sentences.push(`This repeats ${baseline.label}.`);

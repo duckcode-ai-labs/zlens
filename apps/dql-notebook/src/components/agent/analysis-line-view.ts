@@ -39,7 +39,28 @@ export interface AnalysisSignedView {
   figuresMatch: boolean;
 }
 
+/** A forecast recipe a person approved (Phase 2). Approving it never changes the forecast's label. */
+export interface ForecastRecipeView {
+  state: 'approved' | 'changed';
+  grain: string;
+  horizon: number;
+  method: string;
+  methodLabel?: string;
+  by?: string;
+  byName?: string;
+  at?: string;
+  changed?: string;
+}
+
 export interface AnalysisView {
+  /** Phase 2: the series program that answered (forecast, "unusual", "since when"); absent on a breakdown. */
+  program?: 'forecast' | 'unusual' | 'since_when';
+  /** A forecast's track record from the ledger: how often the range held for the periods that have happened. */
+  trackRecord?: { scored: number; held: number; text: string };
+  /** A forecast's approved recipe. */
+  forecastRecipe?: ForecastRecipeView;
+  /** A forecast the server gave (not refused): what a recipe approval would cover. */
+  forecast?: { grain: string; horizon: number; method: string; methodLabel: string; level: number };
   /** The second line, with the canonical words and fixed sentence. */
   line?: ResolvedAnalysisLine;
   /** Why the answer has no second line. */
@@ -100,6 +121,39 @@ export function signedByline(signed: AnalysisSignedView): string {
 }
 
 const TRUSTS = new Set(['certified', 'governed', 'ai_generated']);
+const PROGRAMS = new Set(['forecast', 'unusual', 'since_when']);
+
+export function forecastRecipeViewOf(value: unknown): ForecastRecipeView | undefined {
+  const recipe = rec(value);
+  const state = str(recipe?.state);
+  if (!recipe || (state !== 'approved' && state !== 'changed') || !str(recipe.grain) || !str(recipe.method) || typeof recipe.horizon !== 'number') return undefined;
+  return {
+    state, grain: str(recipe.grain)!, horizon: recipe.horizon, method: str(recipe.method)!,
+    ...(str(recipe.methodLabel) ? { methodLabel: str(recipe.methodLabel) } : {}),
+    ...(str(recipe.by) ? { by: str(recipe.by) } : {}),
+    ...(str(recipe.byName) ? { byName: str(recipe.byName) } : {}),
+    ...(str(recipe.at) ? { at: str(recipe.at) } : {}),
+    ...(str(recipe.changed) ? { changed: str(recipe.changed) } : {}),
+  };
+}
+
+/** The series fields of an analysis (Phase 2): nothing for a breakdown. */
+function seriesFieldsOf(analysis: Rec): Pick<AnalysisView, 'program' | 'trackRecord' | 'forecastRecipe' | 'forecast'> {
+  const program = str(analysis.program);
+  if (!program || !PROGRAMS.has(program)) return {};
+  const track = rec(analysis.trackRecord);
+  const forecast = rec(analysis.forecast);
+  const method = rec(forecast?.method);
+  const recipe = forecastRecipeViewOf(analysis.recipe);
+  return {
+    program: program as AnalysisView['program'],
+    ...(track && str(track.text) && typeof track.scored === 'number' && typeof track.held === 'number' ? { trackRecord: { scored: track.scored, held: track.held, text: str(track.text)! } } : {}),
+    ...(recipe ? { forecastRecipe: recipe } : {}),
+    ...(forecast && !analysis.refused && str(method?.id) && typeof forecast.horizon === 'number' && typeof forecast.level === 'number' && str(analysis.grain) ? {
+      forecast: { grain: str(analysis.grain)!, horizon: forecast.horizon, method: str(method!.id)!, methodLabel: str(method!.label) ?? str(method!.id)!, level: forecast.level },
+    } : {}),
+  };
+}
 
 /** The analysis an answer payload carries, or undefined (every answer outside the app for Snowflake). */
 export function analysisOf(payload: unknown): AnalysisView | undefined {
@@ -113,16 +167,19 @@ export function analysisOf(payload: unknown): AnalysisView | undefined {
     .map(rec)
     .filter((check): check is Rec => Boolean(check && str(check.id) && str(check.text)))
     .map((check) => ({ id: str(check.id)!, passed: check.passed === true, required: check.required === true, text: str(check.text)! }));
+  const series = seriesFieldsOf(analysis);
   return {
+    ...series,
     ...(line ? { line } : {}),
     ...(str(analysis.withheld) ? { withheld: str(analysis.withheld) } : {}),
-    trust: trust && TRUSTS.has(trust) ? trust as AnalysisView['trust'] : 'ai_generated',
+    // A forecast or a check against history is never Certified, whatever the payload says (D4).
+    trust: trust && TRUSTS.has(trust) && !(series.program && trust === 'certified') ? trust as AnalysisView['trust'] : 'ai_generated',
     checks,
     ...(spread && str(spread.text) ? {
       spreadOut: { dimensions: (Array.isArray(spread.dimensions) ? spread.dimensions : []).filter((item): item is string => typeof item === 'string'), text: str(spread.text)! },
     } : {}),
     dimensions: refLabels(analysis.dimensions),
-    ...(recipeViewOf(analysis.recipe) ? { recipe: recipeViewOf(analysis.recipe) } : {}),
+    ...(!series.program && recipeViewOf(analysis.recipe) ? { recipe: recipeViewOf(analysis.recipe) } : {}),
     certifiedChecks: (Array.isArray(analysis.certifiedChecks) ? analysis.certifiedChecks : [])
       .map(rec)
       .filter((check): check is Rec => Boolean(check && str(check.id) && str(check.text)))

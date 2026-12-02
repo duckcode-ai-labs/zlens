@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { AgentRouteExecutorResult, AgentRunRequest } from '@zlens/agent';
-import { ANALYSIS_FOLLOW_UPS, answerHasTimeField, notInThisDataResult, routeAskWhyToBreakdown, withAnalysisFollowUps } from './advanced-analytics-ask.js';
+import { ANALYSIS_FOLLOW_UPS, answerHasTimeField, notInThisDataResult, routeAskSeriesQuestion, routeAskWhyToBreakdown, withAnalysisFollowUps } from './advanced-analytics-ask.js';
 
 /** A question from the Ask page, which sends the stakeholder audience. */
 const request = (question: string, requestedMode?: AgentRunRequest['requestedMode'], extra: Partial<AgentRunRequest> = {}) => ({ question, audience: 'stakeholder', ...(requestedMode ? { requestedMode } : {}), ...extra }) as AgentRunRequest;
@@ -74,13 +74,18 @@ describe('Not in this data for a cause or a price-change "what if"', () => {
 });
 
 describe('the follow-ups an answered number offers', () => {
-  it('offers only "Why did it change?" for now: "Is this unusual?" and "What\'s next?" wait for their engines', () => {
-    expect(ANALYSIS_FOLLOW_UPS.map((followUp) => followUp.label)).toEqual(['Why did it change?']);
+  it('offers "Why did it change?", "Is this unusual?" and "What\'s next?" (Phase 2 wired the last two)', () => {
+    expect(ANALYSIS_FOLLOW_UPS.map((followUp) => followUp.label)).toEqual(['Why did it change?', 'Is this unusual?', "What's next?"]);
+    expect(ANALYSIS_FOLLOW_UPS.map((followUp) => followUp.engine)).toEqual(['breakdown', 'unusual', 'forecast']);
   });
 
   it('adds it first to a number with a time field: a window, a time grouping or a date column', () => {
     const windowed = withAnalysisFollowUps(answered({ measures: [{ ref: 'metric:orders.revenue' }], groupBy: [], time: { ref: 'dimension:orders.ordered_at', window: { start: '2025-08-01', end: '2025-09-01' } } }));
-    expect(windowed.nextActions?.map((action) => action.id)).toEqual(['why-did-it-change', 'create-block', 'research-gap']);
+    expect(windowed.nextActions?.map((action) => action.id)).toEqual(['why-did-it-change', 'is-this-unusual', 'whats-next', 'create-block', 'research-gap']);
+    expect(windowed.nextActions?.slice(1, 3)).toEqual([
+      { id: 'is-this-unusual', label: 'Is this unusual?', route: 'research' },
+      { id: 'whats-next', label: "What's next?", route: 'research' },
+    ]);
     expect(windowed.nextActions?.[0]).toEqual({ id: 'why-did-it-change', label: 'Why did it change?', route: 'research' });
     expect(answerHasTimeField(answered({ measures: [{ ref: 'metric:orders.revenue' }], groupBy: [{ ref: 'dimension:orders.ordered_at', role: 'time', grain: 'month' }] }))).toBe(true);
     expect(answerHasTimeField(answered({ measures: [{ ref: 'block:monthly_revenue' }], groupBy: [] }, { result: { columns: ['month'], rows: [], rowCount: 0, columnsMeta: [{ name: 'month', kind: 'date' }] } as never }))).toBe(true);
@@ -99,5 +104,34 @@ describe('the follow-ups an answered number offers', () => {
     expect(withAnalysisFollowUps(blocked)).toBe(blocked);
     const once = withAnalysisFollowUps(answered({ measures: [{ ref: 'metric:orders.revenue' }], time: { ref: 'dimension:orders.ordered_at' } }));
     expect(withAnalysisFollowUps(once).nextActions?.filter((action) => action.id === 'why-did-it-change')).toHaveLength(1);
+  });
+});
+
+describe('forecast, "is this unusual" and "since when" inside Ask: routing (Phase 2, called only with the switch on)', () => {
+  it('sends a forecast, an "unusual" or a "since when" question in Ask to the series programs, and records which', () => {
+    for (const [question, kind] of [
+      ['What will revenue be next month?', 'forecast'],
+      ['What does next quarter look like?', 'forecast'],
+      ['Is this unusual?', 'unusual'],
+      ['Since when has revenue been lower?', 'since_when'],
+    ] as const) {
+      const routed = request(question, 'ask', { workspaceContext: { surface: 'ask' } });
+      expect(routeAskSeriesQuestion(routed)?.kind).toBe(kind);
+      expect(routed.requestedMode).toBe('research');
+      expect(routed.workspaceContext).toMatchObject({ surface: 'ask', askAnalysis: { kind } });
+    }
+  });
+
+  it('leaves a "why", a cause, a "what if", a prediction about people, other modes and the Notebook\'s assistant where they are', () => {
+    for (const question of ['Why did revenue fall in November?', 'Did the promotion cause revenue to rise?', 'What will revenue be next month if we raise prices?', 'Which customers are likely to churn next quarter?', 'revenue by month']) {
+      const untouched = request(question, 'ask');
+      expect(routeAskSeriesQuestion(untouched)).toBeUndefined();
+      expect(untouched.requestedMode).toBe('ask');
+    }
+    const research = request('What will revenue be next month?', 'research');
+    expect(routeAskSeriesQuestion(research)).toBeUndefined();
+    const notebook = { question: 'What will revenue be next month?', requestedMode: 'ask', audience: 'analyst' } as AgentRunRequest;
+    expect(routeAskSeriesQuestion(notebook)).toBeUndefined();
+    expect(notebook.requestedMode).toBe('ask');
   });
 });

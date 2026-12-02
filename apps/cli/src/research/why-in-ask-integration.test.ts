@@ -73,8 +73,9 @@ describe('"why" inside Ask', () => {
     // The same answer, the same label; only the follow-up is added.
     expect(on.trustState).toBe(off.trustState);
     expect(on.answer).toBe(off.answer);
-    expect(ids(on)[0]).toBe('why-did-it-change');
-    expect(ids(on).slice(1)).toEqual(ids(off));
+    // Phase 2 adds "Is this unusual?" and "What's next?" beside it (forecast-in-ask), with the switch on only.
+    expect(ids(on).slice(0, 3)).toEqual(['why-did-it-change', 'is-this-unusual', 'whats-next']);
+    expect(ids(on).slice(3)).toEqual(ids(off));
   }, 60_000);
 
   it('on: "Why did it change?" answers inline with both label lines, from the answer, with no AI call', async () => {

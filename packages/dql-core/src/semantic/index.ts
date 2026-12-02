@@ -56,3 +56,18 @@ export type { SnowflakeQueryExecutor, SnowflakeQueryResult, SnowflakeSemanticVie
 export type { ImportPreview, ImportValidationResult } from './providers/provider.js';
 export { getDialect, listDialectDrivers, describeDialectForPrompt, sortsNullsFirstDescending, orderDirectionSql, withNullsLastWhenDescending } from './sql-dialect.js';
 export type { SQLDialect } from './sql-dialect.js';
+export {
+  checkMetricExpression,
+  checkCalculatedMetric,
+  calculatedMetricAdditivity,
+  isCalculationColumnName,
+  CALCULATED_METRIC_AGGREGATIONS,
+  CALCULATED_METRIC_FUNCTIONS,
+  CALCULATED_METRIC_MAX_LENGTH,
+} from './metric-expression.js';
+export type {
+  CalculatedMetricAggregation,
+  CalculatedMetricAdditivity,
+  CalculatedMetricCheck,
+  MetricExpressionCheck,
+} from './metric-expression.js';

@@ -324,6 +324,7 @@ import {
   isDbtExternalRelationName,
   readBlockVisualization,
   readBlockVisualizationSource,
+  checkCalculatedMetric,
 } from '@zlens/core';
 import {
   dashboardSemanticFiltersForTile,
@@ -421,7 +422,7 @@ import { listRemoteMcpSettings, saveRemoteMcpSettings } from './llm/mcp-config.j
 import { knowledgeSessionFor } from './host/knowledge-sources.js';
 import { ledgeredProvider, withAnswerKnowledge, withKnowledgeWithheld } from './host/answer-knowledge.js';
 import { traceDetailForReviewer, traceListEntryForReviewer } from './host/trace-review.js';
-import { knowledgeContextSource, type AskStoryStepV1, type InvestigationFrameV1, type InvestigationReportV1, type KnowledgeSession } from '@zlens/agent';
+import { knowledgeContextSource, type AskStoryStepV1, type InvestigationFrameV1, type InvestigationReportV1, type KnowledgeSession, type SeriesAnswerV1 } from '@zlens/agent';
 import {
   composeBusinessExplanation,
   ClaudeProvider,
@@ -927,8 +928,9 @@ import { withWaitingDraftRules } from './ask-pipeline-host/draft-rules.js';
 import { modelingRelationshipEdges } from './ask-pipeline-host/join-relationships.js';
 import { createInvestigationExecutor } from './research/investigation-executor.js';
 import { advancedAnalyticsEnabled } from './advanced-analytics.js';
-import { notInThisDataResult, routeAskWhyToBreakdown, withAnalysisFollowUps } from './advanced-analytics-ask.js';
-import { certifyRecipe, readRecipe, signFinding, signedFindingFor } from './analysis-certification.js';
+import { notInThisDataResult, routeAskSeriesQuestion, routeAskWhyToBreakdown, withAnalysisFollowUps } from './advanced-analytics-ask.js';
+import { appendForecastLedger, readForecastLedger } from './forecast-ledger-store.js';
+import { approveForecastRecipe, certifyRecipe, readForecastRecipe, readRecipe, signFinding, signedFindingFor } from './analysis-certification.js';
 import type { AnalyticalIntentV1 } from '@zlens/agent';
 import {
   getSemanticRuntimeSettings,
@@ -7961,6 +7963,8 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
   const askPipelineHost = createAskPipelineHost({
     projectRoot,
     executor,
+    // Advanced analytics (the app for Snowflake only): a declined prediction names the metric forecast instead.
+    ...(advancedAnalytics ? { advancedAnalytics: true } : {}),
     // HH-13: only the certified blocks and metrics this person may use reach Ask.
     ...(hostHooks?.sourceAccess ? {
       admitSources: {
@@ -9561,6 +9565,22 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
             ...(finding.reason ? { reason: finding.reason } : {}), figuresMatch: true, figures: { current: finding.figures.current, prior: finding.figures.prior },
           };
         },
+        // Phase 2: the forecast recipe a person approved. It never makes a forecast Certified.
+        forecastRecipeFor: (metricRef: string) => {
+          const record = readForecastRecipe(projectRoot, metricRef);
+          if (!record) return undefined;
+          const { recipe, approval } = record;
+          return {
+            state: record.state, grain: recipe.grain, horizon: recipe.horizon, method: recipe.method, ...(recipe.methodLabel ? { methodLabel: recipe.methodLabel } : {}),
+            level: recipe.level, filters: recipe.filters,
+            ...(approval ? { by: approval.certifiedBy, ...(approval.certifiedByName ? { byName: approval.certifiedByName } : {}), at: approval.certifiedAt } : {}),
+          };
+        },
+      },
+      // Phase 2: every forecast given is kept on the app's own volume, and a later answer scores it.
+      forecastLedger: {
+        entries: () => readForecastLedger(projectRoot),
+        record: (entries) => appendForecastLedger(projectRoot, entries),
       },
     } : {}),
     // HH-5: Research words its summary from computed facts only where those may reach the model: the project's
@@ -19333,7 +19353,7 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
         if (askedAppView) appViewByAgentRun.set(runId, askedAppView);
         // Advanced analytics (the app for Snowflake only): "why did it change" in Ask is answered by the breakdown,
         // inline, with Research's time budget (advanced-analytics-ask.ts).
-        if (advancedAnalytics && !askedAppView) routeAskWhyToBreakdown(parsed.request);
+        if (advancedAnalytics && !askedAppView && !routeAskWhyToBreakdown(parsed.request)) routeAskSeriesQuestion(parsed.request);
         if (idempotencyKey) await agentRunStore.claimRequest(idempotencyKey, runId, requestFingerprint);
         // This is host-selected rollout state, never user ingress. In
         // particular, it lets `AgentRunEngine` route explicit Research through
@@ -21005,6 +21025,46 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
     // ── Certify a term: the only way a term becomes certified. It checks the
     //    term (owner, definition, metrics that exist), then writes its status
     //    and a receipt beside its file, like Certify for a saved query. ────
+    // Advanced analytics Phase 2 (the app for Snowflake only): a person approves a forecast recipe (metric, grain,
+    // horizon, method, range) from a forecast this server stored. It never makes the forecast Certified.
+    if (advancedAnalytics && req.method === 'POST' && path === '/api/analysis/forecast-recipes/approve') {
+      const json = (status: number, body: unknown) => {
+        res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(serializeJSON(body));
+      };
+      try {
+        const body = (await readJSON(req).catch(() => ({}))) as { runId?: unknown };
+        const runId = typeof body.runId === 'string' ? body.runId.trim() : '';
+        const run = runId ? await agentRunStore.get(runId) : undefined;
+        const analysis = run?.artifacts.map((artifact) => (artifact.payload as { analysis?: SeriesAnswerV1 } | undefined)?.analysis).find((item) => item?.version === 1 && item.program === 'forecast');
+        if (!run || !analysis) {
+          json(404, { error: 'That forecast is no longer stored. Ask the question again.' });
+          return;
+        }
+        if (!analysis.forecast || analysis.refused) {
+          json(422, { error: 'This answer gave no forecast, so there is no recipe to approve.' });
+          return;
+        }
+        const person = hostActor() ?? (hostHooks ? undefined : localPersonIdentity(projectRoot));
+        const personName = hostActor() ? hostActorDisplayName() : hostHooks ? undefined : localPersonName(projectRoot);
+        if (!person) {
+          json(403, { error: 'Sign in to approve.' });
+          return;
+        }
+        const record = approveForecastRecipe(projectRoot, {
+          recipe: {
+            metric: analysis.metric, grain: analysis.grain, horizon: analysis.forecast.horizon,
+            method: analysis.forecast.method.id, methodLabel: analysis.forecast.method.label, level: analysis.forecast.level, filters: analysis.filters,
+          },
+          approvedBy: person, approvedByName: personName,
+        });
+        json(200, { ok: true, recipe: { state: 'approved', grain: record.recipe.grain, horizon: record.recipe.horizon, method: record.recipe.method, methodLabel: record.recipe.methodLabel, by: record.approval!.certifiedBy, ...(record.approval!.certifiedByName ? { byName: record.approval!.certifiedByName } : {}), at: record.approval!.certifiedAt } });
+      } catch (error) {
+        json(500, { error: error instanceof Error ? error.message : String(error) });
+      }
+      return;
+    }
+
     // Advanced analytics (the app for Snowflake only): a person approves a breakdown recipe, or signs one finding, from
     // an answer this server stored. The client sends the run and the person's own words, never figures.
     if (advancedAnalytics && req.method === 'POST' && (path === '/api/analysis/recipes/certify' || path === '/api/analysis/findings/sign')) {
@@ -34687,12 +34747,43 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
           return;
         }
         const body = await readJSON(req);
-        const { name, label, description, domain, sql, type, table, tags, ifAbsent } = body as {
+        const { name, label, description, domain, table, tags, ifAbsent, calculation } = body as {
           name: string; label: string; description: string; domain: string;
           sql: string; type: string; table: string; tags?: string[];
           /** Refuse to replace an existing metric of the same name. */
           ifAbsent?: boolean;
+          /**
+           * Opt-in: the metric is an aggregation of a calculation over the
+           * columns of one table (revenue = SUM(quantity * price)). The server
+           * parses it against the table's own columns and writes the SQL from
+           * the parse; a request without it is saved exactly as before.
+           */
+          calculation?: { aggregation?: string; expression?: string; nodeId?: string };
         };
+        let { sql, type } = body as { sql: string; type: string };
+        if (calculation !== undefined) {
+          const refuse = (message: string) => {
+            res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
+            res.end(serializeJSON({ error: message, code: 'METRIC_CALCULATION_INVALID' }));
+          };
+          const nodeId = typeof calculation?.nodeId === 'string' ? calculation.nodeId : '';
+          if (!nodeId || typeof calculation?.expression !== 'string' || typeof calculation?.aggregation !== 'string') {
+            refuse('A calculated metric needs its table, its aggregation and its calculation.');
+            return;
+          }
+          const detail = await nodeDetailWithColumns(projectSnapshot().snapshotId, nodeId);
+          if (!detail || !detail.relation || detail.relation !== table) {
+            refuse(`ZLens cannot read the columns of ${table || 'that table'}. Choose the table again.`);
+            return;
+          }
+          const checked = checkCalculatedMetric({ aggregation: calculation.aggregation, expression: calculation.expression, columns: detail.columns.map((column) => column.name), table: detail.relation });
+          if (!checked.ok) {
+            refuse(checked.message);
+            return;
+          }
+          sql = checked.sql;
+          type = checked.aggregation;
+        }
         if (!name || !sql || !type || !table) {
           res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
           res.end(serializeJSON({ error: 'name, sql, type, and table are required' }));

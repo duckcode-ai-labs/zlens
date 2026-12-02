@@ -17,7 +17,7 @@ const rowHasValue = (row: Record<string, unknown>, columns: { value?: string; de
   columns.denominator ? !isZero(decimalOf(row[columns.denominator])) : !isZero(decimalOf(row[columns.value!]));
 
 /** The metric over some rows: a sum, a ratio of sums, or the one value of a non-additive metric. */
-function figureOf(metric: InvestigationMetric, rows: Array<Record<string, unknown>>, columns: { value?: string; numerator?: string; denominator?: string }): ExactDecimal | undefined {
+export function figureOf(metric: InvestigationMetric, rows: Array<Record<string, unknown>>, columns: { value?: string; numerator?: string; denominator?: string }): ExactDecimal | undefined {
   if (metric.ratio) {
     const numerator = sumDecimals(rows.map((row) => decimalOf(row[columns.numerator!])).filter((value): value is ExactDecimal => Boolean(value)));
     const denominator = sumDecimals(rows.map((row) => decimalOf(row[columns.denominator!])).filter((value): value is ExactDecimal => Boolean(value)));

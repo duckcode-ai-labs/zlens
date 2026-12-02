@@ -92,3 +92,8 @@ export function fixed(value: number, decimals: number): number {
   const result = Number(value.toFixed(decimals));
   return Object.is(result, -0) ? 0 : result;
 }
+
+/** "a" or "an" before a percent as it is read aloud: an 80% range, an 85% range, a 95% range. */
+export function percentArticle(percent: number): 'a' | 'an' {
+  return /^(8|11|18)(?!\d{2})/.test(String(Math.abs(percent))) ? 'an' : 'a';
+}
