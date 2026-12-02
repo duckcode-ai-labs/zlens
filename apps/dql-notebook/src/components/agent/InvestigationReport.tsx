@@ -72,13 +72,13 @@ export function driverChartItem(driver: InvestigationDriverView) {
  * What the answer proves (the app for Snowflake only): the second line with its fixed sentence and what was
  * checked, or why there is no line. The server decided all of it.
  */
-export function AnalysisLineNote({ analysis, t }: { analysis: AnalysisView; t: Theme }): JSX.Element {
+export function AnalysisLineNote({ analysis, t, sentenceShown }: { analysis: AnalysisView; t: Theme; sentenceShown?: boolean }): JSX.Element {
   const checked = analysisCheckedLine(analysis);
   return (
     <div role="note" aria-label="What this answer proves" data-testid="analysis-line" style={{ display: 'grid', gap: 3 }}>
       {analysis.line ? (
         <>
-          <span style={{ fontSize: 12, lineHeight: 1.5, color: t.textPrimary }}>{analysis.line.sentence}</span>
+          {sentenceShown ? null : <span style={{ fontSize: 12, lineHeight: 1.5, color: t.textPrimary }}>{analysis.line.sentence}</span>}
           {checked ? <span style={{ fontSize: 11, lineHeight: 1.45, color: t.textMuted }}>{checked}</span> : null}
         </>
       ) : analysis.withheld ? (
@@ -88,13 +88,15 @@ export function AnalysisLineNote({ analysis, t }: { analysis: AnalysisView; t: T
   );
 }
 
-export function InvestigationReport({ report, t, themeMode, onOpenQuery, analysis }: {
+export function InvestigationReport({ report, t, themeMode, onOpenQuery, analysis, answerText }: {
   report: InvestigationReportView;
   t: Theme;
   themeMode: ThemeMode;
   onOpenQuery?: (queryId: string) => void;
   /** What the answer proves, when the server sent it (the app for Snowflake only). */
   analysis?: AnalysisView;
+  /** The answer's own words, shown above the report: its fixed sentence is not repeated. */
+  answerText?: string;
 }): JSX.Element {
   const { headline, periods, confidence } = report;
   const confidenceColor = confidence.level === 'high' ? t.success : confidence.level === 'medium' ? t.warning : t.error;
@@ -126,7 +128,7 @@ export function InvestigationReport({ report, t, themeMode, onOpenQuery, analysi
         )}
       </div>
 
-      {analysis ? <AnalysisLineNote analysis={analysis} t={t} /> : null}
+      {analysis ? <AnalysisLineNote analysis={analysis} t={t} sentenceShown={Boolean(analysis.line && answerText?.includes(analysis.line.sentence))} /> : null}
 
       {report.narration ? (
         <div style={{ display: 'grid', gap: 3 }}>

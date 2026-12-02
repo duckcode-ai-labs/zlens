@@ -106,6 +106,13 @@ describe('the investigation report with and without the second line', () => {
     expect(html).toContain('Checked: Parts add up to the change exactly');
     expect(html).toContain('Where the change is');
     expect(html).not.toContain('Review required');
+    // Under an answer that already ends with the fixed sentence, the report does not repeat it.
+    const under = renderToStaticMarkup(createElement(reportModule.InvestigationReport, {
+      report, t, themeMode: 'light', analysis: analysisOf({ analysis }), answerText: 'Revenue fell 150.00.\n\nThis shows where the change is, not what caused it.',
+    }));
+    expect(under).toContain('Exact breakdown');
+    expect(under).toContain('Checked: Parts add up to the change exactly');
+    expect(under).not.toContain('This shows where the change is');
   });
 
   it('makes "spread out, no segment stands out" a result of its own', () => {

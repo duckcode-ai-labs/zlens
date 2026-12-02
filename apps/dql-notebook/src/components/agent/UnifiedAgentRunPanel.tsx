@@ -6368,7 +6368,7 @@ function ArtifactView({
             {cleanPresentationText(artifact.title)}
           </div>
         </div>
-        <InvestigationReport report={investigation} t={t} themeMode={themeMode} analysis={analysisOf(payload)} />
+        <InvestigationReport report={investigation} t={t} themeMode={themeMode} analysis={analysisOf(payload)} answerText={typeof payload.answer === 'string' ? payload.answer : undefined} />
         {trendSql && onInsertSql ? (
           <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
             <button type="button" onClick={() => onInsertSql(trendSql, artifact.title, { question: sourceQuestion, sourceRunId })} style={smallButtonStyle(t)}>
