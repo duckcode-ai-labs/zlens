@@ -1,0 +1,246 @@
+/**
+ * SINCE WHEN DID THE LEVEL SHIFT. A test in the CUSUM family: fit a level, a
+ * straight-line trend and the season; then, for every period a step could
+ * start at, measure how much a step there would remove from the residuals
+ * (the squared, standardized running sum of the residuals after that period,
+ * which is the least-squares single-break test). The largest such reduction
+ * is a level shift when it passes a critical value set for a 1% false-alarm
+ * rate on pure noise, the step is at least the noise, and a gentle curve does
+ * not fit as well as the step. The search then repeats on the periods after
+ * the shift, so the answer is the latest shift.
+ *
+ * It names a date and a size against the noise, never a reason.
+ */
+import type { AskNarrationFactV1 } from '../../../ask-result-narration.js';
+import { grainWords, historyFloor, prepareSeries, refused } from './prepare.js';
+import { designColumns, leastSquares } from './regression.js';
+import { MAD_TO_SD, fixed, formatFigure, median, medianAbsoluteDeviation, roundTo, roundingStep } from './stats.js';
+import { SERIES_THRESHOLDS } from './thresholds.js';
+import type { LevelShiftResultV1, LevelShiftV1, SeriesCheckV1, SeriesInputV1 } from './types.js';
+
+/**
+ * The value the test statistic must pass, by residual degrees of freedom: the
+ * 99th percentile of its largest value over all break positions on series of
+ * pure normal noise, with a level, a trend and (where the series has one) a
+ * season fitted. Simulated for this module (seeded; 4,000 to 6,000 series per
+ * size, 600 to 1,500 for the longest; 26 sizes from 12 to 365 points, seasons
+ * of 1, 4, 7, 12 and 52) and rounded up to the largest percentile seen at or
+ * above each row. Between rows the row below applies, so the value is never
+ * lower than the simulation supports. Long series settle near 14.5.
+ */
+export const LEVEL_SHIFT_CRITICAL_VALUES: ReadonlyArray<readonly [degreesOfFreedom: number, critical: number]> = [
+  [8, 26],
+  [10, 22],
+  [12, 21.5],
+  [16, 18],
+  [21, 16.7],
+  [33, 15.8],
+  [74, 14.7],
+];
+
+export function levelShiftCritical(degreesOfFreedom: number): number {
+  let critical = LEVEL_SHIFT_CRITICAL_VALUES[0]![1];
+  for (const [dof, value] of LEVEL_SHIFT_CRITICAL_VALUES) if (degreesOfFreedom >= dof) critical = value;
+  return critical;
+}
+
+export interface BreakScanV1 {
+  /** Index (in the scanned values) of the first point at the new level. */
+  index: number;
+  statistic: number;
+  critical: number;
+  size: number;
+  noise: number;
+  /** A gentle curve fits at least as well as the step. */
+  curve: boolean;
+  significant: boolean;
+}
+
+export type BreakScanResult = { tested: false; reason: string } | { tested: true; best?: BreakScanV1 };
+
+/** The single most likely break in `values`, tested. */
+export function scanForBreak(values: readonly number[], seasonLength: number): BreakScanResult {
+  const n = values.length;
+  const seasonal = seasonLength > 1;
+  if (seasonal && n < 2 * seasonLength) return { tested: false, reason: `fewer than 2 full seasons, so a shift cannot be told from the season` };
+  const options = { seasonLength: seasonal ? seasonLength : 1, trend: true };
+  const base = leastSquares(designColumns(n, options), values);
+  const p = base.kept.length;
+  const degreesOfFreedom = n - p - 1;
+  if (degreesOfFreedom < SERIES_THRESHOLDS.shiftMinDegreesOfFreedom) {
+    return { tested: false, reason: `${n} points leave too few to test for a shift once the level, trend and season are fitted` };
+  }
+  const edge = Math.max(SERIES_THRESHOLDS.shiftMinSegment, Math.ceil(SERIES_THRESHOLDS.shiftTrim * n));
+  if (edge > n - edge) return { tested: false, reason: `${n} points are too few to place a shift with ${edge} on each side` };
+  // A series the level, trend and season fit exactly has no step in it.
+  const scaleOfValues = values.reduce((total, value) => total + value * value, 0);
+  if (base.rss <= 1e-12 * (scaleOfValues + 1)) return { tested: true };
+
+  // Suffix sums: of the residuals, and of each orthonormal column. A step that
+  // starts at k is the column s_k (0 before k, 1 from k). With Q the base
+  // design's orthonormal basis, the step's own part is s_k - Q Q' s_k, so
+  //   reduction in RSS = (sum of residuals from k)^2 / ((n - k) - |Q' s_k|^2).
+  const residualSuffix = new Array<number>(n + 1).fill(0);
+  for (let t = n - 1; t >= 0; t -= 1) residualSuffix[t] = residualSuffix[t + 1]! + base.residuals[t]!;
+  const columnSuffix = base.q.map((column) => {
+    const suffix = new Array<number>(n + 1).fill(0);
+    for (let t = n - 1; t >= 0; t -= 1) suffix[t] = suffix[t + 1]! + column[t]!;
+    return suffix;
+  });
+  let best: { index: number; statistic: number; size: number; rss: number } | undefined;
+  for (let k = edge; k <= n - edge; k += 1) {
+    let projected = 0;
+    for (const suffix of columnSuffix) projected += suffix[k]! * suffix[k]!;
+    const ownPart = (n - k) - projected;
+    if (ownPart <= 1e-9) continue;
+    const reduction = (residualSuffix[k]! * residualSuffix[k]!) / ownPart;
+    const rss = Math.max(base.rss - reduction, 0);
+    const statistic = rss > 0 ? reduction / (rss / degreesOfFreedom) : Number.POSITIVE_INFINITY;
+    if (!best || statistic > best.statistic) best = { index: k, statistic, size: residualSuffix[k]! / ownPart, rss };
+  }
+  if (!best) return { tested: true };
+  const noise = Math.sqrt(best.rss / degreesOfFreedom);
+  const critical = levelShiftCritical(degreesOfFreedom);
+  // A curve that bends the trend is the other way a series drifts off a
+  // straight line: when it fits as well as the step, there is no step.
+  const curveFit = leastSquares(designColumns(n, { ...options, curve: true }), values);
+  const curve = curveFit.rss <= best.rss;
+  const sizeInNoise = noise > 0 ? Math.abs(best.size) / noise : Number.POSITIVE_INFINITY;
+  const significant = best.statistic > critical && sizeInNoise >= SERIES_THRESHOLDS.shiftMinNoiseUnits && !curve;
+  return { tested: true, best: { index: best.index, statistic: best.statistic, critical, size: best.size, noise, curve, significant } };
+}
+
+export type LevelShiftSearch = { tested: false; reason: string } | { tested: true; shifts: BreakScanV1[]; lastScan?: BreakScanV1 };
+
+/**
+ * Every shift found looking forward: the strongest break, then the strongest
+ * after it, while each part after a shift still meets the floors. Indexes are
+ * into `values`.
+ */
+export function findLevelShifts(values: readonly number[], seasonLength: number): LevelShiftSearch {
+  const shifts: BreakScanV1[] = [];
+  let offset = 0;
+  let segment = values;
+  let lastScan: BreakScanV1 | undefined;
+  for (let round = 0; round < SERIES_THRESHOLDS.shiftMaxBreaks; round += 1) {
+    const scan = scanForBreak(segment, seasonLength);
+    if (!scan.tested) {
+      if (round === 0) return { tested: false, reason: scan.reason };
+      break;
+    }
+    if (round === 0) lastScan = scan.best;
+    if (!scan.best?.significant) break;
+    shifts.push({ ...scan.best, index: offset + scan.best.index });
+    offset += scan.best.index;
+    segment = values.slice(offset);
+    const floor = Math.max(SERIES_THRESHOLDS.minPoints, seasonLength > 1 ? SERIES_THRESHOLDS.minSeasons * seasonLength : 0);
+    if (segment.length < floor) break;
+  }
+  return { tested: true, shifts, ...(lastScan ? { lastScan } : {}) };
+}
+
+/**
+ * The typical move from one period to the next once the level, trend and
+ * season are fitted: robust, so one shift or one spike does not inflate it.
+ */
+export function periodNoise(values: readonly number[], seasonLength: number): number | undefined {
+  const seasonal = seasonLength > 1 && values.length >= 2 * seasonLength;
+  const fit = leastSquares(designColumns(values.length, { seasonLength: seasonal ? seasonLength : 1, trend: true }), values);
+  if (fit.degreesOfFreedom < 2) return undefined;
+  const differences = fit.residuals.slice(1).map((value, index) => value - fit.residuals[index]!);
+  return (MAD_TO_SD * medianAbsoluteDeviation(differences)) / Math.SQRT2;
+}
+
+function shiftView(scan: BreakScanV1, points: ReadonlyArray<{ period: string; label: string }>): LevelShiftV1 {
+  const step = roundingStep(scan.noise) ?? 1;
+  return {
+    period: points[scan.index]!.period,
+    label: points[scan.index]!.label,
+    index: scan.index,
+    size: scan.size,
+    noise: scan.noise,
+    sizeInNoise: scan.noise > 0 ? Math.abs(scan.size) / scan.noise : Number.POSITIVE_INFINITY,
+    statistic: scan.statistic,
+    critical: scan.critical,
+    rounded: { size: roundTo(scan.size, step), noise: roundTo(scan.noise, step), step },
+  };
+}
+
+/** "Since when did the level shift": the latest level shift in the series, or that none stands out. */
+export function sinceWhen(input: SeriesInputV1): LevelShiftResultV1 {
+  const prepared = prepareSeries(input);
+  if (!prepared.ok) return prepared.refusal;
+  const { series } = prepared;
+  const checks: SeriesCheckV1[] = [...prepared.checks];
+  const { values, points, seasonLength, grain, label } = series;
+  const floor = historyFloor(values.length, seasonLength, grain);
+  checks.push(floor.check);
+  if (!floor.ok) return refused('short_history', floor.message, checks);
+
+  const noise = periodNoise(values, seasonLength);
+  const typicalLevel = median(values.map(Math.abs));
+  if (noise !== undefined && typicalLevel > 0 && noise > SERIES_THRESHOLDS.noisyShare * typicalLevel) {
+    const ratio = fixed((noise / typicalLevel) * 100, 0);
+    const reason = `the typical move from one ${grainWords(grain, 1)} to the next is ${ratio}% of the typical level (more than ${SERIES_THRESHOLDS.noisyShare * 100}%)`;
+    checks.push({ id: 'noise', status: 'failed', reason });
+    return refused('noisy', `${label.charAt(0).toUpperCase()}${label.slice(1)} moves so much from one ${grainWords(grain, 1)} to the next (${ratio}% of its typical level) that a shift in its level cannot be told from noise.`, checks);
+  }
+  checks.push({
+    id: 'noise', status: 'passed',
+    reason: noise === undefined || typicalLevel === 0
+      ? 'the series sits around zero, so its noise is not compared with its level'
+      : `the typical move from one ${grainWords(grain, 1)} to the next is ${fixed((noise / typicalLevel) * 100, 0)}% of the typical level`,
+  });
+
+  const search = findLevelShifts(values, seasonLength);
+  if (!search.tested) {
+    checks.push({ id: 'level_shift', status: 'not_run', reason: search.reason });
+    return refused('short_history', `The history is too short to test for a level shift: ${search.reason}.`, checks);
+  }
+  const shifts = search.shifts.map((scan) => shiftView(scan, points));
+  const latest = shifts[shifts.length - 1];
+  const first = points[0]!;
+  const last = points[points.length - 1]!;
+  const facts: AskNarrationFactV1[] = [{
+    factId: 'f-level-shift-history', kind: 'level_shift_history',
+    values: { points: values.length, seasonLength },
+    details: { from: first.label, to: last.label, metric: label },
+  }];
+  let text: string;
+  if (latest) {
+    checks.push({
+      id: 'level_shift', status: 'passed',
+      reason: `a shift around ${latest.label} passes the test (${fixed(latest.statistic, 1)} against ${latest.critical}) and is ${fixed(latest.sizeInNoise, 1)} times the noise`,
+    });
+    shifts.forEach((shift, index) => {
+      facts.push({
+        factId: `f-level-shift-${index + 1}`, kind: 'level_shift',
+        values: {
+          size: shift.rounded.size, sizeAbs: Math.abs(shift.rounded.size), noise: shift.rounded.noise,
+          sizeInNoise: fixed(shift.sizeInNoise, 1),
+        },
+        details: { period: shift.label, direction: shift.size > 0 ? 'up' : 'down', latest: index === shifts.length - 1 ? 'yes' : 'no' },
+      });
+    });
+    const { step } = latest.rounded;
+    text = `The level of ${label} shifted ${latest.size > 0 ? 'up' : 'down'} around ${latest.label}, by about ${formatFigure(Math.abs(latest.rounded.size), step)}: ${fixed(latest.sizeInNoise, 1)} times the typical noise of about ${formatFigure(latest.rounded.noise, step)}.`;
+    if (shifts.length > 1) text += ` An earlier shift stood out around ${shifts[shifts.length - 2]!.label}.`;
+  } else {
+    const scan = search.lastScan;
+    checks.push({
+      id: 'level_shift', status: 'passed',
+      reason: scan
+        ? `the strongest candidate, around ${points[scan.index]!.label}, ${scan.curve ? 'fits no better than a gentle curve' : scan.statistic <= scan.critical ? `does not pass the test (${fixed(scan.statistic, 1)} against ${scan.critical})` : 'is smaller than the noise'}`
+        : 'no position could hold a shift',
+    });
+    text = `No level shift stands out in ${label} over the ${values.length} ${grainWords(grain, values.length)} from ${first.label} to ${last.label}.`;
+  }
+  return {
+    status: 'checked',
+    labelLine: 'unusual_vs_history',
+    ...(latest ? { shift: latest } : {}),
+    shifts,
+    history: { from: first.period, to: last.period, points: values.length, seasonLength },
+    checks, facts, text,
+  };
+}
