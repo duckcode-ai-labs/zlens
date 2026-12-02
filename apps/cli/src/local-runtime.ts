@@ -14628,7 +14628,7 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
       // changed — freshness is unchanged, the bytes are not re-sent.
       const cacheableRead = request.method === 'GET' && status === 200;
       const etag = cacheableRead
-        ? `W/"${createHash('sha1').update(raw).digest('base64url')}"`
+        ? `W/"${createHash('sha256').update(raw).digest('base64url')}"`
         : undefined;
       if (etag && String(request.headers['if-none-match'] ?? '') === etag) {
         writeHead(304, {
