@@ -87,8 +87,10 @@ const REQUIRED_TEST_FILES = [
 // 211 with an investigation as a labeled answer, advanced analytics Phase 1 (research/investigation/breakdown-answer.test.ts, +1 file, +8 tests).
 // 212 with which analysis a question asks for, advanced analytics Phase 1 (ask-pipeline/why-question.test.ts, +1 file, +5 tests).
 // 213 with the Research gaps the why-and-forecast benchmark and Phase 0 found (research/investigation/advanced-research.test.ts, +1 file, +11 tests).
-// 214 with forecast tiles and the "unusual" marker in Apps, advanced analytics wave 2 (datasets/forecast-tiles.test.ts, +1 file, +9 tests).
-const EXPECTED_TEST_FILES = 214;
+// 219 with the pattern scan, reachable from nothing yet: which segments have a clearly different rate of an outcome, as a
+// pattern, never a cause (research/investigation/patterns/, +6 files, +50 tests).
+// 220 with forecast tiles and the "unusual" marker in Apps, advanced analytics wave 2 (datasets/forecast-tiles.test.ts, +1 file, +9 tests).
+const EXPECTED_TEST_FILES = 220;
 // Keep the aggregate receipt exact. The Ask pipeline suites (intent contract,
 // vocabulary, governed defaults and host proofs, prepare tiers), the engine,
 // observability, retrieval, semantic-proof, research-ledger, conversation and
@@ -269,12 +271,16 @@ const EXPECTED_TEST_FILES = 214;
 // 3086 with the benchmark and Phase 0 gaps, the app for Snowflake only: a drill from the most concentrated member
 // across every measured dimension, offsetting movers named, Simpson's paradox flagged, code columns as categories, and
 // an incomplete period leading the answer (research/investigation/advanced-research.test.ts +11).
-// 3095 with forecast tiles and the "unusual" marker in Apps over a governed Dataset, the app for Snowflake only
+// 3136 with the pattern scan for advanced analytics wave 2, reachable from nothing yet: segments set against everyone
+// else with 100-row and 10-event floors, Benjamini-Hochberg over every segment tested, the simplest segment kept,
+// Simpson's paradox flagged, look-alike dimensions grouped, fields recorded after the outcome left out, and a simulation
+// of the false-finding rate (research/investigation/patterns/, +50).
+// 3145 with forecast tiles and the "unusual" marker in Apps over a governed Dataset, the app for Snowflake only
 // (datasets/forecast-tiles.test.ts +9).
-const EXPECTED_TESTS = 3095;
+const EXPECTED_TESTS = 3145;
 // The heavy lane's share of EXPECTED_TESTS (catalog.test.ts 77 + project-state.test.ts 4), pinned so
 // a lane run on its own (CI runs the two lanes as separate steps) is audited as exactly as both together.
-// The ordinary lane's share is the difference: 3005.
+// The ordinary lane's share is the difference: 3055.
 const EXPECTED_HEAVY_TESTS = 81;
 
 const LANES = ['all', 'ordinary', 'heavy'];
