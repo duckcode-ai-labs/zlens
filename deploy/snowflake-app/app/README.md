@@ -60,7 +60,7 @@ import them (**Import my Snowflake semantic views**, when you choose your data).
 views' definitions only. Their base tables need the grants in step 2. Grant the views with:
 
 ```sql
-GRANT REFERENCES ON ALL SEMANTIC VIEWS IN SCHEMA MY_DB.MY_SCHEMA TO APPLICATION ZLENS_APP;
+GRANT SELECT ON ALL SEMANTIC VIEWS IN SCHEMA MY_DB.MY_SCHEMA TO APPLICATION ZLENS_APP;
 ```
 
 ## Try it on Snowflake's sample data

@@ -29,9 +29,9 @@ describe('Import my Snowflake semantic views (the ZLens app for Snowflake, D14)'
   });
 
   it('shows the one grant line when ZLens sees no semantic view', () => {
-    const html = view({ open: true, list: { views: [], grant: 'GRANT REFERENCES ON ALL SEMANTIC VIEWS IN SCHEMA MY_DB.MY_SCHEMA TO APPLICATION ZLENS_APP;' } });
+    const html = view({ open: true, list: { views: [], grant: 'GRANT SELECT ON ALL SEMANTIC VIEWS IN SCHEMA MY_DB.MY_SCHEMA TO APPLICATION ZLENS_APP;' } });
     expect(text(html)).toContain('ZLens sees no semantic view. Your Snowflake admin grants it with this line');
-    expect(html).toContain('GRANT REFERENCES ON ALL SEMANTIC VIEWS IN SCHEMA MY_DB.MY_SCHEMA TO APPLICATION ZLENS_APP;');
+    expect(html).toContain('GRANT SELECT ON ALL SEMANTIC VIEWS IN SCHEMA MY_DB.MY_SCHEMA TO APPLICATION ZLENS_APP;');
     expect(text(html)).toContain('Look again');
   });
 

@@ -16416,7 +16416,8 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
       }
       const executeQuery = async (sql: string) => ({ rows: (await executor.executeQuery(sql, [], {}, requireActiveConnection())).rows });
       if (req.method === 'GET' && path === '/api/snowflake-app/semantic-views') {
-        send(200, await listSnowflakeSemanticViews({ executeQuery, projectRoot, ...(snowflakeAppOptions?.appName ? { appName: snowflakeAppOptions.appName } : {}) }));
+        const granted = await snowflakeApp.current().then((state) => state.databases).catch(() => undefined);
+        send(200, await listSnowflakeSemanticViews({ executeQuery, projectRoot, ...(snowflakeAppOptions?.appName ? { appName: snowflakeAppOptions.appName } : {}), ...(granted ? { databases: granted } : {}) }));
         return;
       }
       if (req.method === 'POST' && path === '/api/snowflake-app/semantic-views/import') {

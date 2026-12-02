@@ -18,9 +18,12 @@ import { loadSemanticImportManifest, performSemanticImport } from './semantic-im
  * the usual check against a trusted report and a person's sign-off.
  */
 
-/** The one line the admin runs when the app sees no semantic view. REFERENCES is what Snowflake lets a consumer grant an app on a semantic view. */
+/**
+ * The one line the admin runs when the app sees no semantic view. SELECT on a semantic view let an app (owner's
+ * rights) list, describe and read it in Phase 0 (2 Dec 2026); the ALL ... IN SCHEMA form is the docs' general syntax.
+ */
 export function semanticViewGrantLine(appName?: string): string {
-  return `GRANT REFERENCES ON ALL SEMANTIC VIEWS IN SCHEMA MY_DB.MY_SCHEMA TO APPLICATION ${appName || '<this app>'};`;
+  return `GRANT SELECT ON ALL SEMANTIC VIEWS IN SCHEMA MY_DB.MY_SCHEMA TO APPLICATION ${appName || '<this app>'};`;
 }
 
 export interface SemanticViewChoice {
@@ -41,13 +44,37 @@ export interface SemanticViewsList {
 const sameView = (a: SemanticViewChoice, b: SemanticViewChoice) =>
   a.database.toUpperCase() === b.database.toUpperCase() && a.schema.toUpperCase() === b.schema.toUpperCase() && a.name.toUpperCase() === b.name.toUpperCase();
 
-/** The views ZLens can see, each marked when the last import took it. */
-export async function listSemanticViews(input: { executeQuery: SnowflakeQueryExecutor; projectRoot: string; appName?: string }): Promise<SemanticViewsList> {
+/**
+ * The views ZLens can see, each marked when the last import took it. `SHOW SEMANTIC VIEWS` with no IN lists nothing
+ * from inside the app (Phase 0, 2 Dec 2026), so it asks IN ACCOUNT, and database by database for the databases
+ * granted to the app when that lists none.
+ */
+export async function listSemanticViews(input: { executeQuery: SnowflakeQueryExecutor; projectRoot: string; appName?: string; databases?: string[] }): Promise<SemanticViewsList> {
   const grant = semanticViewGrantLine(input.appName);
   const manifest = loadSemanticImportManifest(input.projectRoot);
   const imported = manifest?.provider === 'snowflake' ? manifest.source.views ?? [] : [];
   try {
-    const views = await new SnowflakeSemanticProvider(input.executeQuery).listSemanticViews();
+    const provider = new SnowflakeSemanticProvider(input.executeQuery);
+    let views: SnowflakeSemanticViewRef[] = [];
+    let accountError: unknown;
+    try {
+      views = await provider.listSemanticViews();
+    } catch (error) {
+      accountError = error;
+    }
+    if (views.length === 0 && input.databases?.length) {
+      const errors: unknown[] = [];
+      for (const database of input.databases.slice(0, 50)) {
+        try {
+          views.push(...await provider.listSemanticViews(database));
+        } catch (error) {
+          errors.push(error);
+        }
+      }
+      if (views.length === 0 && accountError && errors.length === input.databases.slice(0, 50).length) throw accountError;
+    } else if (accountError) {
+      throw accountError;
+    }
     // The app's own database holds no customer views.
     return {
       managed: true,

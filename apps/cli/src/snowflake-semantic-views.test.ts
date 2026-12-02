@@ -66,8 +66,8 @@ const project = () => {
 };
 
 describe('Import my Snowflake semantic views: the list, the grant line, the import', () => {
-  it('the grant line names the app, and REFERENCES on the views', () => {
-    expect(semanticViewGrantLine('ZLENS_APP')).toBe('GRANT REFERENCES ON ALL SEMANTIC VIEWS IN SCHEMA MY_DB.MY_SCHEMA TO APPLICATION ZLENS_APP;');
+  it('the grant line names the app, and SELECT on the views (as Phase 0 read them)', () => {
+    expect(semanticViewGrantLine('ZLENS_APP')).toBe('GRANT SELECT ON ALL SEMANTIC VIEWS IN SCHEMA MY_DB.MY_SCHEMA TO APPLICATION ZLENS_APP;');
     expect(semanticViewGrantLine()).toContain('TO APPLICATION <this app>;');
   });
 
@@ -78,6 +78,22 @@ describe('Import my Snowflake semantic views: the list, the grant line, the impo
     expect(listed.grant).toContain('ZLENS_APP');
     const failed = await listSemanticViews({ executeQuery: async () => { throw new Error('Insufficient privileges\nmore'); }, projectRoot: project() });
     expect(failed).toMatchObject({ views: [], error: 'Insufficient privileges' });
+  });
+
+  it('when IN ACCOUNT lists nothing, it asks each database granted to the app', async () => {
+    const sent: string[] = [];
+    const listed = await listSemanticViews({
+      projectRoot: project(), databases: ['SALES', 'FINANCE'],
+      executeQuery: async (sql) => {
+        sent.push(sql);
+        if (sql === 'SHOW SEMANTIC VIEWS IN ACCOUNT') return { rows: [] };
+        if (sql === 'SHOW SEMANTIC VIEWS IN DATABASE "SALES"') return { rows: [{ name: 'ORDERS_SV', database_name: 'SALES', schema_name: 'PUBLIC' }] };
+        throw new Error('Database does not exist or not authorized.');
+      },
+    });
+    expect(sent).toEqual(['SHOW SEMANTIC VIEWS IN ACCOUNT', 'SHOW SEMANTIC VIEWS IN DATABASE "SALES"', 'SHOW SEMANTIC VIEWS IN DATABASE "FINANCE"']);
+    expect(listed.views.map((view) => view.name)).toEqual(['ORDERS_SV']);
+    expect(listed.error).toBeUndefined();
   });
 
   it('accepts one to 50 views, each with its database, schema and name', () => {
@@ -178,7 +194,7 @@ describe('the routes: the Snowflake app only', () => {
     const app = await start({ snowflakeApp: true });
     const listed = await (await app.call('/api/snowflake-app/semantic-views')).json() as { views: Array<{ name: string }>; grant: string };
     expect(listed.views.map((view) => view.name)).toEqual(['FINANCE_SV', 'ORDERS_SV']);
-    expect(listed.grant).toBe('GRANT REFERENCES ON ALL SEMANTIC VIEWS IN SCHEMA MY_DB.MY_SCHEMA TO APPLICATION ZLENS_APP;');
+    expect(listed.grant).toBe('GRANT SELECT ON ALL SEMANTIC VIEWS IN SCHEMA MY_DB.MY_SCHEMA TO APPLICATION ZLENS_APP;');
     expect((await app.call('/api/snowflake-app/semantic-views/import', { method: 'POST', body: JSON.stringify({ views: [] }) })).status).toBe(400);
     const response = await app.call('/api/snowflake-app/semantic-views/import', { method: 'POST', body: JSON.stringify({ views: [{ database: 'SALES', schema: 'PUBLIC', name: 'ORDERS_SV' }] }) });
     expect(response.status).toBe(200);
