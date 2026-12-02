@@ -8873,7 +8873,11 @@ export const api = {
     runId?: string;
     /** `live`: a tile that runs the answer for each reader instead of showing its text. */
     mode?: 'text' | 'live';
-  }): Promise<{ ok: true; draft: AppStudioBuildDraft; pageId: string; tileId: string; deduped: boolean }> {
+  }): Promise<{
+    ok: true; draft: AppStudioBuildDraft; pageId: string; tileId: string; deduped: boolean;
+    /** The answer was saved as a saved query draft, the App's data for this tile. */
+    savedQuery?: { sourceId: string; title: string; path?: string };
+  }> {
     return request(`/api/app-builds/${encodeURIComponent(id)}/ask-results`, {
       method: 'POST',
       body: JSON.stringify(input),

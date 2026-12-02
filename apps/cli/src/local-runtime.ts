@@ -743,6 +743,7 @@ import {
   setAppAudience,
   thisPerson,
   appDraftsForLineage,
+  type AskAnswerSavedQueryInput,
 } from './apps-api.js';
 import { withAppDraftLineage } from './app-draft-lineage.js';
 import { withImportedReportVisuals } from './report-visual-origin.js';
@@ -14835,6 +14836,59 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
   };
 
   /**
+   * An Ask answer added to an App becomes a saved query draft (Phase 0 of
+   * advanced analytics): the App-local draft it was before could not be read
+   * as fields, charted from its fields or published. The same draft Ask's
+   * "Save as saved query" makes, in `_drafts`, never certified here. Its
+   * result columns are read once, with their warehouse types, so a date stays
+   * a time field. Returns its App data record, or null when it could not be
+   * saved (the answer is then added as an App-local draft, as before).
+   */
+  const saveAskAnswerAsSavedQuery = async (input: AskAnswerSavedQueryInput): Promise<ReturnType<typeof resolveAppSourceCatalogRecords>['items'][number] | null> => {
+    const content = input.dqlSource?.trim() || input.sql?.trim();
+    if (!content) return null;
+    try {
+      const owner = hostActor() ?? resolveLocalOwner(projectRoot) ?? 'local';
+      let created: ReturnType<typeof createBlockArtifacts> | undefined;
+      for (let attempt = 1; attempt <= 20 && !created; attempt += 1) {
+        try {
+          created = createBlockArtifacts(projectRoot, {
+            name: attempt === 1 ? input.title : `${input.title} ${attempt}`,
+            domain: input.domain || 'general',
+            owner,
+            ...(input.question ? { description: input.question } : {}),
+            // Adding the answer to an App is the explicit decision to reuse it as App data (APP_SOURCE_REUSABLE_TAG).
+            tags: ['ask-generated', APP_SOURCE_REUSABLE_TAG],
+            content,
+            folderPath: '_drafts',
+            gitMetadata: readGitMetadata(projectRoot),
+          });
+        } catch (error) {
+          if (!(error instanceof Error && error.message === 'BLOCK_EXISTS')) throw error;
+        }
+      }
+      if (!created) return null;
+      setBlockStudioStatus(projectRoot, created.path, 'draft');
+      projectSnapshots.invalidate();
+      const snapshot = projectSnapshot();
+      await ensureMetadataCatalogFresh(projectRoot, { manifest: snapshot.manifest, semanticLayer });
+      let found: ReturnType<typeof resolveAppSourceCatalogRecords>['items'][number] | undefined;
+      let cursor: string | undefined;
+      for (let pageIndex = 0; pageIndex < 50 && !found; pageIndex += 1) {
+        const page = queryAppSourceCatalog(projectRoot, { kinds: ['block'], sourcePolicy: 'include_review_required', limit: 100, ...(cursor ? { cursor } : {}) });
+        found = page.items.find((item) => item.sourcePath === created!.path);
+        cursor = page.nextCursor;
+        if (!cursor) break;
+      }
+      if (!found) return null;
+      const fields = await readSavedQueryResultFields({ sourceId: found.sourceId }).catch(() => undefined);
+      return fields?.ok ? fields.source : found;
+    } catch {
+      return null;
+    }
+  };
+
+  /**
    * M4-REPL-01. Saving a review draft never changes its source tile. This
    * explicit second action reloads current authority and reruns the current
    * Dataset statement and saved block in one DuckDB read transaction.
@@ -27279,6 +27333,7 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
           },
           scheduleProjectRefresh: (reason) => { scheduleProjectRefresh(reason); },
           saveDatasetTileAsBlock,
+          saveAskAnswerAsSavedQuery,
           replaceDatasetTileWithReviewBlock,
           previewSemanticTileConversion,
           acceptSemanticTileConversion,

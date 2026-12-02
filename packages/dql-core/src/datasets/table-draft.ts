@@ -667,8 +667,12 @@ export function applyCompositeTableKey(
 ): TableDatasetProposal {
   const byName = new Map(proposal.fields.map((field) => [field.name.toLowerCase(), field]));
   const keyFields = columns.map((column) => byName.get(column.toLowerCase()));
+  // A date can be part of the key (one flight is a date, a carrier, a flight
+  // number and an origin, Phase 0 of advanced analytics); it stays the time
+  // field. At least one part must be a column that is not a date.
   const holds = columns.length > 1
-    && keyFields.every((field) => field && !field.column && !field.divideBy && field.role !== 'time')
+    && keyFields.every((field) => field && !field.column && !field.divideBy)
+    && keyFields.some((field) => field!.role !== 'time')
     && check.rows > 0 && check.distinct === check.rows && check.filled === check.rows;
   if (!holds) {
     const { key: _key, ...rest } = proposal;
@@ -678,14 +682,15 @@ export function applyCompositeTableKey(
   const keySet = new Set(names);
   const rowName = singularWords(entity?.trim() || table);
   const entityId = rowName.replace(/\s+/g, '_');
-  const fields = proposal.fields.map((field) => (keySet.has(field.name) ? { ...field, role: 'key' as const } : field));
+  const fields = proposal.fields.map((field) => (keySet.has(field.name) && field.role !== 'time' ? { ...field, role: 'key' as const } : field));
+  const countFrom = keyFields.find((field) => field!.role !== 'time')!.name;
   // The parts of the key are labels: never summed. Their distinct counts stay.
   const measures = proposal.measures.filter((measure) => !(measure.aggregation === 'sum' && keySet.has(measure.from)));
   const rowCount: TableDatasetMeasure = {
     name: `${entityId.replace(/[^a-z0-9]+/g, '_')}_count`.replace(/^_+/, '') || 'row_count',
     label: `${wordsFor(rowName)} count`,
     aggregation: 'count',
-    from: names[0]!,
+    from: countFrom,
     format: 'number',
     include: true,
     reason: `Counts ${rowName} rows: ${tableKeyColumnsWords(names)} together are different on every row.`,
@@ -695,7 +700,7 @@ export function applyCompositeTableKey(
     ...proposal,
     fields,
     measures: [...(taken.has(rowCount.name) ? [] : [rowCount]), ...measures],
-    key: { column: names[0]!, columns: names, entity: entityId },
+    key: { column: countFrom, columns: names, entity: entityId },
   };
 }
 
