@@ -17,10 +17,11 @@
  *
  * What it reads, per view (all metadata; no table is scanned):
  * - `DESC SEMANTIC VIEW`: tables, relationships, facts, dimensions, metrics.
- * - `SYSTEM$READ_YAML_FROM_SEMANTIC_VIEW`: the view's YAML. DESC does not
- *   show a metric's `NON ADDITIVE BY`, a metric's `USING` path, level-of-detail
- *   expressions or range and ASOF joins; the YAML does (`non_additive_dimensions`,
- *   `using_relationships`, `lod_dimension_type`, `relationship_columns[].type`).
+ * - `SYSTEM$READ_YAML_FROM_SEMANTIC_VIEW`: the view's YAML, a second source.
+ *   Read live on 2026-12-02, DESC shows a metric's `NON ADDITIVE BY`
+ *   (`NON_ADDITIVE_DIMENSIONS`), though the docs do not say so. The docs show
+ *   level-of-detail expressions, `USING` paths and range joins only in the YAML
+ *   (`lod_dimension_type`, `using_relationships`, `relationship_columns[].type`).
  * - `SHOW SEMANTIC DIMENSIONS IN <view> FOR METRIC <metric>`: the dimensions
  *   Snowflake allows for each metric, the governed list a breakdown may use.
  *
@@ -562,11 +563,13 @@ const KNOWN_PROPERTIES: Record<string, ReadonlySet<string>> = {
   FACT: new Set(ROW_PROPERTIES),
   // A dimension may also name sample values, an enum flag, a filter label, or a Cortex Search service: none changes its value.
   DIMENSION: new Set([...ROW_PROPERTIES, 'SAMPLE_VALUES', 'IS_ENUM', 'LABELS', 'CORTEX_SEARCH_SERVICE_COLUMN_NAME', 'CORTEX_SEARCH_SERVICE_DATABASE_NAME', 'CORTEX_SEARCH_SERVICE_SCHEMA_NAME', 'CORTEX_SEARCH_SERVICE_NAME']),
-  METRIC: new Set(ROW_PROPERTIES),
+  // Read live 2026-12-02: DESC shows NON ADDITIVE BY as NON_ADDITIVE_DIMENSIONS, a JSON array of
+  // { table, dimension, order: ASCENDING | DESCENDING, null_order: FIRST | LAST }. A USING path is named, then left out.
+  METRIC: new Set([...ROW_PROPERTIES, 'NON_ADDITIVE_DIMENSIONS', 'USING_RELATIONSHIPS']),
   DERIVED_METRIC: new Set(ROW_PROPERTIES),
 };
-/** Kinds that are not part of the model: named, never imported. */
-const NOT_MODEL_KINDS = new Set(['CUSTOM_INSTRUCTIONS', 'AI_VERIFIED_QUERY', 'CONSTRAINT']);
+/** Kinds that are not part of the model: named, never imported (live DESC says CUSTOM_INSTRUCTION; the docs, CUSTOM_INSTRUCTIONS). */
+const NOT_MODEL_KINDS = new Set(['CUSTOM_INSTRUCTION', 'CUSTOM_INSTRUCTIONS', 'AI_VERIFIED_QUERY', 'CONSTRAINT']);
 
 /** An expression that aggregates (a level-of-detail fact or dimension), not a value per row. */
 const AGGREGATE_CALL = /\b(SUM|AVG|MIN|MAX|COUNT|COUNT_IF|MEDIAN|MODE|STDDEV|STDDEV_POP|STDDEV_SAMP|VARIANCE|VAR_POP|VAR_SAMP|LISTAGG|ARRAY_AGG|APPROX_COUNT_DISTINCT|ANY_VALUE)\s*\(/i;
@@ -739,10 +742,10 @@ export function importSnowflakeSemanticView(layer: SemanticLayer, view: { name: 
       yamlFacts = semanticViewYamlFacts(extras.yaml);
       report.checks.yaml = 'read';
     } catch (error) {
-      warn(`the view's YAML could not be read (${errorText(error)}), so metrics that do not add up (NON ADDITIVE BY), USING paths, level-of-detail expressions and range joins were not checked`);
+      warn(`the view's YAML could not be read (${errorText(error)}), so level-of-detail expressions, USING paths and range joins were checked from DESC alone`);
     }
   } else if (extras) {
-    warn(`the view's YAML could not be read (${extras.yamlError ?? 'no YAML'}), so metrics that do not add up (NON ADDITIVE BY), USING paths, level-of-detail expressions and range joins were not checked`);
+    warn(`the view's YAML could not be read (${extras.yamlError ?? 'no YAML'}), so level-of-detail expressions, USING paths and range joins were checked from DESC alone`);
   }
   if (yamlFacts?.materialized) warn('the view has materializations: ZLens reads the base tables, so its answers do not use them');
 
@@ -765,7 +768,7 @@ export function importSnowflakeSemanticView(layer: SemanticLayer, view: { name: 
       const count = Math.max(1, names.size);
       const label = `${count} verified quer${count === 1 ? 'y' : 'ies'}`;
       leave('verified_query', label, 'verified queries are not imported yet', `${label} not imported: verified queries are not imported yet`);
-    } else if (kind === 'CUSTOM_INSTRUCTIONS') {
+    } else if (kind === 'CUSTOM_INSTRUCTION' || kind === 'CUSTOM_INSTRUCTIONS') {
       leave('custom_instructions', 'custom instructions', 'instructions for Cortex are not part of the model', 'custom instructions left out: instructions for Cortex are not part of the model');
     } else if (kind === 'CONSTRAINT') {
       for (const name of names.size ? names : new Set(['(unnamed)'])) leave('constraint', name, 'range constraints serve range joins, which ZLens leaves out');
@@ -799,6 +802,28 @@ export function importSnowflakeSemanticView(layer: SemanticLayer, view: { name: 
   const factsByKey = new Map(objects.filter((object) => object.kind === 'FACT').map((object) => [metricKey(object.parent, object.name), object]));
   const dimensionsByKey = new Map(objects.filter((object) => object.kind === 'DIMENSION').map((object) => [metricKey(object.parent, object.name), object]));
   const metrics = new Map(objects.filter((object) => object.kind === 'METRIC').map((object) => [metricKey(object.parent, object.name), object]));
+  /** NON ADDITIVE BY as DESC shows it (live, 2026-12-02), by metric key; null when it is there but cannot be read. */
+  const descNonAdditive = new Map<string, Array<{ table: string; dimension: string; sort: 'asc' | 'desc'; nulls?: 'first' | 'last' }> | null>();
+  for (const [key, metric] of metrics) {
+    const raw = metric.props.NON_ADDITIVE_DIMENSIONS;
+    if (raw === undefined) continue;
+    try {
+      const parsed = JSON.parse(raw) as unknown;
+      const entries = (Array.isArray(parsed) ? parsed : [parsed]).map((entry) => {
+        const record = asRecord(entry) ?? {};
+        const order = text(record.order ?? record.sort_direction);
+        const nulls = text(record.null_order ?? record.nulls).toLowerCase();
+        return {
+          table: text(record.table), dimension: text(record.dimension),
+          sort: (/^desc/i.test(order) ? 'desc' : 'asc') as 'asc' | 'desc',
+          ...(nulls === 'first' || nulls === 'last' ? { nulls: nulls as 'first' | 'last' } : {}),
+        };
+      });
+      descNonAdditive.set(key, entries.length && entries.every((entry) => entry.dimension) ? entries : null);
+    } catch {
+      descNonAdditive.set(key, null);
+    }
+  }
 
   // Facts and dimensions that are not a plain value per row, or that this importer cannot read: anything built on them is left out too.
   const blocked = new Map<string, string>();
@@ -993,8 +1018,10 @@ export function importSnowflakeSemanticView(layer: SemanticLayer, view: { name: 
   const metricName = (key: string) => metricNames.get(key) ?? key.split('.').pop()!;
 
   // What a breakdown needs, per metric: the dimensions it does not add up across (NON ADDITIVE BY) ...
-  const nonAdditiveOf = (key: string, owner: string): { mapped?: Array<Record<string, unknown>>; missing?: string } => {
-    const entries = yamlFacts?.nonAdditive.get(key);
+  const nonAdditiveOf = (key: string, owner: string): { mapped?: Array<Record<string, unknown>>; missing?: string; unreadable?: boolean } => {
+    const fromDesc = descNonAdditive.get(key);
+    if (fromDesc === null) return { unreadable: true };
+    const entries = fromDesc ?? yamlFacts?.nonAdditive.get(key);
     if (!entries) return {};
     const mapped: Array<Record<string, unknown>> = [];
     for (const entry of entries) {
@@ -1023,7 +1050,7 @@ export function importSnowflakeSemanticView(layer: SemanticLayer, view: { name: 
     if (metric.props.ACCESS_MODIFIER?.toUpperCase() === 'PRIVATE') verdict = because('it is private');
     else if (unknown) verdict = because(`it has ${unknown}, which ZLens does not read yet`);
     else if (WINDOW_CALL.test(expression)) verdict = because('it is a window function metric, which ZLens does not run yet');
-    else if (yamlFacts?.usingRelationships.has(key)) verdict = because(`it names a relationship path (USING ${yamlFacts.usingRelationships.get(key)!.join(', ')}), which ZLens does not follow yet`);
+    else if (metric.props.USING_RELATIONSHIPS !== undefined || yamlFacts?.usingRelationships.has(key)) verdict = because(`it names a relationship path (USING ${yamlFacts?.usingRelationships.get(key)?.join(', ') ?? metric.props.USING_RELATIONSHIPS!.replace(/[[\]"]/g, '')}), which ZLens does not follow yet`);
     else if (LEVEL_OF_DETAIL.test(expression.replace(/'[^']*'/g, ''))) verdict = because('it is a level-of-detail metric, which ZLens does not run yet');
     else if (metric.parent) {
       const owner = lower(metric.parent);
@@ -1032,9 +1059,12 @@ export function importSnowflakeSemanticView(layer: SemanticLayer, view: { name: 
       const resolved = resolve(call && aggregate ? call.inner : expression, owner);
       if (resolved.blockedBy) verdict = because(`it uses ${resolved.blockedBy}, which was left out`);
       else if (call && aggregate && resolved.metricRefs.length === 0) {
-        const missing = nonAdditiveOf(key, owner).missing;
-        if (resolved.otherTable) verdict = because(`it aggregates another table (${resolved.otherTable})`, `metric ${metric.name} aggregates another table (${resolved.otherTable}): left out`);
+        const { missing, unreadable } = nonAdditiveOf(key, owner);
+        if (unreadable) verdict = because(`its NON ADDITIVE BY could not be read (${metric.props.NON_ADDITIVE_DIMENSIONS}), so ZLens cannot keep it from being summed`);
+        else if (resolved.otherTable) verdict = because(`it aggregates another table (${resolved.otherTable})`, `metric ${metric.name} aggregates another table (${resolved.otherTable}): left out`);
         else if (missing) verdict = because(`it does not add up across ${missing} (NON ADDITIVE BY), which ZLens did not import`);
+      } else if (metric.props.NON_ADDITIVE_DIMENSIONS !== undefined || yamlFacts?.nonAdditive.has(key)) {
+        verdict = because('it does not add up (NON ADDITIVE BY) and is not a single aggregate, which ZLens does not run yet');
       } else {
         const refs = [...new Set(resolved.metricRefs)];
         const residue = expression.replace(REFERENCE, (whole, t: string, n: string) => (metrics.has(`${lower(t)}.${lower(n)}`) ? 'M' : whole));
@@ -1196,6 +1226,13 @@ export function importSnowflakeSemanticView(layer: SemanticLayer, view: { name: 
     layer.addMetric(definition);
     layer.getSemanticModel(cube)?.measures.push(name);
     report.imported.metrics += 1;
+  }
+
+  // Private in the semantic view: a building block of other metrics, never answered on its own.
+  for (const object of objects) {
+    if (object.props.ACCESS_MODIFIER?.toUpperCase() !== 'PRIVATE') continue;
+    if (object.kind === 'METRIC' || object.kind === 'DERIVED_METRIC') leave('metric', object.name, 'it is private in the semantic view');
+    else if (object.kind === 'DIMENSION') leave('dimension', object.name, 'it is private in the semantic view');
   }
 
   report.checks.validDimensions = sourcesUsed.size === 0 ? 'none' : sourcesUsed.size === 2 ? 'mixed' : sourcesUsed.has('snowflake') ? 'snowflake' : 'view_structure';

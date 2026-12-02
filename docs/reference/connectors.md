@@ -644,7 +644,8 @@ metrics, are left out and named.
 
 It also reads each view's YAML (`SYSTEM$READ_YAML_FROM_SEMANTIC_VIEW`) and,
 for each metric, `SHOW SEMANTIC DIMENSIONS ... FOR METRIC`. All of these are
-metadata commands; no table is scanned.
+metadata commands; no table is scanned. `NON ADDITIVE BY` comes from DESC
+(`NON_ADDITIVE_DIMENSIONS`), or from the YAML.
 
 - A metric with `NON ADDITIVE BY` (an account balance, a stock level) is
   imported as `metricType: semi_additive` with no table, so it is never
@@ -663,8 +664,8 @@ metadata commands; no table is scanned.
   many-to-many), SQL-query logical tables, view-level metrics over several
   tables, and any property or object kind the importer does not read.
   Verified queries and custom instructions are not imported.
-- When the YAML cannot be read, the import says that `NON ADDITIVE BY` was
-  not checked.
+- When the YAML cannot be read, the import says which checks came from DESC
+  alone.
 
 **Driver version.** ZLens installs `snowflake-sdk` 3.x. A project on 1.x
 keeps working; `zlens doctor` says so and how to move to 3.x, which is needed

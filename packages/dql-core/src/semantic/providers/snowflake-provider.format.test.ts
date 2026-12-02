@@ -131,11 +131,31 @@ describe('Snowflake semantic views: NON ADDITIVE BY becomes the model\'s additiv
     expect(layer.getMetric('balance_per_account')).toBeUndefined();
   });
 
-  it('without the view\'s YAML it says plainly that NON ADDITIVE BY was not checked', () => {
+  it('without the view\'s YAML, NON ADDITIVE BY still comes from DESC (as Snowflake shows it live), and it says what was checked from DESC alone', () => {
     const layer = new SemanticLayer();
-    const report = importSnowflakeSemanticView(layer, bank, BANK_DESC, { yaml: null, yamlError: 'Insufficient privileges' });
+    const desc = [
+      ...BANK_DESC,
+      row('METRIC', 'M_ACCOUNT_BALANCE', 'ACCOUNTS', 'NON_ADDITIVE_DIMENSIONS', '[{"table":"ACCOUNTS","dimension":"YEAR_DIM","order":"ASCENDING","null_order":"LAST"},{"table":"ACCOUNTS","dimension":"MONTH_DIM","order":"DESCENDING"}]'),
+    ];
+    const report = importSnowflakeSemanticView(layer, bank, desc, { yaml: null, yamlError: 'Insufficient privileges' });
     expect(report.checks.yaml).toBe('not_read');
-    expect(report.warnings[0]).toMatch(/YAML could not be read \(Insufficient privileges\), so metrics that do not add up \(NON ADDITIVE BY\).*were not checked/);
+    expect(report.warnings[0]).toBe('the view\'s YAML could not be read (Insufficient privileges), so level-of-detail expressions, USING paths and range joins were checked from DESC alone');
+    expect(snowflakeMetricFacts(layer.getMetric('m_account_balance')!)?.nonAdditiveBy).toEqual([
+      { dimension: 'bank_sv_accounts.year_dim', snowflakeName: 'ACCOUNTS.YEAR_DIM', sort: 'asc', nulls: 'last' },
+      { dimension: 'bank_sv_accounts.month_dim', snowflakeName: 'ACCOUNTS.MONTH_DIM', sort: 'desc' },
+    ]);
+  });
+
+  it('a NON ADDITIVE BY that cannot be read, or on a metric that is not one aggregate, leaves the metric out', () => {
+    const layer = new SemanticLayer();
+    const report = importSnowflakeSemanticView(layer, bank, [
+      ...BANK_DESC,
+      row('METRIC', 'DEPOSITS', 'ACCOUNTS', 'NON_ADDITIVE_DIMENSIONS', 'not json'),
+      row('METRIC', 'BALANCE_PER_ACCOUNT', 'ACCOUNTS', 'NON_ADDITIVE_DIMENSIONS', '[{"table":"ACCOUNTS","dimension":"YEAR_DIM","order":"ASCENDING"}]'),
+    ]);
+    expect(layer.getMetric('deposits')).toBeUndefined();
+    expect(report.leftOut).toContainEqual({ kind: 'metric', name: 'DEPOSITS', reason: 'its NON ADDITIVE BY could not be read (not json), so ZLens cannot keep it from being summed' });
+    expect(report.leftOut).toContainEqual({ kind: 'metric', name: 'BALANCE_PER_ACCOUNT', reason: 'it does not add up (NON ADDITIVE BY) and is not a single aggregate, which ZLens does not run yet' });
   });
 });
 
