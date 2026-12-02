@@ -2,7 +2,8 @@ import { describe, expect, it } from 'vitest';
 import type { AgentRouteExecutorResult, AgentRunRequest } from '@zlens/agent';
 import { ANALYSIS_FOLLOW_UPS, answerHasTimeField, notInThisDataResult, routeAskWhyToBreakdown, withAnalysisFollowUps } from './advanced-analytics-ask.js';
 
-const request = (question: string, requestedMode?: AgentRunRequest['requestedMode'], extra: Partial<AgentRunRequest> = {}) => ({ question, ...(requestedMode ? { requestedMode } : {}), ...extra }) as AgentRunRequest;
+/** A question from the Ask page, which sends the stakeholder audience. */
+const request = (question: string, requestedMode?: AgentRunRequest['requestedMode'], extra: Partial<AgentRunRequest> = {}) => ({ question, audience: 'stakeholder', ...(requestedMode ? { requestedMode } : {}), ...extra }) as AgentRunRequest;
 
 const answered = (intent: Record<string, unknown>, extra: Partial<AgentRouteExecutorResult> = {}): AgentRouteExecutorResult => ({
   summary: 'x', answer: 'x', status: 'completed', trustState: 'governed', resolvedRoute: 'semantic_answer',
@@ -32,6 +33,15 @@ describe('"why" inside Ask: routing (called only with the advancedAnalytics swit
       const untouched = request(question, mode);
       expect(routeAskWhyToBreakdown(untouched)).toBeUndefined();
       expect(untouched.requestedMode).toBe(mode);
+    }
+  });
+
+  it('leaves the Notebook\'s analyst assistant alone: "why does this query fail?" is about SQL', () => {
+    for (const audience of ['analyst', undefined] as const) {
+      const notebook = request('Why does this query fail?', 'auto', { audience });
+      expect(routeAskWhyToBreakdown(notebook)).toBeUndefined();
+      expect(notebook.requestedMode).toBe('auto');
+      expect(notInThisDataResult('run-1', request('Did the price increase cause churn?', 'auto', { audience }))).toBeUndefined();
     }
   });
 
@@ -74,6 +84,12 @@ describe('the follow-ups an answered number offers', () => {
     expect(windowed.nextActions?.[0]).toEqual({ id: 'why-did-it-change', label: 'Why did it change?', route: 'research' });
     expect(answerHasTimeField(answered({ measures: [{ ref: 'metric:orders.revenue' }], groupBy: [{ ref: 'dimension:orders.ordered_at', role: 'time', grain: 'month' }] }))).toBe(true);
     expect(answerHasTimeField(answered({ measures: [{ ref: 'block:monthly_revenue' }], groupBy: [] }, { result: { columns: ['month'], rows: [], rowCount: 0, columnsMeta: [{ name: 'month', kind: 'date' }] } as never }))).toBe(true);
+  });
+
+  it('offers them on Ask, not in the Notebook\'s assistant', () => {
+    const timed = answered({ measures: [{ ref: 'metric:orders.revenue' }], time: { ref: 'dimension:orders.ordered_at' } });
+    expect(withAnalysisFollowUps(timed, { audience: 'stakeholder' }).nextActions?.[0]?.id).toBe('why-did-it-change');
+    expect(withAnalysisFollowUps(timed, { audience: 'analyst' })).toBe(timed);
   });
 
   it('leaves a number with no time field, a refusal, and an answer twice offered alone', () => {

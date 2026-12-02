@@ -9572,7 +9572,7 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
   // Advanced analytics (the app for Snowflake only): a question about a cause or a price-change "what if" is Not in
   // this data, and an answered number with a time field offers "Why did it change?" (advanced-analytics-ask.ts).
   const askAnswerExecutor: AgentRouteExecutor = advancedAnalytics
-    ? async (context) => notInThisDataResult(context.runId, context.request) ?? withAnalysisFollowUps(await answerRunExecutor(context))
+    ? async (context) => notInThisDataResult(context.runId, context.request) ?? withAnalysisFollowUps(await answerRunExecutor(context), context.request)
     : answerRunExecutor;
   const agentRunExecutors: AgentRunExecutors = {
     conversation: conversationWithKnowledge,
