@@ -123,14 +123,6 @@ interface Ctx {
   projectRoot: string;
   /** Dataset field-query authoring; on unless explicitly `false` (`apps.datasets: false`). */
   datasetsEnabled?: boolean;
-  /**
-   * An Ask answer added to an App is saved as a saved query draft first (as
-   * Ask's "Save as saved query" does), so the App reads its columns as fields
-   * with their warehouse types, builds charts from them and can publish. The
-   * runtime writes the block and returns its catalog record; without this
-   * hook the answer stays an App-local draft as before.
-   */
-  saveAskAnswerAsSavedQuery?: (input: AskAnswerSavedQueryInput) => Promise<AppSourceCatalogRecord | null>;
   /** Read saved queries' result columns as fields, once per revision (design D1). */
   readSavedQueryFields?: (sourceIds: string[]) => Promise<void>;
   /** With a host (RFC 0010): whether the person may open this App; the list shows only those. */
@@ -228,6 +220,14 @@ interface Ctx {
    * contracts, and receipts are never accepted from the browser.
    */
   saveDatasetTileAsBlock?: (input: DatasetTileSaveAsBlockRequest) => Promise<DatasetTileSaveAsBlockResponse>;
+  /**
+   * An Ask answer added to an App is saved as a saved query draft first (as
+   * Ask's "Save as saved query" does), so the App reads its columns as fields
+   * with their warehouse types, builds charts from them and can publish. The
+   * runtime writes the block and returns its catalog record; without this
+   * hook the answer stays an App-local draft as before.
+   */
+  saveAskAnswerAsSavedQuery?: (input: AskAnswerSavedQueryInput) => Promise<AppSourceCatalogRecord | null>;
   /**
    * Replacing an App Dataset tile is a separate, proof-gated action. The
    * browser may name only an already-saved review-draft path and optimistic
