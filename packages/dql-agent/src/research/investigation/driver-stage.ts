@@ -15,7 +15,7 @@ import { measureContribution, type ContributionOutcome } from './drivers.js';
 import { bucketDayOf, decimalOf, investigationIntent, resultColumns, timeBucket } from './intents.js';
 import type { HeadlineFigures } from './programs.js';
 import type { InvestigationDimensionRef, InvestigationFrameV1, InvestigationProgramKind, InvestigationProgramRecordV1, InvestigationReportV1 } from './types.js';
-import { dimensionVerdict, drillTarget, seasonalityCheck, type DimensionVerdictV1, type SeasonalityV1 } from './verdicts.js';
+import { dimensionVerdict, drillTarget, seasonalityCheck, type DimensionVerdictV1, type SeasonalityV1, strongestDrillParent } from './verdicts.js';
 import { bucketsIn } from './windows.js';
 
 export interface AnalysedDimensionV1 {
@@ -72,7 +72,8 @@ export async function investigateDrivers(run: InvestigationRun, frame: Investiga
   let compatibleRefs: string[] | undefined;
   try { compatibleRefs = runtime.compatibleDimensionRefs?.(frame.metric.ratio?.numeratorRef ?? frame.metric.ref); } catch { compatibleRefs = undefined; }
   const cap = dimensionCap(frame, runtime.remainingMs());
-  const ranked = candidateDimensions({ vocabulary, frame, question: run.question, ...(compatibleRefs ? { compatibleRefs } : {}), ...(relations.length ? { relations } : {}), cap });
+  const advanced = runtime.advancedAnalytics === true;
+  const ranked = candidateDimensions({ vocabulary, frame, question: run.question, ...(compatibleRefs ? { compatibleRefs } : {}), ...(relations.length ? { relations } : {}), cap, ...(advanced ? { codesAsCategories: true } : {}) });
   const everyone = [...ranked.candidates, ...ranked.overCap];
   const findings: DriverFindingsV1 = { analysed: [], drilled: [], notInvestigated: [], excluded: ranked.excluded, candidates: everyone.length, selection: 'ranked', aiSql: false };
   if (everyone.length === 0) return findings;
@@ -189,14 +190,16 @@ export async function investigateDrivers(run: InvestigationRun, frame: Investiga
     if (!attempted.has(candidate.ref)) findings.notInvestigated.push({ dimension: { ref: candidate.ref, label: candidate.label }, reason: 'not_started', detail: 'beyond the number of dimensions one investigation analyses', queryIds: [] });
   }
 
-  // One level down: the top supported member, by the next dimensions.
-  const parent = findings.analysed.find((item) => drillTarget(item.verdict));
-  const target = parent ? drillTarget(parent.verdict) : undefined;
+  // One level down: the top supported member, by the next dimensions. With advanced analytics, the most concentrated
+  // member of every breakdown, by every other measured dimension, so a change in two crossed dimensions is found.
+  const strongest = advanced ? strongestDrillParent(findings.analysed) : undefined;
+  const parent = advanced ? strongest?.item : findings.analysed.find((item) => drillTarget(item.verdict));
+  const target = advanced ? strongest?.target : parent ? drillTarget(parent.verdict) : undefined;
   const value = target ? filterValue(target.value) : undefined;
   if (!parent || !target || value === undefined || target.current === undefined || target.prior === undefined || investigationStopReason(run)) return findings;
   const inMember = { ...frame, baseFilters: [...frame.baseFilters, { ref: parent.dimension.ref, op: 'eq' as const, values: [value], source: 'inherited' as const }] };
   const measuredRefs = new Set(findings.analysed.map((item) => item.dimension.ref));
-  for (const candidate of order.filter((item) => item.ref !== parent.dimension.ref && measuredRefs.has(item.ref)).slice(0, 2)) {
+  for (const candidate of order.filter((item) => item.ref !== parent.dimension.ref && measuredRefs.has(item.ref)).slice(0, advanced ? order.length : 2)) {
     if (investigationStopReason(run)) break;
     const drilled = await analyse({ ref: candidate.ref, label: candidate.label }, inMember, { current: target.current, prior: target.prior }, { dimension: parent.dimension, row: target });
     if (drilled) findings.drilled.push(drilled);

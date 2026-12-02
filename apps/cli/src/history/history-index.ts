@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import type { FileChange, HistoryAuthor, HistoryAction, HistoryRestoredFrom, HistoryStore, StoredCommit } from './history-store.js';
 import { APP_STUDIO_DRAFT_FILE, HistoryItemMapper, domainNameFrom, humanizeName, readableFileLabel, type BlockLookups, type HistoryItemKind, type HistoryItemRef } from './tracked-files.js';
 import { isCertifiedVersion, readSavedQueryFields, receiptSummary, type SavedQueryFields } from './saved-query-fields.js';
+import { ANALYSIS_DIR, RECIPE_DIR, isCertifiedRecipeText } from '../analysis-certification.js';
 import { appDraftShape, appEditWords, appTilesAdded, parseAppDraftHistoryText, publishedAppShape, type AppVersionShape } from './app-drafts.js';
 
 /**
@@ -362,10 +363,14 @@ export class HistoryIndex {
     }
     if (ref.kind === 'app') return this.describeApp(commit, ref, state);
     const files = state.exists ? state.after : state.before;
+    // Advanced analytics files (an approved breakdown recipe, a signed finding) carry their own title.
+    const analysisTitle = ref.key.startsWith(`${ANALYSIS_DIR}/`) ? /^title:\s*["']?(.{1,160}?)["']?\s*$/m.exec((await this.text(files.get(ref.key))) ?? '')?.[1] : undefined;
     const name = ref.kind === 'notebook'
       ? (await this.itemName(ref, files)) || state.previous?.name || fallbackName(ref.key)
-      : await this.fileLabel(ref.key, files);
-    let kind = this.changeKind(commit, state, false, false);
+      : analysisTitle ?? await this.fileLabel(ref.key, files);
+    // An approved breakdown recipe, unchanged since it was approved, is a certified version, as a saved query is.
+    const recipeCertified = state.exists && ref.key.startsWith(`${RECIPE_DIR}/`) && isCertifiedRecipeText(await this.text(state.after.get(ref.key)));
+    let kind = this.changeKind(commit, state, recipeCertified, Boolean(state.previous?.certified));
     let detail: string | undefined;
     if (kind === 'renamed') {
       // A notebook renamed says its old name; one moved with the same name was edited (never a file path).
@@ -380,7 +385,7 @@ export class HistoryIndex {
       }
     } else if (kind === 'restored') detail = this.restoredWords(commit, ref, state);
     else if (kind === 'removed') detail = removedWords(commit);
-    return { name, change: kind, certified: false, ...(detail ? { detail } : {}) };
+    return { name, change: kind, certified: recipeCertified, ...(detail ? { detail } : {}) };
   }
 
   /** "Restored v2 as v5", or, for a copy made as a new item, which item and version it came from. */

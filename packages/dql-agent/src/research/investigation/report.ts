@@ -12,7 +12,7 @@ import type { CoverageFigures, HeadlineFigures } from './programs.js';
 import type {
   InvestigationCaveatV1, InvestigationContextItemV1, InvestigationDriverV1, InvestigationFrameV1, InvestigationNumber, InvestigationQueryV1, InvestigationReportV1,
 } from './types.js';
-import { globalShare, investigationConfidence, seasonalityCheck } from './verdicts.js';
+import { globalShare, investigationConfidence, offsettingMovers, seasonalityCheck, simpsonsParadox } from './verdicts.js';
 import { lastDayBefore } from './windows.js';
 
 /** A change smaller than this, against the prior period and a year earlier, is not called a change. */
@@ -61,6 +61,8 @@ export function buildInvestigationReport(input: {
   queries: InvestigationQueryV1[];
   context: InvestigationContextItemV1[];
   stoppedBy?: 'cancelled' | 'deadline' | 'budget';
+  /** The host's `advancedAnalytics` switch: offsetting movers and Simpson's paradox are named. Off: as before. */
+  advanced?: boolean;
 }): InvestigationReportV1 {
   const { frame, headline, drivers } = input;
   const { current: currentWindow, prior: priorWindow, yearAgo: yearAgoWindow, yearAgoPrior: yearAgoPriorWindow } = frame.windows;
@@ -169,6 +171,8 @@ export function buildInvestigationReport(input: {
   const notInvestigated: InvestigationReportV1['notInvestigated'] = [];
   const driverText: string[] = [];
   let mixRate: InvestigationReportV1['mixRate'];
+  let offsetting: NonNullable<InvestigationReportV1['offsetting']> | undefined;
+  let paradox: InvestigationReportV1['paradox'];
   if (drivers && measured) {
     const findingSentences: Array<{ kind: keyof typeof TEXT_FINDINGS; weight: number; sentence: string }> = [];
     const ruledOutNames: string[] = [];
@@ -252,6 +256,31 @@ export function buildInvestigationReport(input: {
       .slice(0, TEXT_FINDINGS[kind])
       .map((item) => item.sentence);
     driverText.push(...strongest('driver'), ...strongest('drill'), ...strongest('offset'));
+    // Advanced analytics only: two members that moved hard both ways, which leave a breakdown inconclusive, are named.
+    if (input.advanced) {
+      const found = drivers.analysed
+        .filter((item) => item.verdict.verdict !== 'explains')
+        .flatMap((item) => {
+          const movers = offsettingMovers(item.outcome.table);
+          return movers ? [{ item, movers, weight: Math.abs(numberOf(movers.rising.delta!)) + Math.abs(numberOf(movers.falling.delta!)) }] : [];
+        })
+        .sort((left, right) => right.weight - left.weight);
+      offsetting = found.map(({ item, movers }, index) => {
+        const factId = `f-offsetting-${index + 1}`;
+        const mover = (row: typeof movers.rising) => ({ label: row.label, delta: investigationNumber(row.delta!, meta), ...(row.share ? { share: formatDecimal(row.share) } : {}) });
+        // Named the way the other breakdown sentences name a member: "Channel: Online".
+        const name = (row: typeof movers.rising) => `${item.dimension.label}: ${row.label}`;
+        const text = `${capitalize(name(movers.rising))} rose ${magnitude(movers.rising.delta!)} and ${name(movers.falling)} fell ${magnitude(movers.falling.delta!)}; they offset each other, so ${label} moved ${magnitude(delta!)} in all.`;
+        facts.push({
+          factId, kind: 'investigation_offsetting',
+          values: { ...signedAndAbsolute('risingDelta', numberOf(movers.rising.delta!)), ...signedAndAbsolute('fallingDelta', numberOf(movers.falling.delta!)) },
+          details: { dimension: item.dimension.label, rising: movers.rising.label, falling: movers.falling.label, queryIds: item.outcome.queryIds.join(',') },
+        });
+        return { dimension: item.dimension, rising: mover(movers.rising), falling: mover(movers.falling), text, queryIds: item.outcome.queryIds };
+      });
+      if (offsetting.length) driverText.unshift(offsetting[0]!.text);
+      else offsetting = undefined;
+    }
     if (ruledOutNames.length) driverText.push(`By ${listWords(ruledOutNames)}, the change was spread in line with each member's size.`);
     if (inconclusiveNames.length) driverText.push(`By ${listWords(inconclusiveNames)}, the breakdown was inconclusive.`);
     if (drivers.mixRate) {
@@ -266,6 +295,15 @@ export function buildInvestigationReport(input: {
         details: { dimension: dimension.label, queryIds: drivers.mixRate.queryIds.join(',') },
       });
       driverText.push(`By ${dimension.label}, ${magnitude(split.mix)} of the change came from the mix of members and ${magnitude(split.rate)} from each member's own rate.`);
+      // Advanced analytics only: every member's own rate moved one way while the total moved the other.
+      const found = input.advanced ? simpsonsParadox(split) : undefined;
+      if (found) {
+        const moved = (direction: 'up' | 'down') => (direction === 'up' ? 'rose' : 'fell');
+        const text = `By ${dimension.label}, every member's own ${label} ${moved(found.membersMoved)}, yet the total ${moved(found.totalMoved)}: the mix shifted toward members with ${found.totalMoved === 'down' ? 'lower' : 'higher'} ${label} (Simpson's paradox).`;
+        paradox = { dimension, ...found, text, queryIds: drivers.mixRate.queryIds };
+        facts.push({ factId: 'f-paradox', kind: 'investigation_paradox', details: { dimension: dimension.label, membersMoved: found.membersMoved, totalMoved: found.totalMoved, queryIds: drivers.mixRate.queryIds.join(',') } });
+        driverText.unshift(text);
+      }
     }
     const seen = new Set<string>();
     for (const entry of drivers.notInvestigated) {
@@ -382,6 +420,8 @@ export function buildInvestigationReport(input: {
     ...(mixRate ? { mixRate } : {}),
     ...(breakdowns.length ? { breakdowns } : {}),
     ...(seasonality ? { seasonality } : {}),
+    ...(offsetting ? { offsetting } : {}),
+    ...(paradox ? { paradox } : {}),
     ruledOut,
     inconclusive,
     notInvestigated,

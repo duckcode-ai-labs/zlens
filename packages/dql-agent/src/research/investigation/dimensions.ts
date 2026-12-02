@@ -47,6 +47,11 @@ export function dimensionCap(frame: Pick<InvestigationFrameV1, 'lane' | 'metric'
   return remainingMs < LOW_TIME_MS ? cap - (columns ? 1 : 2) : cap;
 }
 
+/** A text column named like a code (`airline_code`, `CANCELLATION_CODE`): with advanced analytics, a category. */
+function isCodeCategory(entry: VocabularyEntry, enabled: boolean | undefined): boolean {
+  return enabled === true && entry.roles.includes('key') && /(^|_)code$/i.test(entry.name) && !NUMERIC_TYPE.test(entry.dataType ?? '');
+}
+
 export function candidateDimensions(input: {
   vocabulary: VocabularyIndex;
   frame: Pick<InvestigationFrameV1, 'metric' | 'timeRef' | 'periodAxis' | 'baseFilters' | 'lane' | 'reading'>;
@@ -56,6 +61,11 @@ export function candidateDimensions(input: {
   /** The relations the headline's figures were read from (for a metric read from the tables). */
   relations?: string[];
   cap: number;
+  /**
+   * Advanced analytics only: a text column named `…_code` (an airline code, a reason code) is a category, though
+   * its name reads as a key. The member limit still applies, so a code with too many members stays inconclusive.
+   */
+  codesAsCategories?: boolean;
 }): { candidates: CandidateDimensionV1[]; overCap: CandidateDimensionV1[]; excluded: ExcludedDimensionV1[] } {
   const { vocabulary, frame } = input;
   const metricRef = frame.metric.ratio?.numeratorRef ?? frame.metric.ref;
@@ -101,8 +111,9 @@ export function candidateDimensions(input: {
     const field = identity(entry.ref);
     const exclude = (reason: ExcludedDimensionV1['reason']) => excluded.push({ ref: entry.ref, label: labelOf(entry), reason });
     if (axes.has(field)) { exclude('time_axis'); continue; }
-    if (!entry.roles.some((role) => SPLITTABLE.has(role))) continue;
-    if (NUMERIC_TYPE.test(entry.dataType ?? '') && !entry.roles.includes('boolean')) continue;
+    const code = isCodeCategory(entry, input.codesAsCategories);
+    if (!code && !entry.roles.some((role) => SPLITTABLE.has(role))) continue;
+    if (!code && NUMERIC_TYPE.test(entry.dataType ?? '') && !entry.roles.includes('boolean')) continue;
     if (metricFields.has(field) || readsMetricColumn(entry)) { exclude('metric_column'); continue; }
     if (fixed.has(field)) { exclude('fixed_by_filter'); continue; }
     if (entry.inventory && governedFields.has(field) ) { exclude('governed_alternative'); continue; }
@@ -125,7 +136,7 @@ export function candidateDimensions(input: {
     if (home) { score += 1; reasons.push("on the metric's own model"); }
     if (entry.description) { score += 1; reasons.push('documented'); }
     // A category splits a change into a few members; a name splits it into many small ones.
-    if (entry.roles.some((role) => role === 'categorical' || role === 'text' || role === 'boolean')) { score += 1; reasons.push('a category'); }
+    if (entry.roles.some((role) => role === 'categorical' || role === 'text' || role === 'boolean') || isCodeCategory(entry, input.codesAsCategories)) { score += 1; reasons.push('a category'); }
     if (entry.roles.includes('label')) { score -= 1; reasons.push('a name, often with many members'); }
     return { ref: entry.ref, label: labelOf(entry), ...(entry.description ? { description: entry.description } : {}), score, reasons, source };
   });

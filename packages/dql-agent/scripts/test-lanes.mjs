@@ -84,7 +84,10 @@ const REQUIRED_TEST_FILES = [
 // 203 with R3, one number formatter (number-format-parity.test.ts, +1 file, +4 tests).
 // 204 with Describe with AI picking the queries drafted from a named Power BI report (app-builder-imported-report.test.ts, +1 file, +8 tests).
 // 210 with the series programs: forecast, "is this unusual" and "since when" (research/investigation/series/, +6 files, +65 tests).
-const EXPECTED_TEST_FILES = 210;
+// 211 with an investigation as a labeled answer, advanced analytics Phase 1 (research/investigation/breakdown-answer.test.ts, +1 file, +8 tests).
+// 212 with which analysis a question asks for, advanced analytics Phase 1 (ask-pipeline/why-question.test.ts, +1 file, +5 tests).
+// 213 with the Research gaps the why-and-forecast benchmark and Phase 0 found (research/investigation/advanced-research.test.ts, +1 file, +11 tests).
+const EXPECTED_TEST_FILES = 213;
 // Keep the aggregate receipt exact. The Ask pipeline suites (intent contract,
 // vocabulary, governed defaults and host proofs, prepare tiers), the engine,
 // observability, retrieval, semantic-proof, research-ledger, conversation and
@@ -254,10 +257,21 @@ const EXPECTED_TEST_FILES = 210;
 // 3054 with the series programs for advanced analytics Phase 2, reachable from nothing yet: forecast with its backtest
 // and the baseline's reason and sentence, "is this unusual" and "since when did the level shift"
 // (research/investigation/series/, +65).
-const EXPECTED_TESTS = 3054;
+// 3062 with advanced analytics Phase 1 (the app for Snowflake only): an investigation says what it proves, "Exact
+// breakdown" only when the parts add up exactly and both periods are complete, "spread out" as a result of its own,
+// and no cause in any wording (research/investigation/breakdown-answer.test.ts +8).
+// 3067 with "why" inside Ask (the app for Snowflake only): a "why did it change" question is the breakdown, a cause or a
+// price-change "what if" is Not in this data with what the data would need (ask-pipeline/why-question.test.ts +5).
+// 3075 with a certified breakdown (the app for Snowflake only): Certified only when the number is certified (or exactly
+// the certified answer it started from), the parts add up to it exactly in both periods and a person approved the
+// recipe, and a signed finding's line in the signer's own words (research/investigation/breakdown-answer.test.ts +8).
+// 3086 with the benchmark and Phase 0 gaps, the app for Snowflake only: a drill from the most concentrated member
+// across every measured dimension, offsetting movers named, Simpson's paradox flagged, code columns as categories, and
+// an incomplete period leading the answer (research/investigation/advanced-research.test.ts +11).
+const EXPECTED_TESTS = 3086;
 // The heavy lane's share of EXPECTED_TESTS (catalog.test.ts 77 + project-state.test.ts 4), pinned so
 // a lane run on its own (CI runs the two lanes as separate steps) is audited as exactly as both together.
-// The ordinary lane's share is the difference: 2973.
+// The ordinary lane's share is the difference: 3005.
 const EXPECTED_HEAVY_TESTS = 81;
 
 const LANES = ['all', 'ordinary', 'heavy'];

@@ -96,6 +96,8 @@ import { runContextLine, runContextSummary } from './run-context-summary';
 import { AskRunChecks, AskRunDataUsed, AskRunFlow } from './AskRunFlow';
 import { InvestigationFlow } from './InvestigationFlow';
 import { InvestigationReport } from './InvestigationReport';
+import { analysisOf, runAnalysisOf } from './analysis-line-view';
+import { ANALYSIS_FOLLOW_UP_QUESTIONS, analysisFollowUpsOf } from './analysis-follow-ups';
 import { explainInvestigation, investigationActiveLabel, investigationReportOf, isInvestigationReceipt } from './investigation-view';
 import type { AgentConversationDqlArtifact } from '../../llm/types';
 import { addAskResultFilter, askArtifactStateKey, askResultFilterCandidates } from '../../utils/ask-runtime-parameters';
@@ -1181,6 +1183,12 @@ export function UnifiedAgentRunPanel({
     }
     if (action.id === 'research-deeper' || action.id === 'investigate-drivers') {
       void submit(run.question, 'research', undefined, undefined, run);
+      return;
+    }
+    // Advanced analytics (the app for Snowflake only): a follow-up about this answer, in this thread, from the answer.
+    const analysisFollowUp = Object.prototype.hasOwnProperty.call(ANALYSIS_FOLLOW_UP_QUESTIONS, action.id) ? ANALYSIS_FOLLOW_UP_QUESTIONS[action.id] : undefined;
+    if (analysisFollowUp) {
+      void submit(analysisFollowUp.question, analysisFollowUp.mode, undefined, undefined, run);
       return;
     }
     // A conversational suggestion chip carries the whole question as its label — run it.
@@ -2860,7 +2868,7 @@ export function askArtifactMeta(artifact: AgentRunArtifact, payload: Record<stri
               ? 'not in this data'
               : 'blocked'
         // An investigation's figures can come from governed metrics; the report stays review-required.
-        : artifact.kind === 'research_run' && investigationReportOf(payload)
+        : artifact.kind === 'research_run' && investigationReportOf(payload) && !analysisOf(payload)
           ? 'review required'
           : isAppViewPayload(payload)
             ? 'AI-generated · from this App'
@@ -3372,13 +3380,17 @@ function AskRunCard(props: AskRunCardProps) {
   // in it (`modeling.mode in dql.config.json`) is an admin's word (V11 tester).
   const acceptedAnswer = acceptedAskAnswer(run);
   const presentationAnswer = blocked && acceptedAnswer ? withoutConfigHints(acceptedAnswer) : acceptedAnswer;
+  // What the answer proves (the app for Snowflake only): the server's second label line.
+  const analysis = cancelled || blocked ? undefined : runAnalysisOf(run);
+  // The follow-ups the server offers on an answered number (the app for Snowflake only).
+  const analysisFollowUps = cancelled || blocked ? [] : analysisFollowUpsOf(run);
   const outcomeLabel = cancelled
     ? 'Stopped by user'
     : blocked
     ? askBlockedHeading(run)
     : needsClarification
       ? 'Needs clarification'
-      : !certified && !readFromAppView(run) && run.artifacts.some((artifact) => artifact.kind === 'research_run' && investigationReportOf(payloadOf(artifact)))
+      : !certified && !analysis && !readFromAppView(run) && run.artifacts.some((artifact) => artifact.kind === 'research_run' && investigationReportOf(payloadOf(artifact)))
         ? 'Research report'
         // One trust decision: the heading, the badge and the card read the same trust and source.
         : answerTrustHeading(run);
@@ -3388,7 +3400,9 @@ function AskRunCard(props: AskRunCardProps) {
   const failureMessage = cancelled ? (run.summary || 'Stopped by user.') : blocked ? askFailureDetail(run) : undefined;
   const captureWarning = askRunCaptureWarning(run);
   const evidence = evidenceFromRun(run);
-  const certifiedSource = certified ? certifiedBlockSourceFromRun(run) : undefined;
+  // A certified breakdown's figures come from the investigation's own queries, not one saved query: its reasons name
+  // the certified source (the app for Snowflake only), so no "from" line here.
+  const certifiedSource = certified && !analysis ? certifiedBlockSourceFromRun(run) : undefined;
   // A host kept this answer's figures from this person until someone checks it (RFC 0010 HH-14).
   const figuresWithheld = (run as { figuresWithheld?: boolean }).figuresWithheld === true;
   const displayArtifacts = cancelled || figuresWithheld ? [] : run.artifacts;
@@ -3440,9 +3454,12 @@ function AskRunCard(props: AskRunCardProps) {
             ? <ShieldCheck size={14} color={t.success} />
             : <Sparkles size={14} color={t.accent} />}
         <span style={{ fontSize: 12, fontWeight: 650, color: cancelled || dataGap ? t.textSecondary : blocked ? t.error : t.textSecondary }}>{outcomeLabel}</span>
+        {analysis?.line ? (
+          <span data-testid="ask-analysis-line" style={{ fontSize: 11, fontWeight: 650, color: t.accent, border: `1px solid ${t.accent}40`, background: `${t.accent}12`, borderRadius: 999, padding: '1px 8px' }}>{analysis.line.words}</span>
+        ) : null}
         {certified && certifiedSource ? (
           <CertifiedBlockSource source={certifiedSource} t={t} onOpen={() => openCertifiedSource(certifiedSource)} />
-        ) : certified && evidence[0] ? (
+        ) : certified && !analysis && evidence[0] ? (
           <span style={{ fontSize: 11, color: t.textMuted }}>from <span style={{ color: t.accent, fontWeight: 600 }}>{evidence[0].label}</span></span>
         ) : !blocked && !cancelled && researchVerdicts && researchArtifact ? (
           <button
@@ -3565,6 +3582,15 @@ function AskRunCard(props: AskRunCardProps) {
 
       {/* Saved from here with Save as saved query: a draft, reviewed and certified in Saved queries. */}
       {savedDraftPath ? <SavedDraftNotice path={savedDraftPath} t={t} onOpenBlock={onOpenBlock} /> : null}
+
+      {/* Advanced analytics (the app for Snowflake only): the questions this number invites, offered by the server. */}
+      {analysisFollowUps.length ? (
+        <div role="group" aria-label="Follow-up questions" data-testid="ask-analysis-follow-ups" style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+          {analysisFollowUps.map((action) => (
+            <button key={action.id} type="button" className="dql-hover dql-lift" onClick={() => onNextAction(action)} style={suggestionChipStyle(t)}>{action.label}</button>
+          ))}
+        </div>
+      ) : null}
 
       {/* Quiet action row */}
       {(presentationAnswer || failureMessage || insertionPayload || pinnable || canSaveBlock || showResearchDeeper || primaryArtifact) ? (
@@ -5254,7 +5280,7 @@ function AskInspector({
   });
   const activeTab = tabs.some((x) => x.id === tab) ? tab : tabs[0].id;
 
-  const badgeLabel = cancelled ? 'Cancelled' : blocked ? 'Blocked' : certified ? 'Certified' : artifact.trustState === 'governed' || artifact.trustState === 'grounded' ? 'From Metrics' : investigationReport ? 'Review required' : 'AI-generated';
+  const badgeLabel = cancelled ? 'Cancelled' : blocked ? 'Blocked' : certified ? 'Certified' : artifact.trustState === 'governed' || artifact.trustState === 'grounded' ? 'From Metrics' : investigationReport && !analysisOf(payload) ? 'Review required' : 'AI-generated';
   const badgeColor = cancelled ? 'var(--text-tertiary)' : blocked ? 'var(--status-error)' : certified ? 'var(--status-success)' : artifact.trustState === 'governed' || artifact.trustState === 'grounded' ? 'var(--accent)' : 'var(--status-warning)';
   const badgeBg = cancelled ? 'var(--bg-3)' : blocked ? 'var(--status-error-bg)' : certified ? 'var(--status-success-bg)' : artifact.trustState === 'governed' || artifact.trustState === 'grounded' ? 'var(--accent-dim)' : 'var(--status-warning-bg)';
 
@@ -6362,7 +6388,7 @@ function ArtifactView({
             {cleanPresentationText(artifact.title)}
           </div>
         </div>
-        <InvestigationReport report={investigation} t={t} themeMode={themeMode} />
+        <InvestigationReport report={investigation} t={t} themeMode={themeMode} analysis={analysisOf(payload)} answerText={typeof payload.answer === 'string' ? payload.answer : undefined} {...(sourceRunId ? { runId: sourceRunId } : {})} />
         {trendSql && onInsertSql ? (
           <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
             <button type="button" onClick={() => onInsertSql(trendSql, artifact.title, { question: sourceQuestion, sourceRunId })} style={smallButtonStyle(t)}>

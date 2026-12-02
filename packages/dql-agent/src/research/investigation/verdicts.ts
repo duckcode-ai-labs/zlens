@@ -6,7 +6,7 @@
  * driver is where the change is concentrated, not why it happened.
  */
 import { absDecimal, compareDecimal, formatDecimal, multiplyDecimal, parseExactDecimal, percentChange, subtractDecimal, type ExactDecimal } from '../../analytical-execution-graph.js';
-import type { ContributionRowV1, ContributionTableV1 } from './contribution.js';
+import type { ContributionRowV1, ContributionTableV1, MixRateSplitV1 } from './contribution.js';
 
 export const VERDICT_THRESHOLDS = {
   /** A supported driver made at least this share of the change... */
@@ -174,3 +174,86 @@ export function investigationConfidence(input: ConfidenceInputV1): { level: 'hig
 }
 
 export const shareNumber = (value: string | undefined) => (value === undefined ? undefined : parseExactDecimal(value));
+
+/*
+ * ADVANCED ANALYTICS (the ZLens app for Snowflake only). The checks below are
+ * read only when the host's `advancedAnalytics` switch is on; the verdicts
+ * above stay exactly as they are (advanced analytics contract, section 3).
+ */
+export const ADVANCED_VERDICT_THRESHOLDS = {
+  /** Each of two offsetting movers made at least this share of the dimension's gross movement. */
+  offsettingMoverShare: 0.2,
+} as const;
+
+export interface OffsettingMoversV1 {
+  /** The member that moved up most, and the one that moved down most. */
+  rising: ContributionRowV1;
+  falling: ContributionRowV1;
+}
+
+/**
+ * Two members that moved hard in opposite directions while the total moved
+ * less than either: the breakdown's shares are then not meaningful (the
+ * dimension reads as inconclusive), but the two movers are, and the answer
+ * names them. Undefined unless both are large and they really offset.
+ */
+export function offsettingMovers(table: ContributionTableV1): OffsettingMoversV1 | undefined {
+  if (!table.additive || !table.reconciles) return undefined;
+  const moved = table.rows.filter((row) => row.delta && row.delta.coefficient !== 0n);
+  if (moved.length < 2) return undefined;
+  const value = (row: ContributionRowV1) => number(row.delta)!;
+  const rising = [...moved].sort((left, right) => value(right) - value(left))[0]!;
+  const falling = [...moved].sort((left, right) => value(left) - value(right))[0]!;
+  if (value(rising) <= 0 || value(falling) >= 0) return undefined;
+  const gross = moved.reduce((sum, row) => sum + Math.abs(value(row)), 0);
+  const net = Math.abs(number(table.change) ?? 0);
+  const big = (row: ContributionRowV1) => Math.abs(value(row)) >= ADVANCED_VERDICT_THRESHOLDS.offsettingMoverShare * gross;
+  if (!big(rising) || !big(falling)) return undefined;
+  // They offset: the whole moved less than either of them.
+  if (net >= Math.min(value(rising), Math.abs(value(falling)))) return undefined;
+  return { rising, falling };
+}
+
+export interface SimpsonsParadoxV1 {
+  /** Which way every member's own rate moved. */
+  membersMoved: 'up' | 'down';
+  /** Which way the total moved: the other way. */
+  totalMoved: 'up' | 'down';
+  members: number;
+}
+
+/**
+ * Simpson's paradox in a ratio: every member's own rate moved one way while
+ * the total moved the other, because the members' weights shifted. Undefined
+ * otherwise. Members without both rates are left out; at least two must have
+ * them.
+ */
+export function simpsonsParadox(split: Pick<MixRateSplitV1, 'change' | 'members'>): SimpsonsParadoxV1 | undefined {
+  const total = number(split.change) ?? 0;
+  if (total === 0) return undefined;
+  const moves = split.members
+    .filter((member) => member.currentRatio !== undefined && member.priorRatio !== undefined)
+    .map((member) => compareDecimal(member.currentRatio!, member.priorRatio!));
+  if (moves.length < 2 || moves.some((move) => move === 0)) return undefined;
+  const allUp = moves.every((move) => move > 0);
+  const allDown = moves.every((move) => move < 0);
+  if (!(allUp && total < 0) && !(allDown && total > 0)) return undefined;
+  return { membersMoved: allUp ? 'up' : 'down', totalMoved: total > 0 ? 'up' : 'down', members: moves.length };
+}
+
+/**
+ * The breakdown to drill into: of every dimension with a member worth
+ * breaking down further, the member most concentrated beyond its size (the
+ * largest excess, then the largest share), not the first in rank order.
+ */
+export function strongestDrillParent<Item extends { verdict: DimensionVerdictV1 }>(items: Item[]): { item: Item; target: ContributionRowV1 } | undefined {
+  let best: { item: Item; target: ContributionRowV1 } | undefined;
+  for (const item of items) {
+    const target = drillTarget(item.verdict);
+    if (!target) continue;
+    if (!best) { best = { item, target }; continue; }
+    const excess = compareDecimal(target.excess ?? parseExactDecimal('0')!, best.target.excess ?? parseExactDecimal('0')!);
+    if (excess > 0 || (excess === 0 && compareDecimal(target.share!, best.target.share!) > 0)) best = { item, target };
+  }
+  return best;
+}

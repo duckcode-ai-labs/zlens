@@ -10,13 +10,14 @@
 import type { ExactDecimal } from '../../../analytical-execution-graph.js';
 import type { Grain } from '../../../ask-pipeline/intent.js';
 import type { AskNarrationFactV1 } from '../../../ask-result-narration.js';
+import type { AnalysisLineId } from '@zlens/core';
 
 /**
- * The second label line: what an answer proves. Copied from the advanced
- * analytics build contract (section 2); a later change points this at the
- * shared trust-label type. The method and its checks choose it, never a model.
+ * The second label line: what an answer proves. The shared trust-label type
+ * (`@zlens/core`, trust/analysis-lines). The method and its checks choose it,
+ * never a model.
  */
-export type AnalysisLabelLineIdV1 = 'exact_breakdown' | 'pattern_not_cause' | 'unusual_vs_history' | 'forecast_backtested' | 'baseline_forecast';
+export type AnalysisLabelLineIdV1 = AnalysisLineId;
 
 /** One period as the pipeline returned it: the bucket's first day and the metric. */
 export interface SeriesPointInputV1 {

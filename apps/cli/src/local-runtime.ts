@@ -421,7 +421,7 @@ import { listRemoteMcpSettings, saveRemoteMcpSettings } from './llm/mcp-config.j
 import { knowledgeSessionFor } from './host/knowledge-sources.js';
 import { ledgeredProvider, withAnswerKnowledge, withKnowledgeWithheld } from './host/answer-knowledge.js';
 import { traceDetailForReviewer, traceListEntryForReviewer } from './host/trace-review.js';
-import { knowledgeContextSource, type AskStoryStepV1, type KnowledgeSession } from '@zlens/agent';
+import { knowledgeContextSource, type AskStoryStepV1, type InvestigationFrameV1, type InvestigationReportV1, type KnowledgeSession } from '@zlens/agent';
 import {
   composeBusinessExplanation,
   ClaudeProvider,
@@ -925,6 +925,9 @@ import { createAskPipelineHost, type AskSemanticCompileContext } from './ask-pip
 import { withWaitingDraftRules } from './ask-pipeline-host/draft-rules.js';
 import { modelingRelationshipEdges } from './ask-pipeline-host/join-relationships.js';
 import { createInvestigationExecutor } from './research/investigation-executor.js';
+import { advancedAnalyticsEnabled } from './advanced-analytics.js';
+import { notInThisDataResult, routeAskWhyToBreakdown, withAnalysisFollowUps } from './advanced-analytics-ask.js';
+import { certifyRecipe, readRecipe, signFinding, signedFindingFor } from './analysis-certification.js';
 import type { AnalyticalIntentV1 } from '@zlens/agent';
 import {
   getSemanticRuntimeSettings,
@@ -1342,6 +1345,11 @@ export interface LocalServerOptions {
   snowflakeAppSettings?: SnowflakeAppSettingsOptions;
   /** Tests: how the app's settings are read (defaults to the project's connection). */
   snowflakeAppQuery?: SnowflakeAppQuery;
+  /**
+   * Tests: the `advancedAnalytics` switch either way (advanced-analytics.ts). Without it the switch is on only with
+   * the app for Snowflake settings, or with ZLENS_ADVANCED_ANALYTICS_TEST.
+   */
+  advancedAnalytics?: boolean;
   /**
    * Check Ask's Snowflake Cortex setup once at start (one tiny Cortex call; settings/ask-readiness.ts). Defaults to
    * on inside Snowflake (the ZLens app); elsewhere the first page that shows Ask asks for it.
@@ -5633,6 +5641,8 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
     return (await executor.executeQuery(sql, [], {}, connection)).rows as Array<Record<string, unknown>>;
   });
   const snowflakeApp = snowflakeAppOptions ? new SnowflakeAppSettings(snowflakeAppOptions, snowflakeAppQuery) : undefined;
+  // Advanced analytics (the second label line, "why" in Ask, certified breakdowns): the app for Snowflake only.
+  const advancedAnalytics = advancedAnalyticsEnabled({ snowflakeAppSettingsOn: Boolean(snowflakeApp), override: opts.advancedAnalytics });
   // Point the project's connection at the database the app was granted (written to dql.config.json, as Settings does).
   let snowflakeAppDatabase: string | undefined;
   const useSnowflakeAppDatabase = async (database: string): Promise<void> => {
@@ -9527,6 +9537,31 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
   const investigationExecutor = createInvestigationExecutor({
     host: askPipelineHost,
     loadRun: async (runId) => agentRunStore.get(runId),
+    advancedAnalytics,
+    // Advanced analytics: approved breakdown recipes and signed findings, from the project's own files.
+    ...(advancedAnalytics ? {
+      analysisRecords: {
+        recipeFor: (metricRef: string) => {
+          const record = readRecipe(projectRoot, metricRef);
+          if (!record) return undefined;
+          const receipt = record.certification;
+          return {
+            metricRef: record.recipe.metric.ref, dimensions: record.recipe.dimensions, compare: record.recipe.compare, state: record.state,
+            ...(receipt ? { certifiedBy: receipt.certifiedBy, ...(receipt.certifiedByName ? { certifiedByName: receipt.certifiedByName } : {}), certifiedAt: receipt.certifiedAt } : {}),
+          };
+        },
+        signedFindingFor: (frame: InvestigationFrameV1) => {
+          const record = signedFindingFor(projectRoot, frame);
+          // A finding edited after it was signed is not anyone's signature any more.
+          if (!record || record.changed) return undefined;
+          const { finding } = record;
+          return {
+            by: finding.signedBy, ...(finding.signedByName ? { byName: finding.signedByName } : {}), at: finding.signedAt,
+            ...(finding.reason ? { reason: finding.reason } : {}), figuresMatch: true, figures: { current: finding.figures.current, prior: finding.figures.prior },
+          };
+        },
+      },
+    } : {}),
     // HH-5: Research words its summary from computed facts only where those may reach the model: the project's
     // row-egress switch is not off, and the privacy boundary (with a host) allows this model.
     narrationMayCarryValues: async (request) => {
@@ -9560,11 +9595,16 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
       researchKnowledge.delete(context.runId);
     }
   };
+  // Advanced analytics (the app for Snowflake only): a question about a cause or a price-change "what if" is Not in
+  // this data, and an answered number with a time field offers "Why did it change?" (advanced-analytics-ask.ts).
+  const askAnswerExecutor: AgentRouteExecutor = advancedAnalytics
+    ? async (context) => notInThisDataResult(context.runId, context.request) ?? withAnalysisFollowUps(await answerRunExecutor(context), context.request)
+    : answerRunExecutor;
   const agentRunExecutors: AgentRunExecutors = {
     conversation: conversationWithKnowledge,
-    certified_answer: answerRunExecutor,
-    semantic_answer: answerRunExecutor,
-    generated_answer: answerRunExecutor,
+    certified_answer: askAnswerExecutor,
+    semantic_answer: askAnswerExecutor,
+    generated_answer: askAnswerExecutor,
     modeling_draft: modelingAuthoringRunExecutor,
     skill_draft: skillAuthoringRunExecutor,
     research: researchWithKnowledge,
@@ -16535,6 +16575,7 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
         reason: shouldOpen ? (acknowledgedVersion ? 'version_upgrade' : 'first_install') : null,
         ...(hostManaged ? { hostManaged: true } : {}),
         ...(snowflakeAppManaged ? { snowflakeAppManaged: true, setupStage: warehouseSetupStage(warehouseSetup) } : {}),
+        ...(advancedAnalytics ? { advancedAnalytics: true } : {}),
       }));
       return;
     }
@@ -19289,6 +19330,9 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
         // "Ask about this App": the page run the person is looking at, read from this server's own evidence of it.
         const askedAppView = resolveAskedAppView(parsed.request);
         if (askedAppView) appViewByAgentRun.set(runId, askedAppView);
+        // Advanced analytics (the app for Snowflake only): "why did it change" in Ask is answered by the breakdown,
+        // inline, with Research's time budget (advanced-analytics-ask.ts).
+        if (advancedAnalytics && !askedAppView) routeAskWhyToBreakdown(parsed.request);
         if (idempotencyKey) await agentRunStore.claimRequest(idempotencyKey, runId, requestFingerprint);
         // This is host-selected rollout state, never user ingress. In
         // particular, it lets `AgentRunEngine` route explicit Research through
@@ -20960,6 +21004,54 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
     // ── Certify a term: the only way a term becomes certified. It checks the
     //    term (owner, definition, metrics that exist), then writes its status
     //    and a receipt beside its file, like Certify for a saved query. ────
+    // Advanced analytics (the app for Snowflake only): a person approves a breakdown recipe, or signs one finding, from
+    // an answer this server stored. The client sends the run and the person's own words, never figures.
+    if (advancedAnalytics && req.method === 'POST' && (path === '/api/analysis/recipes/certify' || path === '/api/analysis/findings/sign')) {
+      const json = (status: number, body: unknown) => {
+        res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(serializeJSON(body));
+      };
+      try {
+        const body = (await readJSON(req).catch(() => ({}))) as { runId?: unknown; dimensions?: unknown; reason?: unknown };
+        const runId = typeof body.runId === 'string' ? body.runId.trim() : '';
+        const run = runId ? await agentRunStore.get(runId) : undefined;
+        const report = run?.artifacts.map((artifact) => artifact.payload as { investigation?: InvestigationReportV1 } | undefined).find((payload) => payload?.investigation?.version === 1)?.investigation;
+        if (!run || !report) {
+          json(404, { error: 'That answer is no longer stored. Ask the question again.' });
+          return;
+        }
+        if (report.status !== 'answered') {
+          json(422, { error: 'This answer did not measure both periods, so there is nothing to approve or sign.' });
+          return;
+        }
+        // The person doing it, never the project's configured owner (as for saved queries).
+        const person = hostActor() ?? (hostHooks ? undefined : localPersonIdentity(projectRoot));
+        const personName = hostActor() ? hostActorDisplayName() : hostHooks ? undefined : localPersonName(projectRoot);
+        if (!person) {
+          json(403, { error: 'Sign in to approve or sign.' });
+          return;
+        }
+        if (path === '/api/analysis/recipes/certify') {
+          const analysed = [...new Map((report.breakdowns ?? []).filter((entry) => !entry.within).map((entry) => [entry.dimension.ref, { ref: entry.dimension.ref, label: entry.dimension.label }])).values()];
+          const wanted = Array.isArray(body.dimensions) ? new Set(body.dimensions.filter((ref): ref is string => typeof ref === 'string')) : undefined;
+          const dimensions = wanted ? analysed.filter((dimension) => wanted.has(dimension.ref)) : analysed;
+          if (!dimensions.length) {
+            json(422, { error: 'Choose at least one of the dimensions this answer broke the change down by.' });
+            return;
+          }
+          const record = certifyRecipe(projectRoot, { recipe: { metric: { ref: report.frame.metric.ref, label: report.frame.metric.label }, dimensions }, certifiedBy: person, certifiedByName: personName });
+          json(200, { ok: true, recipe: { state: 'certified', dimensions: record.recipe.dimensions, by: record.certification!.certifiedBy, ...(record.certification!.certifiedByName ? { byName: record.certification!.certifiedByName } : {}), at: record.certification!.certifiedAt } });
+          return;
+        }
+        const record = signFinding(projectRoot, { report, runId, reason: body.reason, signedBy: person, signedByName: personName });
+        const { finding } = record;
+        json(200, { ok: true, signedFinding: { by: finding.signedBy, ...(finding.signedByName ? { byName: finding.signedByName } : {}), at: finding.signedAt, ...(finding.reason ? { reason: finding.reason } : {}), figuresMatch: true } });
+      } catch (error) {
+        json(500, { error: error instanceof Error ? error.message : String(error) });
+      }
+      return;
+    }
+
     if (path === '/api/terms/certify' && req.method === 'POST') {
       const json = (status: number, body: unknown) => {
         res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
