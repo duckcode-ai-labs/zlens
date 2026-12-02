@@ -77,7 +77,7 @@ describe('since when did the level shift', () => {
       if (search.tested && search.shifts.length) alarms += 1;
     }
     expect(alarms / runs).toBeLessThanOrEqual(0.03);
-  });
+  }, 30_000);
 
   it('finds the latest of two shifts when the later one is the stronger', () => {
     const next = random(77);

@@ -41,6 +41,12 @@ function steadySeason(count: number, seed: number): number[] {
   const next = random(seed);
   return Array.from({ length: count }, (_, t) => 1000 + SEASON[t % 12]! + 10 * normal(next));
 }
+/**
+ * Tests that forecast tens to hundreds of series: about 1 s here, about four
+ * times that on a shared CI runner, well past vitest's 5 s default.
+ */
+const MANY_SERIES_TIMEOUT_MS = 60_000;
+
 function answered(result: ForecastResultV1): ForecastAnsweredV1 {
   if (result.status !== 'answered') throw new Error(`expected a forecast, got ${result.reason}: ${result.message}`);
   return result;
@@ -59,7 +65,7 @@ describe('forecast: the label comes from the backtest', () => {
     expect(one.checks.find((check) => check.id === 'beats_baseline')?.status).toBe('failed');
     expect(one.text).toContain('This repeats the same period last season.');
     expect(one.points[0]!.label).toBe('January 2020');
-  });
+  }, MANY_SERIES_TIMEOUT_MS);
 
   it('with a trend, Holt-Winters beats the baseline in the backtest and the line is forecast_backtested', () => {
     for (let seed = 1; seed <= 20; seed += 1) {
@@ -76,7 +82,7 @@ describe('forecast: the label comes from the backtest', () => {
     // A trend of 8 a month: the next January sits near 1000 + 8 * 60 + 80.
     expect(Math.abs(one.points[0]!.value - 1560)).toBeLessThan(40);
     expect(one.text).toMatch(/^Net revenue in January 2020: about [\d,]+ \(most likely between [\d,]+ and [\d,]+, a 80% range\)\. In \d+ of the last \d+ months tested, the actual value fell inside a range this wide\. This method missed by [\d.]+% on average, against [\d.]+% for the same period last season\.$/);
-  });
+  }, MANY_SERIES_TIMEOUT_MS);
 
   it('the stated range holds about as often as it says: 80% of next values fall inside it', () => {
     let inside = 0;
@@ -92,7 +98,7 @@ describe('forecast: the label comes from the backtest', () => {
     expect(total).toBeGreaterThanOrEqual(190);
     expect(inside / total).toBeGreaterThanOrEqual(0.74);
     expect(inside / total).toBeLessThanOrEqual(0.9);
-  });
+  }, MANY_SERIES_TIMEOUT_MS);
 
   it('a 95% range holds about 95% of the time', () => {
     let inside = 0;
@@ -106,7 +112,7 @@ describe('forecast: the label comes from the backtest', () => {
     }
     expect(total).toBeGreaterThanOrEqual(130);
     expect(inside / total).toBeGreaterThanOrEqual(0.89);
-  });
+  }, MANY_SERIES_TIMEOUT_MS);
 });
 
 describe('forecast: Not in this data', () => {
