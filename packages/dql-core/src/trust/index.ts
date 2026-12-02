@@ -43,3 +43,13 @@ export {
   termNotCertifiedMessage,
 } from './term-certification.js';
 export type { TermCertificationReceipt, TermCertificationState, TermMeaning } from './term-certification.js';
+export {
+  ANALYSIS_LINES,
+  ANALYSIS_LINE_ORDER,
+  BREAKDOWN_CAUSE_PATTERNS,
+  isAnalysisLineId,
+  resolveAnalysisLine,
+  breakdownWordingProblems,
+  breakdownWordingAllowed,
+} from './analysis-lines.js';
+export type { AnalysisLineId, AnalysisLineDefinition, ResolvedAnalysisLine } from './analysis-lines.js';

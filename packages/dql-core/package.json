@@ -107,6 +107,10 @@
       "types": "./dist/apps/show-me.d.ts",
       "import": "./dist/apps/show-me.js"
     },
+    "./trust/analysis-lines": {
+      "types": "./dist/trust/analysis-lines.d.ts",
+      "import": "./dist/trust/analysis-lines.js"
+    },
     "./apps/reader-trust": {
       "types": "./dist/apps/reader-trust.d.ts",
       "import": "./dist/apps/reader-trust.js"

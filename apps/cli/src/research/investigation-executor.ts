@@ -5,8 +5,11 @@
  * same pipeline as Ask. The run keeps one receipt: the reading, Research's own
  * story, and a pipeline receipt per query.
  */
+import { breakdownWordingProblems } from '@zlens/core';
 import {
   ASK_NARRATION_SYSTEM_PROMPT,
+  breakdownAnswer,
+  breakdownAnswerText,
   renderAskNarrationBrief,
   runInvestigation,
   verifyAskNarration,
@@ -54,7 +57,7 @@ export const NARRATION_MIN_REMAINING_MS = 30_000;
  * when every number in it is one of those facts; otherwise the summary written
  * from the figures stands. There is no second try.
  */
-async function narrateInvestigation(scope: Pick<AskRequestScope, 'dispatch'>, question: string, report: InvestigationReportV1, onStep: (step: AskStoryStepV1) => void): Promise<{ text: string; verified: true } | undefined> {
+async function narrateInvestigation(scope: Pick<AskRequestScope, 'dispatch'>, question: string, report: InvestigationReportV1, onStep: (step: AskStoryStepV1) => void, options: { breakdownWording?: boolean } = {}): Promise<{ text: string; verified: true } | undefined> {
   const started = Date.now();
   let reply: string;
   try {
@@ -73,6 +76,12 @@ async function narrateInvestigation(scope: Pick<AskRequestScope, 'dispatch'>, qu
     onStep({ version: 1, phase: 'report', title: 'Kept the summary written from the figures', state: 'missed', at: Date.now(), ms: Date.now() - started, detail: `The AI wording was not used (${why}).` });
     return undefined;
   }
+  // Advanced analytics: a breakdown says where a change is, never what caused it (the wording guard).
+  const causeWords = options.breakdownWording ? breakdownWordingProblems(text) : [];
+  if (causeWords.length) {
+    onStep({ version: 1, phase: 'report', title: 'Kept the summary written from the figures', state: 'missed', at: Date.now(), ms: Date.now() - started, detail: `The AI wording was not used: a breakdown says where the change is, and the wording named a cause (${causeWords.join(', ')}).` });
+    return undefined;
+  }
   onStep({ version: 1, phase: 'report', title: 'The AI worded the summary; every number in it was checked', state: 'done', at: Date.now(), ms: Date.now() - started });
   return { text, verified: true };
 }
@@ -89,6 +98,12 @@ export interface InvestigationExecutorDeps {
    * the project's row-egress switch). Without it, the run's opt-in alone decides, as before.
    */
   narrationMayCarryValues?(request: Parameters<AgentRouteExecutor>[0]['request']): boolean | Promise<boolean>;
+  /**
+   * The `advancedAnalytics` switch (the ZLens app for Snowflake only, advanced-analytics.ts). On: a report says
+   * what it proves (the second label line, its checks, "spread out"), its first label follows where its figures
+   * came from, and AI wording that names a cause is not used. Off: exactly as before.
+   */
+  advancedAnalytics?: boolean;
   now?: () => Date;
 }
 
@@ -160,7 +175,7 @@ export function createInvestigationExecutor(deps: InvestigationExecutorDeps): Ag
       && (!deps.narrationMayCarryValues || await Promise.resolve().then(() => deps.narrationMayCarryValues!(request)).then((allowed) => allowed === true, () => false));
     if (outcome.kind === 'report' && optedIn && outcome.report.status === 'answered' && remainingMs() > NARRATION_MIN_REMAINING_MS) {
       outcome.receipt.budget.aiCalls += 1;
-      const narration = await narrateInvestigation(scope, request.question, outcome.report, onStep);
+      const narration = await narrateInvestigation(scope, request.question, outcome.report, onStep, { breakdownWording: deps.advancedAnalytics === true });
       if (narration) outcome.report.narration = narration;
     }
 
@@ -191,7 +206,7 @@ export function createInvestigationExecutor(deps: InvestigationExecutorDeps): Ag
         telemetry, askPipelineReceipt: receipt,
       };
     }
-    return reportResult({ runId, report: outcome.report, receipt, telemetry, routeReason: routeDecision?.reason });
+    return reportResult({ runId, report: outcome.report, receipt, telemetry, routeReason: routeDecision?.reason, advancedAnalytics: deps.advancedAnalytics === true });
   };
 }
 
@@ -309,8 +324,11 @@ function reportResult(input: {
   receipt: PipelineReceipt;
   telemetry: NonNullable<AgentRouteExecutorResult['telemetry']>;
   routeReason?: string;
+  advancedAnalytics?: boolean;
 }): AgentRouteExecutorResult {
   const { runId, report, receipt, telemetry } = input;
+  // Advanced analytics only: what the answer proves, from the report's own checks.
+  const analysis = input.advancedAnalytics ? breakdownAnswer(report) : undefined;
   const { headlineQuery, table } = periodTable(report);
   // The breakdown behind the strongest driver is the reading a follow-up, a block or a SQL cell builds on.
   const driverQuery = report.drivers[0]
@@ -319,7 +337,8 @@ function reportResult(input: {
   const basisQuery = driverQuery ?? headlineQuery;
   const unreconciled = (report.breakdowns ?? []).filter((entry) => entry.reconciles === false);
   const notes = [...report.frame.notes, ...report.caveats.map((caveat) => caveat.text)].join(' ');
-  const answer = report.narration ? (notes ? `${report.narration.text}\n\n${notes}` : report.narration.text) : report.text;
+  const worded = report.narration ? (notes ? `${report.narration.text}\n\n${notes}` : report.narration.text) : report.text;
+  const answer = breakdownAnswerText(worded, analysis);
   const metric = report.frame.metric.label;
   const caveat = (code: string) => report.caveats.find((entry) => entry.code === code);
   const governedQueries = report.queries.filter((query) => query.outcome === 'answered' && (query.tier === 'certified' || query.tier === 'semantic'));
@@ -348,7 +367,14 @@ function reportResult(input: {
         : `Every breakdown adds up to the change (${report.breakdowns.length} measured).`,
     }] : []),
     { id: 'investigation-confidence', label: 'Confidence', passed: level !== 'low', severity: level === 'low' ? 'warning' : 'info', message: `${capitalize(level)} confidence${reasons.length ? `: ${reasons.join('; ')}` : ''}.` },
+    ...(analysis ? [{
+      id: 'breakdown-line', label: 'Exact breakdown', passed: Boolean(analysis.line), severity: analysis.line ? 'info' as const : 'warning' as const,
+      message: analysis.line ? analysis.checks.filter((check) => check.passed).map((check) => check.text).join(' ') : analysis.withheld ?? 'Not an exact breakdown.',
+    }] : []),
   ];
+  // Who vouches for the figures: governed definitions only (From Metrics), otherwise review required as always.
+  const governed = analysis?.trust === 'governed';
+  const trustState = governed ? 'governed' as const : 'review_required' as const;
   const nextActions: AgentRunNextAction[] = [
     ...(report.status === 'incomplete' || receipt.investigation?.budget.stoppedBy ? [{ id: 'continue-investigation', label: 'Run the investigation again', route: 'research' as const }] : []),
     ...(report.status === 'no_data' ? [{ id: 'investigate-latest-period', label: 'Investigate the latest complete period', route: 'research' as const }] : []),
@@ -357,8 +383,9 @@ function reportResult(input: {
       : []),
     ...(caveat('coverage_gap') ? [{ id: 'review-data-coverage', label: 'Review data coverage', route: 'generated_answer' as const }] : []),
     ...(basisQuery?.sql ? [
-      { id: 'create-block', label: driverQuery ? 'Save the driver breakdown as a block' : 'Save the trend as a block', route: 'dql_block_draft' as const, artifactKind: 'dql_block_draft' as const },
-      { id: 'insert-sql', label: driverQuery ? 'Open the driver breakdown as SQL' : 'Open the trend query as SQL', route: 'sql_cell' as const, artifactKind: 'sql_cell' as const },
+      // The app for Snowflake says "breakdown", never "driver": readers take a driver as a cause (D2).
+      { id: 'create-block', label: driverQuery ? (input.advancedAnalytics ? 'Save the breakdown as a saved query' : 'Save the driver breakdown as a block') : input.advancedAnalytics ? 'Save the trend as a saved query' : 'Save the trend as a block', route: 'dql_block_draft' as const, artifactKind: 'dql_block_draft' as const },
+      { id: 'insert-sql', label: driverQuery ? (input.advancedAnalytics ? 'Open the breakdown as SQL' : 'Open the driver breakdown as SQL') : 'Open the trend query as SQL', route: 'sql_cell' as const, artifactKind: 'sql_cell' as const },
     ] : []),
     ...(report.frame.lane === 'ai' ? [{ id: 'model-metric', label: 'Model this metric', route: 'modeling_draft' as const }] : []),
   ];
@@ -366,14 +393,15 @@ function reportResult(input: {
     id: `${runId}:investigation`,
     kind: 'research_run',
     title: report.status === 'answered' ? `Investigation of ${metric}` : 'Investigation',
-    trustState: 'review_required',
+    trustState,
     payload: {
       kind: 'investigation',
       investigation: report,
       text: report.text,
       answer,
-      certification: 'review_required',
-      reviewStatus: 'review_required',
+      certification: trustState,
+      reviewStatus: trustState,
+      ...(analysis ? { analysis } : {}),
       result: table,
       // The strongest driver's breakdown, or the trend the headline came from, is the reading a follow-up builds on.
       ...(basisQuery ? {
@@ -386,9 +414,9 @@ function reportResult(input: {
   return {
     summary: report.headline.text,
     answer,
-    status: 'needs_review',
-    trustState: 'review_required',
-    stopReason: 'human_review_required',
+    status: governed ? 'completed' : 'needs_review',
+    trustState,
+    stopReason: governed ? 'governed_semantic_answer' : 'human_review_required',
     resolvedRoute: 'research',
     artifacts: [artifact],
     evaluations,

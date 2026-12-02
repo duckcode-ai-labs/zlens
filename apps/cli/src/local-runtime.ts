@@ -924,6 +924,7 @@ import { createAskPipelineHost, type AskSemanticCompileContext } from './ask-pip
 import { withWaitingDraftRules } from './ask-pipeline-host/draft-rules.js';
 import { modelingRelationshipEdges } from './ask-pipeline-host/join-relationships.js';
 import { createInvestigationExecutor } from './research/investigation-executor.js';
+import { advancedAnalyticsEnabled } from './advanced-analytics.js';
 import type { AnalyticalIntentV1 } from '@zlens/agent';
 import {
   getSemanticRuntimeSettings,
@@ -1341,6 +1342,11 @@ export interface LocalServerOptions {
   snowflakeAppSettings?: SnowflakeAppSettingsOptions;
   /** Tests: how the app's settings are read (defaults to the project's connection). */
   snowflakeAppQuery?: SnowflakeAppQuery;
+  /**
+   * Tests: the `advancedAnalytics` switch either way (advanced-analytics.ts). Without it the switch is on only with
+   * the app for Snowflake settings, or with ZLENS_ADVANCED_ANALYTICS_TEST.
+   */
+  advancedAnalytics?: boolean;
   /**
    * Check Ask's Snowflake Cortex setup once at start (one tiny Cortex call; settings/ask-readiness.ts). Defaults to
    * on inside Snowflake (the ZLens app); elsewhere the first page that shows Ask asks for it.
@@ -5632,6 +5638,8 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
     return (await executor.executeQuery(sql, [], {}, connection)).rows as Array<Record<string, unknown>>;
   });
   const snowflakeApp = snowflakeAppOptions ? new SnowflakeAppSettings(snowflakeAppOptions, snowflakeAppQuery) : undefined;
+  // Advanced analytics (the second label line, "why" in Ask, certified breakdowns): the app for Snowflake only.
+  const advancedAnalytics = advancedAnalyticsEnabled({ snowflakeAppSettingsOn: Boolean(snowflakeApp), override: opts.advancedAnalytics });
   // Point the project's connection at the database the app was granted (written to dql.config.json, as Settings does).
   let snowflakeAppDatabase: string | undefined;
   const useSnowflakeAppDatabase = async (database: string): Promise<void> => {
@@ -9526,6 +9534,7 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
   const investigationExecutor = createInvestigationExecutor({
     host: askPipelineHost,
     loadRun: async (runId) => agentRunStore.get(runId),
+    advancedAnalytics,
     // HH-5: Research words its summary from computed facts only where those may reach the model: the project's
     // row-egress switch is not off, and the privacy boundary (with a host) allows this model.
     narrationMayCarryValues: async (request) => {
@@ -16492,6 +16501,7 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
         reason: shouldOpen ? (acknowledgedVersion ? 'version_upgrade' : 'first_install') : null,
         ...(hostManaged ? { hostManaged: true } : {}),
         ...(snowflakeAppManaged ? { snowflakeAppManaged: true, setupStage: warehouseSetupStage(warehouseSetup) } : {}),
+        ...(advancedAnalytics ? { advancedAnalytics: true } : {}),
       }));
       return;
     }

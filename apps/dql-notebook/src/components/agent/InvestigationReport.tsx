@@ -10,6 +10,7 @@ import type { Theme, ThemeMode } from '../../themes/notebook-theme';
 import { ResultView } from '../output/ResultView';
 import { DriverChart } from './DriverChart';
 import type { InvestigationConfidence, InvestigationDriverView, InvestigationReportView, InvestigationVerdict } from './investigation-view';
+import { analysisCheckedLine, type AnalysisView } from './analysis-line-view';
 
 export const INVESTIGATION_VERDICT_WORDS: Record<InvestigationVerdict, string> = {
   change: 'Changed',
@@ -67,11 +68,33 @@ export function driverChartItem(driver: InvestigationDriverView) {
   };
 }
 
-export function InvestigationReport({ report, t, themeMode, onOpenQuery }: {
+/**
+ * What the answer proves (the app for Snowflake only): the second line with its fixed sentence and what was
+ * checked, or why there is no line. The server decided all of it.
+ */
+export function AnalysisLineNote({ analysis, t }: { analysis: AnalysisView; t: Theme }): JSX.Element {
+  const checked = analysisCheckedLine(analysis);
+  return (
+    <div role="note" aria-label="What this answer proves" data-testid="analysis-line" style={{ display: 'grid', gap: 3 }}>
+      {analysis.line ? (
+        <>
+          <span style={{ fontSize: 12, lineHeight: 1.5, color: t.textPrimary }}>{analysis.line.sentence}</span>
+          {checked ? <span style={{ fontSize: 11, lineHeight: 1.45, color: t.textMuted }}>{checked}</span> : null}
+        </>
+      ) : analysis.withheld ? (
+        <span style={{ fontSize: 11.5, lineHeight: 1.45, color: t.textSecondary }}>Not an exact breakdown: {analysis.withheld.charAt(0).toLowerCase()}{analysis.withheld.slice(1)}</span>
+      ) : null}
+    </div>
+  );
+}
+
+export function InvestigationReport({ report, t, themeMode, onOpenQuery, analysis }: {
   report: InvestigationReportView;
   t: Theme;
   themeMode: ThemeMode;
   onOpenQuery?: (queryId: string) => void;
+  /** What the answer proves, when the server sent it (the app for Snowflake only). */
+  analysis?: AnalysisView;
 }): JSX.Element {
   const { headline, periods, confidence } = report;
   const confidenceColor = confidence.level === 'high' ? t.success : confidence.level === 'medium' ? t.warning : t.error;
@@ -94,10 +117,16 @@ export function InvestigationReport({ report, t, themeMode, onOpenQuery }: {
       <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
         <span style={pill(verdictColor, t)}>{INVESTIGATION_VERDICT_WORDS[headline.verdict]}</span>
         <span style={pill(confidenceColor, t)} title={confidence.reasons.join('; ') || undefined}>{INVESTIGATION_CONFIDENCE_WORDS[confidence.level]}</span>
-        <span style={{ fontSize: 11, color: t.textMuted }}>
-          Review required{report.lane === 'ai' ? ' · figures from AI-written SQL' : ''}
-        </span>
+        {analysis?.line ? (
+          <span data-testid="analysis-line-words" style={pill(t.accent, t)}>{analysis.line.words}</span>
+        ) : analysis ? null : (
+          <span style={{ fontSize: 11, color: t.textMuted }}>
+            Review required{report.lane === 'ai' ? ' · figures from AI-written SQL' : ''}
+          </span>
+        )}
       </div>
+
+      {analysis ? <AnalysisLineNote analysis={analysis} t={t} /> : null}
 
       {report.narration ? (
         <div style={{ display: 'grid', gap: 3 }}>
@@ -119,9 +148,18 @@ export function InvestigationReport({ report, t, themeMode, onOpenQuery }: {
         <ResultView result={trend} themeMode={themeMode} t={t} embedded tabLabels={{ chart: 'Trend', table: 'Table' }} contentMaxHeight={220} />
       ) : null}
 
+      {analysis?.spreadOut ? (
+        <div role="status" data-testid="analysis-spread-out" style={{ display: 'grid', gap: 2, padding: '8px 10px', borderRadius: 8, border: '1px solid var(--border-subtle)', background: 'var(--bg-2)' }}>
+          <span style={{ fontSize: 12.5, fontWeight: 650, color: t.textPrimary }}>{analysis.spreadOut.text}</span>
+          {analysis.spreadOut.dimensions.length ? (
+            <span style={{ fontSize: 11, color: t.textMuted }}>Each part moved in line with its size, by {analysis.spreadOut.dimensions.join(', ')}.</span>
+          ) : null}
+        </div>
+      ) : null}
+
       {report.drivers.length ? (
-        <div aria-label="Where the change came from" style={{ display: 'grid', gap: 8, minWidth: 0 }}>
-          <div style={{ fontSize: 11, fontWeight: 650, color: t.textSecondary }}>Where the change came from</div>
+        <div aria-label={analysis ? 'Where the change is' : 'Where the change came from'} style={{ display: 'grid', gap: 8, minWidth: 0 }}>
+          <div style={{ fontSize: 11, fontWeight: 650, color: t.textSecondary }}>{analysis ? 'Where the change is' : 'Where the change came from'}</div>
           <DriverChart drivers={report.drivers.map(driverChartItem)} emptyMessage="" />
         </div>
       ) : null}

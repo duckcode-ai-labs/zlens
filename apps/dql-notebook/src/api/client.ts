@@ -759,6 +759,8 @@ export interface SetupLaunchResponse {
   snowflakeAppManaged?: boolean;
   /** In the app: where setup stands. */
   setupStage?: WarehouseSetupStage;
+  /** The server's `advancedAnalytics` switch: present (true) only in the ZLens app for Snowflake. */
+  advancedAnalytics?: boolean;
 }
 
 /** "Check faster" (onboarding design P7): the app's own warehouse a size up for the background checks. */

@@ -1,0 +1,139 @@
+import { beforeAll, describe, expect, it, vi } from 'vitest';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { themes } from '../../themes/notebook-theme';
+import type * as ViewModule from './investigation-view';
+import type * as ReportModule from './InvestigationReport';
+import type * as PanelModule from './UnifiedAgentRunPanel';
+import { analysisCheckedLine, analysisOf, runAnalysisOf } from './analysis-line-view';
+import { isAdvancedAnalytics, setAdvancedAnalytics } from './advanced-analytics-mode';
+
+let view: typeof ViewModule;
+let reportModule: typeof ReportModule;
+let panel: typeof PanelModule;
+
+beforeAll(async () => {
+  vi.stubGlobal('window', { location: { origin: 'http://localhost', pathname: '/' } });
+  view = await import('./investigation-view');
+  reportModule = await import('./InvestigationReport');
+  panel = await import('./UnifiedAgentRunPanel');
+});
+
+const t = Object.values(themes)[0]!;
+
+const investigation = {
+  version: 1,
+  question: 'Why did revenue fall in August 2025?',
+  status: 'answered',
+  frame: {
+    reading: 'Revenue in August 2025.', lane: 'governed', windowBasis: 'source_run', metric: { ref: 'metric:orders.revenue', label: 'Revenue' },
+    windows: { current: { label: 'August 2025' }, prior: { label: 'July 2025' }, yearAgo: { label: 'August 2024' }, yearAgoPrior: { label: 'July 2024' } },
+  },
+  headline: {
+    text: 'Revenue fell 150.00 (15.0%) in August 2025 compared with July 2025: 850.00 against 1000.00.',
+    metric: { ref: 'metric:orders.revenue', label: 'Revenue' },
+    current: { value: '850', formatted: '850.00' }, prior: { value: '1000', formatted: '1000.00' }, delta: { value: '-150', formatted: '-150.00' }, pct: '-15.0',
+    verdict: 'change', queryIds: ['q1'],
+  },
+  drivers: [{
+    path: [{ dimension: { ref: 'dimension:orders.category', label: 'Category' }, member: { value: 'beverage', label: 'beverage' } }],
+    current: { value: '150', formatted: '150.00' }, prior: { value: '300', formatted: '300.00' }, delta: { value: '-150', formatted: '-150.00' },
+    share: '1', excess: '0.7', status: 'both', role: 'driver', verdict: 'supported', factIds: ['f-driver-1'], queryIds: ['q2'],
+  }],
+  ruledOut: [], inconclusive: [], notInvestigated: [], caveats: [],
+  confidence: { level: 'high', reasons: [] },
+  queries: [{ id: 'q1', purpose: 'headline', label: 'Revenue by month', programId: 'headline', outcome: 'answered', tier: 'semantic', trust: 'governed' }],
+  text: 'Revenue fell 150.00 (15.0%) in August 2025 compared with July 2025.',
+};
+
+const analysis = {
+  version: 1,
+  line: { id: 'exact_breakdown', words: 'Exact breakdown', sentence: 'This shows where the change is, not what caused it.' },
+  trust: 'governed',
+  checks: [
+    { id: 'adds_up', passed: true, required: true, text: 'Parts add up to the change exactly (1 breakdown).' },
+    { id: 'periods_complete', passed: true, required: true, text: 'August 2025 is complete.' },
+    { id: 'year_earlier', passed: true, required: false, text: 'The same periods a year earlier moved +0.0%.' },
+  ],
+};
+
+describe('what an answer proves, as the page reads it', () => {
+  it('reads the server\'s line with the canonical words, and nothing from an answer without one', () => {
+    expect(analysisOf({ kind: 'investigation', investigation, analysis })).toMatchObject({
+      line: { id: 'exact_breakdown', words: 'Exact breakdown', sentence: 'This shows where the change is, not what caused it.' },
+      trust: 'governed',
+    });
+    expect(analysisOf({ kind: 'investigation', investigation })).toBeUndefined();
+    expect(analysisOf({ result: { rows: [] } })).toBeUndefined();
+    expect(runAnalysisOf({ artifacts: [{ payload: {} }, { payload: { analysis } }] })?.line?.id).toBe('exact_breakdown');
+  });
+
+  it('shows no line for an id outside the contract, and the canonical words whatever the payload says', () => {
+    expect(analysisOf({ analysis: { ...analysis, line: { id: 'certified_breakdown', words: 'Certified breakdown', sentence: 'Proven.' } } })?.line).toBeUndefined();
+    expect(analysisOf({ analysis: { ...analysis, line: { id: 'exact_breakdown', words: 'Proven cause', sentence: 'EMEA caused it.' } } })?.line)
+      .toEqual({ id: 'exact_breakdown', words: 'Exact breakdown', sentence: 'This shows where the change is, not what caused it.' });
+  });
+
+  it('lists what was checked in one line', () => {
+    expect(analysisCheckedLine(analysisOf({ analysis })!)).toBe('Checked: Parts add up to the change exactly (1 breakdown) · August 2025 is complete · The same periods a year earlier moved +0.0%.');
+  });
+
+  it('is off until the launch check says the switch is on', () => {
+    expect(isAdvancedAnalytics()).toBe(false);
+    setAdvancedAnalytics(true);
+    expect(isAdvancedAnalytics()).toBe(true);
+    setAdvancedAnalytics(false);
+  });
+});
+
+describe('the investigation report with and without the second line', () => {
+  it('without one (every laptop) renders exactly as before: review required, "where the change came from"', () => {
+    const report = view.investigationReportOf({ kind: 'investigation', investigation })!;
+    const before = renderToStaticMarkup(createElement(reportModule.InvestigationReport, { report, t, themeMode: 'light' }));
+    const withUndefined = renderToStaticMarkup(createElement(reportModule.InvestigationReport, { report, t, themeMode: 'light', analysis: undefined }));
+    expect(withUndefined).toBe(before);
+    expect(before).toContain('Review required');
+    expect(before).toContain('Where the change came from');
+    expect(before).not.toContain('Exact breakdown');
+    expect(before).not.toContain('This shows where the change is');
+  });
+
+  it('with one shows the line, its fixed sentence and what was checked', () => {
+    const report = view.investigationReportOf({ kind: 'investigation', investigation })!;
+    const html = renderToStaticMarkup(createElement(reportModule.InvestigationReport, { report, t, themeMode: 'light', analysis: analysisOf({ analysis }) }));
+    expect(html).toContain('Exact breakdown');
+    expect(html).toContain('This shows where the change is, not what caused it.');
+    expect(html).toContain('Checked: Parts add up to the change exactly');
+    expect(html).toContain('Where the change is');
+    expect(html).not.toContain('Review required');
+  });
+
+  it('makes "spread out, no segment stands out" a result of its own', () => {
+    const report = view.investigationReportOf({ kind: 'investigation', investigation: { ...investigation, drivers: [] } })!;
+    const html = renderToStaticMarkup(createElement(reportModule.InvestigationReport, {
+      report, t, themeMode: 'light',
+      analysis: analysisOf({ analysis: { ...analysis, spreadOut: { dimensions: ['Category', 'Location'], text: 'The change is spread out: no segment stands out.' } } }),
+    }));
+    expect(html).toContain('The change is spread out: no segment stands out.');
+    expect(html).toContain('Each part moved in line with its size, by Category, Location.');
+  });
+
+  it('says why there is no line when a check failed', () => {
+    const report = view.investigationReportOf({ kind: 'investigation', investigation })!;
+    const html = renderToStaticMarkup(createElement(reportModule.InvestigationReport, {
+      report, t, themeMode: 'light',
+      analysis: analysisOf({ analysis: { version: 1, trust: 'governed', checks: [], withheld: 'By Category, the parts do not add up to the change exactly.' } }),
+    }));
+    expect(html).toContain('Not an exact breakdown: by Category, the parts do not add up to the change exactly.');
+    expect(html).not.toContain('This shows where the change is');
+  });
+
+  it('describes a governed breakdown as From Metrics, and an investigation without a line as before', () => {
+    const governed = { kind: 'investigation', investigation, analysis };
+    expect(panel.askArtifactMeta({ id: 'r', kind: 'research_run', title: 'Investigation of revenue', trustState: 'governed', payload: governed } as never, governed)).toBe('Research · From Metrics');
+    const aiWritten = { kind: 'investigation', investigation, analysis: { ...analysis, trust: 'ai_generated' } };
+    expect(panel.askArtifactMeta({ id: 'r', kind: 'research_run', title: 'Investigation of revenue', trustState: 'review_required', payload: aiWritten } as never, aiWritten)).toBe('Research · AI-generated');
+    const plain = { kind: 'investigation', investigation };
+    expect(panel.askArtifactMeta({ id: 'r', kind: 'research_run', title: 'Investigation of revenue', trustState: 'review_required', payload: plain } as never, plain)).toBe('Research · review required');
+  });
+});

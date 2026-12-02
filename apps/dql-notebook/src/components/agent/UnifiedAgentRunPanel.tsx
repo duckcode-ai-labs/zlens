@@ -96,6 +96,7 @@ import { runContextLine, runContextSummary } from './run-context-summary';
 import { AskRunChecks, AskRunDataUsed, AskRunFlow } from './AskRunFlow';
 import { InvestigationFlow } from './InvestigationFlow';
 import { InvestigationReport } from './InvestigationReport';
+import { analysisOf, runAnalysisOf } from './analysis-line-view';
 import { explainInvestigation, investigationActiveLabel, investigationReportOf, isInvestigationReceipt } from './investigation-view';
 import type { AgentConversationDqlArtifact } from '../../llm/types';
 import { addAskResultFilter, askArtifactStateKey, askResultFilterCandidates } from '../../utils/ask-runtime-parameters';
@@ -2860,7 +2861,7 @@ export function askArtifactMeta(artifact: AgentRunArtifact, payload: Record<stri
               ? 'not in this data'
               : 'blocked'
         // An investigation's figures can come from governed metrics; the report stays review-required.
-        : artifact.kind === 'research_run' && investigationReportOf(payload)
+        : artifact.kind === 'research_run' && investigationReportOf(payload) && !analysisOf(payload)
           ? 'review required'
           : isAppViewPayload(payload)
             ? 'AI-generated · from this App'
@@ -3372,13 +3373,15 @@ function AskRunCard(props: AskRunCardProps) {
   // in it (`modeling.mode in dql.config.json`) is an admin's word (V11 tester).
   const acceptedAnswer = acceptedAskAnswer(run);
   const presentationAnswer = blocked && acceptedAnswer ? withoutConfigHints(acceptedAnswer) : acceptedAnswer;
+  // What the answer proves (the app for Snowflake only): the server's second label line.
+  const analysis = cancelled || blocked ? undefined : runAnalysisOf(run);
   const outcomeLabel = cancelled
     ? 'Stopped by user'
     : blocked
     ? askBlockedHeading(run)
     : needsClarification
       ? 'Needs clarification'
-      : !certified && !readFromAppView(run) && run.artifacts.some((artifact) => artifact.kind === 'research_run' && investigationReportOf(payloadOf(artifact)))
+      : !certified && !analysis && !readFromAppView(run) && run.artifacts.some((artifact) => artifact.kind === 'research_run' && investigationReportOf(payloadOf(artifact)))
         ? 'Research report'
         // One trust decision: the heading, the badge and the card read the same trust and source.
         : answerTrustHeading(run);
@@ -3440,6 +3443,9 @@ function AskRunCard(props: AskRunCardProps) {
             ? <ShieldCheck size={14} color={t.success} />
             : <Sparkles size={14} color={t.accent} />}
         <span style={{ fontSize: 12, fontWeight: 650, color: cancelled || dataGap ? t.textSecondary : blocked ? t.error : t.textSecondary }}>{outcomeLabel}</span>
+        {analysis?.line ? (
+          <span data-testid="ask-analysis-line" style={{ fontSize: 11, fontWeight: 650, color: t.accent, border: `1px solid ${t.accent}40`, background: `${t.accent}12`, borderRadius: 999, padding: '1px 8px' }}>{analysis.line.words}</span>
+        ) : null}
         {certified && certifiedSource ? (
           <CertifiedBlockSource source={certifiedSource} t={t} onOpen={() => openCertifiedSource(certifiedSource)} />
         ) : certified && evidence[0] ? (
@@ -5254,7 +5260,7 @@ function AskInspector({
   });
   const activeTab = tabs.some((x) => x.id === tab) ? tab : tabs[0].id;
 
-  const badgeLabel = cancelled ? 'Cancelled' : blocked ? 'Blocked' : certified ? 'Certified' : artifact.trustState === 'governed' || artifact.trustState === 'grounded' ? 'From Metrics' : investigationReport ? 'Review required' : 'AI-generated';
+  const badgeLabel = cancelled ? 'Cancelled' : blocked ? 'Blocked' : certified ? 'Certified' : artifact.trustState === 'governed' || artifact.trustState === 'grounded' ? 'From Metrics' : investigationReport && !analysisOf(payload) ? 'Review required' : 'AI-generated';
   const badgeColor = cancelled ? 'var(--text-tertiary)' : blocked ? 'var(--status-error)' : certified ? 'var(--status-success)' : artifact.trustState === 'governed' || artifact.trustState === 'grounded' ? 'var(--accent)' : 'var(--status-warning)';
   const badgeBg = cancelled ? 'var(--bg-3)' : blocked ? 'var(--status-error-bg)' : certified ? 'var(--status-success-bg)' : artifact.trustState === 'governed' || artifact.trustState === 'grounded' ? 'var(--accent-dim)' : 'var(--status-warning-bg)';
 
@@ -6362,7 +6368,7 @@ function ArtifactView({
             {cleanPresentationText(artifact.title)}
           </div>
         </div>
-        <InvestigationReport report={investigation} t={t} themeMode={themeMode} />
+        <InvestigationReport report={investigation} t={t} themeMode={themeMode} analysis={analysisOf(payload)} />
         {trendSql && onInsertSql ? (
           <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
             <button type="button" onClick={() => onInsertSql(trendSql, artifact.title, { question: sourceQuestion, sourceRunId })} style={smallButtonStyle(t)}>
