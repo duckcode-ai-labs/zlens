@@ -22,6 +22,23 @@ export interface AnalysisCheckView {
   text: string;
 }
 
+export interface AnalysisRecipeView {
+  state: 'certified' | 'changed' | 'none';
+  dimensions: Array<{ ref: string; label: string }>;
+  by?: string;
+  byName?: string;
+  at?: string;
+}
+
+export interface AnalysisSignedView {
+  by: string;
+  byName?: string;
+  at: string;
+  /** The signer's own words. */
+  reason?: string;
+  figuresMatch: boolean;
+}
+
 export interface AnalysisView {
   /** The second line, with the canonical words and fixed sentence. */
   line?: ResolvedAnalysisLine;
@@ -30,6 +47,50 @@ export interface AnalysisView {
   trust: 'certified' | 'governed' | 'ai_generated';
   checks: AnalysisCheckView[];
   spreadOut?: { dimensions: string[]; text: string };
+  /** The dimensions the change was broken down by: what a recipe can approve. */
+  dimensions: Array<{ ref: string; label: string }>;
+  recipe?: AnalysisRecipeView;
+  certifiedChecks: Array<{ id: string; passed: boolean; text: string }>;
+  signedFinding?: AnalysisSignedView;
+}
+
+const refLabels = (value: unknown): Array<{ ref: string; label: string }> => (Array.isArray(value) ? value : [])
+  .map(rec)
+  .filter((item): item is Rec => Boolean(item && str(item.ref)))
+  .map((item) => ({ ref: str(item.ref)!, label: str(item.label) ?? str(item.ref)! }));
+
+export function recipeViewOf(value: unknown): AnalysisRecipeView | undefined {
+  const recipe = rec(value);
+  const state = str(recipe?.state);
+  if (!recipe || (state !== 'certified' && state !== 'changed' && state !== 'none')) return undefined;
+  return {
+    state, dimensions: refLabels(recipe.dimensions),
+    ...(str(recipe.by) ? { by: str(recipe.by) } : {}),
+    ...(str(recipe.byName) ? { byName: str(recipe.byName) } : {}),
+    ...(str(recipe.at) ? { at: str(recipe.at) } : {}),
+  };
+}
+
+export function signedViewOf(value: unknown): AnalysisSignedView | undefined {
+  const signed = rec(value);
+  if (!signed || !str(signed.by) || !str(signed.at)) return undefined;
+  return {
+    by: str(signed.by)!, at: str(signed.at)!,
+    ...(str(signed.byName) ? { byName: str(signed.byName) } : {}),
+    ...(typeof signed.reason === 'string' && signed.reason.trim() ? { reason: signed.reason } : {}),
+    figuresMatch: signed.figuresMatch !== false,
+  };
+}
+
+/** "3 Dec 2026", the way a byline reads. */
+export function bylineDate(iso: string | undefined): string {
+  const at = iso ? new Date(iso) : undefined;
+  return at && !Number.isNaN(at.getTime()) ? at.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' }) : iso ?? '';
+}
+
+/** "Reason added by DATA_LEAD, 3 Dec 2026", or "Signed by DATA_LEAD, 3 Dec 2026" without a reason. */
+export function signedByline(signed: AnalysisSignedView): string {
+  return `${signed.reason ? 'Reason added by' : 'Signed by'} ${signed.byName ?? signed.by}, ${bylineDate(signed.at)}`;
 }
 
 const TRUSTS = new Set(['certified', 'governed', 'ai_generated']);
@@ -54,6 +115,13 @@ export function analysisOf(payload: unknown): AnalysisView | undefined {
     ...(spread && str(spread.text) ? {
       spreadOut: { dimensions: (Array.isArray(spread.dimensions) ? spread.dimensions : []).filter((item): item is string => typeof item === 'string'), text: str(spread.text)! },
     } : {}),
+    dimensions: refLabels(analysis.dimensions),
+    ...(recipeViewOf(analysis.recipe) ? { recipe: recipeViewOf(analysis.recipe) } : {}),
+    certifiedChecks: (Array.isArray(analysis.certifiedChecks) ? analysis.certifiedChecks : [])
+      .map(rec)
+      .filter((check): check is Rec => Boolean(check && str(check.id) && str(check.text)))
+      .map((check) => ({ id: str(check.id)!, passed: check.passed === true, text: str(check.text)! })),
+    ...(signedViewOf(analysis.signedFinding) ? { signedFinding: signedViewOf(analysis.signedFinding) } : {}),
   };
 }
 

@@ -420,7 +420,7 @@ import { listRemoteMcpSettings, saveRemoteMcpSettings } from './llm/mcp-config.j
 import { knowledgeSessionFor } from './host/knowledge-sources.js';
 import { ledgeredProvider, withAnswerKnowledge, withKnowledgeWithheld } from './host/answer-knowledge.js';
 import { traceDetailForReviewer, traceListEntryForReviewer } from './host/trace-review.js';
-import { knowledgeContextSource, type AskStoryStepV1, type KnowledgeSession } from '@zlens/agent';
+import { knowledgeContextSource, type AskStoryStepV1, type InvestigationFrameV1, type InvestigationReportV1, type KnowledgeSession } from '@zlens/agent';
 import {
   composeBusinessExplanation,
   ClaudeProvider,
@@ -926,6 +926,7 @@ import { modelingRelationshipEdges } from './ask-pipeline-host/join-relationship
 import { createInvestigationExecutor } from './research/investigation-executor.js';
 import { advancedAnalyticsEnabled } from './advanced-analytics.js';
 import { notInThisDataResult, routeAskWhyToBreakdown, withAnalysisFollowUps } from './advanced-analytics-ask.js';
+import { certifyRecipe, readRecipe, signFinding, signedFindingFor } from './analysis-certification.js';
 import type { AnalyticalIntentV1 } from '@zlens/agent';
 import {
   getSemanticRuntimeSettings,
@@ -9536,6 +9537,30 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
     host: askPipelineHost,
     loadRun: async (runId) => agentRunStore.get(runId),
     advancedAnalytics,
+    // Advanced analytics: approved breakdown recipes and signed findings, from the project's own files.
+    ...(advancedAnalytics ? {
+      analysisRecords: {
+        recipeFor: (metricRef: string) => {
+          const record = readRecipe(projectRoot, metricRef);
+          if (!record) return undefined;
+          const receipt = record.certification;
+          return {
+            metricRef: record.recipe.metric.ref, dimensions: record.recipe.dimensions, compare: record.recipe.compare, state: record.state,
+            ...(receipt ? { certifiedBy: receipt.certifiedBy, ...(receipt.certifiedByName ? { certifiedByName: receipt.certifiedByName } : {}), certifiedAt: receipt.certifiedAt } : {}),
+          };
+        },
+        signedFindingFor: (frame: InvestigationFrameV1) => {
+          const record = signedFindingFor(projectRoot, frame);
+          // A finding edited after it was signed is not anyone's signature any more.
+          if (!record || record.changed) return undefined;
+          const { finding } = record;
+          return {
+            by: finding.signedBy, ...(finding.signedByName ? { byName: finding.signedByName } : {}), at: finding.signedAt,
+            ...(finding.reason ? { reason: finding.reason } : {}), figuresMatch: true, figures: { current: finding.figures.current, prior: finding.figures.prior },
+          };
+        },
+      },
+    } : {}),
     // HH-5: Research words its summary from computed facts only where those may reach the model: the project's
     // row-egress switch is not off, and the privacy boundary (with a host) allows this model.
     narrationMayCarryValues: async (request) => {
@@ -20936,6 +20961,54 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
     // ── Certify a term: the only way a term becomes certified. It checks the
     //    term (owner, definition, metrics that exist), then writes its status
     //    and a receipt beside its file, like Certify for a saved query. ────
+    // Advanced analytics (the app for Snowflake only): a person approves a breakdown recipe, or signs one finding, from
+    // an answer this server stored. The client sends the run and the person's own words, never figures.
+    if (advancedAnalytics && req.method === 'POST' && (path === '/api/analysis/recipes/certify' || path === '/api/analysis/findings/sign')) {
+      const json = (status: number, body: unknown) => {
+        res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(serializeJSON(body));
+      };
+      try {
+        const body = (await readJSON(req).catch(() => ({}))) as { runId?: unknown; dimensions?: unknown; reason?: unknown };
+        const runId = typeof body.runId === 'string' ? body.runId.trim() : '';
+        const run = runId ? await agentRunStore.get(runId) : undefined;
+        const report = run?.artifacts.map((artifact) => artifact.payload as { investigation?: InvestigationReportV1 } | undefined).find((payload) => payload?.investigation?.version === 1)?.investigation;
+        if (!run || !report) {
+          json(404, { error: 'That answer is no longer stored. Ask the question again.' });
+          return;
+        }
+        if (report.status !== 'answered') {
+          json(422, { error: 'This answer did not measure both periods, so there is nothing to approve or sign.' });
+          return;
+        }
+        // The person doing it, never the project's configured owner (as for saved queries).
+        const person = hostActor() ?? (hostHooks ? undefined : localPersonIdentity(projectRoot));
+        const personName = hostActor() ? hostActorDisplayName() : hostHooks ? undefined : localPersonName(projectRoot);
+        if (!person) {
+          json(403, { error: 'Sign in to approve or sign.' });
+          return;
+        }
+        if (path === '/api/analysis/recipes/certify') {
+          const analysed = [...new Map((report.breakdowns ?? []).filter((entry) => !entry.within).map((entry) => [entry.dimension.ref, { ref: entry.dimension.ref, label: entry.dimension.label }])).values()];
+          const wanted = Array.isArray(body.dimensions) ? new Set(body.dimensions.filter((ref): ref is string => typeof ref === 'string')) : undefined;
+          const dimensions = wanted ? analysed.filter((dimension) => wanted.has(dimension.ref)) : analysed;
+          if (!dimensions.length) {
+            json(422, { error: 'Choose at least one of the dimensions this answer broke the change down by.' });
+            return;
+          }
+          const record = certifyRecipe(projectRoot, { recipe: { metric: { ref: report.frame.metric.ref, label: report.frame.metric.label }, dimensions }, certifiedBy: person, certifiedByName: personName });
+          json(200, { ok: true, recipe: { state: 'certified', dimensions: record.recipe.dimensions, by: record.certification!.certifiedBy, ...(record.certification!.certifiedByName ? { byName: record.certification!.certifiedByName } : {}), at: record.certification!.certifiedAt } });
+          return;
+        }
+        const record = signFinding(projectRoot, { report, runId, reason: body.reason, signedBy: person, signedByName: personName });
+        const { finding } = record;
+        json(200, { ok: true, signedFinding: { by: finding.signedBy, ...(finding.signedByName ? { byName: finding.signedByName } : {}), at: finding.signedAt, ...(finding.reason ? { reason: finding.reason } : {}), figuresMatch: true } });
+      } catch (error) {
+        json(500, { error: error instanceof Error ? error.message : String(error) });
+      }
+      return;
+    }
+
     if (path === '/api/terms/certify' && req.method === 'POST') {
       const json = (status: number, body: unknown) => {
         res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });

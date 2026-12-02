@@ -3400,7 +3400,9 @@ function AskRunCard(props: AskRunCardProps) {
   const failureMessage = cancelled ? (run.summary || 'Stopped by user.') : blocked ? askFailureDetail(run) : undefined;
   const captureWarning = askRunCaptureWarning(run);
   const evidence = evidenceFromRun(run);
-  const certifiedSource = certified ? certifiedBlockSourceFromRun(run) : undefined;
+  // A certified breakdown's figures come from the investigation's own queries, not one saved query: its reasons name
+  // the certified source (the app for Snowflake only), so no "from" line here.
+  const certifiedSource = certified && !analysis ? certifiedBlockSourceFromRun(run) : undefined;
   // A host kept this answer's figures from this person until someone checks it (RFC 0010 HH-14).
   const figuresWithheld = (run as { figuresWithheld?: boolean }).figuresWithheld === true;
   const displayArtifacts = cancelled || figuresWithheld ? [] : run.artifacts;
@@ -3457,7 +3459,7 @@ function AskRunCard(props: AskRunCardProps) {
         ) : null}
         {certified && certifiedSource ? (
           <CertifiedBlockSource source={certifiedSource} t={t} onOpen={() => openCertifiedSource(certifiedSource)} />
-        ) : certified && evidence[0] ? (
+        ) : certified && !analysis && evidence[0] ? (
           <span style={{ fontSize: 11, color: t.textMuted }}>from <span style={{ color: t.accent, fontWeight: 600 }}>{evidence[0].label}</span></span>
         ) : !blocked && !cancelled && researchVerdicts && researchArtifact ? (
           <button
@@ -6386,7 +6388,7 @@ function ArtifactView({
             {cleanPresentationText(artifact.title)}
           </div>
         </div>
-        <InvestigationReport report={investigation} t={t} themeMode={themeMode} analysis={analysisOf(payload)} answerText={typeof payload.answer === 'string' ? payload.answer : undefined} />
+        <InvestigationReport report={investigation} t={t} themeMode={themeMode} analysis={analysisOf(payload)} answerText={typeof payload.answer === 'string' ? payload.answer : undefined} {...(sourceRunId ? { runId: sourceRunId } : {})} />
         {trendSql && onInsertSql ? (
           <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
             <button type="button" onClick={() => onInsertSql(trendSql, artifact.title, { question: sourceQuestion, sourceRunId })} style={smallButtonStyle(t)}>

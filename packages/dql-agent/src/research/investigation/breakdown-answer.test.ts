@@ -4,7 +4,10 @@ import type { AnalyticalIntentV1 } from '../../ask-pipeline/intent.js';
 import type { PipelineOutcome, PipelineReceipt } from '../../ask-pipeline/outcomes.js';
 import { buildVocabularyIndex } from '../../ask-pipeline/vocabulary.js';
 import { verifyAskNarration } from '../../ask-result-narration.js';
-import { breakdownAddsUpExactly, breakdownAnswer, breakdownAnswerText, EXACT_BREAKDOWN_LINE, SPREAD_OUT_SENTENCE } from './breakdown-answer.js';
+import {
+  BREAKDOWN_COMPARISON, breakdownAddsUpExactly, breakdownAnswer, breakdownAnswerText, breakdownPeriodTotals, breakdownRecipeStatus, certifiedBreakdownChecks, matchesCertifiedAnswer,
+  EXACT_BREAKDOWN_LINE, signedFindingLine, SPREAD_OUT_SENTENCE, type BreakdownRecipeRefV1,
+} from './breakdown-answer.js';
 import { runInvestigation } from './loop.js';
 import type { InvestigationReportV1, InvestigationRuntime } from './types.js';
 
@@ -54,6 +57,10 @@ interface Story {
   lose?: string;
   /** Added to one grouped member's figure, as a floating-point sum can be. */
   noise?: number;
+  /** A certified saved query answers the headline (the number explained is certified). */
+  certifiedHeadline?: boolean;
+  /** Added to one member in every month of a grouped result: the change still adds up, the totals do not. */
+  periodOffset?: number;
 }
 
 function answer(story: Story, intent: AnalyticalIntentV1): PipelineOutcome {
@@ -76,7 +83,9 @@ function answer(story: Story, intent: AnalyticalIntentV1): PipelineOutcome {
   }
   const values = [...groups.values()];
   if (grouped && story.noise && values[0]) values[0].value += story.noise;
-  const tier = story.tier ?? 'semantic';
+  if (grouped && story.periodOffset) for (const entry of values) if (Object.values(entry.key).includes('food') || Object.values(entry.key).includes('Downtown')) entry.value += story.periodOffset;
+  const certified = !grouped && story.certifiedHeadline && intent.groupBy.some((group) => group.role === 'time');
+  const tier = certified ? 'certified' : story.tier ?? 'semantic';
   return {
     kind: 'answered', intent, text: '',
     result: {
@@ -89,7 +98,7 @@ function answer(story: Story, intent: AnalyticalIntentV1): PipelineOutcome {
         { name: 'value', kind: 'currency' as const, unit: 'USD', ref: REVENUE },
       ] as never,
     },
-    candidate: { tier, trust: tier === 'exploratory' ? 'review_required' : 'governed', sql: 'SELECT 1', proof: [] } as never,
+    candidate: { tier, trust: tier === 'exploratory' ? 'review_required' : tier === 'certified' ? 'certified' : 'governed', sql: 'SELECT 1', proof: [] } as never,
     receipt: receipt(),
   } as PipelineOutcome;
 }
@@ -198,5 +207,98 @@ describe('an investigation as a labeled answer', () => {
       expect(verifyAskNarration({ text: worded, factSet: report.facts }), worded).toMatchObject({ ok: true });
       expect(breakdownWordingProblems(breakdownAnswerText(report.text, analysis)), worded).toEqual([]);
     }
+  });
+});
+
+const recipe = (over: Partial<BreakdownRecipeRefV1> = {}): BreakdownRecipeRefV1 => ({
+  metricRef: REVENUE,
+  dimensions: [{ ref: CATEGORY, label: 'Category' }, { ref: LOCATION, label: 'Location' }],
+  compare: BREAKDOWN_COMPARISON,
+  state: 'certified',
+  certifiedBy: 'DATA_LEAD',
+  certifiedAt: '2026-12-03T10:00:00.000Z',
+  ...over,
+});
+
+describe('when a breakdown may say Certified (decision D3)', () => {
+  it('says Certified when the number is certified, the parts add up to it exactly in both periods, and the recipe is approved', async () => {
+    const report = await investigate({ rows: CONCENTRATED, certifiedHeadline: true });
+    const analysis = breakdownAnswer(report)!;
+    const verdict = certifiedBreakdownChecks(report, analysis, recipe());
+    expect(verdict.checks.map((check) => [check.id, check.passed])).toEqual([['certified_number', true], ['adds_up_to_certified', true], ['recipe_approved', true]]);
+    expect(verdict.certified).toBe(true);
+    expect(verdict.checks[2]!.text).toBe('DATA_LEAD approved the recipe on 3 Dec 2026: Revenue by Category, Location, compared with the period before and a year earlier.');
+    // Each breakdown's own rows sum to the certified figures.
+    for (const entry of report.breakdowns!.filter((item) => !item.within)) {
+      const totals = breakdownPeriodTotals(report, entry)!;
+      expect([Number(totals.current.coefficient) / 10 ** totals.current.scale, Number(totals.prior.coefficient) / 10 ** totals.prior.scale]).toEqual([850, 1000]);
+    }
+  });
+
+  it('is not Certified when the number explained is not a certified number', async () => {
+    const report = await investigate({ rows: CONCENTRATED });
+    const verdict = certifiedBreakdownChecks(report, breakdownAnswer(report)!, recipe());
+    expect(verdict.certified).toBe(false);
+    expect(verdict.checks[0]).toMatchObject({ id: 'certified_number', passed: false, text: 'Revenue is not a certified number here: no certified saved query gives it for these periods.' });
+  });
+
+  it('counts the number as certified when it is exactly the certified answer the question started from, in both periods', async () => {
+    const report = await investigate({ rows: CONCENTRATED });
+    const certifiedAnswer = {
+      columns: ['month', 'gross_revenue', 'order_count'],
+      rows: [{ month: '2025-06-01', gross_revenue: 990, order_count: 9 }, { month: '2025-07-01', gross_revenue: 1000, order_count: 10 }, { month: '2025-08-01T00:00:00.000Z', gross_revenue: 850, order_count: 8 }],
+    };
+    expect(matchesCertifiedAnswer(report, certifiedAnswer)).toBe('gross_revenue');
+    expect(matchesCertifiedAnswer(report, { ...certifiedAnswer, rows: certifiedAnswer.rows.map((row) => ({ ...row, gross_revenue: row.gross_revenue + 1 })) })).toBeUndefined();
+    expect(matchesCertifiedAnswer(report, { columns: ['gross_revenue'], rows: [{ gross_revenue: 850 }] })).toBeUndefined();
+    const verdict = certifiedBreakdownChecks(report, breakdownAnswer(report)!, recipe(), { name: 'monthly_revenue', column: 'gross_revenue' });
+    expect(verdict.checks[0]).toEqual({ id: 'certified_number', passed: true, text: 'Revenue for August 2025 and July 2025 is exactly the certified saved query monthly_revenue (gross_revenue).' });
+    expect(verdict.checks[1]!.text).toBe("Every breakdown's parts add up to the certified total exactly, in both periods.");
+    expect(verdict.certified).toBe(true);
+    // Without a certified number, the parts add up to "the total", never "the certified total".
+    expect(certifiedBreakdownChecks(report, breakdownAnswer(report)!, recipe()).checks[1]!.text).toBe("Every breakdown's parts add up to the total exactly, in both periods.");
+  });
+
+  it('is not Certified when the parts do not add up to the certified total exactly, even when the change does', async () => {
+    const offset = await investigate({ rows: CONCENTRATED, certifiedHeadline: true, periodOffset: 5 });
+    expect(breakdownAnswer(offset)!.line?.id).toBe('exact_breakdown');
+    const verdict = certifiedBreakdownChecks(offset, breakdownAnswer(offset)!, recipe());
+    expect(verdict.checks[1]).toMatchObject({ id: 'adds_up_to_certified', passed: false });
+    expect(verdict.checks[1]!.text).toMatch(/do not add up to the certified total exactly/);
+    const gap = await investigate({ rows: CONCENTRATED, certifiedHeadline: true, noise: 0.5 });
+    expect(certifiedBreakdownChecks(gap, breakdownAnswer(gap)!, recipe()).checks[1]!.passed).toBe(false);
+  });
+
+  it('is not Certified without an approved recipe, after the recipe changed, or with a dimension the recipe does not name', async () => {
+    const report = await investigate({ rows: CONCENTRATED, certifiedHeadline: true });
+    const analysis = breakdownAnswer(report)!;
+    expect(certifiedBreakdownChecks(report, analysis, undefined).checks[2]).toMatchObject({ passed: false, text: 'No one has approved a breakdown recipe for Revenue yet.' });
+    expect(certifiedBreakdownChecks(report, analysis, recipe({ state: 'changed' })).checks[2]).toMatchObject({ passed: false, text: 'The approved recipe for Revenue was changed after it was approved.' });
+    expect(certifiedBreakdownChecks(report, analysis, recipe({ dimensions: [{ ref: CATEGORY, label: 'Category' }] })).checks[2]).toMatchObject({ passed: false, text: 'This breakdown used a dimension the approved recipe does not name.' });
+    expect(certifiedBreakdownChecks(report, analysis, recipe({ metricRef: 'metric:orders.other' })).certified).toBe(false);
+    expect(certifiedBreakdownChecks(report, analysis, recipe({ compare: 'previous_period' })).certified).toBe(false);
+  });
+
+  it('cannot check a breakdown whose rows were cut', async () => {
+    const report = await investigate({ rows: CONCENTRATED, certifiedHeadline: true });
+    const entry = report.breakdowns!.find((item) => !item.within)!;
+    const cut = { ...report, queries: report.queries.map((query) => (query.purpose === 'contribution' && query.intent.groupBy.some((group) => group.ref === entry.dimension.ref) ? { ...query, result: { ...query.result!, truncated: true } } : query)) };
+    expect(breakdownPeriodTotals(cut, entry)).toBeUndefined();
+    expect(certifiedBreakdownChecks(cut, breakdownAnswer(cut)!, recipe()).checks[1]!.text).toMatch(/could not be summed exactly/);
+  });
+
+  it('describes the recipe as it stands, and offers the analysed dimensions when there is none', async () => {
+    const report = await investigate({ rows: CONCENTRATED });
+    const analysis = breakdownAnswer(report)!;
+    expect(analysis.dimensions?.map((dimension) => dimension.label)).toEqual(expect.arrayContaining(['Category', 'Location']));
+    expect(breakdownRecipeStatus(analysis, undefined)).toEqual({ state: 'none', dimensions: analysis.dimensions });
+    expect(breakdownRecipeStatus(analysis, recipe({ state: 'changed' }))).toMatchObject({ state: 'changed', by: 'DATA_LEAD' });
+  });
+
+  it('shows a signed finding as "Reason added by <name>, <date>", with the reason exactly as written', () => {
+    expect(signedFindingLine({ by: 'DATA_LEAD', at: '2026-12-03T10:00:00.000Z', reason: 'We lost the Acme renewal because of pricing.', figuresMatch: true }))
+      .toBe('Reason added by DATA_LEAD, 3 Dec 2026: “We lost the Acme renewal because of pricing.”');
+    expect(signedFindingLine({ by: 'DATA_LEAD', byName: 'Dana Lead', at: '2026-12-03T10:00:00.000Z', figuresMatch: true })).toBe('Signed by Dana Lead, 3 Dec 2026.');
+    expect(signedFindingLine({ by: 'DATA_LEAD', at: '2026-12-03T10:00:00.000Z', figuresMatch: false })).toBe('Signed by DATA_LEAD, 3 Dec 2026. The figures have changed since it was signed.');
   });
 });

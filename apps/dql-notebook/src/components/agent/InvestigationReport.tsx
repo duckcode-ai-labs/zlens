@@ -11,6 +11,7 @@ import { ResultView } from '../output/ResultView';
 import { DriverChart } from './DriverChart';
 import type { InvestigationConfidence, InvestigationDriverView, InvestigationReportView, InvestigationVerdict } from './investigation-view';
 import { analysisCheckedLine, type AnalysisView } from './analysis-line-view';
+import { BreakdownTrustActions } from './BreakdownTrustActions';
 
 export const INVESTIGATION_VERDICT_WORDS: Record<InvestigationVerdict, string> = {
   change: 'Changed',
@@ -88,7 +89,7 @@ export function AnalysisLineNote({ analysis, t, sentenceShown }: { analysis: Ana
   );
 }
 
-export function InvestigationReport({ report, t, themeMode, onOpenQuery, analysis, answerText }: {
+export function InvestigationReport({ report, t, themeMode, onOpenQuery, analysis, answerText, runId }: {
   report: InvestigationReportView;
   t: Theme;
   themeMode: ThemeMode;
@@ -97,6 +98,8 @@ export function InvestigationReport({ report, t, themeMode, onOpenQuery, analysi
   analysis?: AnalysisView;
   /** The answer's own words, shown above the report: its fixed sentence is not repeated. */
   answerText?: string;
+  /** The stored answer this report belongs to: approving its recipe and signing its finding act on it. */
+  runId?: string;
 }): JSX.Element {
   const { headline, periods, confidence } = report;
   const confidenceColor = confidence.level === 'high' ? t.success : confidence.level === 'medium' ? t.warning : t.error;
@@ -129,6 +132,7 @@ export function InvestigationReport({ report, t, themeMode, onOpenQuery, analysi
       </div>
 
       {analysis ? <AnalysisLineNote analysis={analysis} t={t} sentenceShown={Boolean(analysis.line && answerText?.includes(analysis.line.sentence))} /> : null}
+      {analysis && runId && report.status === 'answered' ? <BreakdownTrustActions analysis={analysis} runId={runId} metricLabel={report.headline.metricLabel} t={t} /> : null}
 
       {report.narration ? (
         <div style={{ display: 'grid', gap: 3 }}>

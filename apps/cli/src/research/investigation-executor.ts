@@ -10,6 +10,10 @@ import {
   ASK_NARRATION_SYSTEM_PROMPT,
   breakdownAnswer,
   breakdownAnswerText,
+  breakdownRecipeStatus,
+  certifiedBreakdownChecks,
+  matchesCertifiedAnswer,
+  signedFindingLine,
   renderAskNarrationBrief,
   runInvestigation,
   verifyAskNarration,
@@ -22,6 +26,9 @@ import {
   type AgentRunRequest,
   type AnalyticalIntentV1,
   type AskStoryStepV1,
+  type BreakdownRecipeRefV1,
+  type InvestigationFrameV1,
+  type SignedFindingStatusV1,
   type InvestigationContextSource,
   type InvestigationFrameSource,
   type InvestigationOutcome,
@@ -104,6 +111,14 @@ export interface InvestigationExecutorDeps {
    * came from, and AI wording that names a cause is not used. Off: exactly as before.
    */
   advancedAnalytics?: boolean;
+  /**
+   * With the switch on: the breakdown recipe a person approved for a metric, and the finding a person signed for
+   * the same metric and periods. An approved recipe decides the dimensions; Certified needs it (decision D3).
+   */
+  analysisRecords?: {
+    recipeFor(metricRef: string): BreakdownRecipeRefV1 | undefined;
+    signedFindingFor(frame: InvestigationFrameV1): (SignedFindingStatusV1 & { figures: { current: string; prior: string } }) | undefined;
+  };
   now?: () => Date;
 }
 
@@ -153,6 +168,9 @@ export function createInvestigationExecutor(deps: InvestigationExecutorDeps): Ag
       ? Math.max(0, request.runBudget.remainingMs() - INVESTIGATION_FINALIZE_RESERVE_MS)
       : Math.max(0, INVESTIGATION_SOFT_DEADLINE_MS - (Date.now() - startedAt)));
 
+    // Advanced analytics: an approved, unchanged recipe decides which dimensions the change is broken down by.
+    const records = deps.advancedAnalytics ? deps.analysisRecords : undefined;
+    let recipeApplied = false;
     const outcome = await runInvestigation({
       question: request.question,
       source,
@@ -162,9 +180,18 @@ export function createInvestigationExecutor(deps: InvestigationExecutorDeps): Ag
         vocabulary: () => scope.vocabulary(),
         remainingMs,
         onStep,
-        compatibleDimensionRefs: (metricRef) => compatibleDimensionRefs(scope, metricRef),
+        compatibleDimensionRefs: (metricRef) => {
+          const recipe = records?.recipeFor(metricRef);
+          if (recipe?.state === 'certified' && recipe.dimensions.length) {
+            recipeApplied = true;
+            onStep({ version: 1, phase: 'analyze', title: `Broke the change down by the approved recipe: ${recipe.dimensions.map((dimension) => dimension.label).join(', ')}`, state: 'done', at: Date.now() });
+            return recipe.dimensions.map((dimension) => dimension.ref);
+          }
+          return compatibleDimensionRefs(scope, metricRef);
+        },
         joinableRelations: (relations) => joinableRelations(modelingRelationshipEdges(scope.manifest()), relations),
-        selectDimensions: (prompt) => scope.dispatch('research_select', [{ role: 'user', content: prompt }]),
+        // An approved recipe is the choice: no model picks dimensions over it.
+        selectDimensions: (prompt) => (recipeApplied ? Promise.reject(new Error('the approved recipe decides the dimensions')) : scope.dispatch('research_select', [{ role: 'user', content: prompt }])),
         ...(request.signal ? { signal: request.signal } : {}),
         ...(contextSources?.length ? { contextSources } : {}),
       },
@@ -206,7 +233,23 @@ export function createInvestigationExecutor(deps: InvestigationExecutorDeps): Ag
         telemetry, askPipelineReceipt: receipt,
       };
     }
-    return reportResult({ runId, report: outcome.report, receipt, telemetry, routeReason: routeDecision?.reason, advancedAnalytics: deps.advancedAnalytics === true });
+    // Advanced analytics: started from a Certified answer, the number explained is certified when it is exactly that
+    // answer's figures, in both periods (read from the stored run, never from the client).
+    let certifiedSource: { name: string; column: string } | undefined;
+    if (records && source.kind === 'run') {
+      const stored = await deps.loadRun(source.runId).catch(() => undefined);
+      if (stored?.trustState === 'certified') {
+        for (const artifact of stored.artifacts) {
+          const payload = recordOf(artifact.payload);
+          const result = recordOf(payload?.result);
+          const ref = typeof payload?.certifiedBlockRef === 'string' ? payload.certifiedBlockRef : undefined;
+          if (!ref || !Array.isArray(result?.columns) || !Array.isArray(result?.rows)) continue;
+          const column = matchesCertifiedAnswer(outcome.report, result as unknown as Parameters<typeof matchesCertifiedAnswer>[1]);
+          if (column) { certifiedSource = { name: ref.split(/[:.]/).pop() ?? ref, column }; break; }
+        }
+      }
+    }
+    return reportResult({ runId, report: outcome.report, receipt, telemetry, routeReason: routeDecision?.reason, advancedAnalytics: deps.advancedAnalytics === true, ...(records ? { records } : {}), ...(certifiedSource ? { certifiedSource } : {}) });
   };
 }
 
@@ -325,10 +368,29 @@ function reportResult(input: {
   telemetry: NonNullable<AgentRouteExecutorResult['telemetry']>;
   routeReason?: string;
   advancedAnalytics?: boolean;
+  records?: NonNullable<InvestigationExecutorDeps['analysisRecords']>;
+  certifiedSource?: { name: string; column: string };
 }): AgentRouteExecutorResult {
   const { runId, report, receipt, telemetry } = input;
   // Advanced analytics only: what the answer proves, from the report's own checks.
   const analysis = input.advancedAnalytics ? breakdownAnswer(report) : undefined;
+  // Certified only when the number is certified, the parts add up to it exactly and a person approved the recipe.
+  let certifiedChecks: ReturnType<typeof certifiedBreakdownChecks> | undefined;
+  let signed: SignedFindingStatusV1 | undefined;
+  if (analysis && input.records) {
+    const recipe = input.records.recipeFor(report.frame.metric.ref);
+    certifiedChecks = certifiedBreakdownChecks(report, analysis, recipe, input.certifiedSource);
+    analysis.recipe = breakdownRecipeStatus(analysis, recipe);
+    analysis.certifiedChecks = certifiedChecks.checks;
+    if (certifiedChecks.certified) analysis.trust = 'certified';
+    // A later question about the same periods returns the finding a person signed, in their own words.
+    const found = input.records.signedFindingFor(report.frame);
+    if (found) {
+      const { figures, ...status } = found;
+      signed = { ...status, figuresMatch: figures.current === report.headline.current?.value && figures.prior === report.headline.prior?.value };
+      analysis.signedFinding = signed;
+    }
+  }
   const { headlineQuery, table } = periodTable(report);
   // The breakdown behind the strongest driver is the reading a follow-up, a block or a SQL cell builds on.
   const driverQuery = report.drivers[0]
@@ -338,7 +400,8 @@ function reportResult(input: {
   const unreconciled = (report.breakdowns ?? []).filter((entry) => entry.reconciles === false);
   const notes = [...report.frame.notes, ...report.caveats.map((caveat) => caveat.text)].join(' ');
   const worded = report.narration ? (notes ? `${report.narration.text}\n\n${notes}` : report.narration.text) : report.text;
-  const answer = breakdownAnswerText(worded, analysis);
+  // The signed line is added after any AI wording was checked and kept: a model never writes or edits it.
+  const answer = `${breakdownAnswerText(worded, analysis)}${signed ? `\n\n${signedFindingLine(signed)}` : ''}`;
   const metric = report.frame.metric.label;
   const caveat = (code: string) => report.caveats.find((entry) => entry.code === code);
   const governedQueries = report.queries.filter((query) => query.outcome === 'answered' && (query.tier === 'certified' || query.tier === 'semantic'));
@@ -371,10 +434,16 @@ function reportResult(input: {
       id: 'breakdown-line', label: 'Exact breakdown', passed: Boolean(analysis.line), severity: analysis.line ? 'info' as const : 'warning' as const,
       message: analysis.line ? analysis.checks.filter((check) => check.passed).map((check) => check.text).join(' ') : analysis.withheld ?? 'Not an exact breakdown.',
     }] : []),
+    ...(certifiedChecks ? [{
+      id: 'breakdown-certified', label: 'Certified breakdown', passed: certifiedChecks.certified, severity: 'info' as const,
+      message: certifiedChecks.checks.map((check) => check.text).join(' '),
+    }] : []),
   ];
-  // Who vouches for the figures: governed definitions only (From Metrics), otherwise review required as always.
-  const governed = analysis?.trust === 'governed';
-  const trustState = governed ? 'governed' as const : 'review_required' as const;
+  // Who vouches for the figures: a certified breakdown, governed definitions only (From Metrics), otherwise review
+  // required as always.
+  const certified = analysis?.trust === 'certified';
+  const governed = certified || analysis?.trust === 'governed';
+  const trustState = certified ? 'certified' as const : governed ? 'governed' as const : 'review_required' as const;
   const nextActions: AgentRunNextAction[] = [
     ...(report.status === 'incomplete' || receipt.investigation?.budget.stoppedBy ? [{ id: 'continue-investigation', label: 'Run the investigation again', route: 'research' as const }] : []),
     ...(report.status === 'no_data' ? [{ id: 'investigate-latest-period', label: 'Investigate the latest complete period', route: 'research' as const }] : []),
@@ -416,7 +485,7 @@ function reportResult(input: {
     answer,
     status: governed ? 'completed' : 'needs_review',
     trustState,
-    stopReason: governed ? 'governed_semantic_answer' : 'human_review_required',
+    stopReason: certified ? 'certified_answer_found' : governed ? 'governed_semantic_answer' : 'human_review_required',
     resolvedRoute: 'research',
     artifacts: [artifact],
     evaluations,

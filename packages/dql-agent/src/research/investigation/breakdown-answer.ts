@@ -12,8 +12,9 @@
  * switch). The investigation itself is unchanged.
  */
 import { ANALYSIS_LINES } from '@zlens/core';
-import { absDecimal, compareDecimal, multiplyDecimal, parseExactDecimal, type ExactDecimal } from '../../analytical-execution-graph.js';
-import type { InvestigationReportV1 } from './types.js';
+import { absDecimal, addDecimal, compareDecimal, multiplyDecimal, parseExactDecimal, subtractDecimal, type ExactDecimal } from '../../analytical-execution-graph.js';
+import { bucketDayOf, decimalOf } from './intents.js';
+import type { InvestigationQueryV1, InvestigationReportV1 } from './types.js';
 
 /** The line's id, words and fixed sentence, from the canonical vocabulary (`@zlens/core`, trust/analysis-lines). */
 export const EXACT_BREAKDOWN_LINE = {
@@ -51,12 +52,61 @@ export interface BreakdownAnswerV1 {
   /**
    * Who vouches for the figures, from the tiers the queries ran on: governed
    * definitions (From Metrics) or SQL the AI wrote (AI-generated). Certified
-   * needs an approved recipe on top (Phase 1, PR C).
+   * only when all three of `certifiedBreakdownChecks` pass.
    */
-  trust: 'governed' | 'ai_generated';
+  trust: 'certified' | 'governed' | 'ai_generated';
   checks: BreakdownCheckV1[];
   /** The change is spread out: every breakdown measured spread it in line with each member's size. */
   spreadOut?: { dimensions: string[]; text: string };
+  /** The dimensions the change was broken down by (not the drills): what a recipe can approve. */
+  dimensions?: Array<{ ref: string; label: string }>;
+  /** The breakdown recipe for this metric and where it stands; set by the host. */
+  recipe?: BreakdownRecipeStatusV1;
+  /** The three conditions for Certified, each with its reason; set by the host. */
+  certifiedChecks?: CertifiedBreakdownCheckV1[];
+  /** The finding a person signed for the same metric and periods; set by the host. */
+  signedFinding?: SignedFindingStatusV1;
+}
+
+/** What a breakdown is compared with: the period before, and the same change a year earlier. */
+export const BREAKDOWN_COMPARISON = 'previous_period_and_year_earlier';
+
+/** An approved (or once approved) breakdown recipe, as the host read it. */
+export interface BreakdownRecipeRefV1 {
+  metricRef: string;
+  dimensions: Array<{ ref: string; label: string }>;
+  compare: string;
+  /** `certified`: approved and unchanged; `changed`: edited since it was approved. */
+  state: 'certified' | 'changed' | 'uncertified';
+  certifiedBy?: string;
+  certifiedByName?: string;
+  certifiedAt?: string;
+}
+
+export interface BreakdownRecipeStatusV1 {
+  state: 'certified' | 'changed' | 'none';
+  dimensions: Array<{ ref: string; label: string }>;
+  by?: string;
+  byName?: string;
+  at?: string;
+}
+
+export interface SignedFindingStatusV1 {
+  by: string;
+  byName?: string;
+  at: string;
+  /** The signer's own words, exactly as they wrote them. */
+  reason?: string;
+  /** The figures signed are the figures measured now. */
+  figuresMatch: boolean;
+}
+
+export type CertifiedBreakdownCheckId = 'certified_number' | 'adds_up_to_certified' | 'recipe_approved';
+
+export interface CertifiedBreakdownCheckV1 {
+  id: CertifiedBreakdownCheckId;
+  passed: boolean;
+  text: string;
 }
 
 const listWords = (items: string[]) => (items.length <= 1 ? items.join('') : `${items.slice(0, -1).join(', ')} and ${items[items.length - 1]}`);
@@ -160,6 +210,7 @@ export function breakdownAnswer(report: InvestigationReportV1): BreakdownAnswerV
     })()
     : undefined;
 
+  const dimensions = [...new Map(topLevel.map((entry) => [entry.dimension.ref, { ref: entry.dimension.ref, label: entry.dimension.label }])).values()];
   const required = checks.filter((check) => check.required);
   const proven = material && !withheld && required.length > 0 && required.every((check) => check.passed);
   return {
@@ -169,7 +220,179 @@ export function breakdownAnswer(report: InvestigationReportV1): BreakdownAnswerV
     trust,
     checks,
     ...(spreadOut ? { spreadOut } : {}),
+    ...(dimensions.length ? { dimensions } : {}),
   };
+}
+
+const withinExact = (left: ExactDecimal, right: ExactDecimal, scale: ExactDecimal) => {
+  const allowed = multiplyDecimal(decimal(EXACT_RESIDUAL_FRACTION)!, absDecimal(scale));
+  return compareDecimal(absDecimal(subtractDecimal(left, right)), allowed) <= 0;
+};
+
+/**
+ * A breakdown's own totals for the two periods, summed from the rows its
+ * queries returned (kept on the report). Undefined when that cannot be done
+ * exactly: a result that was cut, or a column that cannot be told apart.
+ */
+export function breakdownPeriodTotals(report: InvestigationReportV1, entry: Pick<NonNullable<InvestigationReportV1['breakdowns']>[number], 'dimension'>): { current: ExactDecimal; prior: ExactDecimal } | undefined {
+  const { frame } = report;
+  const { current: currentWindow, prior: priorWindow } = frame.windows;
+  // Found by what they group by, not by id: breakdowns that run at the same time can share a query id.
+  const queries = report.queries.filter((query): query is InvestigationQueryV1 => query.purpose === 'contribution'
+    && query.outcome === 'answered' && Boolean(query.result)
+    && query.intent.groupBy.some((group) => group.ref === entry.dimension.ref && group.role !== 'time'));
+  if (!queries.length || frame.metric.ratio) return undefined;
+  let current: ExactDecimal = { coefficient: 0n, scale: 0 };
+  let prior: ExactDecimal = { coefficient: 0n, scale: 0 };
+  const leaf = (ref: string) => ref.split(/[:.]/).pop()!.toLowerCase();
+  for (const query of queries) {
+    const result = query.result!;
+    if (result.truncated || result.rowCount > result.rows.length) return undefined;
+    const metas = result.columnsMeta ?? [];
+    const dimension = metas.find((meta) => meta.ref === entry.dimension.ref)?.name ?? result.columns.find((column) => column.toLowerCase() === leaf(entry.dimension.ref));
+    const periodRef = frame.periodAxis?.ref ?? frame.timeRef;
+    const time = metas.find((meta) => meta.ref === periodRef)?.name ?? (frame.periodAxis ? undefined : metas.find((meta) => meta.kind === 'date')?.name);
+    const rest = result.columns.filter((column) => column !== dimension && column !== time);
+    const value = metas.find((meta) => meta.ref === frame.metric.ref)?.name ?? (rest.length === 1 ? rest[0] : undefined);
+    if (!dimension || !value) return undefined;
+    // Without a period column, the query's own window says which period its rows are.
+    const window = query.intent.time?.window;
+    const whole = !time ? (window?.start === currentWindow.start && window?.end === currentWindow.end ? 'current' : window?.start === priorWindow.start && window?.end === priorWindow.end ? 'prior' : undefined) : undefined;
+    if (!time && !whole) return undefined;
+    for (const row of result.rows) {
+      let place: 'current' | 'prior' | undefined = whole;
+      if (time && frame.periodAxis) {
+        const period = Number(row[time]);
+        place = period === Number(currentWindow.start) ? 'current' : period === Number(priorWindow.start) ? 'prior' : undefined;
+      } else if (time) {
+        const day = bucketDayOf(row[time]);
+        place = day !== undefined && day >= currentWindow.start && day < currentWindow.end ? 'current'
+          : day !== undefined && day >= priorWindow.start && day < priorWindow.end ? 'prior' : undefined;
+      }
+      if (!place) continue;
+      const amount = decimalOf(row[value]);
+      if (amount === undefined) continue;
+      if (place === 'current') current = addDecimal(current, amount);
+      else prior = addDecimal(prior, amount);
+    }
+  }
+  return { current, prior };
+}
+
+const dayWords = (iso: string | undefined) => {
+  const at = iso ? new Date(iso) : undefined;
+  return at && !Number.isNaN(at.getTime()) ? at.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' }) : undefined;
+};
+
+/**
+ * WHEN A BREAKDOWN MAY SAY CERTIFIED (decision D3): all three, each checked
+ * here from the report and the recipe a person approved, never by a model.
+ * 1. The number explained is a certified number: a certified saved query
+ *    answered every headline query.
+ * 2. The parts add up to that certified total exactly: the line is "Exact
+ *    breakdown", and each breakdown's own rows sum to the certified figure in
+ *    both periods.
+ * 3. A named person approved the recipe: this metric, these dimensions, this
+ *    comparison, unchanged since it was approved.
+ */
+/**
+ * Whether the investigation explains the number a certified answer gave: in
+ * that answer's rows, the current period's value and the prior period's value
+ * are exactly the investigation's figures, in the same column. The answer is
+ * the stored run the investigation started from, read by the host.
+ */
+export function matchesCertifiedAnswer(report: InvestigationReportV1, certified: { columns: string[]; rows: Array<Record<string, unknown>>; columnsMeta?: Array<{ name: string; kind?: string }> }): string | undefined {
+  const current = decimal(report.headline.current?.value);
+  const prior = decimal(report.headline.prior?.value);
+  if (!current || !prior || report.frame.periodAxis) return undefined;
+  const { current: currentWindow, prior: priorWindow } = report.frame.windows;
+  const dated = certified.columns.filter((column) => certified.columnsMeta?.find((meta) => meta.name === column)?.kind === 'date'
+    || certified.rows.some((row) => bucketDayOf(row[column]) !== undefined && typeof row[column] !== 'number'));
+  for (const time of dated) {
+    const rowAt = (start: string) => certified.rows.filter((row) => bucketDayOf(row[time]) === start);
+    const now = rowAt(currentWindow.start);
+    const before = rowAt(priorWindow.start);
+    if (now.length !== 1 || before.length !== 1) continue;
+    for (const column of certified.columns.filter((name) => name !== time)) {
+      const a = decimalOf(now[0]![column]);
+      const b = decimalOf(before[0]![column]);
+      if (a && b && withinExact(a, current, current) && withinExact(b, prior, prior)) return column;
+    }
+  }
+  return undefined;
+}
+
+export function certifiedBreakdownChecks(report: InvestigationReportV1, analysis: BreakdownAnswerV1, recipe: BreakdownRecipeRefV1 | undefined, certifiedSource?: { name: string; column: string }): { certified: boolean; checks: CertifiedBreakdownCheckV1[] } {
+  const metric = report.frame.metric.label;
+  const Metric = `${metric.charAt(0).toUpperCase()}${metric.slice(1)}`;
+  const headlines = report.queries.filter((query) => query.purpose === 'headline' && query.outcome === 'answered');
+  const answeredCertified = headlines.length > 0 && headlines.every((query) => query.tier === 'certified' && query.trust === 'certified');
+  const certifiedNumber = answeredCertified || Boolean(certifiedSource);
+  const { current: currentWindow, prior: priorWindow } = report.frame.windows;
+  const checks: CertifiedBreakdownCheckV1[] = [{
+    id: 'certified_number', passed: certifiedNumber,
+    text: answeredCertified
+      ? `${Metric} comes from a certified saved query.`
+      : certifiedSource
+        ? `${Metric} for ${currentWindow.label} and ${priorWindow.label} is exactly the certified saved query ${certifiedSource.name} (${certifiedSource.column}).`
+        : `${Metric} is not a certified number here: no certified saved query gives it for these periods.`,
+  }];
+
+  const current = decimal(report.headline.current?.value);
+  const prior = decimal(report.headline.prior?.value);
+  const topLevel = (report.breakdowns ?? []).filter((entry) => !entry.within && entry.reconciles !== undefined);
+  let addsUp = Boolean(analysis.line) && topLevel.length > 0 && current !== undefined && prior !== undefined;
+  let addsUpWhy = !analysis.line ? `It is not an exact breakdown${analysis.withheld ? `: ${analysis.withheld.charAt(0).toLowerCase()}${analysis.withheld.slice(1)}` : '.'}` : !topLevel.length ? 'No breakdown adds up to a total: the metric has no parts that sum.' : '';
+  if (addsUp) {
+    for (const entry of topLevel) {
+      const totals = breakdownPeriodTotals(report, entry);
+      if (!totals) { addsUp = false; addsUpWhy = `By ${entry.dimension.label}, the parts could not be summed exactly to check them against the certified total.`; break; }
+      if (!withinExact(totals.current, current!, current!) || !withinExact(totals.prior, prior!, prior!)) {
+        addsUp = false; addsUpWhy = `By ${entry.dimension.label}, the parts do not add up to the certified total exactly.`; break;
+      }
+    }
+  }
+  checks.push({ id: 'adds_up_to_certified', passed: addsUp, text: addsUp ? `Every breakdown's parts add up to the ${certifiedNumber ? 'certified ' : ''}total exactly, in both periods.` : addsUpWhy.replace('the certified total', certifiedNumber ? 'the certified total' : 'the total') });
+
+  const analysed = analysis.dimensions ?? [];
+  const recipeRefs = new Set(recipe?.dimensions.map((dimension) => dimension.ref) ?? []);
+  const sameRecipe = Boolean(recipe && recipe.metricRef === report.frame.metric.ref && recipe.compare === BREAKDOWN_COMPARISON);
+  const covered = analysed.length > 0 && analysed.every((dimension) => recipeRefs.has(dimension.ref));
+  const approved = sameRecipe && recipe!.state === 'certified' && covered;
+  const by = recipe?.certifiedByName ?? recipe?.certifiedBy;
+  checks.push({
+    id: 'recipe_approved', passed: approved,
+    text: approved
+      ? `${by ?? 'A named person'} approved the recipe${dayWords(recipe!.certifiedAt) ? ` on ${dayWords(recipe!.certifiedAt)}` : ''}: ${metric} by ${recipe!.dimensions.map((dimension) => dimension.label).join(', ')}, compared with the period before and a year earlier.`
+      : !recipe || !sameRecipe ? `No one has approved a breakdown recipe for ${metric} yet.`
+      : recipe.state !== 'certified' ? `The approved recipe for ${metric} was changed after it was approved.`
+      : 'This breakdown used a dimension the approved recipe does not name.',
+  });
+  return { certified: checks.every((check) => check.passed), checks };
+}
+
+/** The recipe's status, as an answer shows it. */
+export function breakdownRecipeStatus(analysis: BreakdownAnswerV1, recipe: BreakdownRecipeRefV1 | undefined): BreakdownRecipeStatusV1 {
+  if (!recipe) return { state: 'none', dimensions: analysis.dimensions ?? [] };
+  return {
+    state: recipe.state === 'certified' ? 'certified' : recipe.state === 'changed' ? 'changed' : 'none',
+    dimensions: recipe.state === 'uncertified' ? analysis.dimensions ?? [] : recipe.dimensions,
+    ...(recipe.certifiedBy ? { by: recipe.certifiedBy } : {}),
+    ...(recipe.certifiedByName ? { byName: recipe.certifiedByName } : {}),
+    ...(recipe.certifiedAt ? { at: recipe.certifiedAt } : {}),
+  };
+}
+
+/**
+ * The signed finding's line: "Reason added by <name>, <date>: “…”", or "Signed
+ * by <name>, <date>." without a reason. The reason is the signer's own words,
+ * quoted exactly; a model never writes or edits it.
+ */
+export function signedFindingLine(signed: SignedFindingStatusV1): string {
+  const name = signed.byName ?? signed.by;
+  const when = dayWords(signed.at) ?? signed.at;
+  const line = signed.reason ? `Reason added by ${name}, ${when}: “${signed.reason}”` : `Signed by ${name}, ${when}.`;
+  return signed.figuresMatch ? line : `${line} The figures have changed since it was signed.`;
 }
 
 /**

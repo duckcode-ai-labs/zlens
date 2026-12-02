@@ -52,7 +52,9 @@ export type CertificationSurface =
   | 'block-studio'
   | 'sql-import'
   | 'app-dataset'
-  | 'cli';
+  | 'cli'
+  /** A breakdown recipe approved from an answer in Ask (advanced analytics, the app for Snowflake only). */
+  | 'ask';
 
 export type BlockLifecycleStatus = 'draft' | 'review' | 'certified' | 'deprecated';
 

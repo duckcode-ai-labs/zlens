@@ -10046,6 +10046,22 @@ export const api = {
   },
 
   /** Certify a saved term: checks it, then writes its status and receipt. → POST /api/terms/certify  body { filePath, name } */
+  /**
+   * Approve the breakdown recipe of a stored answer (advanced analytics, the app for Snowflake only): its metric,
+   * the chosen dimensions, and what it is compared with. → POST /api/analysis/recipes/certify
+   */
+  async certifyBreakdownRecipe(runId: string, dimensions: string[]): Promise<{ ok: true; recipe: { state: 'certified'; dimensions: Array<{ ref: string; label: string }>; by: string; byName?: string; at: string } }> {
+    return request('/api/analysis/recipes/certify', { method: 'POST', body: JSON.stringify({ runId, dimensions }) });
+  },
+
+  /**
+   * Sign one finding of a stored answer, with the reason in the person's own words (advanced analytics, the app for
+   * Snowflake only). → POST /api/analysis/findings/sign
+   */
+  async signAnalysisFinding(runId: string, reason: string): Promise<{ ok: true; signedFinding: { by: string; byName?: string; at: string; reason?: string; figuresMatch: boolean } }> {
+    return request('/api/analysis/findings/sign', { method: 'POST', body: JSON.stringify({ runId, reason }) });
+  },
+
   async certifyTerm(filePath: string, name: string): Promise<{ ok: true; term: BusinessTerm }> {
     return request<{ ok: true; term: BusinessTerm }>('/api/terms/certify', { method: 'POST', body: JSON.stringify({ filePath, name }) });
   },

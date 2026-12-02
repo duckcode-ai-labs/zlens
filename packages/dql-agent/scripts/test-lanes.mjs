@@ -257,10 +257,13 @@ const EXPECTED_TEST_FILES = 206;
 // and no cause in any wording (research/investigation/breakdown-answer.test.ts +8).
 // 3002 with "why" inside Ask (the app for Snowflake only): a "why did it change" question is the breakdown, a cause or a
 // price-change "what if" is Not in this data with what the data would need (ask-pipeline/why-question.test.ts +5).
-const EXPECTED_TESTS = 3002;
+// 3010 with a certified breakdown (the app for Snowflake only): Certified only when the number is certified (or exactly
+// the certified answer it started from), the parts add up to it exactly in both periods and a person approved the
+// recipe, and a signed finding's line in the signer's own words (research/investigation/breakdown-answer.test.ts +8).
+const EXPECTED_TESTS = 3010;
 // The heavy lane's share of EXPECTED_TESTS (catalog.test.ts 77 + project-state.test.ts 4), pinned so
 // a lane run on its own (CI runs the two lanes as separate steps) is audited as exactly as both together.
-// The ordinary lane's share is the difference: 2921.
+// The ordinary lane's share is the difference: 2929.
 const EXPECTED_HEAVY_TESTS = 81;
 
 const LANES = ['all', 'ordinary', 'heavy'];
