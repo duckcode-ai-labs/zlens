@@ -49,9 +49,13 @@ const ORDINARY_ASK = new Set<string | undefined>([undefined, 'auto', 'ask']);
 const recordOf = (value: unknown): Record<string, unknown> | undefined =>
   (value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : undefined);
 
-/** Whether a request is an ordinary Ask question (not Research, SQL, a block, an App or modeling). */
-export function isOrdinaryAsk(request: Pick<AgentRunRequest, 'requestedMode'>): boolean {
-  return ORDINARY_ASK.has(request.requestedMode);
+/**
+ * Whether a request is an ordinary question on Ask (the stakeholder surfaces: Ask, Apps, chat), not Research, SQL,
+ * a block, an App build or modeling, and not the Notebook's analyst assistant, where "why does this query fail?" is
+ * about SQL, not a number.
+ */
+export function isOrdinaryAsk(request: Pick<AgentRunRequest, 'requestedMode' | 'audience'>): boolean {
+  return ORDINARY_ASK.has(request.requestedMode) && request.audience === 'stakeholder';
 }
 
 /**
@@ -75,7 +79,7 @@ export function routeAskWhyToBreakdown(request: AgentRunRequest): AnalysisQuesti
  * if": the data cannot prove one, so nothing runs. Undefined for any other
  * question.
  */
-export function notInThisDataResult(runId: string, request: Pick<AgentRunRequest, 'question' | 'requestedMode' | 'clarificationSourceQuestion'>): AgentRouteExecutorResult | undefined {
+export function notInThisDataResult(runId: string, request: Pick<AgentRunRequest, 'question' | 'requestedMode' | 'audience' | 'clarificationSourceQuestion'>): AgentRouteExecutorResult | undefined {
   if (!isOrdinaryAsk(request)) return undefined;
   const classified = classifyAnalysisQuestion(request.clarificationSourceQuestion ?? request.question);
   const text = notInThisDataText(classified);
@@ -139,8 +143,9 @@ export function answerHasTimeField(result: AgentRouteExecutorResult): boolean {
   return Array.isArray(meta) && meta.some((column) => recordOf(column)?.kind === 'date');
 }
 
-/** The answer with its analysis follow-ups, first among its next actions. */
-export function withAnalysisFollowUps(result: AgentRouteExecutorResult): AgentRouteExecutorResult {
+/** The answer with its analysis follow-ups, first among its next actions (on Ask, not the Notebook's assistant). */
+export function withAnalysisFollowUps(result: AgentRouteExecutorResult, request?: Pick<AgentRunRequest, 'audience'>): AgentRouteExecutorResult {
+  if (request && request.audience !== 'stakeholder') return result;
   if (!answerHasTimeField(result)) return result;
   const existing = result.nextActions ?? [];
   const followUps: AgentRunNextAction[] = ANALYSIS_FOLLOW_UPS

@@ -55,6 +55,7 @@ afterAll(async () => {
   if (previousCassetteMode === undefined) delete process.env.ZLENS_EVAL_CASSETTE_MODE; else process.env.ZLENS_EVAL_CASSETTE_MODE = previousCassetteMode;
 });
 
+/** The Ask page sends the stakeholder audience with every question. */
 async function run(at: string, body: Record<string, unknown>): Promise<any> {
   const response = await fetch(`${at}/api/agent-runs`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
   return ((await response.json()) as { run: unknown }).run;
@@ -64,10 +65,10 @@ const ids = (run: any) => (run.nextActions ?? []).map((action: any) => action.id
 
 describe('"why" inside Ask', () => {
   it('off: an answered number offers no "Why did it change?", exactly as before (Standard OSS impact: none)', async () => {
-    const off = await run(base.off, { question: 'revenue by month', requestedMode: 'ask' });
+    const off = await run(base.off, { question: 'revenue by month', requestedMode: 'ask', audience: 'stakeholder' });
     expect(off.status).toBe('completed');
     expect(ids(off)).not.toContain('why-did-it-change');
-    const on = await run(base.on, { question: 'revenue by month', requestedMode: 'ask' });
+    const on = await run(base.on, { question: 'revenue by month', requestedMode: 'ask', audience: 'stakeholder' });
     expect(on.status).toBe('completed');
     // The same answer, the same label; only the follow-up is added.
     expect(on.trustState).toBe(off.trustState);
@@ -77,7 +78,7 @@ describe('"why" inside Ask', () => {
   }, 60_000);
 
   it('on: "Why did it change?" answers inline with both label lines, from the answer, with no AI call', async () => {
-    const asked = await run(base.on, { question: 'revenue by month', requestedMode: 'ask' });
+    const asked = await run(base.on, { question: 'revenue by month', requestedMode: 'ask', audience: 'stakeholder' });
     const action = asked.nextActions.find((candidate: any) => candidate.id === 'why-did-it-change');
     expect(action).toMatchObject({ label: 'Why did it change?', route: 'research' });
     // What the page sends for the chip: the question, Research, and the answer it is about.
@@ -103,34 +104,34 @@ describe('"why" inside Ask', () => {
     // No reading of this question is recorded, so the run stops after its route: the route is what is checked.
     const question = 'Why did drink orders fall in August 2025?';
     const decided = (run: any) => (run.events ?? []).filter((event: any) => event.type === 'route.decided').map((event: any) => event.route);
-    const off = await run(base.off, { question, requestedMode: 'ask' });
+    const off = await run(base.off, { question, requestedMode: 'ask', audience: 'stakeholder' });
     expect(off.requestedMode).toBe('ask');
     expect(decided(off)).not.toContain('research');
-    const on = await run(base.on, { question, requestedMode: 'ask' });
+    const on = await run(base.on, { question, requestedMode: 'ask', audience: 'stakeholder' });
     expect(on.requestedMode).toBe('research');
     expect(decided(on)).toEqual(['research']);
   }, 120_000);
 
   it('on: a question about a cause or a price-change "what if" is Not in this data, with what the data would need', async () => {
-    const cause = await run(base.on, { question: 'Did the price increase cause drink orders to fall?', requestedMode: 'ask' });
+    const cause = await run(base.on, { question: 'Did the price increase cause drink orders to fall?', requestedMode: 'ask', audience: 'stakeholder' });
     expect(cause).toMatchObject({ status: 'blocked', trustState: 'blocked' });
     expect(cause.answer).toMatch(/controlled test/);
     const gap = cause.artifacts.find((artifact: any) => artifact.payload?.gap);
     expect(gap.payload.gap.kind).toBe('not_modeled');
     expect(cause.summary).toMatch(/controlled test/);
 
-    const whatIf = await run(base.on, { question: 'What happens to orders if we raise prices 10%?', requestedMode: 'ask' });
+    const whatIf = await run(base.on, { question: 'What happens to orders if we raise prices 10%?', requestedMode: 'ask', audience: 'stakeholder' });
     expect(whatIf.status).toBe('blocked');
     expect(whatIf.answer).toMatch(/price test/);
 
     // Off, the same question takes the path it always took: never this answer.
-    const off = await run(base.off, { question: 'Did the price increase cause drink orders to fall?', requestedMode: 'ask' });
+    const off = await run(base.off, { question: 'Did the price increase cause drink orders to fall?', requestedMode: 'ask', audience: 'stakeholder' });
     expect(off.answer ?? '').not.toMatch(/controlled test/);
   }, 120_000);
 
   it('on: a forecast or a recommendation is not rerouted', async () => {
     const question = 'Why is our revenue down by region, and which region should we invest in?';
-    const on = await run(base.on, { question, requestedMode: 'ask' });
+    const on = await run(base.on, { question, requestedMode: 'ask', audience: 'stakeholder' });
     expect(on.requestedMode).toBe('ask');
   }, 120_000);
 });
