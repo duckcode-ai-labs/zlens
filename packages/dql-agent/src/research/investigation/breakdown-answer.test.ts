@@ -266,7 +266,7 @@ describe('when a breakdown may say Certified (decision D3)', () => {
     expect(verdict.checks[1]).toMatchObject({ id: 'adds_up_to_certified', passed: false });
     expect(verdict.checks[1]!.text).toMatch(/do not add up to the certified total exactly/);
     const gap = await investigate({ rows: CONCENTRATED, certifiedHeadline: true, noise: 0.5 });
-    expect(certifiedBreakdownChecks(gap, breakdownAnswer(gap)!, recipe()).checks[1]!.passed).toBe(false);
+    expect(certifiedBreakdownChecks(gap, breakdownAnswer(gap)!, recipe()).checks[1]).toMatchObject({ passed: false, text: 'It is not an exact breakdown. By Category and Location, the parts do not add up to the change exactly.' });
   });
 
   it('is not Certified without an approved recipe, after the recipe changed, or with a dimension the recipe does not name', async () => {
