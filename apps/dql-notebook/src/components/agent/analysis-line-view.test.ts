@@ -174,8 +174,12 @@ describe('what the benchmark and Phase 0 found, on the page (the app for Snowfla
     const html = renderToStaticMarkup(createElement(reportModule.InvestigationReport, {
       report, t, themeMode: 'light',
       analysis: analysisOf({ analysis: { ...analysis, line: undefined, withheld: 'August 2025 and July 2025 cannot be compared exactly.', periodsIncomplete: { text: 'August 2025 and July 2025 cannot be compared as they are. August 2025 has data on 26% of its days.' } } }),
+      runId: 'run-1',
     }));
+    expect(html).not.toContain('breakdown-trust-actions');
     expect(html).toContain('August 2025 and July 2025 cannot be compared as they are.');
+    // Said once: no "Not an exact breakdown" repeat, and nothing to approve or sign.
+    expect(html).not.toContain('Not an exact breakdown');
     expect(html).not.toContain('Where the change is');
     expect(html).not.toContain('beverage');
   });

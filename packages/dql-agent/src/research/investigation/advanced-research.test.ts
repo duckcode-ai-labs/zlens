@@ -146,7 +146,7 @@ describe('two members that offset each other (benchmark where-22 to where-26)', 
     expect(report.offsetting?.[0]).toMatchObject({ dimension: { label: 'B channel' }, rising: { label: 'Online' }, falling: { label: 'Store' } });
     expect(Number(report.offsetting![0]!.rising.delta.value)).toBe(200);
     expect(Number(report.offsetting![0]!.falling.delta.value)).toBe(-160);
-    expect(report.offsetting![0]!.text).toBe('By B channel, Online rose 200.00 and Store fell 160.00; they offset each other, so Revenue moved 40.00 in all.');
+    expect(report.offsetting![0]!.text).toBe('B channel: Online rose 200.00 and B channel: Store fell 160.00; they offset each other, so Revenue moved 40.00 in all.');
     expect(report.text.split('\n\n')[1]!.startsWith(report.offsetting![0]!.text)).toBe(true);
     expect(breakdownAnswer(report)?.offsetting).toEqual([{ dimension: 'B channel', rising: 'Online', falling: 'Store', text: report.offsetting![0]!.text }]);
     expect(verifyAskNarration({ text: report.text, factSet: report.facts }), report.text).toMatchObject({ ok: true });

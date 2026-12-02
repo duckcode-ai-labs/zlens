@@ -137,10 +137,11 @@ export function InvestigationReport({ report, t, themeMode, onOpenQuery, analysi
       </div>
 
       {analysis?.periodsIncomplete ? finding('analysis-periods-incomplete', analysis.periodsIncomplete.text) : null}
-      {analysis ? <AnalysisLineNote analysis={analysis} t={t} sentenceShown={Boolean(analysis.line && answerText?.includes(analysis.line.sentence))} /> : null}
+      {/* Periods that cannot be compared are said once, above; there is nothing to approve or sign. */}
+      {analysis && !analysis.periodsIncomplete ? <AnalysisLineNote analysis={analysis} t={t} sentenceShown={Boolean(analysis.line && answerText?.includes(analysis.line.sentence))} /> : null}
       {analysis?.paradox ? finding('analysis-paradox', analysis.paradox.text) : null}
       {analysis?.offsetting.map((entry, index) => finding('analysis-offsetting', entry.text, `offsetting-${index}`))}
-      {analysis && runId && report.status === 'answered' ? <BreakdownTrustActions analysis={analysis} runId={runId} metricLabel={report.headline.metricLabel} t={t} /> : null}
+      {analysis && runId && report.status === 'answered' && !analysis.periodsIncomplete ? <BreakdownTrustActions analysis={analysis} runId={runId} metricLabel={report.headline.metricLabel} t={t} /> : null}
 
       {report.narration ? (
         <div style={{ display: 'grid', gap: 3 }}>

@@ -268,7 +268,9 @@ export function buildInvestigationReport(input: {
       offsetting = found.map(({ item, movers }, index) => {
         const factId = `f-offsetting-${index + 1}`;
         const mover = (row: typeof movers.rising) => ({ label: row.label, delta: investigationNumber(row.delta!, meta), ...(row.share ? { share: formatDecimal(row.share) } : {}) });
-        const text = `By ${item.dimension.label}, ${movers.rising.label} rose ${magnitude(movers.rising.delta!)} and ${movers.falling.label} fell ${magnitude(movers.falling.delta!)}; they offset each other, so ${label} moved ${magnitude(delta!)} in all.`;
+        // Named the way the other breakdown sentences name a member: "Channel: Online".
+        const name = (row: typeof movers.rising) => `${item.dimension.label}: ${row.label}`;
+        const text = `${capitalize(name(movers.rising))} rose ${magnitude(movers.rising.delta!)} and ${name(movers.falling)} fell ${magnitude(movers.falling.delta!)}; they offset each other, so ${label} moved ${magnitude(delta!)} in all.`;
         facts.push({
           factId, kind: 'investigation_offsetting',
           values: { ...signedAndAbsolute('risingDelta', numberOf(movers.rising.delta!)), ...signedAndAbsolute('fallingDelta', numberOf(movers.falling.delta!)) },
