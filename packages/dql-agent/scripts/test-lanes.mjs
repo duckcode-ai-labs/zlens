@@ -83,7 +83,8 @@ const REQUIRED_TEST_FILES = [
 // 202 with the Ask readiness check (providers/cortex-ask-readiness.test.ts, +1 file, +7 tests).
 // 203 with R3, one number formatter (number-format-parity.test.ts, +1 file, +4 tests).
 // 204 with Describe with AI picking the queries drafted from a named Power BI report (app-builder-imported-report.test.ts, +1 file, +8 tests).
-const EXPECTED_TEST_FILES = 204;
+// 211 with the series programs: forecast, "is this unusual" and "since when" (research/investigation/series/, +7 files, +69 tests).
+const EXPECTED_TEST_FILES = 211;
 // Keep the aggregate receipt exact. The Ask pipeline suites (intent contract,
 // vocabulary, governed defaults and host proofs, prepare tiers), the engine,
 // observability, retrieval, semantic-proof, research-ledger, conversation and
@@ -250,10 +251,12 @@ const EXPECTED_TEST_FILES = 204;
 // the shortlist puts them first with where they came from (app-source-catalog.test.ts +1).
 // 2989 with V18 p9: Describe with AI lays the queries drafted from a named report out as the report's own visuals,
 // one tile each, in its order and on one page, a one-number query still a KPI (app-builder-imported-report.test.ts +5).
-const EXPECTED_TESTS = 2989;
+// 3058 with the series programs for advanced analytics Phase 2, reachable from nothing yet: forecast with its backtest,
+// "is this unusual", "since when did the level shift" and the Snowflake FORECAST SQL text (research/investigation/series/, +69).
+const EXPECTED_TESTS = 3058;
 // The heavy lane's share of EXPECTED_TESTS (catalog.test.ts 77 + project-state.test.ts 4), pinned so
 // a lane run on its own (CI runs the two lanes as separate steps) is audited as exactly as both together.
-// The ordinary lane's share is the difference: 2908.
+// The ordinary lane's share is the difference: 2977.
 const EXPECTED_HEAVY_TESTS = 81;
 
 const LANES = ['all', 'ordinary', 'heavy'];
