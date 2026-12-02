@@ -5639,6 +5639,8 @@ function AddToAppMenu({
     pageTitle?: string;
     tileTitle: string;
     kind: 'certified' | 'review' | 'narrative' | 'existing';
+    /** The saved query draft the answer became (its project path). */
+    savedQueryPath?: string;
   } | null>(null);
   const createdRef = useRef<AppStudioBuildDraft | null>(null);
 
@@ -5722,6 +5724,7 @@ function AddToAppMenu({
       pageTitle: result.draft.pages.find((page) => page.id === result.pageId)?.metadata.title ?? pageTitle,
       tileTitle,
       kind: result.deduped ? 'existing' : certifiedBlock ? 'certified' : (dqlArtifact?.source || answerSqlFromRun(run)) ? 'review' : 'narrative',
+      ...(result.savedQuery?.path ? { savedQueryPath: result.savedQuery.path } : {}),
     });
     window.dispatchEvent(new CustomEvent('dql-app-build-updated', {
       detail: { draft: result.draft, pageId: result.pageId, tileId: result.tileId },
@@ -5824,7 +5827,11 @@ function AddToAppMenu({
             <span title={done.tileTitle} style={{ fontSize: 10, color: t.textMuted, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
               Tile: {done.tileTitle}
             </span>
-            {done.kind === 'review' || done.kind === 'narrative' ? (
+            {done.kind === 'review' && done.savedQueryPath ? (
+              <span title={done.savedQueryPath} style={{ fontSize: 10, color: t.textMuted, lineHeight: 1.35 }}>
+                Saved as a saved query draft ({done.savedQueryPath}), not certified yet. Its columns are fields in the App.
+              </span>
+            ) : done.kind === 'review' || done.kind === 'narrative' ? (
               <span style={{ fontSize: 10, color: t.textMuted, lineHeight: 1.35 }}>
                 Stays local and cannot publish until reviewed, promoted, or removed.
               </span>

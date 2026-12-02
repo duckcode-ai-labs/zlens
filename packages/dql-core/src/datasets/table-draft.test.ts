@@ -132,6 +132,33 @@ describe('NBA team-game facts (new-user test V8, item 5)', () => {
     expect(['order_total', 'total', 'subtotal', 'total_amount', 'net_revenue'].every(isMoneyColumnName)).toBe(true);
   });
 
+  it('takes a row key Modeling saved that includes a date, and keeps the date as the time field (Phase 0: one flight is a date, a carrier, a flight number and an origin)', () => {
+    const flights = [
+      { name: 'FL_DATE', type: 'DATE' },
+      { name: 'OP_UNIQUE_CARRIER', type: 'VARCHAR' },
+      { name: 'OP_CARRIER_FL_NUM', type: 'NUMBER(38,0)' },
+      { name: 'ORIGIN', type: 'VARCHAR' },
+      { name: 'CANCELLED', type: 'NUMBER(38,0)' },
+    ];
+    const proposal = proposeTableDataset({ table: 'FLIGHTS', relation: 'AA_FLIGHTS.FLIGHTS', columns: flights });
+    expect(proposal.fields.find((field) => field.name === 'FL_DATE')?.role).toBe('time');
+    const keyed = applyCompositeTableKey(proposal, ['FL_DATE', 'OP_UNIQUE_CARRIER', 'OP_CARRIER_FL_NUM', 'ORIGIN'], { rows: 1_655_390, distinct: 1_655_390, filled: 1_655_390 }, 'FLIGHTS', 'Flight');
+    expect(keyed.key).toEqual({ column: 'OP_UNIQUE_CARRIER', columns: ['FL_DATE', 'OP_UNIQUE_CARRIER', 'OP_CARRIER_FL_NUM', 'ORIGIN'], entity: 'flight' });
+    // The date stays the time field (a chart by month, a driver or forecast tile); the other parts are key fields.
+    expect(keyed.fields.find((field) => field.name === 'FL_DATE')?.role).toBe('time');
+    expect(keyed.fields.filter((field) => field.role === 'key').map((field) => field.name)).toEqual(['OP_UNIQUE_CARRIER', 'OP_CARRIER_FL_NUM', 'ORIGIN']);
+    expect(keyed.measures[0]).toMatchObject({ name: 'flight_count', aggregation: 'count', from: 'OP_UNIQUE_CARRIER' });
+    const declaration = tableDatasetDeclaration(keyed, 'Flights');
+    expect(declaration.grain.keys).toEqual(['FL_DATE', 'OP_UNIQUE_CARRIER', 'OP_CARRIER_FL_NUM', 'ORIGIN']);
+    const source = renderTableDatasetBlock({ proposal: keyed, blockName: 'Flights', domain: 'travel', owner: 'travel@example.test', columnSql: (name) => `"${name}"` });
+    const block = new Parser(source, 'flights.dql').parse().statements[0] as { datasetGrain?: { keys: string[] }; datasetFields?: Array<{ name: string; role: string }> };
+    expect(block.datasetGrain?.keys).toEqual(['FL_DATE', 'OP_UNIQUE_CARRIER', 'OP_CARRIER_FL_NUM', 'ORIGIN']);
+    expect(block.datasetFields?.find((field) => field.name === 'FL_DATE')?.role).toBe('time');
+    // Dates alone are never a row key of several columns.
+    const twoDates = proposeTableDataset({ table: 'SPANS', relation: 'S.SPANS', columns: [{ name: 'START_DATE', type: 'DATE' }, { name: 'END_DATE', type: 'DATE' }, { name: 'AMOUNT', type: 'NUMBER(38,2)' }] });
+    expect(applyCompositeTableKey(twoDates, ['START_DATE', 'END_DATE'], { rows: 10, distinct: 10, filled: 10 }, 'SPANS').key).toBeUndefined();
+  });
+
   it('takes no composite key the check does not prove, or one that names a column the table does not have', () => {
     const proposal = proposeTableDataset({ table: 'LOCAL_TEAM_GAME_FACTS', relation: 'NBA.LOCAL_TEAM_GAME_FACTS', columns: teamGame });
     expect(applyCompositeTableKey(proposal, ['GAME_ID', 'TEAM_ID'], { rows: 800, distinct: 799, filled: 800 }, 'LOCAL_TEAM_GAME_FACTS').key).toBeUndefined();

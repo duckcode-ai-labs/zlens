@@ -123,6 +123,14 @@ interface Ctx {
   projectRoot: string;
   /** Dataset field-query authoring; on unless explicitly `false` (`apps.datasets: false`). */
   datasetsEnabled?: boolean;
+  /**
+   * An Ask answer added to an App is saved as a saved query draft first (as
+   * Ask's "Save as saved query" does), so the App reads its columns as fields
+   * with their warehouse types, builds charts from them and can publish. The
+   * runtime writes the block and returns its catalog record; without this
+   * hook the answer stays an App-local draft as before.
+   */
+  saveAskAnswerAsSavedQuery?: (input: AskAnswerSavedQueryInput) => Promise<AppSourceCatalogRecord | null>;
   /** Read saved queries' result columns as fields, once per revision (design D1). */
   readSavedQueryFields?: (sourceIds: string[]) => Promise<void>;
   /** With a host (RFC 0010): whether the person may open this App; the list shows only those. */
@@ -946,8 +954,28 @@ export async function handleAppsApi(ctx: Ctx): Promise<boolean> {
         });
         return true;
       }
-      const result = addAskResultToAppBuildDraft(projectRoot, id, body, { hosted, ...(reads?.relations ? { relations: reads.relations } : {}) });
-      sendJson(res, result.deduped ? 200 : 201, result);
+      // An answer with SQL becomes a saved query draft the App reads as fields (Phase 0: an App-local draft could not
+      // be read as fields, charted from its fields or published).
+      let savedQuery: AppSourceCatalogRecord | null = null;
+      if (ctx.saveAskAnswerAsSavedQuery && !cleanString(body.certifiedBlockId) && (cleanString(body.dqlSource) || cleanString(body.sql))) {
+        const draft = loadStoredAppBuildDraft(projectRoot, id);
+        const tileId = askResultTileId(body);
+        const page = draft?.pages.find((candidate) => candidate.id === cleanString(body.pageId)) ?? draft?.pages[0];
+        if (draft && page && tileId && !draft.pages.some((candidate) => candidate.layout.items.some((tile) => tile.i === tileId))
+          && body.expectedRevision === draft.revision && body.expectedProposalHash === draft.proposalHash) {
+          const question = cleanString(body.question).slice(0, 500);
+          savedQuery = await ctx.saveAskAnswerAsSavedQuery({
+            draftId: id,
+            title: (cleanString(body.title) || titleForGapQuestion(question || 'Ask result')).slice(0, 120),
+            question,
+            ...(page.metadata.domain && page.metadata.domain !== 'general' ? { domain: page.metadata.domain } : {}),
+            ...(cleanString(body.dqlSource) ? { dqlSource: dqlSourceWithoutAskRowCheck(cleanString(body.dqlSource)) } : {}),
+            ...(cleanString(body.sql) ? { sql: withoutAskRowCheck(cleanString(body.sql)) } : {}),
+          });
+        }
+      }
+      const result = addAskResultToAppBuildDraft(projectRoot, id, body, { hosted, ...(reads?.relations ? { relations: reads.relations } : {}), ...(savedQuery ? { savedQuery } : {}) });
+      sendJson(res, result.deduped ? 200 : 201, { ...result, ...(savedQuery ? { savedQuery: { sourceId: savedQuery.sourceId, title: savedQuery.title, path: savedQuery.sourcePath } } : {}) });
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       sendJson(res, message.includes('APP_BUILD_') ? 409 : 400, { ok: false, error: message });
@@ -8135,6 +8163,50 @@ export interface AppBuildAskResultInput {
   mode?: 'text' | 'live';
 }
 
+export interface AskAnswerSavedQueryInput {
+  draftId: string;
+  title: string;
+  question: string;
+  domain?: string;
+  /** The answer's DQL, its query without Ask's row check. */
+  dqlSource?: string;
+  /** The answer's SQL without Ask's row check. */
+  sql?: string;
+}
+
+/**
+ * Ask runs an answer's statement for one row more than it shows (`LIMIT 501`
+ * to show 500) to tell whether there were more. That check is Ask's own, never
+ * a limit anyone asked for, so an App made from the answer must not keep it:
+ * with it the App's data stopped at 501 rows (Phase 0). A trailing outermost
+ * LIMIT one past a round hundred (101, 501, 1001) is read as that check, as
+ * the saved query page reads it (`isRowCheckLimit`); any other LIMIT stays.
+ */
+export function withoutAskRowCheck(sql: string): string {
+  const trimmed = sql.trim().replace(/;\s*$/, '');
+  const match = /\s+limit\s+(\d+)\s*$/i.exec(trimmed);
+  if (!match) return trimmed;
+  const limit = Number(match[1]);
+  if (!Number.isSafeInteger(limit) || limit <= 100 || (limit - 1) % 100 !== 0) return trimmed;
+  return trimmed.slice(0, match.index).trimEnd();
+}
+
+/** The same check removed from the query of an answer's DQL block (`query = \"\"\" … \"\"\"`). */
+export function dqlSourceWithoutAskRowCheck(source: string): string {
+  return source.replace(/(query\s*=\s*\"\"\")([\s\S]*?)(\"\"\")/, (_whole, open: string, body: string, close: string) => {
+    const kept = withoutAskRowCheck(body);
+    return kept === body.trim().replace(/;\s*$/, '') ? `${open}${body}${close}` : `${open}\n${kept}\n${close}`;
+  });
+}
+
+/** The tile id an Ask result gets in a draft: one per answer, so adding it again changes nothing. */
+export function askResultTileId(input: Pick<AppBuildAskResultInput, 'certifiedBlockId' | 'dqlSource' | 'sql' | 'question' | 'answer'>): string | undefined {
+  const requestedBlockId = cleanString(input.certifiedBlockId);
+  const sourceIdentity = requestedBlockId || cleanString(input.dqlSource) || cleanString(input.sql) || `${cleanString(input.question).slice(0, 500)}\n${cleanString(input.answer).slice(0, 40_000)}`;
+  if (!sourceIdentity.trim()) return undefined;
+  return `ask-${createHash('sha256').update(sourceIdentity).digest('hex').slice(0, 16)}`;
+}
+
 /** With a host, an AI pin is per person and not shared App content. */
 export const AI_PIN_ONLY_YOU = 'Only you see this pin; keep it as a live tile to share it.';
 
@@ -8260,7 +8332,7 @@ export function addAskResultToAppBuildDraft(
   projectRoot: string,
   draftId: string,
   input: AppBuildAskResultInput,
-  options: { hosted?: boolean; relations?: string[] } = {},
+  options: { hosted?: boolean; relations?: string[]; savedQuery?: AppSourceCatalogRecord } = {},
 ): { ok: true; draft: AppBuildDraft; pageId: string; tileId: string; deduped: boolean } {
   const draft = loadStoredAppBuildDraft(projectRoot, draftId);
   if (!draft) throw new Error('App Build Draft not found.');
@@ -8274,13 +8346,15 @@ export function addAskResultToAppBuildDraft(
   const answer = cleanString(input.answer).slice(0, 40_000);
   const title = (cleanString(input.title) || titleForGapQuestion(question || 'Ask result')).slice(0, 120);
   const requestedBlockId = cleanString(input.certifiedBlockId);
-  const dqlSource = cleanString(input.dqlSource);
-  const sql = cleanString(input.sql);
+  // Ask's one-row-more check never reaches the App's data.
+  const dqlSource = cleanString(input.dqlSource) ? dqlSourceWithoutAskRowCheck(cleanString(input.dqlSource)) : '';
+  const sql = cleanString(input.sql) ? withoutAskRowCheck(cleanString(input.sql)) : '';
   if (dqlSource.length > 400_000 || sql.length > 200_000) throw new Error('Ask result source exceeds the local App artifact limit.');
-  const sourceIdentity = requestedBlockId || dqlSource || sql || `${question}\n${answer}`;
-  if (!sourceIdentity) throw new Error('The Ask result did not include reusable evidence.');
-  const identity = createHash('sha256').update(sourceIdentity).digest('hex').slice(0, 16);
-  const tileId = `ask-${identity}`;
+  // The identity is the answer as Ask returned it, so adding it again finds the same tile.
+  const askedTileId = askResultTileId(input);
+  if (!askedTileId) throw new Error('The Ask result did not include reusable evidence.');
+  const identity = askedTileId.slice('ask-'.length);
+  const tileId = askedTileId;
   if (draft.pages.some((candidate) => candidate.layout.items.some((tile) => tile.i === tileId))) {
     return { ok: true, draft, pageId: page.id, tileId, deduped: true };
   }
@@ -8319,6 +8393,38 @@ export function addAskResultToAppBuildDraft(
       review: { status: 'not_required', sourceFingerprint: block.fingerprint },
       trustState: 'certified',
       reviewStatus: 'certified',
+    };
+  } else if (options.savedQuery && (dqlSource || sql)) {
+    // The answer saved as a saved query draft: an ordinary App data source,
+    // read as fields with its warehouse types, shown as it is in this tile.
+    const source = options.savedQuery;
+    operations.push(
+      { type: 'upsert_source', source: appDraftSourceFromCatalog(source) },
+      {
+        type: 'set_review_task',
+        task: {
+          id: `review-ask-${identity}`,
+          message: `Validate the joins, grain, filters, and business interpretation for ${title}.`,
+          status: 'open',
+          sourceId: source.sourceId,
+          pageId: page.id,
+          tileId,
+        },
+      },
+    );
+    tile = {
+      i: tileId, x: 0, y: nextY, w: 6, h: 4,
+      sourceId: source.sourceId,
+      sourceRevision: source.sourceRevision,
+      block: { ref: source.executionRef },
+      viz: { type: viz },
+      title,
+      sourceClass: 'exploratory_analysis',
+      filterBindings: source.capabilities.filters.map((filter) => ({ filter, binding: filter, mode: 'predicate', capability: 'preflight_required' })),
+      sourceEvidence: [{ source: source.sourcePath ?? source.executionRef, reason: question ? `Saved from Ask as a saved query draft for: ${question}` : 'Saved from Ask as a saved query draft.', kind: 'block', trustState: 'review_required' }],
+      review: { status: 'required', sourceFingerprint: source.sourceRevision },
+      trustState: 'review_required',
+      reviewStatus: 'review_required',
     };
   } else if (dqlSource || sql) {
     const sourceId = `review-dql:ask-${identity}`;

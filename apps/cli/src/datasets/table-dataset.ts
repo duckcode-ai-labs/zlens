@@ -227,29 +227,38 @@ interface ProposalLike {
 }
 
 
-/** The row key a model saved: its grain's columns, else its keys. One column, or several together. */
-function rowKey(grain: string | undefined, keys: string[] | undefined): { key?: string; keys?: string[] } {
+/**
+ * The row key a model saved: its grain's columns, else its keys. One column,
+ * or several together. A grain written in words ("one row per flight") names
+ * no columns of the table, so the keys Modeling saved beside it are the key.
+ */
+function rowKey(grain: string | undefined, keys: string[] | undefined, tableColumns?: ReadonlyArray<{ name: string }>): { key?: string; keys?: string[] } {
   const fromGrain = grain?.split(',').map((part) => part.trim()).filter(Boolean) ?? [];
-  const columns = fromGrain.length ? fromGrain : (keys ?? []).map((key) => key.trim()).filter(Boolean);
+  const fromKeys = (keys ?? []).map((key) => key.trim()).filter(Boolean);
+  const names = new Set((tableColumns ?? []).map((column) => column.name.toLowerCase()));
+  const namesColumns = (parts: string[]) => parts.length > 0 && parts.every((part) => names.has(part.toLowerCase()));
+  const grainIsWords = names.size > 0 && fromGrain.length > 0 && !namesColumns(fromGrain) && namesColumns(fromKeys);
+  const columns = fromGrain.length && !grainIsWords ? fromGrain : fromKeys;
   if (columns.length === 1) return { key: columns[0] };
   return columns.length > 1 ? { keys: columns } : {};
 }
 
 export function tableModelStates(input: {
-  tables: Array<Pick<WarehouseTableSummary, 'id' | 'relation'>>;
+  tables: Array<Pick<WarehouseTableSummary, 'id' | 'relation'> & { columns?: ReadonlyArray<{ name: string }> }>;
   entities: ModelEntityLike[];
   /** Newest first, as the proposal store lists them. */
   proposals: ProposalLike[];
 }): Map<string, TableModelState> {
   const states = new Map<string, TableModelState>();
   const byId = new Map(input.tables.map((table) => [table.id, table.id]));
+  const columnsOf = new Map(input.tables.map((table) => [table.id, table.columns]));
   const byRelation = new Map(input.tables.map((table) => [tableKey(table.relation, 'object'), table.id]));
   const tableFor = (id: unknown, relation?: unknown): string | undefined =>
     (typeof id === 'string' ? byId.get(id) : undefined) ?? (typeof relation === 'string' ? byRelation.get(tableKey(relation, 'object')) : undefined);
   for (const entity of input.entities) {
     const table = tableFor(entity.dbtUniqueId, entity.relation);
     if (!table || states.has(table)) continue;
-    states.set(table, { state: 'modeled', entity: entity.businessName || entity.localId || entity.id || table, domain: entity.domain, ...rowKey(entity.grain, entity.keys) });
+    states.set(table, { state: 'modeled', entity: entity.businessName || entity.localId || entity.id || table, domain: entity.domain, ...rowKey(entity.grain, entity.keys, columnsOf.get(table)) });
   }
   for (const proposal of input.proposals) {
     if (proposal.status !== 'proposed' || proposal.origin !== 'warehouse_discovery') continue;
@@ -264,7 +273,7 @@ export function tableModelStates(input: {
         entity: String(value.businessName ?? value.id ?? table),
         domain: String(value.domain ?? ''),
         proposalId: proposal.id,
-        ...rowKey(typeof value.grain === 'string' ? value.grain : undefined, Array.isArray(value.keys) ? value.keys.filter((item): item is string => typeof item === 'string') : undefined),
+        ...rowKey(typeof value.grain === 'string' ? value.grain : undefined, Array.isArray(value.keys) ? value.keys.filter((item): item is string => typeof item === 'string') : undefined, columnsOf.get(table)),
       });
     }
   }

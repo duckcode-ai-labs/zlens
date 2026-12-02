@@ -13,6 +13,9 @@ import { defaultLocalAppsDbPath, defaultPersonaRegistry, LocalAppStorage } from 
 import {
   __test__,
   addAskResultToAppBuildDraft,
+  askResultTileId,
+  dqlSourceWithoutAskRowCheck,
+  withoutAskRowCheck,
   approveAppSemanticTiles,
   applyAppAutopilotChange,
   createAppAiBuildSession,
@@ -2102,6 +2105,54 @@ describe('Apps command center API helpers', () => {
     expect(artifact).toContain('status = "review"');
     expect(artifact).toContain('SELECT customer_id');
     expect(existsSync(join(root, 'apps', draft.appId))).toBe(false);
+  });
+
+  it('drops Ask\'s one-row-more check from an answer added to an App, and keeps any limit someone asked for (Phase 0: the App\'s data stopped at 501 rows)', () => {
+    expect(withoutAskRowCheck('SELECT month, revenue FROM sales\nGROUP BY 1\nORDER BY 1\nLIMIT 501')).toBe('SELECT month, revenue FROM sales\nGROUP BY 1\nORDER BY 1');
+    expect(withoutAskRowCheck('SELECT * FROM t LIMIT 101;')).toBe('SELECT * FROM t');
+    expect(withoutAskRowCheck('SELECT name FROM players ORDER BY points DESC LIMIT 10')).toBe('SELECT name FROM players ORDER BY points DESC LIMIT 10');
+    expect(withoutAskRowCheck('SELECT name FROM players ORDER BY points DESC LIMIT 500')).toBe('SELECT name FROM players ORDER BY points DESC LIMIT 500');
+    expect(withoutAskRowCheck('SELECT * FROM (SELECT * FROM t LIMIT 501) x')).toBe('SELECT * FROM (SELECT * FROM t LIMIT 501) x');
+    const dql = 'block "Revenue by month" {\n  domain = "commerce"\n  query = """\nSELECT month, SUM(net) AS revenue FROM sales GROUP BY 1\nLIMIT 501\n"""\n}\n';
+    expect(dqlSourceWithoutAskRowCheck(dql)).toBe('block "Revenue by month" {\n  domain = "commerce"\n  query = """\nSELECT month, SUM(net) AS revenue FROM sales GROUP BY 1\n"""\n}\n');
+    expect(dqlSourceWithoutAskRowCheck(dql.replace('LIMIT 501', 'LIMIT 5'))).toBe(dql.replace('LIMIT 501', 'LIMIT 5'));
+
+    // The App-local draft (no runtime to save a saved query) no longer keeps the check either.
+    const root = createProject();
+    const draft = createStoredAppBuildDraft(root, { name: 'Ask Revenue', goal: 'Revenue by month', authoringMode: 'ai', sourcePolicy: 'governed_only' });
+    const sql = 'SELECT month, SUM(net) AS revenue FROM sales GROUP BY 1\nLIMIT 501';
+    const result = addAskResultToAppBuildDraft(root, draft.id, {
+      expectedRevision: draft.revision, expectedProposalHash: draft.proposalHash,
+      title: 'Revenue by month', question: 'What is revenue by month?', answer: 'Revenue by month.', sql, visualization: 'line',
+    });
+    const source = result.draft.sources.find((candidate) => candidate.kind === 'review_dql')!;
+    const artifact = readFileSync(join(root, '.dql', 'local', 'app-builds', draft.id, source.sourceRef!), 'utf-8');
+    expect(artifact).toContain('SELECT month, SUM(net) AS revenue FROM sales GROUP BY 1');
+    expect(artifact).not.toContain('LIMIT 501');
+    // The tile keeps the identity of the answer as Ask returned it, so adding it again finds it.
+    expect(result.tileId).toBe(askResultTileId({ sql }));
+  });
+
+  it('binds an Ask answer the runtime saved as a saved query draft as ordinary App data, not an App-local draft (Phase 0: APP_BUILD_SOURCE_DRIFT)', () => {
+    const root = createProject();
+    const draft = createStoredAppBuildDraft(root, { name: 'Ask Revenue', goal: 'Revenue by month', authoringMode: 'ai', sourcePolicy: 'governed_only' });
+    const savedQuery = {
+      sourceId: 'app:block:commerce:askrevenue', sourceRevision: 'sha256:rev', snapshotId: 'snap', kind: 'block', title: 'Revenue by month', name: 'Revenue by month',
+      executionRef: 'domains/commerce/blocks/_drafts/revenue-by-month.dql', sourcePath: 'domains/commerce/blocks/_drafts/revenue-by-month.dql',
+      lifecycle: 'draft', trust: 'review_required', domain: 'commerce', tags: ['ask-generated'],
+      capabilities: { filters: [], parameters: [], dataset: undefined },
+      eligibility: { discoverable: true, localPreview: true, projectPublish: true, reasonCodes: [] },
+    } as unknown as AppSourceCatalogRecord;
+    const result = addAskResultToAppBuildDraft(root, draft.id, {
+      expectedRevision: draft.revision, expectedProposalHash: draft.proposalHash,
+      title: 'Revenue by month', question: 'What is revenue by month?', answer: 'Revenue by month.', sql: 'SELECT 1 AS revenue\nLIMIT 501', visualization: 'line',
+    }, { savedQuery });
+    expect(result.draft.sources.map((source) => source.kind)).not.toContain('review_dql');
+    expect(result.draft.sources.find((source) => source.id === 'app:block:commerce:askrevenue')).toBeTruthy();
+    const tile = result.draft.pages[0]!.layout.items.find((item) => item.i === result.tileId)!;
+    expect(tile).toMatchObject({ sourceId: 'app:block:commerce:askrevenue', sourceRevision: 'sha256:rev', block: { ref: 'domains/commerce/blocks/_drafts/revenue-by-month.dql' }, viz: { type: 'line' }, trustState: 'review_required' });
+    expect(tile).not.toHaveProperty('draftAnalysis');
+    expect(existsSync(join(root, '.dql', 'local', 'app-builds', draft.id))).toBe(false);
   });
 
   it('does not turn legacy unscoped AI reminders into hidden publication gates', () => {

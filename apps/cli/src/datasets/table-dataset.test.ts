@@ -90,6 +90,28 @@ describe('start from a table', () => {
     expect(states.get('warehouse.nba.local_player_game_facts')).toMatchObject({ state: 'drafted', keys: ['GAME_ID', 'PLAYER_ID'] });
   });
 
+  it('accepts the row key Modeling saved for a flight: four columns together, one of them the date (Phase 0, advanced analytics)', async () => {
+    const columns = [{ name: 'FL_DATE', type: 'DATE' }, { name: 'OP_UNIQUE_CARRIER', type: 'VARCHAR' }, { name: 'OP_CARRIER_FL_NUM', type: 'NUMBER' }, { name: 'ORIGIN', type: 'VARCHAR' }, { name: 'CANCELLED', type: 'NUMBER' }];
+    const tables = [{ id: 'warehouse.aa_flights.flights', relation: '"AA_FLIGHTS"."FLIGHTS"', columns }];
+    // Modeling saved the grain as the four column names (its keys follow from them).
+    const byGrain = tableModelStates({ tables, entities: [{ dbtUniqueId: 'warehouse.aa_flights.flights', localId: 'flight', domain: 'travel', businessName: 'Flight', grain: 'FL_DATE, OP_UNIQUE_CARRIER, OP_CARRIER_FL_NUM, ORIGIN', keys: [] }], proposals: [] });
+    expect(byGrain.get('warehouse.aa_flights.flights')).toEqual({ state: 'modeled', entity: 'Flight', domain: 'travel', keys: ['FL_DATE', 'OP_UNIQUE_CARRIER', 'OP_CARRIER_FL_NUM', 'ORIGIN'] });
+    // Or the grain in words, with the key columns saved beside it.
+    const byKeys = tableModelStates({ tables, entities: [{ dbtUniqueId: 'warehouse.aa_flights.flights', localId: 'flight', domain: 'travel', businessName: 'Flight', grain: 'one row per scheduled flight', keys: ['FL_DATE', 'OP_UNIQUE_CARRIER', 'OP_CARRIER_FL_NUM', 'ORIGIN'] }], proposals: [] });
+    expect(byKeys.get('warehouse.aa_flights.flights')?.keys).toEqual(['FL_DATE', 'OP_UNIQUE_CARRIER', 'OP_CARRIER_FL_NUM', 'ORIGIN']);
+    const statements: string[] = [];
+    const run = async (sql: string) => {
+      statements.push(sql);
+      return [{ DQL_ROWS: 1_655_390, DQL_DISTINCT: 1_655_390, DQL_FILLED: 1_655_390 }];
+    };
+    const table = { id: 'warehouse.aa_flights.flights', name: 'FLIGHTS', schema: 'AA_FLIGHTS', relation: '"AA_FLIGHTS"."FLIGHTS"', kind: 'table', columns };
+    const drafted = await draftTableDataset({ table, driver: 'snowflake', run, modeledKeys: byGrain.get('warehouse.aa_flights.flights')!.keys!, modeledEntity: 'Flight' });
+    expect(drafted.proposal.key).toEqual({ column: 'OP_UNIQUE_CARRIER', columns: ['FL_DATE', 'OP_UNIQUE_CARRIER', 'OP_CARRIER_FL_NUM', 'ORIGIN'], entity: 'flight' });
+    expect(drafted.proposal.fields.find((field) => field.name === 'FL_DATE')?.role).toBe('time');
+    expect(statements).toHaveLength(1);
+    expect(statements[0]).toContain('GROUP BY "FL_DATE", "OP_UNIQUE_CARRIER", "OP_CARRIER_FL_NUM", "ORIGIN"');
+  });
+
   it('checks Modeling\'s two-column row key as one key, so a team-game table is accepted (new-user test V8, item 5)', async () => {
     const statements: string[] = [];
     const run = async (sql: string) => {

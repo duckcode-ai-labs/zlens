@@ -3981,3 +3981,73 @@ async function request(base: string, path: string, method: 'GET' | 'POST' | 'PAT
   }
   return { status: response.status, body: parsed, text };
 }
+
+describe('An Ask answer added to an App is App data (Phase 0 of advanced analytics, gap 1)', () => {
+  duckDbIt('saves the answer as a saved query draft without Ask\'s row check, reads its date as a time field, and charts from its fields', async () => {
+    const connectorRoot = requireConfiguredDuckDbConnectorRoot();
+    const projectRoot = mkdtempSync(join(tmpdir(), 'dql-app-ask-answer-'));
+    const databasePath = join(projectRoot, 'app-datasets-pilot.duckdb');
+    const connection: ConnectionConfig = { driver: 'duckdb', filepath: databasePath, moduleSearchPaths: [connectorRoot] };
+    const executor = new QueryExecutor();
+    let server: Server | undefined;
+    try {
+      cpSync(fixtureRoot, projectRoot, { recursive: true });
+      const projectConnectorRoot = join(projectRoot, '.dql', 'connectors');
+      mkdirSync(projectConnectorRoot, { recursive: true });
+      symlinkSync(join(connectorRoot, 'node_modules'), join(projectConnectorRoot, 'node_modules'), 'dir');
+      // 600 days of order lines: more rows than Ask shows (500), so its row check would cut them.
+      const seedPath = join(projectRoot, 'seeds', 'seed.json');
+      const seed = JSON.parse(readFileSync(seedPath, 'utf8'));
+      seed.tables.order_lines.rows = Array.from({ length: 600 }, (_, index) => {
+        const id = `OL-${String(index + 1).padStart(4, '0')}`;
+        return { order_line_id: id, order_id: id.replace('OL', 'O'), customer_id: `C-${index % 9}`, region: ['US', 'CA'][index % 2], order_date: new Date(Date.UTC(2024, 0, 1 + index)).toISOString().slice(0, 10), net_amount: 10 + (index % 7), cost_amount: 5, margin_amount: 5 + (index % 7) };
+      });
+      writeFileSync(seedPath, `${JSON.stringify(seed, null, 2)}\n`);
+      execFileSync(process.execPath, [seedWarehouse, '--seed', seedPath, '--connector-root', connectorRoot, '--out', databasePath], { stdio: 'pipe' });
+      const port = await startLocalServer({ rootDir: projectRoot, projectRoot, executor, connection, preferredPort: 0, captureServer: (created) => { server = created; } });
+      const base = `http://127.0.0.1:${port}`;
+      const created = await request(base, '/api/app-builds', 'POST', { name: 'Revenue from Ask', goal: 'Daily revenue.', domain: 'commerce', authoringMode: 'manual', sourcePolicy: 'governed_only', template: 'blank', entrypoint: 'ask' });
+      expect(created.status, created.text).toBe(201);
+      const draft = created.body.draft;
+      // The SQL exactly as Ask returns it: its statement plus the one-row-more check.
+      const askSql = 'SELECT CAST(order_date AS DATE) AS day, SUM(net_amount) AS revenue\nFROM order_lines\nGROUP BY 1\nORDER BY 1\nLIMIT 501';
+      const added = await request(base, `/api/app-builds/${encodeURIComponent(draft.id)}/ask-results`, 'POST', {
+        expectedRevision: draft.revision, expectedProposalHash: draft.proposalHash, pageId: draft.pages[0]?.id,
+        title: 'Revenue by day', question: 'What is revenue by day?', answer: 'Revenue by day.', sql: askSql, visualization: 'line',
+      });
+      expect(added.status, added.text).toBe(201);
+      // A saved query draft in the project, not an App-local draft, and without Ask's row check.
+      expect(added.body.savedQuery?.path).toMatch(/blocks\/_drafts\/revenue-by-day\.dql$/);
+      const saved = readFileSync(join(projectRoot, added.body.savedQuery.path), 'utf8');
+      expect(saved).toContain('SUM(net_amount) AS revenue');
+      expect(saved).not.toContain('LIMIT 501');
+      expect(saved).not.toMatch(/status\s*=\s*"certified"/);
+      const next = added.body.draft;
+      const source = next.sources.find((candidate: any) => candidate.id === added.body.savedQuery.sourceId);
+      expect(source).toBeTruthy();
+      expect(next.sources.some((candidate: any) => candidate.kind === 'review_dql')).toBe(false);
+      // Its columns read with their warehouse types: the day is a time field.
+      const day = source.capabilities?.dataset?.fields?.find((field: any) => field.name === 'day');
+      expect(day).toMatchObject({ role: 'time' });
+      // A chart from its fields composes (it used to fail with APP_BUILD_SOURCE_DRIFT).
+      const composed = await request(base, `/api/app-builds/${encodeURIComponent(next.id)}/compose`, 'POST', {
+        mode: 'manual', expectedRevision: next.revision, expectedProposalHash: next.proposalHash,
+        selections: [{ sourceId: source.id, pageId: next.pages[0].id, view: 'chart', title: 'Revenue by month', query: { dimensions: [{ field: 'day', timeGrain: 'month' }], measures: [{ measure: 'revenue' }] } }],
+      });
+      expect(composed.status, composed.text).toBe(200);
+      // The answer's own tile reads every row (Ask's check would have stopped it at 501).
+      const run = await request(base, `/api/app-builds/${encodeURIComponent(next.id)}/dashboards/${encodeURIComponent(next.pages[0].id)}/run`, 'POST', { fullRun: true });
+      expect(run.status, run.text).toBe(200);
+      const askTile = run.body.tiles.find((tile: any) => tile.tileId === added.body.tileId);
+      expect(askTile.status, JSON.stringify(askTile).slice(0, 400)).toBe('ok');
+      expect(askTile.result.rowCount).toBe(600);
+      const monthly = run.body.tiles.find((tile: any) => tile.title === 'Revenue by month');
+      expect(monthly.status, JSON.stringify(monthly).slice(0, 400)).toBe('ok');
+      expect(monthly.result.rows.length).toBe(20);
+    } finally {
+      await new Promise<void>((done) => server ? server.close(() => done()) : done());
+      await executor.disconnect();
+      rmSync(projectRoot, { recursive: true, force: true });
+    }
+  }, 120_000);
+});
