@@ -324,6 +324,7 @@ import {
   isDbtExternalRelationName,
   readBlockVisualization,
   readBlockVisualizationSource,
+  checkCalculatedMetric,
 } from '@zlens/core';
 import {
   dashboardSemanticFiltersForTile,
@@ -34650,12 +34651,43 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
           return;
         }
         const body = await readJSON(req);
-        const { name, label, description, domain, sql, type, table, tags, ifAbsent } = body as {
+        const { name, label, description, domain, table, tags, ifAbsent, calculation } = body as {
           name: string; label: string; description: string; domain: string;
           sql: string; type: string; table: string; tags?: string[];
           /** Refuse to replace an existing metric of the same name. */
           ifAbsent?: boolean;
+          /**
+           * Opt-in: the metric is an aggregation of a calculation over the
+           * columns of one table (revenue = SUM(quantity * price)). The server
+           * parses it against the table's own columns and writes the SQL from
+           * the parse; a request without it is saved exactly as before.
+           */
+          calculation?: { aggregation?: string; expression?: string; nodeId?: string };
         };
+        let { sql, type } = body as { sql: string; type: string };
+        if (calculation !== undefined) {
+          const refuse = (message: string) => {
+            res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
+            res.end(serializeJSON({ error: message, code: 'METRIC_CALCULATION_INVALID' }));
+          };
+          const nodeId = typeof calculation?.nodeId === 'string' ? calculation.nodeId : '';
+          if (!nodeId || typeof calculation?.expression !== 'string' || typeof calculation?.aggregation !== 'string') {
+            refuse('A calculated metric needs its table, its aggregation and its calculation.');
+            return;
+          }
+          const detail = await nodeDetailWithColumns(projectSnapshot().snapshotId, nodeId);
+          if (!detail || !detail.relation || detail.relation !== table) {
+            refuse(`ZLens cannot read the columns of ${table || 'that table'}. Choose the table again.`);
+            return;
+          }
+          const checked = checkCalculatedMetric({ aggregation: calculation.aggregation, expression: calculation.expression, columns: detail.columns.map((column) => column.name), table: detail.relation });
+          if (!checked.ok) {
+            refuse(checked.message);
+            return;
+          }
+          sql = checked.sql;
+          type = checked.aggregation;
+        }
         if (!name || !sql || !type || !table) {
           res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
           res.end(serializeJSON({ error: 'name, sql, type, and table are required' }));
