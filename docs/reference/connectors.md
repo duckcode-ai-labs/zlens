@@ -642,6 +642,30 @@ over other metrics a ratio. Compiled queries read the base tables, so the role
 needs SELECT on them too. A metric over two tables, or private facts and
 metrics, are left out and named.
 
+It also reads each view's YAML (`SYSTEM$READ_YAML_FROM_SEMANTIC_VIEW`) and,
+for each metric, `SHOW SEMANTIC DIMENSIONS ... FOR METRIC`. All of these are
+metadata commands; no table is scanned.
+
+- A metric with `NON ADDITIVE BY` (an account balance, a stock level) is
+  imported as `metricType: semi_additive` with no table, so it is never
+  summed across the dimensions it does not add up across. Those dimensions
+  are kept in `typeParams.non_additive_by`. A ratio over such a metric carries
+  the same list.
+- Each metric keeps the dimensions it may be broken down by in
+  `typeParams.valid_dimensions`. These come from Snowflake's own list, or
+  from the view's structure when that command does not answer: the metric's
+  table and the tables it reaches many-to-one.
+- An imported metric answers as From Metrics. It is Certified only after a
+  person certifies a saved query built on it.
+- Left out and named, never guessed: window function metrics, level-of-detail
+  facts and metrics, metrics with a `USING` path, ASOF and range joins,
+  relationships whose referenced columns are not a key (possibly
+  many-to-many), SQL-query logical tables, view-level metrics over several
+  tables, and any property or object kind the importer does not read.
+  Verified queries and custom instructions are not imported.
+- When the YAML cannot be read, the import says that `NON ADDITIVE BY` was
+  not checked.
+
 **Driver version.** ZLens installs `snowflake-sdk` 3.x. A project on 1.x
 keeps working; `zlens doctor` says so and how to move to 3.x, which is needed
 to sign in by workload identity, a token file or a programmatic access token.

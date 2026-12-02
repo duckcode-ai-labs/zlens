@@ -19,6 +19,8 @@ import {
   type SemanticLayerProviderConfig,
   type SemanticSourceMetadata,
   type SnowflakeQueryExecutor,
+  type SnowflakeSemanticProviderOptions,
+  type SnowflakeViewReport,
   resolveRepoSource,
   semanticDimensionReference,
 } from '@zlens/core';
@@ -46,15 +48,21 @@ export interface SemanticImportManifest {
     branch?: string;
     subPath?: string;
     connection?: string;
+    /** Snowflake: the views a person chose, so a sync imports the same ones. Absent: every view listed. */
+    views?: Array<{ database: string; schema: string; name: string }>;
   };
   warnings: string[];
   generatedFiles: string[];
   objects: SemanticImportManifestObject[];
+  /** Snowflake: per view, what it gave the model, what was left out and why, and which checks ran. */
+  snowflake?: { views: SnowflakeViewReport[] };
 }
 
 export interface SemanticImportResult {
   manifest: SemanticImportManifest;
   counts: Record<SemanticImportManifestObject['kind'], number>;
+  /** Views not written because a file of the same name already exists and no import wrote it (`onConflict: 'skip_view'`). */
+  skippedViews?: Array<{ view: string; filePath: string }>;
 }
 
 export interface SemanticImportPreview {
@@ -126,25 +134,26 @@ export async function performSemanticImport(opts: {
   provider: 'dbt' | 'cubejs' | 'snowflake';
   sourceConfig: SemanticLayerProviderConfig;
   executeQuery?: SnowflakeQueryExecutor;
+  /** Snowflake: which views, and whether to read Snowflake again rather than the one-hour cache. */
+  snowflake?: SnowflakeSemanticProviderOptions;
+  /**
+   * What to do when a file the import would write exists and no import wrote it: `error` (the default, as
+   * before) stops the import; `skip_view` leaves out every object of that Snowflake view and says so.
+   */
+  onConflict?: 'error' | 'skip_view';
 }): Promise<SemanticImportResult> {
   const targetProjectRoot = resolve(opts.targetProjectRoot);
   const previousManifest = loadSemanticImportManifest(targetProjectRoot);
   const previousManaged = new Set(previousManifest?.generatedFiles ?? []);
 
   const source = resolveImportSource(opts.targetProjectRoot, opts.sourceConfig);
-  const layer = await loadLayerForImport(opts.provider, source.localPath, source.config, opts.executeQuery);
-  const warnings = [...source.warnings, ...collectImportWarnings(opts.provider, layer)];
+  const loaded = await loadLayerForImportWithReport(opts.provider, source.localPath, source.config, opts.executeQuery, opts.snowflake);
+  const layer = loaded.layer;
+  const warnings = [...source.warnings, ...collectImportWarnings(opts.provider, layer), ...(loaded.notes ?? [])];
   const objects = collectObjects(layer);
 
   const generatedFiles: string[] = [];
   const manifestObjects: SemanticImportManifestObject[] = [];
-
-  for (const relPath of previousManaged) {
-    const absPath = join(targetProjectRoot, relPath);
-    if (existsSync(absPath)) {
-      rmSync(absPath, { force: true });
-    }
-  }
 
   // dbt declares an entity in every semantic model that uses it (primary in
   // one, foreign in the others). A name declared more than once is written per
@@ -153,18 +162,60 @@ export async function performSemanticImport(opts: {
   for (const object of objects) {
     if (object.kind === 'entity') entityNameCounts.set(object.name, (entityNameCounts.get(object.name) ?? 0) + 1);
   }
-  for (const object of objects) {
+  const planFor = (object: (typeof objects)[number]) => {
     const normalizedDomain = normalizeDomain(object.domain);
     const registryReference = object.kind === 'dimension' || object.kind === 'time_dimension'
       ? semanticDimensionReference(object)
       : object.kind === 'entity' && (entityNameCounts.get(object.name) ?? 0) > 1 && object.cube
         ? `${object.cube}.${object.name}`
         : object.name;
-    const filePath = buildSemanticFilePath(object.kind, normalizedDomain, registryReference);
-    const absPath = join(targetProjectRoot, filePath);
-    if (existsSync(absPath) && !previousManaged.has(filePath)) {
-      throw new Error(`Import conflict: ${filePath} already exists and is not managed by semantic import.`);
+    return { object, normalizedDomain, registryReference, filePath: buildSemanticFilePath(object.kind, normalizedDomain, registryReference) };
+  };
+  /**
+   * The files that would replace a file no import wrote (or that this import would write twice), in write order.
+   * Checked before anything is removed or written, so a stopped import leaves the project as it was.
+   */
+  const clashesOf = (plan: Array<ReturnType<typeof planFor>>) => {
+    const planned = new Set<string>();
+    const clashes: Array<ReturnType<typeof planFor>> = [];
+    for (const entry of plan) {
+      if ((existsSync(join(targetProjectRoot, entry.filePath)) || planned.has(entry.filePath)) && !previousManaged.has(entry.filePath)) clashes.push(entry);
+      planned.add(entry.filePath);
     }
+    return clashes;
+  };
+  let plan = objects.map(planFor);
+
+  // A Snowflake view whose files would replace files no import wrote is left out whole, never half written.
+  const skippedViews: NonNullable<SemanticImportResult['skippedViews']> = [];
+  if (opts.onConflict === 'skip_view' && opts.provider === 'snowflake') {
+    const clashing = new Map<string, string>();
+    for (const entry of clashesOf(plan)) {
+      const view = snowflakeViewOf(entry.object.source);
+      if (view && !clashing.has(view)) clashing.set(view, entry.filePath);
+    }
+    if (clashing.size > 0) {
+      plan = plan.filter((entry) => !clashing.has(snowflakeViewOf(entry.object.source) ?? ''));
+      for (const [view, filePath] of clashing) {
+        skippedViews.push({ view, filePath });
+        warnings.push(`${view}: left out, because ${filePath} already exists in this project and no import wrote it`);
+      }
+    }
+  }
+  const clash = clashesOf(plan)[0];
+  if (clash) {
+    throw new Error(`Import conflict: ${clash.filePath} already exists and is not managed by semantic import.`);
+  }
+
+  for (const relPath of previousManaged) {
+    const absPath = join(targetProjectRoot, relPath);
+    if (existsSync(absPath)) {
+      rmSync(absPath, { force: true });
+    }
+  }
+
+  for (const { object, normalizedDomain, registryReference, filePath } of plan) {
+    const absPath = join(targetProjectRoot, filePath);
     mkdirSync(dirname(absPath), { recursive: true });
     writeFileSync(absPath, serializeSemanticObject(object), 'utf-8');
     generatedFiles.push(filePath);
@@ -192,10 +243,14 @@ export async function performSemanticImport(opts: {
       branch: opts.sourceConfig.branch,
       subPath: opts.sourceConfig.subPath,
       connection: opts.sourceConfig.connection,
+      ...(opts.provider === 'snowflake' && opts.snowflake?.views?.length
+        ? { views: opts.snowflake.views.map((view) => ({ database: view.database, schema: view.schema, name: view.name })) }
+        : {}),
     },
     warnings,
     generatedFiles: [...generatedFiles, MANIFEST_RELATIVE_PATH],
     objects: manifestObjects,
+    ...(loaded.reports ? { snowflake: { views: loaded.reports } } : {}),
   };
 
   const manifestPath = join(targetProjectRoot, MANIFEST_RELATIVE_PATH);
@@ -206,7 +261,15 @@ export async function performSemanticImport(opts: {
   return {
     manifest,
     counts: countObjects(manifestObjects),
+    ...(skippedViews.length ? { skippedViews } : {}),
   };
+}
+
+/** The Snowflake view an imported object came from (`DATABASE.SCHEMA.VIEW`), from its source id `"DB"."SCHEMA"."VIEW".NAME`. */
+function snowflakeViewOf(source: SemanticSourceMetadata | undefined): string | undefined {
+  if (source?.provider !== 'snowflake') return undefined;
+  const match = /^"((?:[^"]|"")*)"\."((?:[^"]|"")*)"\."((?:[^"]|"")*)"/.exec(source.objectId);
+  return match ? [match[1], match[2], match[3]].map((part) => part!.replace(/""/g, '"')).join('.') : undefined;
 }
 
 export function syncSemanticImport(opts: {
@@ -230,6 +293,7 @@ export function syncSemanticImport(opts: {
     provider: manifest.provider,
     sourceConfig,
     executeQuery: opts.executeQuery,
+    ...(manifest.provider === 'snowflake' && manifest.source.views?.length ? { snowflake: { views: manifest.source.views } } : {}),
   });
 }
 
@@ -863,7 +927,8 @@ export async function computeSyncDiff(opts: {
 
   const targetProjectRoot = resolve(opts.targetProjectRoot);
   const source = resolveImportSource(targetProjectRoot, sourceConfig);
-  const layer = await loadLayerForImport(manifest.provider, source.localPath, source.config, opts.executeQuery);
+  const { layer } = await loadLayerForImportWithReport(manifest.provider, source.localPath, source.config, opts.executeQuery,
+    manifest.provider === 'snowflake' && manifest.source.views?.length ? { views: manifest.source.views } : undefined);
   const newObjects = collectObjects(layer);
 
   const newById = new Map(
@@ -938,16 +1003,29 @@ async function loadLayerForImport(
   config: SemanticLayerProviderConfig,
   executeQuery?: SnowflakeQueryExecutor,
 ): Promise<SemanticLayer> {
+  return (await loadLayerForImportWithReport(provider, sourceRoot, config, executeQuery)).layer;
+}
+
+/** The layer, and for Snowflake what each view gave and left out (the provider's notes are the import's warnings). */
+async function loadLayerForImportWithReport(
+  provider: 'dbt' | 'cubejs' | 'snowflake',
+  sourceRoot: string,
+  config: SemanticLayerProviderConfig,
+  executeQuery?: SnowflakeQueryExecutor,
+  snowflake?: SnowflakeSemanticProviderOptions,
+): Promise<{ layer: SemanticLayer; reports?: SnowflakeViewReport[]; notes?: string[] }> {
   if (provider === 'dbt') {
-    return new DbtProvider().load({ ...config, provider }, sourceRoot);
+    return { layer: new DbtProvider().load({ ...config, provider }, sourceRoot) };
   }
   if (provider === 'cubejs') {
-    return new CubejsProvider().load({ ...config, provider }, sourceRoot);
+    return { layer: new CubejsProvider().load({ ...config, provider }, sourceRoot) };
   }
   if (!executeQuery) {
     throw new Error('Snowflake semantic import requires an active query executor.');
   }
-  return new SnowflakeSemanticProvider(executeQuery).loadAsync({ ...config, provider }, sourceRoot);
+  const snowflakeProvider = new SnowflakeSemanticProvider(executeQuery, snowflake);
+  const layer = await snowflakeProvider.loadAsync({ ...config, provider }, sourceRoot);
+  return { layer, reports: snowflakeProvider.reports, notes: snowflakeProvider.notes };
 }
 
 function collectObjects(layer: SemanticLayer): Array<
