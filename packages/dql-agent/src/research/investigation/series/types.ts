@@ -115,7 +115,8 @@ export type ForecastMethodIdV1 =
   | 'seasonal_naive_drift'
   | 'holt_winters_additive'
   | 'damped_trend_smoothing'
-  | 'snowflake_forecast';
+  /** A model run outside this module and passed in, scored by the same backtest. */
+  | 'outside_model';
 
 /** How one candidate did in the rolling-origin backtest. */
 export interface ForecastCandidateScoreV1 {

@@ -24,6 +24,33 @@ export interface ForecastCandidateV1 {
 }
 
 /**
+ * A candidate from forecasts an outside model already made, such as a
+ * Snowpark Python procedure: `runs` maps each training end (the last period
+ * it trained on, `YYYY-MM-DD`) to its forecasts after it. Run the model from
+ * exactly the origins `planForecast` names, plus once on the full history.
+ * An origin with no run leaves the candidate out of the comparison, with the
+ * reason, so an outside model is never shown without the same backtest and
+ * range as the built-in ones.
+ */
+export function precomputedForecastCandidate(options: {
+  label: string;
+  /** The fewest history points the outside model forecasts from. */
+  minTraining: number;
+  id?: ForecastMethodIdV1;
+  runs: ReadonlyMap<string, readonly number[]>;
+}): ForecastCandidateV1 {
+  return {
+    id: options.id ?? 'outside_model',
+    label: options.label,
+    minTraining: options.minTraining,
+    forecast: (_training, horizon, lastPeriod) => {
+      const values = options.runs.get(lastPeriod);
+      return values && values.length >= horizon ? { values: values.slice(0, horizon) } : undefined;
+    },
+  };
+}
+
+/**
  * The origins tested, as training lengths: each forecasts the `horizon`
  * periods after the first `length` points. The latest is the last origin
  * whose whole horizon is known; at most `maxOrigins` of them, the latest.

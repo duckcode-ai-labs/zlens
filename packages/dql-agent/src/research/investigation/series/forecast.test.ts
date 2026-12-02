@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { verifyAskNarration } from '../../../ask-result-narration.js';
 import { forecastSeries, planForecast } from './forecast.js';
 import { FORECAST_LINE_SENTENCES } from './label-lines.js';
-import { precomputedForecastCandidate } from './snowflake-forecast.js';
+import { precomputedForecastCandidate } from './backtest.js';
 import type { ForecastAnsweredV1, ForecastResultV1, SeriesInputV1 } from './types.js';
 
 function random(seed: number): () => number {
@@ -220,16 +220,18 @@ describe('forecast: what it says', () => {
 });
 
 describe('forecast: outside candidates go through the same backtest', () => {
+  const outside = (runs: ReadonlyMap<string, readonly number[]>) => precomputedForecastCandidate({ label: 'an outside model', minTraining: 12, runs });
+
   it('a candidate that forecasts every origin is scored like the built-ins and can win', () => {
     const values = trendingSeason(60, 9);
     const input = monthly(values);
     const plan = planForecast(input);
     if (!plan.ok) throw new Error('expected a plan');
-    // A stand-in for Snowflake FORECAST that happens to know the next value.
+    // A stand-in for an outside model (a Snowpark procedure, say) that happens to know the next value.
     const runs = new Map(plan.plan.origins.map((origin) => [origin.lastPeriod, [values[origin.trainingLength]!]]));
     runs.set('2019-12-01', [1555]);
-    const result = answered(forecastSeries({ ...input, extraCandidates: [precomputedForecastCandidate({ runs })] }));
-    expect(result).toMatchObject({ labelLine: 'forecast_backtested', method: { id: 'snowflake_forecast', label: 'Snowflake FORECAST' } });
+    const result = answered(forecastSeries({ ...input, extraCandidates: [outside(runs)] }));
+    expect(result).toMatchObject({ labelLine: 'forecast_backtested', method: { id: 'outside_model', label: 'an outside model' } });
     expect(result.points[0]!.value).toBe(1555);
   });
 
@@ -241,14 +243,14 @@ describe('forecast: outside candidates go through the same backtest', () => {
     // Misses that are small but each larger than every one before: the least
     // error of all, yet a range cut from earlier misses never holds.
     const runs = new Map(plan.plan.origins.map((origin, index) => [origin.lastPeriod, [values[origin.trainingLength]! - 0.1 * (index + 1)]]));
-    const result = answered(forecastSeries({ ...input, extraCandidates: [precomputedForecastCandidate({ runs })] }));
+    const result = answered(forecastSeries({ ...input, extraCandidates: [outside(runs)] }));
     expect(result).toMatchObject({
       labelLine: 'baseline_forecast', method: { id: 'seasonal_naive' },
       baselineReason: 'model_range_did_not_hold', lineSentence: FORECAST_LINE_SENTENCES.baseline_model_range_did_not_hold,
     });
-    const outside = result.backtest.candidates.find((candidate) => candidate.id === 'snowflake_forecast')!;
-    expect(outside.skill!).toBeGreaterThan(0.5);
-    expect(outside.held).toBe(0);
+    const scored = result.backtest.candidates.find((candidate) => candidate.id === 'outside_model')!;
+    expect(scored.skill!).toBeGreaterThan(0.5);
+    expect(scored.held).toBe(0);
     expect(result.checks.filter((check) => check.id === 'beats_baseline').map((check) => check.status)).toEqual(['passed']);
     expect(result.checks.find((check) => check.id === 'range_held' && check.status === 'failed')?.reason).toMatch(/under the 70% a 80% range needs, so the baseline is shown/);
     expect(result.facts.find((fact) => fact.kind === 'forecast_backtest')?.details).toMatchObject({ baselineReason: 'model_range_did_not_hold' });
@@ -260,7 +262,7 @@ describe('forecast: outside candidates go through the same backtest', () => {
     const plan = planForecast(input);
     if (!plan.ok) throw new Error('expected a plan');
     const runs = new Map(plan.plan.origins.map((origin) => [origin.lastPeriod, [values[origin.trainingLength]!]]));
-    const result = answered(forecastSeries({ ...input, extraCandidates: [precomputedForecastCandidate({ runs })] }));
+    const result = answered(forecastSeries({ ...input, extraCandidates: [outside(runs)] }));
     expect(result.backtest.tested).toBeLessThan(8);
     expect(result).toMatchObject({ labelLine: 'baseline_forecast', baselineReason: 'model_range_not_checked' });
     expect(result.lineSentence).toBeUndefined();
@@ -268,10 +270,10 @@ describe('forecast: outside candidates go through the same backtest', () => {
 
   it('a candidate missing an origin is left out, with the reason', () => {
     const input = monthly(trendingSeason(60, 10));
-    const result = answered(forecastSeries({ ...input, extraCandidates: [precomputedForecastCandidate({ runs: new Map([['2019-12-01', [1]]]) })] }));
-    const outside = result.backtest.candidates.find((candidate) => candidate.id === 'snowflake_forecast');
-    expect(outside?.skipped).toMatch(/gave no forecast from the history up to/);
-    expect(result.method.id).not.toBe('snowflake_forecast');
+    const result = answered(forecastSeries({ ...input, extraCandidates: [outside(new Map([['2019-12-01', [1]]]))] }));
+    const scored = result.backtest.candidates.find((candidate) => candidate.id === 'outside_model');
+    expect(scored?.skipped).toMatch(/gave no forecast from the history up to/);
+    expect(result.method.id).not.toBe('outside_model');
   });
 
   it('the plan names the origins an outside model must run from: the latest 36, each with its whole horizon known', () => {

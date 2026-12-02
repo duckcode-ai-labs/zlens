@@ -41,7 +41,11 @@ export interface ForecastInputV1 extends SeriesInputV1 {
   level?: number;
   /** The baseline adds the average change from one season to the next. */
   baselineDrift?: boolean;
-  /** More candidates scored by the same backtest, such as Snowflake FORECAST through its adapter. Never added by default. */
+  /**
+   * More candidates scored by the same backtest: forecasts an outside model
+   * made from the plan's origins (`precomputedForecastCandidate`). Never added
+   * by default.
+   */
   extraCandidates?: ForecastCandidateV1[];
   /** Test at most this many origins (fewer than 36 when each one is costly to run). */
   maxOrigins?: number;
@@ -99,7 +103,8 @@ export interface ForecastPlanV1 {
 /**
  * Everything decided before any candidate runs: the history, the floors,
  * the level-shift check, and the origins. A caller that runs an outside
- * model (Snowflake FORECAST) runs it from exactly these origins.
+ * model (a Snowpark Python procedure, say) runs it from exactly these
+ * origins and passes the forecasts back as a candidate.
  */
 export function planForecast(input: ForecastInputV1): { ok: true; plan: ForecastPlanV1 } | { ok: false; refusal: SeriesRefusedV1 } {
   const horizon = input.horizon ?? 1;
