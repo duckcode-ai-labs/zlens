@@ -47,6 +47,8 @@ import { appTrustSummary, type AppTrustSummary, type ReaderTrustItem, type Reade
 import { dashboardTileFilterChoice, isDashboardNarrativeTile } from '@zlens/core/apps/filter-reach';
 import { plainDescription, ReaderTrustBadge, TrustLensBar } from './ReaderTrust';
 import { DriverPanel, DriverView } from './DriverView';
+import { ForecastView, UnusualMarkerNote } from './ForecastView';
+import { withUnusualMarker } from './unusual-marker';
 import { StoryView, storyEditionSummary } from './StoryView';
 import { SnapshotExportMenu, type SnapshotFormat } from './SnapshotExportMenu';
 import { PageAlertsMenu } from './PageAlertsMenu';
@@ -1369,7 +1371,7 @@ export function DashboardRenderer({
             <>
               {/* A read-only link can export what it sees, but not share on or set alerts. */}
               {readOnlyLink ? null : <ShareLinkMenu appId={appId} pageId={dashboard.id} />}
-              {readOnlyLink ? null : <PageAlertsMenu appId={appId} dashboardId={dashboard.id} runId={run && !run.partial && !run.incomplete ? run.runId : null} catalog={runCatalog} />}
+              {readOnlyLink ? null : <PageAlertsMenu appId={appId} dashboardId={dashboard.id} runId={run && !run.partial && !run.incomplete ? run.runId : null} catalog={runCatalog} items={dashboard.layout.items} />}
               <SnapshotExportMenu disabledReason={snapshotBlockedReason} onExport={exportSnapshot} />
             </>
           )}
@@ -1683,8 +1685,8 @@ export function dashboardTileFilterNotices(input: {
   const viewerIgnored = input.tile?.status === 'ok' && input.tile.tileType !== 'text'
     ? [...viewerIds].filter((filterId) => !serverApplied.has(filterId)).map(label)
     : [];
-  // Driver tiles run Dataset comparisons with the same page filters.
-  if (input.item.query || input.item.driver) {
+  // Driver and forecast tiles run Dataset queries with the same page filters.
+  if (input.item.query || input.item.driver || input.item.forecast) {
     return { unfilteredNotice: tileUnfilteredNotice(viewerIgnored), datasetUnboundNotices };
   }
   const report = input.tile?.filterReport;
@@ -2890,6 +2892,10 @@ export function TileBody({
   if (tile.tileType === 'driver' && tile.driver) {
     return <div style={{ width: '100%', overflow: 'auto' }}><DriverView analysis={tile.driver} compact={Boolean(item.h && item.h <= 4)} /></div>;
   }
+  // A forecast tile (advanced analytics); "not available here" where it is switched off.
+  if (tile.tileType === 'forecast' && tile.forecast) {
+    return <div style={{ width: '100%', overflow: 'auto' }}><ForecastView forecast={tile.forecast} compact={Boolean(item.h && item.h <= 4)} /></div>;
+  }
   if (!tile.result) {
     return tile.tileType === 'aiPin' && tile.aiPin
       ? <AiPinSummary pin={tile.aiPin} themeMode={themeMode} />
@@ -2906,7 +2912,10 @@ export function TileBody({
     </div>;
   }
 
-  const chartConfig = { ...mergeDashboardTileChartConfig(item, tile.chartConfig as CellChartConfig | undefined), ...(tooltipFooter ? { tooltipFooter } : {}) };
+  const baseChartConfig = { ...mergeDashboardTileChartConfig(item, tile.chartConfig as CellChartConfig | undefined), ...(tooltipFooter ? { tooltipFooter } : {}) };
+  // The "unusual" marker (advanced analytics): the server checks the line only
+  // where it is switched on, and an unusual latest period gets a dated note.
+  const chartConfig = item.unusual && tile.unusual ? withUnusualMarker(baseChartConfig, tile.unusual) : baseChartConfig;
   const chart = String(chartConfig.chart ?? tile.viz?.type ?? '').toLowerCase();
   const hierarchy = tile.dataset?.hierarchy;
   const hierarchyCandidates = (hierarchy?.candidates ?? []).filter((candidate) => rowValueExists(displayResult.rows, candidate.fromAlias));
@@ -3021,6 +3030,15 @@ export function TileBody({
       ) : null}
     </div>
   ) : null;
+  // The "unusual" marker's note sits under the chart (advanced analytics only).
+  if (item.unusual && tile.unusual?.status === 'checked') {
+    dataView = (
+      <div style={{ width: '100%', alignSelf: 'stretch', display: 'flex', flexDirection: 'column', gap: 6, minHeight: 0, flex: 1 }}>
+        <div style={{ flex: '1 1 0', minHeight: 0, display: 'flex' }}>{dataView}</div>
+        <UnusualMarkerNote check={tile.unusual} />
+      </div>
+    );
+  }
   return tile.tileType === 'aiPin' && tile.aiPin
     ? <AiPinSummary pin={tile.aiPin} themeMode={themeMode} dataView={dataView} />
     : <>{dataView}{hierarchyAction}{detailAction}</>;

@@ -165,7 +165,7 @@ function ownRuntimePageRunner(
   };
   return {
     close,
-    async run(appId, dashboardId) {
+    async run(appId, dashboardId, options) {
       active += 1;
       try {
         if (closing) await closing;
@@ -175,7 +175,8 @@ function ownRuntimePageRunner(
           throw error;
         });
         const handle = await runtime;
-        return await createRuntimePageRunner(handle.url)(appId, dashboardId);
+        const runner = createRuntimePageRunner(handle.url);
+        return await (options ? runner(appId, dashboardId, options) : runner(appId, dashboardId));
       } finally {
         active -= 1;
         if (closeWhenIdle && active === 0 && runtime) {

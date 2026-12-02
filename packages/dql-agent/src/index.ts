@@ -303,8 +303,18 @@ export {
   driverTotalTileId,
   driverDimensionTileId,
   isDriverExecutionTileId,
+  planForecastTile,
+  foldForecastTile,
+  unavailableForecastTile,
+  checkTileUnusual,
+  completeForecastPoints,
+  forecastUnitFromColumnsMeta,
+  FORECAST_PERIOD_ALIAS,
+  FORECAST_VALUE_ALIAS,
 } from './datasets/index.js';
 export type {
+  ForecastTilePlan,
+  ForecastTilePlanResult,
   DriverAnalysisV1,
   DriverDimensionV1,
   DriverMemberV1,

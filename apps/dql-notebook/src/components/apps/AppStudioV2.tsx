@@ -4,7 +4,7 @@ import {
   Activity, AlertTriangle, Archive, ArrowLeft, ArrowRight, BarChart3, Blocks, Bot, Check, ChevronDown, Code2, Copy, Database, FileText, Filter,
   Gauge, Heading, Info, LayoutDashboard, LayoutGrid, LineChart, Monitor, MoreHorizontal, PanelRight,
   Play, Plus, Redo2, ScatterChart, Search, Settings2, ShieldCheck, Smartphone, Sparkles, Table2,
-  Trash2, Type, Undo2, Upload, X,
+  Trash2, TrendingUp, Type, Undo2, Upload, X,
 } from 'lucide-react';
 import {
   api, DqlApiError,
@@ -66,6 +66,11 @@ import { CanvasPageFrame, type CanvasFrameEditing } from './CanvasPageFrame';
 import { checkCanvasHtml, insertCanvasNodes, parseCanvasHtml, serializeCanvasNodes, type CanvasNode } from '@zlens/core/apps/canvas-page';
 import { buildStoryBindingCatalog, type StoryBindingTileInput } from '@zlens/core/apps/story-bindings';
 import { DriverTileSettings } from './builder/DriverTileSettings';
+import { ForecastTileSettings, UnusualMarkerSetting } from './builder/ForecastTileSettings';
+import { ForecastView, UnusualMarkerNote } from './ForecastView';
+import { canMarkUnusual, forecastDefinitionFor, forecastTileId } from './forecast-authoring';
+import { withUnusualMarker } from './unusual-marker';
+import { useAdvancedAnalytics } from '../agent/advanced-analytics-mode';
 import { driverProbeFor, filtersForNewDriverTile } from './driver-probe';
 import {
   CANVAS_COLUMNS,
@@ -735,6 +740,8 @@ export function AppStudioV2({
   const [studioView, setStudioView] = useState<'edit' | 'view'>('edit');
   /** The tile whose ⋯ menu is open. */
   const [tileMenuId, setTileMenuId] = useState<string | null>(null);
+  // Forecast tiles and the "unusual" marker: only where advanced analytics is switched on.
+  const advancedAnalytics = useAdvancedAnalytics();
   /** App-level settings (decision, source policy, review tasks) open in the right column. */
   const [settingsOpen, setSettingsOpen] = useState(false);
   /** A tile being built from fields; it lives on the canvas until added or cancelled. */
@@ -2501,6 +2508,43 @@ export function AppStudioV2({
     }
   };
 
+  /**
+   * A forecast tile (advanced analytics) for a chart over time: its measure by
+   * its date, one period ahead with an 80% range, next to the chart. It joins
+   * the filters its source chart is listed in, like a driver tile.
+   */
+  const addForecastTile = async (tileId: string) => {
+    if (!activePage || !advancedAnalytics) return;
+    const source = activePage.layout.items.find((item) => item.i === tileId);
+    const definition = source ? forecastDefinitionFor(source) : null;
+    if (!source || !definition) return;
+    const id = forecastTileId(tileId, new Set(activePage.layout.items.map((item) => item.i)));
+    const settled = settleGridLayout(activePage.layout.items, CANVAS_COLUMNS);
+    const spot = firstFreeGridCell(settled, 6, 6, CANVAS_COLUMNS);
+    const tile: AppStudioBuildDraft['pages'][number]['layout']['items'][number] = {
+      i: id,
+      x: spot.x,
+      y: spot.y,
+      w: 6,
+      h: 6,
+      sourceId: source.sourceId,
+      ...(source.sourceRevision ? { sourceRevision: source.sourceRevision } : {}),
+      ...(source.filterBindings ? { filterBindings: source.filterBindings } : {}),
+      // A forecast is never certified (D4): it takes no trust stamp from its source.
+      ...(source.sourceClass ? { sourceClass: source.sourceClass } : {}),
+      forecast: definition,
+      viz: { type: 'line' },
+      title: `${source.title || 'This'}: forecast`,
+    };
+    const filterUpdates = filtersForNewDriverTile(activePage.filters, tileId, id)
+      .map((filter) => ({ type: 'set_filter' as const, pageId: activePage.id, filter }));
+    const next = await mutate([{ type: 'add_tile', pageId: activePage.id, tile }, ...filterUpdates]);
+    if (next) {
+      setSelectedTileId(id);
+      setSavedMessage('Forecast tile added');
+    }
+  };
+
   const removeTile = async (tileId: string) => {
     if (!activePage) return;
     const next = await mutate([{ type: 'remove_tile', pageId: activePage.id, tileId }]);
@@ -4085,6 +4129,7 @@ export function AppStudioV2({
                         {tileAiAvailable && tile.sourceId && tile.query ? <button type="button" role="menuitem" onClick={() => askAiAboutTile(tile.i)}><Sparkles size={14} /> {editing ? 'Change with AI' : 'Ask about this tile'}</button> : null}
                         {editing ? <button type="button" role="menuitem" onClick={() => { setSelectedTileId(tile.i); setTileMenuId(null); setCopilotOpen(false); }}><Settings2 size={14} /> Tile settings</button> : null}
                         {editing && driverProbeFor(tile, previewRun?.tiles.find((item) => item.tileId === tile.i)) ? <button type="button" role="menuitem" onClick={() => { setTileMenuId(null); void addDriverTile(tile.i); }}><Activity size={14} /> Explain the latest change</button> : null}
+                        {editing && advancedAnalytics && !tile.forecast && forecastDefinitionFor(tile) ? <button type="button" role="menuitem" onClick={() => { setTileMenuId(null); void addForecastTile(tile.i); }}><TrendingUp size={14} /> Add a forecast</button> : null}
                         {editing ? <button type="button" role="menuitem" onClick={() => { setTileMenuId(null); void duplicateTile(tile.i); }}><Copy size={14} /> Duplicate <kbd>{modifierKeyLabel()}D</kbd></button> : null}
                         {editing ? <><hr /><button type="button" role="menuitem" className="danger" onClick={() => { setTileMenuId(null); void removeTile(tile.i); }}><Trash2 size={14} /> Remove tile <kbd>Del</kbd></button></> : null}
                       </div> : null}
@@ -5070,11 +5115,14 @@ export function ComponentInspector({ initialTab = 'data', tile, run, trust, page
     ? datasetTileVisualizationCompatibility(tile.query, tile.viz.type)
     : undefined;
   const driverTile = Boolean(tile.driver);
-  const dataTile = !tile.text && !driverTile;
+  // A forecast tile (advanced analytics) has its own settings, like a driver tile.
+  const forecastTile = Boolean(tile.forecast);
+  const advancedAnalytics = useAdvancedAnalytics();
+  const dataTile = !tile.text && !driverTile && !forecastTile;
   const rowCount = run?.status === 'ok' ? run.result?.rowCount ?? run.result?.rows.length ?? 0 : undefined;
   return <div className="inspector-body">
     <section className="inspector-title"><label htmlFor={`tile-title-${tile.i}`}>Title</label><input id={`tile-title-${tile.i}`} value={title} onChange={(event) => setTitle(event.target.value)} onBlur={() => { if (title.trim() !== (tile.title ?? '')) onUpdate({ title: title.trim() }); }} /></section>
-    {dataTile || driverTile ? <section className="inspector-docs">
+    {dataTile || driverTile || forecastTile ? <section className="inspector-docs">
       <label htmlFor={`tile-description-${tile.i}`}>Description</label>
       {/* An empty string clears the field: a missing key would leave the old text in the draft. */}
       <textarea id={`tile-description-${tile.i}`} rows={2} maxLength={2000} placeholder="What this shows and how to read it" value={description} onChange={(event) => setDescription(event.target.value)} onBlur={() => { if (description.trim() !== (tile.description ?? '')) onUpdate({ description: description.trim() }); }} />
@@ -5084,7 +5132,8 @@ export function ComponentInspector({ initialTab = 'data', tile, run, trust, page
     </section> : null}
     {dataTile ? <div className="inspector-tabs" role="tablist" aria-label="Tile settings">{([['data', 'Data'], ['visual', 'Visual'], ['interactions', 'Interactions']] as const).map(([id, label]) => <button key={id} type="button" role="tab" aria-selected={tab === id} className={tab === id ? 'on' : ''} onClick={() => setTab(id)}>{label}</button>)}</div> : null}
     {driverTile && tile.driver ? <DriverTileSettings driver={tile.driver} disabled={disabled} onChange={(driver) => onUpdate({ driver })} /> : null}
-    {!dataTile && !driverTile ? <>
+    {forecastTile && tile.forecast ? <ForecastTileSettings forecast={tile.forecast} available={advancedAnalytics} disabled={disabled} onChange={(forecast) => onUpdate({ forecast })} /> : null}
+    {!dataTile && !driverTile && !forecastTile ? <>
     {tile.text ? <section><label>Content</label><textarea rows={7} value={markdown} onChange={(event) => setMarkdown(event.target.value)} onBlur={() => { if (markdown !== tile.text?.markdown) onUpdate({ text: { markdown } }); }} /><small className="field-help">Safe Markdown only. Executable HTML and JavaScript are not supported.</small></section> : null}
     <section><label>Responsive size</label><div className="size-buttons">{[['Compact', 3, 2], ['Standard', 6, 4], ['Wide', 12, 4], ['Tall', 6, 7]].map(([label, w, h]) => <button key={label} type="button" onClick={() => onUpdate({ w: Number(w), h: Number(h) })}>{label}</button>)}</div></section>
     </> : null}
@@ -5094,6 +5143,7 @@ export function ComponentInspector({ initialTab = 'data', tile, run, trust, page
     {tile.semantic && !tile.query ? <section className="dataset-reusable-block"><strong>Convert to a field query</strong><p>Preview an exact field-query mapping for this legacy semantic tile. ZLens runs both paths in one fresh read scope before it can apply the change. The original semantic payload is retained as provenance; this does not certify the source.</p><button type="button" disabled={disabled || previewingLegacySemanticConversion || acceptingLegacySemanticConversion} onClick={onPreviewLegacySemanticConversion}>{previewingLegacySemanticConversion ? 'Proving conversion…' : 'Preview Dataset conversion'}</button>{semanticTileConversionPreview ? <div className="dataset-review-replacement"><small>Mapped source: {semanticTileConversionPreview.candidate.sourceId}</small><small>Mapped query: {semanticTileConversionPreview.candidate.query.measures.map((measure) => measure.measure).join(', ')}{semanticTileConversionPreview.candidate.query.dimensions.length ? ` by ${semanticTileConversionPreview.candidate.query.dimensions.map((dimension) => dimension.field).join(', ')}` : ''}</small><button type="button" disabled={disabled || previewingLegacySemanticConversion || acceptingLegacySemanticConversion} onClick={onAcceptLegacySemanticConversion}>{acceptingLegacySemanticConversion ? 'Rechecking and applying…' : 'Apply Dataset conversion'}</button></div> : <small>Preview first. Unsupported bindings, source drift, or an incomplete comparison stay with the original semantic tile.</small>}</section> : null}
     </> : null}
     {dataTile && tab === 'visual' ? <>
+    {advancedAnalytics && canMarkUnusual(tile) ? <UnusualMarkerSetting marker={tile.unusual} disabled={disabled} onChange={(marker) => onUpdate({ unusual: marker } as unknown as Partial<typeof tile>)} /> : null}
     {tile.query && dataset && tileEncoding ? <section><ShowMePanel suggestions={tileShowMe(dataset, tileEncoding, tile.query, run?.status === 'ok' ? run.result : undefined)} current={currentShowMeChart(tile.viz.type, tileEncoding, descriptorTimeField(dataset))} disabled={disabled} onPick={(suggestion) => { const encoding = applyShowMe(tileEncoding, suggestion); const message = updateShelves({ encoding, query: queryFromEncoding(encoding, tile.query!, descriptorTimeGrain(dataset)), visualization: suggestion.viz }); if (message) setVisualizationFeedback(message); }} />{visualizationFeedback ? <small className="dataset-interaction-message" role="status">{visualizationFeedback}</small> : null}</section> : <section><label>Chart</label><div className="chart-type-grid" role="radiogroup" aria-label="Chart type">{CHART_TYPE_OPTIONS.map(([type, label]) => { const active = tile.viz.type === type || (type === 'single_value' && tile.viz.type === 'kpi'); return <button key={type} type="button" role="radio" aria-checked={active} className={active ? 'on' : ''} disabled={disabled} onClick={() => { if (!active) updateVisualization(type); }}>{chartTypeIcon(type)}<span>{label}</span></button>; })}</div>{savedDatasetVisualization && !savedDatasetVisualization.compatible ? <small className="dataset-builder-error" role="alert">{savedDatasetVisualization.message} Choose Table to keep all selected fields visible.</small> : null}{visualizationFeedback ? <small className="dataset-interaction-message" role="status">{visualizationFeedback}</small> : null}</section>}
     {!tile.text && !(tile.query && tileEncoding) ? <section className="field-mapping"><label>Field mapping</label><div><span>X / category</span><select value={String(options.x ?? '')} onChange={(event) => setOption('x', event.target.value)}><option value="">Auto</option>{columns.map((column) => <option key={column} value={column}>{humanize(column)}</option>)}</select></div><div><span>Y / value</span><select value={String(options.y ?? '')} onChange={(event) => setOption('y', event.target.value)}><option value="">Auto</option>{columns.map((column) => <option key={column} value={column}>{humanize(column)}</option>)}</select></div><small className="field-help">Run preview to load the exact result fields.</small></section> : null}
     {!tile.text ? <ChartStylePanel
@@ -5444,6 +5494,9 @@ export function StudioTilePreview({
   if (run.status === 'ok' && run.tileType === 'driver' && run.driver) {
     return <div className="live-component-preview driver"><DriverView analysis={run.driver} compact={tile.h <= 4} /></div>;
   }
+  if (run.status === 'ok' && run.tileType === 'forecast' && run.forecast) {
+    return <div className="live-component-preview driver"><ForecastView forecast={run.forecast} compact={tile.h <= 4} /></div>;
+  }
   if (run.status !== 'ok' && run.error?.startsWith('APP_DATASETS_FEATURE_DISABLED')) {
     return <div className="preview-state error"><strong>Field-based tiles are off</strong><span>{FIELD_TILES_OFF_MESSAGE}</span></div>;
   }
@@ -5467,6 +5520,8 @@ export function StudioTilePreview({
     // Values on the bars when there are few, as the reader shows them (V12).
     valueLabels: 'auto',
   } as CellChartConfig;
+  // The "unusual" marker (advanced analytics), as readers see it.
+  const markedChartConfig = tile.unusual && run.unusual ? withUnusualMarker(chartConfig, run.unusual) : chartConfig;
   const shownResult = encodedTileResult(tile, run.result);
   // Above 50 categories a bar chart draws the top 25 until the author asks for all.
   const barCap = chart === 'table' || chart === 'kpi' || chart === 'pivot'
@@ -5510,9 +5565,10 @@ export function StudioTilePreview({
           ? <TableOutput result={shownResult} themeMode={themeMode} fill={placed} maxHeight={placed ? chartHeight : height} key={`rows-${tile.viz.style?.rowsPerPage ?? 'auto'}`} initialPageSize={tableRowsPerPage(tile.viz.style, shownResult.rows.length)} onRowClick={onRowSelect} conditionalFormats={tile.viz.style?.conditional} />
           : <>
             <BarCapNote cap={barCap} showAll={barShowAll} onShowAll={setBarShowAll} />
-            <ChartOutput result={barCap?.result ?? shownResult} themeMode={themeMode} chartConfig={withBarCategoryLimit({ ...chartConfig, title: undefined }, barCap)} availableHeight={barCap?.cappable ? Math.max(96, chartHeight - 24) : chartHeight} availableWidth={width} onMarkSelect={onRowSelect} />
+            <ChartOutput result={barCap?.result ?? shownResult} themeMode={themeMode} chartConfig={withBarCategoryLimit({ ...markedChartConfig, title: undefined }, barCap)} availableHeight={barCap?.cappable ? Math.max(96, chartHeight - 24) : chartHeight} availableWidth={width} onMarkSelect={onRowSelect} />
           </>}
       </div>
+      {tile.unusual && run.unusual?.status === 'checked' ? <UnusualMarkerNote check={run.unusual} /> : null}
       {selectableFields.length ? <div className={`dataset-mark-controls marks ${selectedForTile.length ? 'has-selection' : ''}`} aria-label="Cross-filter selection">
         <span>Select a result mark</span>
         {selectableFields.flatMap((field) => uniquePreviewValues(run.result!.rows, field).slice(0, 6).map((value) => ({ field, value }))).map(({ field, value }) => <button key={`${field}:${String(value)}`} type="button" className={selectedForTile.some((filter) => filter.field === field && filter.values.some((candidate) => JSON.stringify(candidate) === JSON.stringify(value))) ? 'on' : ''} onClick={() => onSelectDatasetMark?.(field, [value])}>{humanize(field)}: {String(value)}</button>)}
@@ -5690,12 +5746,14 @@ function proposalSummaryText(page: ProposedPage): { text: string; removed: numbe
  * a new Text tile said "Not run yet").
  */
 export function inspectorRunState(
-  tile: Pick<AppStudioBuildDraft['pages'][number]['layout']['items'][number], 'text' | 'viz'>,
+  tile: Pick<AppStudioBuildDraft['pages'][number]['layout']['items'][number], 'text' | 'viz'> & { forecast?: unknown },
   run: { status: string; result?: { rows: unknown[] } } | undefined,
   rowCount: number | undefined,
 ): string | null {
   if (tile.text || tile.viz.type === 'text' || tile.viz.type === 'heading') return null;
   if (!run) return 'Not run yet';
+  // A forecast tile keeps no rows of its own: its history is a governed query it read.
+  if (tile.forecast && run.status === 'ok') return 'Live';
   return run.status === 'ok' ? liveRowsLabel(rowCount ?? 0, run.result?.rows.length) : 'Last run failed';
 }
 
@@ -5721,6 +5779,7 @@ function tileKindLabel(tile: AppStudioBuildDraft['pages'][number]['layout']['ite
   if (tile.viz.type === 'heading') return 'HEADING';
   if (tile.text) return 'TEXT';
   if (tile.driver) return 'DRIVERS';
+  if (tile.forecast) return 'FORECAST';
   const labels: Record<string, string> = { single_value: 'KPI', kpi: 'KPI', bar: 'BAR CHART', line: 'LINE CHART', area: 'AREA CHART', scatter: 'SCATTER', heatmap: 'HEATMAP', table: 'TABLE', pivot: 'PIVOT TABLE' };
   return labels[tile.viz.type] ?? humanize(tile.viz.type).toUpperCase();
 }
@@ -5741,7 +5800,7 @@ function pageHasDataTiles(page: AppStudioBuildDraft['pages'][number]): boolean {
 }
 
 function isDataTile(item: AppStudioBuildDraft['pages'][number]['layout']['items'][number]): boolean {
-  return Boolean(item.block || item.semantic || item.draftAnalysis || item.query || item.driver);
+  return Boolean(item.block || item.semantic || item.draftAnalysis || item.query || item.driver || item.forecast);
 }
 
 interface CanvasGesture {

@@ -55,6 +55,10 @@
       "types": "./dist/apps/value-format.d.ts",
       "import": "./dist/apps/value-format.js"
     },
+    "./apps/forecast-tile": {
+      "types": "./dist/apps/forecast-tile.d.ts",
+      "import": "./dist/apps/forecast-tile.js"
+    },
     "./apps/grid-layout": {
       "types": "./dist/apps/grid-layout.d.ts",
       "import": "./dist/apps/grid-layout.js"

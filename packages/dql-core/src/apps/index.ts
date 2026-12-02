@@ -288,10 +288,21 @@ export {
   insertCanvasNodes, moveCanvasNode, parseCanvasHtml, rebindCanvasValue, removeCanvasNode, replaceCanvasNode, serializeCanvasNodes,
 } from './canvas-page.js';
 export type { CanvasIssue, CanvasNode, CanvasPath, CanvasPieceKind, CheckedCanvas } from './canvas-page.js';
-export { ALL_TILES_CERTIFIED, CHECKED_NEEDS_CERTIFYING_LABEL, CHECKED_NOT_CERTIFIED_DETAIL, DIFFERS_SINCE_CERTIFIED, DIFFERS_SINCE_CERTIFIED_SHORT, DRAFT_NOT_CHECKED, DRAFT_NOT_CHECKED_DETAIL, NOT_CERTIFIED_YET, isReportVisualTile, READER_TRUST_LABELS, UNCERTIFIED_JOIN_DETAIL, changedJoinDetail, changedSinceCertifiedDetail, checkedNotCertifiedDetail, appTrustSummary, certifiedByAcross, certifiedByLabel, certifiedDateLabel, certifierDisplayName, differsSinceCertifiedWarning, isDataTileForTrust, plainCertificationChecks, readerTileTrust, readerTrustCounts, readerTrustSummary, tileTrustCountText, trustWarningText } from './reader-trust.js';
+export { ALL_TILES_CERTIFIED, CHECKED_NEEDS_CERTIFYING_LABEL, CHECKED_NOT_CERTIFIED_DETAIL, FORECAST_TRUST_DETAIL, DIFFERS_SINCE_CERTIFIED, DIFFERS_SINCE_CERTIFIED_SHORT, DRAFT_NOT_CHECKED, DRAFT_NOT_CHECKED_DETAIL, NOT_CERTIFIED_YET, isReportVisualTile, READER_TRUST_LABELS, UNCERTIFIED_JOIN_DETAIL, changedJoinDetail, changedSinceCertifiedDetail, checkedNotCertifiedDetail, appTrustSummary, certifiedByAcross, certifiedByLabel, certifiedDateLabel, certifierDisplayName, differsSinceCertifiedWarning, isDataTileForTrust, plainCertificationChecks, readerTileTrust, readerTrustCounts, readerTrustSummary, tileTrustCountText, trustWarningText } from './reader-trust.js';
 export type { AppTrustState, AppTrustSummary, CertificationByline, ReaderTrust, ReaderTrustItem, ReaderTrustState, ReaderTrustTile } from './reader-trust.js';
-export { evaluateMonitors, readAppMonitors, MAX_MONITORS_PER_SCHEDULE } from './monitors.js';
-export type { AppMonitor, AppMonitorCondition, MonitorEvaluation, MonitorPreviousValue, MonitorStatus } from './monitors.js';
+export { evaluateMonitors, readAppMonitors, MAX_MONITORS_PER_SCHEDULE, expectedRangeTileId } from './monitors.js';
+export type { AppMonitor, AppMonitorCondition, MonitorEvaluation, MonitorExpectedRanges, MonitorPreviousValue, MonitorStatus } from './monitors.js';
+export {
+  readForecastDefinition, readUnusualMarker, seriesFigureText, forecastPointSentence, forecastHeldSentence, forecastErrorSentence,
+  unusualCheckSentence, unusualCheckLine, forecastTileTrustWords, grainCountWords,
+  FORECAST_TILE_MAX_HORIZON, FORECAST_TILE_LEVELS, FORECAST_TILE_DEFAULT_LEVEL, UNUSUAL_MARKER_LEVELS, UNUSUAL_MARKER_DEFAULT_LEVEL,
+  MAX_FORECAST_TILE_FILTERS, SERIES_TILE_GRAINS, FORECAST_TILE_UNAVAILABLE_TEXT,
+} from './forecast-tile.js';
+export type {
+  DashboardForecastDefinition, DashboardUnusualMarker, ForecastTileV1, ForecastTileAnswered, ForecastTileRefused, ForecastTileUnavailable,
+  ForecastTilePoint, SeriesTileGrain, SeriesTileUnit, SeriesTileLine, SeriesTilePoint, SeriesTileCheck, SeriesTileRounded,
+  UnusualTileCheckV1, UnusualTileChecked, UnusualTileNotChecked,
+} from './forecast-tile.js';
 export { diffDashboardPages, diffAppDeliveries, renderLayoutDiffSvg, NUMBER_ASPECTS } from './app-diff.js';
 export type { PageDiff, PageAspect, TileAspect, TileBox, TileChange, TileChangeKind } from './app-diff.js';
 export {

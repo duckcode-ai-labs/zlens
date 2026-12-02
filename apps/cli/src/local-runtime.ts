@@ -751,6 +751,7 @@ import { editionFingerprint, followsPage, homePersonKey, movedOnPage, pageFigure
 import { addPageMonitor, listPageMonitors, MonitorStoreError, removePageMonitor } from './schedule/app-monitor-store.js';
 import { loadOrCreateSnapshotKey, localSnapshotSigner, readSnapshotPublicKey, signSnapshotWith, snapshotBodyIssues, snapshotFigures, snapshotFileName, verifySnapshot } from './snapshot/app-snapshot.js';
 import { dashboardDriverProbeItem, dashboardExploreProbeItem, expandDashboardDriverItems, foldDashboardDriverTiles, withDriverFilterScopes } from './datasets/dashboard-drivers.js';
+import { attachUnusualChecks, expandDashboardForecastItems, expectedRangeMonitorProblem, foldDashboardForecastTiles, measureAddsUp, readExpectedRangeRequests } from './datasets/dashboard-forecasts.js';
 import { compileDatasetTileQuery, datasetTileRowsAsTheyAre, sourceColumnReference, type CompiledDatasetTileQuery } from './datasets/tile-query-compiler.js';
 import { decorateDatasetDescriptor, joinableTables, joinRepeatsKeyMessage, joinUniquenessSql, readDbtArtifacts, relatedTablesContext, type RelatedTablesContext } from './datasets/related-tables.js';
 import { joinCertifyDecision, nextRelationshipId, savedQueryReview, type RowKeyCheck } from './datasets/inline-certify.js';
@@ -22628,7 +22629,21 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
             send(409, { ok: false, error: 'Run the whole page first, then add the alert.' });
             return;
           }
-          if (!evidence.storyBindings[binding]) {
+          // "Outside the expected range" (advanced analytics) watches a line
+          // tile's series, not one bound figure; only with the switch on.
+          const expectedRange = Boolean(body.when && typeof body.when === 'object' && (body.when as { kind?: unknown }).kind === 'outside_expected_range');
+          if (expectedRange) {
+            if (!advancedAnalytics) {
+              send(400, { ok: false, error: 'An expected-range alert is not available here.' });
+              return;
+            }
+            const page = loadAppDashboard(projectRoot, appId, dashboardId)?.dashboard;
+            const problem = page ? expectedRangeMonitorProblem(page.layout.items, binding) : 'This page could not be read.';
+            if (problem) {
+              send(400, { ok: false, error: problem });
+              return;
+            }
+          } else if (!evidence.storyBindings[binding]) {
             send(400, { ok: false, error: `${binding || 'That figure'} is not a figure on this page.` });
             return;
           }
@@ -24225,6 +24240,9 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
             sourceRevision: item.sourceRevision ?? null,
             query: item.query ?? null,
             driver: item.driver ?? null,
+            // Advanced analytics (switch-guarded): only pages that hold these keys hash them.
+            ...(item.forecast ? { forecast: item.forecast, advancedAnalytics } : {}),
+            ...(item.unusual ? { unusual: item.unusual, advancedAnalytics } : {}),
             filterBindings: item.filterBindings ?? [],
             parameterBindings: item.parameterBindings ?? [],
           })),
@@ -24239,7 +24257,7 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
         // miss cannot reference a temporal-dead-zone response identifier.
         const runId = `app_run_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
         const datasetSourceIds = Array.from(new Set(itemsToRun
-          .filter((item) => Boolean((item.query || item.driver) && item.sourceId))
+          .filter((item) => Boolean((item.query || item.driver || (advancedAnalytics && item.forecast)) && item.sourceId))
           .map((item) => item.sourceId!)));
         if (datasetSourceIds.length > 0) {
           try {
@@ -24312,9 +24330,18 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
           descriptorFor: (item) => (item.sourceId ? datasetSourceById.get(item.sourceId)?.capabilities.dataset : undefined),
           sourceErrorFor: (item) => datasetSetupError ?? (item.sourceId ? datasetSourceErrors.get(item.sourceId) : undefined),
         });
-        const executionItems = driverExpansion.executionItems;
+        // A forecast tile (advanced analytics) runs as one governed series
+        // query the same way; with the switch off it runs nothing and answers
+        // "not available here".
+        const forecastExpansion = expandDashboardForecastItems({
+          items: driverExpansion.executionItems,
+          enabled: advancedAnalytics,
+          descriptorFor: (item) => (item.sourceId ? datasetSourceById.get(item.sourceId)?.capabilities.dataset : undefined),
+          sourceErrorFor: (item) => datasetSetupError ?? (item.sourceId ? datasetSourceErrors.get(item.sourceId) : undefined),
+        });
+        const executionItems = forecastExpansion.executionItems;
         // Filters scoped to a tile also reach the views that explain or explore it.
-        const scopedOwners = new Map(driverExpansion.executionOwners);
+        const scopedOwners = new Map([...driverExpansion.executionOwners, ...forecastExpansion.executionOwners]);
         for (const item of executionItems) if (item.i.endsWith('::explore')) scopedOwners.set(item.i, item.i);
         const executionDashboard = scopedOwners.size > 0
           ? withDriverFilterScopes(loaded.dashboard, scopedOwners)
@@ -26380,6 +26407,15 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
           }));
         }
         if (driverExpansion.runs.size > 0) foldDashboardDriverTiles(tiles, driverExpansion.runs);
+        if (forecastExpansion.runs.size > 0) foldDashboardForecastTiles(tiles, forecastExpansion.runs);
+        // The "unusual" marker and scheduled expected-range monitors (switch on only).
+        attachUnusualChecks({
+          tiles,
+          items: executionItems,
+          enabled: advancedAnalytics,
+          requested: readExpectedRangeRequests((body as Record<string, unknown> | undefined)?.expectedRangeChecks),
+          additiveFor: (item, measure) => measureAddsUp(item.sourceId ? datasetSourceById.get(item.sourceId)?.capabilities.dataset : undefined, measure),
+        });
         // What each block tile's source declares as a measure (its metric
         // mappings or output contract), so the page story and the tile caption
         // never take a rank, an id or a year for the number a row leads on.
@@ -27179,6 +27215,7 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
           datasetsEnabled: datasetsAppFeatureEnabled(projectConfig),
           readSavedQueryFields: readSavedQueryResultFieldsBatch,
           answerFiguresRule: figuresRuleForRequest,
+          advancedAnalytics,
           // With a host, an Ask answer's text is not shown to others where its figures depend on the reader.
           ...(hostHooks ? {
             figuresDependOnReader: (relations: string[] | undefined) => hostFiguresDependOnReader(currentHostHooks() ?? hostHooks, relations),

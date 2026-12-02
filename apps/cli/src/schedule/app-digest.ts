@@ -23,6 +23,7 @@ import {
   trustWarningText,
   type AppMonitor,
   type MonitorEvaluation,
+  type MonitorExpectedRanges,
   type ReaderTrustItem,
   type ReaderTrustTile,
   type StoryBindingCatalog,
@@ -78,6 +79,8 @@ export interface DigestInput {
   tiles: AppPageRunTile[];
   catalog: StoryBindingCatalog;
   monitors: AppMonitor[];
+  /** Expected-range checks for `outside_expected_range` monitors (advanced analytics), by binding. */
+  expectedRanges?: MonitorExpectedRanges;
   previous: DigestState | null;
   runAt: string;
 }
@@ -148,7 +151,7 @@ function driverExplanation(evaluation: MonitorEvaluation, items: DigestLayoutIte
 
 export function buildAppDigest(input: DigestInput): AppDigest {
   const byId = new Map(input.items.map((item) => [item.i, item]));
-  const evaluations = evaluateMonitors(input.monitors, input.catalog, input.previous?.values ?? {});
+  const evaluations = evaluateMonitors(input.monitors, input.catalog, input.previous?.values ?? {}, input.expectedRanges ?? {});
   const firing = evaluations.filter((evaluation) => evaluation.status === 'breached');
   const firingSince: Record<string, string> = {};
   for (const evaluation of firing) firingSince[evaluation.monitor.id] = input.previous?.firingSince[evaluation.monitor.id] ?? input.runAt;

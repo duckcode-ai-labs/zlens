@@ -23,6 +23,8 @@ const sourceRoot = join(here, '..', '..', '..');
  * merges second keeps every line (forecast-tiles adds `datasets/forecast-tiles.ts`).
  */
 const SWITCH_GUARDED_IMPORTERS = [
+  // forecast-tiles: forecast tiles and the "unusual" marker in Apps, which the runtime calls only with its switch on.
+  'datasets/forecast-tiles.ts',
   'research/investigation/series-answer.ts',
 ];
 

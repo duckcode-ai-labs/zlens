@@ -46,6 +46,20 @@ export type {
   DriverQueryPlanResult,
 } from './driver-analysis.js';
 
+// Advanced analytics in Apps: forecast tiles and the "unusual" marker. The
+// runtime calls these only with the `advancedAnalytics` switch on.
+export {
+  planForecastTile,
+  foldForecastTile,
+  unavailableForecastTile,
+  checkTileUnusual,
+  completeSeriesPoints as completeForecastPoints,
+  seriesUnitFromColumnsMeta as forecastUnitFromColumnsMeta,
+  FORECAST_PERIOD_ALIAS,
+  FORECAST_VALUE_ALIAS,
+} from './forecast-tiles.js';
+export type { ForecastTilePlan, ForecastTilePlanResult } from './forecast-tiles.js';
+
 export {
   SAVED_QUERY_RESULT_COLUMNS_RELATIVE_PATH,
   isPlainSavedQueryBlock,

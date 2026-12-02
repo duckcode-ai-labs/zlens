@@ -190,7 +190,7 @@ const SKIP_CODES = new Set<DashboardTileFilterSkipCode>(['no_value', 'does_not_a
  */
 export function dashboardTileFilterReport(input: {
   dashboard: Pick<DashboardDocument, 'id' | 'filters'>;
-  item: Pick<DashboardGridItem, 'i' | 'text' | 'viz' | 'query' | 'driver' | 'aiPin' | 'parameterBindings'>;
+  item: Pick<DashboardGridItem, 'i' | 'text' | 'viz' | 'query' | 'driver' | 'forecast' | 'aiPin' | 'parameterBindings'>;
   tile: ReportTile;
   values: Record<string, unknown>;
 }): DashboardTileFilterReport | undefined {
@@ -200,7 +200,7 @@ export function dashboardTileFilterReport(input: {
   ));
   const report: DashboardTileFilterReport = { applied: [], notApplied: [] };
   if (active.length === 0) return report;
-  if (input.item.query || input.item.driver) {
+  if (input.item.query || input.item.driver || input.item.forecast) {
     const unbound = new Map((input.tile.dataset?.unboundFilters ?? []).map((issue) => [issue.filterId, issue]));
     for (const filter of active) {
       if (filter.scope?.tileIds && !filter.scope.tileIds.includes(input.item.i)) {

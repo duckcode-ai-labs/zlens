@@ -10,10 +10,18 @@
  * Pure: parsing and evaluation, no I/O.
  */
 import { figureLabel, type StoryBindingCatalog } from './story-bindings.js';
+import { grainCountWords, seriesFigureText, UNUSUAL_MARKER_LEVELS, type UnusualTileCheckV1 } from './forecast-tile.js';
 
 export type AppMonitorCondition =
   | { kind: 'threshold'; op: '<' | '<=' | '>' | '>='; value: number }
-  | { kind: 'change'; direction: 'up' | 'down' | 'either'; percent: number };
+  | { kind: 'change'; direction: 'up' | 'down' | 'either'; percent: number }
+  /**
+   * The latest complete period of a line tile falls outside the range its
+   * history expects (advanced analytics; ZLens for Snowflake only). The
+   * binding names the tile and its measure, `tile.measure`. The page run
+   * computes the range; a monitor never runs its own query.
+   */
+  | { kind: 'outside_expected_range'; level?: number };
 
 export interface AppMonitor {
   id: string;
@@ -83,6 +91,9 @@ function readCondition(raw: unknown): AppMonitorCondition | null {
     && typeof record.value === 'number' && Number.isFinite(record.value)) {
     return { kind: 'threshold', op: record.op as '<' | '<=' | '>' | '>=', value: record.value };
   }
+  if (record.kind === 'outside_expected_range' && (record.level === undefined || UNUSUAL_MARKER_LEVELS.includes(record.level as number))) {
+    return { kind: 'outside_expected_range', ...(record.level !== undefined ? { level: record.level as number } : {}) };
+  }
   if (record.kind === 'change' && typeof record.direction === 'string' && DIRECTIONS.has(record.direction)
     && typeof record.percent === 'number' && Number.isFinite(record.percent) && record.percent > 0 && record.percent <= 10_000) {
     return { kind: 'change', direction: record.direction as 'up' | 'down' | 'either', percent: record.percent };
@@ -111,6 +122,43 @@ export interface MonitorEvaluation {
   message: string;
 }
 
+/**
+ * The expected-range checks this run computed for `outside_expected_range`
+ * monitors, by monitor binding. Absent where advanced analytics is off.
+ */
+export type MonitorExpectedRanges = Record<string, UnusualTileCheckV1 | undefined>;
+
+/** The tile an `outside_expected_range` binding names: the part before the measure. */
+export function expectedRangeTileId(binding: string, tileIds: Iterable<string>): string | undefined {
+  let best: string | undefined;
+  for (const id of tileIds) if (binding.startsWith(`${id}.`) && (!best || id.length > best.length)) best = id;
+  return best;
+}
+
+const levelWords = (level: number) => `${Number((level * 100).toFixed(1))}%`;
+
+function evaluateExpectedRange(monitor: AppMonitor, check: UnusualTileCheckV1 | undefined, catalogLabel: string | undefined): MonitorEvaluation {
+  const label = monitor.label ?? catalogLabel ?? (check?.status === 'checked' ? check.measure.label : monitor.binding);
+  if (!check) {
+    return { monitor, status: 'missing', label, message: `${label} was not checked: the expected range is not available here.` };
+  }
+  if (check.status !== 'checked') {
+    return { monitor, status: 'no_baseline', label, message: `${label} could not be checked against an expected range. ${check.message}` };
+  }
+  const figure = (value: number) => seriesFigureText(value, check.unit, check.rounded.step);
+  const current = seriesFigureText(check.target.value, check.unit);
+  const range = `${figure(check.rounded.low)} to ${figure(check.rounded.high)}, a ${levelWords(check.level)} range from the last ${grainCountWords(check.grain, check.historyPoints)}`;
+  return {
+    monitor,
+    label,
+    current,
+    status: check.unusual ? 'breached' : 'ok',
+    message: check.unusual
+      ? `${label} in ${check.target.label} is ${current}, ${check.direction} its expected range (${range}).`
+      : `${label} in ${check.target.label} is ${current}, inside its expected range (${range}).`,
+  };
+}
+
 const OP_WORDS: Record<'<' | '<=' | '>' | '>=', string> = { '<': 'below', '<=': 'at or below', '>': 'above', '>=': 'at or above' };
 
 function formatLike(display: string | undefined, value: number): string {
@@ -132,8 +180,13 @@ export function evaluateMonitors(
   monitors: AppMonitor[],
   catalog: StoryBindingCatalog,
   previous: Record<string, MonitorPreviousValue | undefined> = {},
+  expectedRanges: MonitorExpectedRanges = {},
 ): MonitorEvaluation[] {
   return monitors.map((monitor) => {
+    if (monitor.when.kind === 'outside_expected_range') {
+      const bound = catalog[monitor.binding];
+      return evaluateExpectedRange(monitor, expectedRanges[monitor.binding], bound ? figureLabel(bound.label) : undefined);
+    }
     const binding = catalog[monitor.binding];
     const label = monitor.label ?? (binding ? figureLabel(binding.label) : monitor.binding);
     if (!binding || binding.value === null || binding.value === undefined) {
