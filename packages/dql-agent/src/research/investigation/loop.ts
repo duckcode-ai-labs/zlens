@@ -163,6 +163,7 @@ export async function runInvestigation(input: {
   const report = buildInvestigationReport({
     question: input.question, frame, headline, ...(coverage ? { coverage } : {}), ...(drivers ? { drivers } : {}), caveats, queries: run.queries, context,
     ...(receipt.budget.stoppedBy ? { stoppedBy: receipt.budget.stoppedBy } : {}),
+    ...(input.runtime.advancedAnalytics === true ? { advanced: true } : {}),
   });
   record('report', 'report', 'Wrote the report');
   step('report', 'Wrote the report', 'done', { programId: 'report', detail: report.headline.text });

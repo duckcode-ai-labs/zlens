@@ -66,6 +66,15 @@ export interface BreakdownAnswerV1 {
   certifiedChecks?: CertifiedBreakdownCheckV1[];
   /** The finding a person signed for the same metric and periods; set by the host. */
   signedFinding?: SignedFindingStatusV1;
+  /**
+   * The periods cannot be compared as they are (one has far fewer days of data, or is not over): this leads the
+   * answer and replaces the list of segments, which would only show where the missing days are.
+   */
+  periodsIncomplete?: { text: string };
+  /** Two members that moved hard in opposite directions while the total moved less than either. */
+  offsetting?: Array<{ dimension: string; rising: string; falling: string; text: string }>;
+  /** Every member's own rate moved one way while the total moved the other. */
+  paradox?: { dimension: string; text: string };
 }
 
 /** What a breakdown is compared with: the period before, and the same change a year earlier. */
@@ -145,6 +154,7 @@ export function breakdownAnswer(report: InvestigationReportV1): BreakdownAnswerV
   const material = report.headline.verdict === 'change' || report.headline.verdict === 'seasonal';
   const checks: BreakdownCheckV1[] = [];
 
+  let periodsIncomplete: BreakdownAnswerV1['periodsIncomplete'];
   // Parts add up to the total.
   const breakdowns = report.breakdowns ?? [];
   const additive = breakdowns.filter((entry) => entry.reconciles !== undefined);
@@ -180,6 +190,7 @@ export function breakdownAnswer(report: InvestigationReportV1): BreakdownAnswerV
       const text = incomplete.map((caveat) => caveat.text).join(' ');
       checks.push({ id: 'periods_complete', passed: false, required: true, text });
       withheld ??= `${currentWindow.label} and ${priorWindow.label} cannot be compared exactly: ${incomplete[0]!.text.charAt(0).toLowerCase()}${incomplete[0]!.text.slice(1)}`;
+      periodsIncomplete = { text: `${currentWindow.label} and ${priorWindow.label} cannot be compared as they are. ${text}` };
     } else {
       const observed = report.frame.observedThrough && report.frame.observedThrough >= currentWindow.end;
       checks.push({
@@ -219,9 +230,25 @@ export function breakdownAnswer(report: InvestigationReportV1): BreakdownAnswerV
     ...(!proven && withheld ? { withheld } : {}),
     trust,
     checks,
-    ...(spreadOut ? { spreadOut } : {}),
+    ...(spreadOut && !periodsIncomplete ? { spreadOut } : {}),
     ...(dimensions.length ? { dimensions } : {}),
+    ...(periodsIncomplete ? { periodsIncomplete } : {}),
+    ...(report.offsetting?.length && !periodsIncomplete ? {
+      offsetting: report.offsetting.map((entry) => ({ dimension: entry.dimension.label, rising: entry.rising.label, falling: entry.falling.label, text: entry.text })),
+    } : {}),
+    ...(report.paradox && !periodsIncomplete ? { paradox: { dimension: report.paradox.dimension.label, text: report.paradox.text } } : {}),
   };
+}
+
+/**
+ * The answer when the periods cannot be compared as they are: that comes first, then the measured figures, and no
+ * segments (they would show where the missing days are, not where a change is). Other notes follow.
+ */
+export function incompletePeriodAnswerText(report: InvestigationReportV1, analysis: BreakdownAnswerV1): string {
+  if (!analysis.periodsIncomplete) return report.text;
+  const incomplete = new Set(report.caveats.filter((caveat) => INCOMPLETE_CAVEATS.has(caveat.code)).map((caveat) => caveat.text));
+  const notes = [...report.frame.notes, ...report.caveats.filter((caveat) => !incomplete.has(caveat.text)).map((caveat) => caveat.text)];
+  return [analysis.periodsIncomplete.text, `Measured as they are: ${report.headline.text}`, ...(notes.length ? [notes.join(' ')] : [])].join('\n\n');
 }
 
 const withinExact = (left: ExactDecimal, right: ExactDecimal, scale: ExactDecimal) => {

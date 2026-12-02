@@ -12,6 +12,7 @@ import {
   breakdownAnswerText,
   breakdownRecipeStatus,
   certifiedBreakdownChecks,
+  incompletePeriodAnswerText,
   matchesCertifiedAnswer,
   signedFindingLine,
   renderAskNarrationBrief,
@@ -176,7 +177,11 @@ export function createInvestigationExecutor(deps: InvestigationExecutorDeps): Ag
       source,
       runtime: {
         read: async (question) => { reading = await scope.read(question, { guidance: RESEARCH_READING_GUIDANCE }); return reading; },
-        runIntent: (intent, { allowAiSql }) => scope.runIntent(intent, { allowAiSql, origin: 'research_program', deadlineMs: queryDeadlineMs(remainingMs()) }),
+        runIntent: (intent, { allowAiSql }) => {
+          // Advanced analytics: a snapshot metric (Snowflake NON ADDITIVE BY) is never added up across those dimensions.
+          const snapshot = deps.advancedAnalytics ? snapshotRefusal(scope, intent) : undefined;
+          return snapshot ? Promise.resolve(snapshot) : scope.runIntent(intent, { allowAiSql, origin: 'research_program', deadlineMs: queryDeadlineMs(remainingMs()) });
+        },
         vocabulary: () => scope.vocabulary(),
         remainingMs,
         onStep,
@@ -187,13 +192,16 @@ export function createInvestigationExecutor(deps: InvestigationExecutorDeps): Ag
             onStep({ version: 1, phase: 'analyze', title: `Broke the change down by the approved recipe: ${recipe.dimensions.map((dimension) => dimension.label).join(', ')}`, state: 'done', at: Date.now() });
             return recipe.dimensions.map((dimension) => dimension.ref);
           }
-          return compatibleDimensionRefs(scope, metricRef);
+          // Advanced analytics: the dimensions Snowflake lists for an imported metric are the governed list.
+          const listed = deps.advancedAnalytics ? snowflakeValidDimensionRefs(scope, metricRef) : undefined;
+          return listed ?? compatibleDimensionRefs(scope, metricRef);
         },
         joinableRelations: (relations) => joinableRelations(modelingRelationshipEdges(scope.manifest()), relations),
         // An approved recipe is the choice: no model picks dimensions over it.
         selectDimensions: (prompt) => (recipeApplied ? Promise.reject(new Error('the approved recipe decides the dimensions')) : scope.dispatch('research_select', [{ role: 'user', content: prompt }])),
         ...(request.signal ? { signal: request.signal } : {}),
         ...(contextSources?.length ? { contextSources } : {}),
+        ...(deps.advancedAnalytics ? { advancedAnalytics: true } : {}),
       },
       ...(deps.now ? { now: deps.now } : {}),
     });
@@ -279,6 +287,70 @@ export function compatibleDimensionRefs(scope: Pick<AskRequestScope, 'semanticLa
     })
     .filter((ref): ref is string => Boolean(ref));
   return refs.length ? [...new Set(refs)] : undefined;
+}
+
+/**
+ * A metric imported from a Snowflake semantic view keeps what Snowflake says about it in its definition's
+ * `typeParams` (the semantic view importer): `valid_dimensions`, the dimensions it may be broken down by, and
+ * `non_additive_by`, the dimensions it must never be added up across (a snapshot). Read leniently: any other metric,
+ * or a definition without them, has none.
+ */
+function snowflakeMetricParams(scope: Pick<AskRequestScope, 'semanticLayer' | 'vocabulary'>, metricRef: string): { validDimensions?: string[]; nonAdditiveBy?: string[] } | undefined {
+  const layer = scope.semanticLayer();
+  const vocabulary = scope.vocabulary();
+  const metric = vocabulary.get(metricRef) ?? vocabulary.resolve(metricRef);
+  if (!layer || !metric || metric.kind !== 'metric') return undefined;
+  let params: Record<string, unknown> | undefined;
+  try { params = layer.getMetric(metric.sourceId ?? metric.name)?.typeParams; } catch { params = undefined; }
+  if (!params) return undefined;
+  const strings = (value: unknown) => (Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string' && item.trim().length > 0) : undefined);
+  const validDimensions = strings(params.valid_dimensions);
+  const nonAdditiveBy = Array.isArray(params.non_additive_by)
+    ? params.non_additive_by.map((item) => (item && typeof item === 'object' ? (item as { dimension?: unknown }).dimension : undefined)).filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
+    : undefined;
+  return validDimensions?.length || nonAdditiveBy?.length ? { ...(validDimensions?.length ? { validDimensions } : {}), ...(nonAdditiveBy?.length ? { nonAdditiveBy } : {}) } : undefined;
+}
+
+/** The vocabulary's dimension for a `<semantic model>.<dimension>` reference. */
+function dimensionRefFor(scope: Pick<AskRequestScope, 'vocabulary'>, reference: string): string | undefined {
+  const wanted = reference.toLowerCase();
+  return scope.vocabulary().entries.find((entry) => entry.kind === 'dimension'
+    && ((entry.sourceId ?? '').toLowerCase() === wanted || `${entry.model ?? ''}.${entry.name}`.toLowerCase() === wanted))?.ref;
+}
+
+/** The dimensions Snowflake lists for an imported metric, as vocabulary refs; undefined when it lists none. */
+export function snowflakeValidDimensionRefs(scope: Pick<AskRequestScope, 'semanticLayer' | 'vocabulary'>, metricRef: string): string[] | undefined {
+  const listed = snowflakeMetricParams(scope, metricRef)?.validDimensions;
+  if (!listed) return undefined;
+  const refs = [...new Set(listed.map((reference) => dimensionRefFor(scope, reference)).filter((ref): ref is string => Boolean(ref)))];
+  return refs.length ? refs : undefined;
+}
+
+/**
+ * A query that would add a snapshot metric up across a dimension Snowflake marks NON ADDITIVE BY is not run: it is
+ * a gap, with the reason in plain words. A query that groups by every such dimension, or fixes it to one value, runs.
+ */
+export function snapshotRefusal(scope: Pick<AskRequestScope, 'semanticLayer' | 'vocabulary'>, intent: AnalyticalIntentV1): PipelineOutcome | undefined {
+  for (const measure of intent.measures) {
+    const protectedBy = snowflakeMetricParams(scope, measure.ref)?.nonAdditiveBy;
+    if (!protectedBy?.length) continue;
+    const grouped = new Set(intent.groupBy.filter((group) => group.role !== 'time' || group.grain === 'day').map((group) => group.ref));
+    const fixed = new Set(intent.filters.filter((filter) => filter.op === 'eq' && filter.values.length === 1).map((filter) => filter.ref));
+    const open = protectedBy.filter((reference) => {
+      const ref = dimensionRefFor(scope, reference);
+      return !ref || (!grouped.has(ref) && !fixed.has(ref));
+    });
+    if (!open.length) continue;
+    const entry = scope.vocabulary().get(measure.ref);
+    const label = (entry?.label ?? entry?.name ?? measure.ref).replace(/_/g, ' ');
+    const across = open.map((reference) => reference.split('.').pop()!.replace(/_/g, ' ').toLowerCase()).join(' and ');
+    const message = `${label} is a snapshot: it does not add up across ${across} (Snowflake marks it NON ADDITIVE BY), so Research does not add it up over a period. Ask for it on one ${across} instead`;
+    return {
+      kind: 'gap', gap: 'not_modeled', message, nearest: [], text: `${message}.`, offerExploration: false, intent,
+      receipt: { version: 1, vocabularyFingerprint: scope.vocabulary().fingerprint, dispatches: [], candidates: [], refusals: [], tiers: [], timings: {} } as PipelineReceipt,
+    } as PipelineOutcome;
+  }
+  return undefined;
 }
 
 async function frameSource(deps: InvestigationExecutorDeps, request: AgentRunRequest, onStep: (step: AskStoryStepV1) => void): Promise<InvestigationFrameSource> {
@@ -401,7 +473,9 @@ function reportResult(input: {
   const notes = [...report.frame.notes, ...report.caveats.map((caveat) => caveat.text)].join(' ');
   const worded = report.narration ? (notes ? `${report.narration.text}\n\n${notes}` : report.narration.text) : report.text;
   // The signed line is added after any AI wording was checked and kept: a model never writes or edits it.
-  const answer = `${breakdownAnswerText(worded, analysis)}${signed ? `\n\n${signedFindingLine(signed)}` : ''}`;
+  // Periods that cannot be compared as they are lead the answer, with no segments (advanced analytics only).
+  const shown = analysis?.periodsIncomplete ? incompletePeriodAnswerText(report, analysis) : breakdownAnswerText(worded, analysis);
+  const answer = `${shown}${signed ? `\n\n${signedFindingLine(signed)}` : ''}`;
   const metric = report.frame.metric.label;
   const caveat = (code: string) => report.caveats.find((entry) => entry.code === code);
   const governedQueries = report.queries.filter((query) => query.outcome === 'answered' && (query.tier === 'certified' || query.tier === 'semantic'));

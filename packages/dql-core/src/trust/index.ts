@@ -51,5 +51,6 @@ export {
   resolveAnalysisLine,
   breakdownWordingProblems,
   breakdownWordingAllowed,
+  analysisLineSentence,
 } from './analysis-lines.js';
-export type { AnalysisLineId, AnalysisLineDefinition, ResolvedAnalysisLine } from './analysis-lines.js';
+export type { AnalysisLineId, AnalysisLineDefinition, AnalysisLineSentenceReason, ResolvedAnalysisLine } from './analysis-lines.js';

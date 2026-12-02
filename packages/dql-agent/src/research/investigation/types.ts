@@ -157,6 +157,19 @@ export interface InvestigationReportV1 {
   text: string;
   /** AI wording, only with consent and only after every number was checked against the facts. */
   narration?: { text: string; verified: true };
+  /**
+   * Advanced analytics only (the app for Snowflake): two members that moved hard in opposite directions while the
+   * total moved less than either, per dimension, strongest first.
+   */
+  offsetting?: Array<{
+    dimension: InvestigationDimensionRef;
+    rising: { label: string; delta: InvestigationNumber; share?: string };
+    falling: { label: string; delta: InvestigationNumber; share?: string };
+    text: string;
+    queryIds: string[];
+  }>;
+  /** Advanced analytics only: every member's own rate moved one way while the total moved the other. */
+  paradox?: { dimension: InvestigationDimensionRef; membersMoved: 'up' | 'down'; totalMoved: 'up' | 'down'; members: number; text: string; queryIds: string[] };
 }
 
 export type InvestigationProgramKind = 'frame' | 'freshness' | 'headline' | 'coverage' | 'contribution' | 'drill' | 'mix_rate' | 'seasonality' | 'context' | 'verdict' | 'report';
@@ -215,6 +228,12 @@ export interface InvestigationRuntime {
   joinableRelations?(relations: string[]): string[];
   /** One small AI call choosing dimensions from a ranked list; the reply is validated against the list, never trusted. */
   selectDimensions?(prompt: string): Promise<string>;
+  /**
+   * The host's `advancedAnalytics` switch (the ZLens app for Snowflake only). On: the drill starts from the most
+   * concentrated member and looks at every measured dimension, code columns count as categories, and the report
+   * names offsetting movers and Simpson's paradox. Off or absent: exactly as before.
+   */
+  advancedAnalytics?: boolean;
 }
 
 export interface InvestigationLimits {

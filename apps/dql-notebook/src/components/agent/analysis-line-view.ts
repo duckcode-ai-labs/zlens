@@ -52,6 +52,12 @@ export interface AnalysisView {
   recipe?: AnalysisRecipeView;
   certifiedChecks: Array<{ id: string; passed: boolean; text: string }>;
   signedFinding?: AnalysisSignedView;
+  /** The periods cannot be compared as they are: this leads, and no segments are listed. */
+  periodsIncomplete?: { text: string };
+  /** Two members that moved hard in opposite directions, per dimension. */
+  offsetting: Array<{ dimension: string; text: string }>;
+  /** Every member's own rate moved one way while the total moved the other. */
+  paradox?: { dimension: string; text: string };
 }
 
 const refLabels = (value: unknown): Array<{ ref: string; label: string }> => (Array.isArray(value) ? value : [])
@@ -122,6 +128,12 @@ export function analysisOf(payload: unknown): AnalysisView | undefined {
       .filter((check): check is Rec => Boolean(check && str(check.id) && str(check.text)))
       .map((check) => ({ id: str(check.id)!, passed: check.passed === true, text: str(check.text)! })),
     ...(signedViewOf(analysis.signedFinding) ? { signedFinding: signedViewOf(analysis.signedFinding) } : {}),
+    ...(str(rec(analysis.periodsIncomplete)?.text) ? { periodsIncomplete: { text: str(rec(analysis.periodsIncomplete)?.text)! } } : {}),
+    offsetting: (Array.isArray(analysis.offsetting) ? analysis.offsetting : [])
+      .map(rec)
+      .filter((item): item is Rec => Boolean(item && str(item.text)))
+      .map((item) => ({ dimension: str(item.dimension) ?? '', text: str(item.text)! })),
+    ...(str(rec(analysis.paradox)?.text) ? { paradox: { dimension: str(rec(analysis.paradox)?.dimension) ?? '', text: str(rec(analysis.paradox)?.text)! } } : {}),
   };
 }
 

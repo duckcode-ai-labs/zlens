@@ -92,3 +92,19 @@ describe('the breakdown wording guard', () => {
     expect(breakdownWordingProblems('EMEA caused the fall. This shows where the change is, not what caused it.')).toEqual(['caused']);
   });
 });
+
+describe('the alternate fixed sentence (contract section 2, settled 2 Dec 2026)', () => {
+  it('gives "Baseline forecast only" its second sentence only for the reason the method chose', async () => {
+    const { analysisLineSentence } = await import('./analysis-lines.js');
+    expect(analysisLineSentence('baseline_forecast')).toBe('No model did better than "same period last season" in the test.');
+    expect(analysisLineSentence('baseline_forecast', 'model_range_did_not_hold')).toBe('A model was more accurate in the test, but its range did not hold, so this shows the simple baseline.');
+    expect(analysisLineSentence('exact_breakdown', 'model_range_did_not_hold')).toBe('This shows where the change is, not what caused it.');
+  });
+
+  it('keeps an alternate sentence the server sent, and nothing else in its place', () => {
+    const alternate = 'A model was more accurate in the test, but its range did not hold, so this shows the simple baseline.';
+    expect(resolveAnalysisLine('baseline_forecast', alternate)?.sentence).toBe(alternate);
+    expect(resolveAnalysisLine('baseline_forecast', 'The model is certified.')?.sentence).toBe('No model did better than "same period last season" in the test.');
+    expect(breakdownWordingProblems(`${alternate} Revenue rose.`)).toEqual([]);
+  });
+});

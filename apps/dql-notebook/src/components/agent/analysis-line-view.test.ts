@@ -144,3 +144,36 @@ describe('the investigation report with and without the second line', () => {
     expect(panel.askArtifactMeta({ id: 'r', kind: 'research_run', title: 'Investigation of revenue', trustState: 'review_required', payload: plain } as never, plain)).toBe('Research · review required');
   });
 });
+
+describe('what the benchmark and Phase 0 found, on the page (the app for Snowflake only)', () => {
+  it('shows offsetting movers and a paradox as findings of their own', () => {
+    const report = view.investigationReportOf({ kind: 'investigation', investigation })!;
+    const html = renderToStaticMarkup(createElement(reportModule.InvestigationReport, {
+      report, t, themeMode: 'light',
+      analysis: analysisOf({ analysis: {
+        ...analysis,
+        offsetting: [{ dimension: 'Channel', rising: 'Online', falling: 'Store', text: 'By Channel, Online rose 200.00 and Store fell 160.00; they offset each other, so Revenue moved 40.00 in all.' }],
+        paradox: { dimension: 'Category', text: "By Category, every member's own price per unit rose, yet the total fell: the mix shifted toward members with lower price per unit (Simpson's paradox)." },
+      } }),
+    }));
+    expect(html).toContain('Online rose 200.00 and Store fell 160.00; they offset each other');
+    expect(html).toContain('Simpson&#x27;s paradox');
+  });
+
+  it('leads with periods that cannot be compared, and lists no segment', () => {
+    const report = view.investigationReportOf({ kind: 'investigation', investigation })!;
+    const html = renderToStaticMarkup(createElement(reportModule.InvestigationReport, {
+      report, t, themeMode: 'light',
+      analysis: analysisOf({ analysis: { ...analysis, line: undefined, withheld: 'August 2025 and July 2025 cannot be compared exactly.', periodsIncomplete: { text: 'August 2025 and July 2025 cannot be compared as they are. August 2025 has data on 26% of its days.' } } }),
+    }));
+    expect(html).toContain('August 2025 and July 2025 cannot be compared as they are.');
+    expect(html).not.toContain('Where the change is');
+    expect(html).not.toContain('beverage');
+  });
+
+  it('reads none of it from an answer that carries none', () => {
+    expect(analysisOf({ analysis })).toMatchObject({ offsetting: [] });
+    expect(analysisOf({ analysis })?.paradox).toBeUndefined();
+    expect(analysisOf({ analysis })?.periodsIncomplete).toBeUndefined();
+  });
+});

@@ -116,6 +116,11 @@ export function InvestigationReport({ report, t, themeMode, onOpenQuery, analysi
     }
     : undefined;
   const labelOf = (queryId: string) => report.queries.find((query) => query.id === queryId)?.label ?? queryId;
+  // Periods that cannot be compared as they are: no segments, which would only show where the missing days are.
+  const segmentsShown = !analysis?.periodsIncomplete;
+  const finding = (testId: string, text: string, key?: string) => (
+    <div key={key} role="status" data-testid={testId} style={{ fontSize: 12, lineHeight: 1.5, color: t.textPrimary, padding: '8px 10px', borderRadius: 8, border: '1px solid var(--border-subtle)', background: 'var(--bg-2)' }}>{text}</div>
+  );
 
   return (
     <section aria-label="Investigation report" style={{ display: 'grid', gap: 10, minWidth: 0 }}>
@@ -131,7 +136,10 @@ export function InvestigationReport({ report, t, themeMode, onOpenQuery, analysi
         )}
       </div>
 
+      {analysis?.periodsIncomplete ? finding('analysis-periods-incomplete', analysis.periodsIncomplete.text) : null}
       {analysis ? <AnalysisLineNote analysis={analysis} t={t} sentenceShown={Boolean(analysis.line && answerText?.includes(analysis.line.sentence))} /> : null}
+      {analysis?.paradox ? finding('analysis-paradox', analysis.paradox.text) : null}
+      {analysis?.offsetting.map((entry, index) => finding('analysis-offsetting', entry.text, `offsetting-${index}`))}
       {analysis && runId && report.status === 'answered' ? <BreakdownTrustActions analysis={analysis} runId={runId} metricLabel={report.headline.metricLabel} t={t} /> : null}
 
       {report.narration ? (
@@ -163,14 +171,14 @@ export function InvestigationReport({ report, t, themeMode, onOpenQuery, analysi
         </div>
       ) : null}
 
-      {report.drivers.length ? (
+      {segmentsShown && report.drivers.length ? (
         <div aria-label={analysis ? 'Where the change is' : 'Where the change came from'} style={{ display: 'grid', gap: 8, minWidth: 0 }}>
           <div style={{ fontSize: 11, fontWeight: 650, color: t.textSecondary }}>{analysis ? 'Where the change is' : 'Where the change came from'}</div>
           <DriverChart drivers={report.drivers.map(driverChartItem)} emptyMessage="" />
         </div>
       ) : null}
 
-      {report.mixRate || report.ruledOut.length || report.inconclusive.length || report.notInvestigated.length ? (
+      {segmentsShown && (report.mixRate || report.ruledOut.length || report.inconclusive.length || report.notInvestigated.length) ? (
         <ul aria-label="The other breakdowns" style={{ listStyle: 'none', margin: 0, padding: 0, display: 'grid', gap: 4 }}>
           {report.mixRate ? (
             <li style={{ fontSize: 11.5, color: t.textSecondary }}>Mix {report.mixRate.mix.formatted} · rate {report.mixRate.rate.formatted}</li>

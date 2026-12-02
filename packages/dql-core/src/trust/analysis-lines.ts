@@ -34,9 +34,21 @@ export interface AnalysisLineDefinition {
    * range this wide held, written from the computed facts.
    */
   sentence?: string;
+  /**
+   * Other fixed sentences the contract allows for this line, by the reason that selects each one. The method's own
+   * checks choose the reason; nothing else may.
+   */
+  alternateSentences?: Partial<Record<AnalysisLineSentenceReason, string>>;
   /** Whether an answer with this line may ever carry the word Certified (a forecast never does, D4). */
   certifiable: boolean;
 }
+
+/**
+ * Why a line uses one of its alternate sentences. `model_range_did_not_hold`: a model was more accurate in the
+ * backtest but its own range did not hold, so the simple baseline is shown (contract, section 2, settled 2 Dec 2026).
+ * The same name as `forecast-engines`' `baselineReason`.
+ */
+export type AnalysisLineSentenceReason = 'model_range_did_not_hold';
 
 export const ANALYSIS_LINES: Record<AnalysisLineId, AnalysisLineDefinition> = {
   exact_breakdown: {
@@ -66,6 +78,9 @@ export const ANALYSIS_LINES: Record<AnalysisLineId, AnalysisLineDefinition> = {
     id: 'baseline_forecast',
     words: 'Baseline forecast only',
     sentence: 'No model did better than "same period last season" in the test.',
+    alternateSentences: {
+      model_range_did_not_hold: 'A model was more accurate in the test, but its range did not hold, so this shows the simple baseline.',
+    },
     certifiable: false,
   },
 };
@@ -93,14 +108,23 @@ export function isAnalysisLineId(value: unknown): value is AnalysisLineId {
  * The line for an id. An unknown id resolves to nothing, never to a default:
  * an answer that cannot name what it proves shows no second line. A line
  * without a fixed sentence (`unusual_vs_history`) needs the sentence from its
- * computed facts, and resolves to nothing without one.
+ * computed facts, and resolves to nothing without one. A line with alternate
+ * fixed sentences keeps a sentence only when it is exactly one of them;
+ * anything else reads as the line's own fixed sentence.
  */
 export function resolveAnalysisLine(id: unknown, sentence?: string): ResolvedAnalysisLine | undefined {
   if (!isAnalysisLineId(id)) return undefined;
   const definition = ANALYSIS_LINES[id];
-  const text = definition.sentence ?? sentence?.trim();
+  const alternate = sentence?.trim() && Object.values(definition.alternateSentences ?? {}).includes(sentence.trim()) ? sentence.trim() : undefined;
+  const text = alternate ?? definition.sentence ?? sentence?.trim();
   if (!text) return undefined;
   return { id, words: definition.words, sentence: text };
+}
+
+/** A line's fixed sentence for the reason its method's checks chose; the line's own sentence without one. */
+export function analysisLineSentence(id: AnalysisLineId, reason?: AnalysisLineSentenceReason): string | undefined {
+  const definition = ANALYSIS_LINES[id];
+  return (reason ? definition.alternateSentences?.[reason] : undefined) ?? definition.sentence;
 }
 
 /**
@@ -131,7 +155,7 @@ export const BREAKDOWN_CAUSE_PATTERNS: ReadonlyArray<{ phrase: string; pattern: 
 
 /** The fixed sentences of every line: they may mention a cause in order to deny one. */
 const FIXED_SENTENCES = ANALYSIS_LINE_ORDER
-  .map((id) => ANALYSIS_LINES[id].sentence)
+  .flatMap((id) => [ANALYSIS_LINES[id].sentence, ...Object.values(ANALYSIS_LINES[id].alternateSentences ?? {})])
   .filter((sentence): sentence is string => Boolean(sentence));
 
 /**

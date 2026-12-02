@@ -85,7 +85,8 @@ const REQUIRED_TEST_FILES = [
 // 204 with Describe with AI picking the queries drafted from a named Power BI report (app-builder-imported-report.test.ts, +1 file, +8 tests).
 // 205 with an investigation as a labeled answer, advanced analytics Phase 1 (research/investigation/breakdown-answer.test.ts, +1 file, +8 tests).
 // 206 with which analysis a question asks for, advanced analytics Phase 1 (ask-pipeline/why-question.test.ts, +1 file, +5 tests).
-const EXPECTED_TEST_FILES = 206;
+// 207 with the Research gaps the why-and-forecast benchmark and Phase 0 found (research/investigation/advanced-research.test.ts, +1 file, +11 tests).
+const EXPECTED_TEST_FILES = 207;
 // Keep the aggregate receipt exact. The Ask pipeline suites (intent contract,
 // vocabulary, governed defaults and host proofs, prepare tiers), the engine,
 // observability, retrieval, semantic-proof, research-ledger, conversation and
@@ -260,10 +261,13 @@ const EXPECTED_TEST_FILES = 206;
 // 3010 with a certified breakdown (the app for Snowflake only): Certified only when the number is certified (or exactly
 // the certified answer it started from), the parts add up to it exactly in both periods and a person approved the
 // recipe, and a signed finding's line in the signer's own words (research/investigation/breakdown-answer.test.ts +8).
-const EXPECTED_TESTS = 3010;
+// 3021 with the benchmark and Phase 0 gaps, the app for Snowflake only: a drill from the most concentrated member
+// across every measured dimension, offsetting movers named, Simpson's paradox flagged, code columns as categories, and
+// an incomplete period leading the answer (research/investigation/advanced-research.test.ts +11).
+const EXPECTED_TESTS = 3021;
 // The heavy lane's share of EXPECTED_TESTS (catalog.test.ts 77 + project-state.test.ts 4), pinned so
 // a lane run on its own (CI runs the two lanes as separate steps) is audited as exactly as both together.
-// The ordinary lane's share is the difference: 2929.
+// The ordinary lane's share is the difference: 2940.
 const EXPECTED_HEAVY_TESTS = 81;
 
 const LANES = ['all', 'ordinary', 'heavy'];
