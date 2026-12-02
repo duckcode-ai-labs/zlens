@@ -51,8 +51,8 @@ export {
 export { loadSemanticLayerFromDir, loadSemanticMetricDraftsFromDir, loadSemanticDimensionDraftsFromDir } from './yaml-loader.node.js';
 export { resolveSemanticLayer, resolveSemanticLayerWithDiagnostics, resolveSemanticLayerAsync, pullCachedRepo, resolveRepoSource } from './providers/index.js';
 export type { SemanticLayerProviderConfig, SemanticLayerResult, RepoResolveResult } from './providers/index.js';
-export { DbtProvider, CubejsProvider, SnowflakeSemanticProvider } from './providers/index.js';
-export type { SnowflakeQueryExecutor, SnowflakeQueryResult } from './providers/index.js';
+export { DbtProvider, CubejsProvider, SnowflakeSemanticProvider, SNOWFLAKE_SEMI_ADDITIVE_METRIC_TYPE, snowflakeMetricFacts } from './providers/index.js';
+export type { SnowflakeQueryExecutor, SnowflakeQueryResult, SnowflakeSemanticViewRef, SnowflakeSemanticProviderOptions, SnowflakeViewReport, SnowflakeLeftOut, SnowflakeMetricFacts, SnowflakeNonAdditiveDimension } from './providers/index.js';
 export type { ImportPreview, ImportValidationResult } from './providers/provider.js';
 export { getDialect, listDialectDrivers, describeDialectForPrompt, sortsNullsFirstDescending, orderDirectionSql, withNullsLastWhenDescending } from './sql-dialect.js';
 export type { SQLDialect } from './sql-dialect.js';
