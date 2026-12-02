@@ -56,11 +56,11 @@ export async function listSemanticViews(input: { executeQuery: SnowflakeQueryExe
   try {
     const provider = new SnowflakeSemanticProvider(input.executeQuery);
     let views: SnowflakeSemanticViewRef[] = [];
-    let accountError: unknown;
+    let listError: unknown;
     try {
       views = await provider.listSemanticViews();
     } catch (error) {
-      accountError = error;
+      listError = error;
     }
     if (views.length === 0 && input.databases?.length) {
       const errors: unknown[] = [];
@@ -71,9 +71,9 @@ export async function listSemanticViews(input: { executeQuery: SnowflakeQueryExe
           errors.push(error);
         }
       }
-      if (views.length === 0 && accountError && errors.length === input.databases.slice(0, 50).length) throw accountError;
-    } else if (accountError) {
-      throw accountError;
+      if (views.length === 0 && listError && errors.length === input.databases.slice(0, 50).length) throw listError;
+    } else if (listError) {
+      throw listError;
     }
     // The app's own database holds no customer views.
     return {
