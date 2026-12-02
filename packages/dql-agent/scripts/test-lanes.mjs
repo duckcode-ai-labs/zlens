@@ -89,7 +89,9 @@ const REQUIRED_TEST_FILES = [
 // 213 with the Research gaps the why-and-forecast benchmark and Phase 0 found (research/investigation/advanced-research.test.ts, +1 file, +11 tests).
 // 219 with the pattern scan, reachable from nothing yet: which segments have a clearly different rate of an outcome, as a
 // pattern, never a cause (research/investigation/patterns/, +6 files, +50 tests).
-const EXPECTED_TEST_FILES = 219;
+// 222 with forecast, "is this unusual" and "since when" in Ask for advanced analytics wave 2 (forecast-in-ask:
+// ask-pipeline/series-question.test.ts, research/investigation/series-answer.test.ts and forecast-ledger.test.ts, +3 files).
+const EXPECTED_TEST_FILES = 222;
 // Keep the aggregate receipt exact. The Ask pipeline suites (intent contract,
 // vocabulary, governed defaults and host proofs, prepare tiers), the engine,
 // observability, retrieval, semantic-proof, research-ledger, conversation and
@@ -274,10 +276,12 @@ const EXPECTED_TEST_FILES = 219;
 // else with 100-row and 10-event floors, Benjamini-Hochberg over every segment tested, the simplest segment kept,
 // Simpson's paradox flagged, look-alike dimensions grouped, fields recorded after the outcome left out, and a simulation
 // of the false-finding rate (research/investigation/patterns/, +50).
-const EXPECTED_TESTS = 3136;
+// 3161 with forecast, "is this unusual" and "since when" in Ask, the forecast ledger and the series reading, the app
+// for Snowflake only (series-question +8, series-answer +11, forecast-ledger +5; series/isolation.test.ts 3 -> 4).
+const EXPECTED_TESTS = 3161;
 // The heavy lane's share of EXPECTED_TESTS (catalog.test.ts 77 + project-state.test.ts 4), pinned so
 // a lane run on its own (CI runs the two lanes as separate steps) is audited as exactly as both together.
-// The ordinary lane's share is the difference: 3055.
+// The ordinary lane's share is the difference: 3080.
 const EXPECTED_HEAVY_TESTS = 81;
 
 const LANES = ['all', 'ordinary', 'heavy'];

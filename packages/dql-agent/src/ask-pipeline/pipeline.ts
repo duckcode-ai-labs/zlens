@@ -182,6 +182,25 @@ export interface RunAskPipelineInput {
   resolvedIntent?: { intent: AnalyticalIntentV1; origin: 'research_program' | 'source_run' };
   /** `reading`: stop once the reading is proven and policed; nothing is prepared, drafted or executed. */
   stopAfter?: 'reading';
+  /**
+   * Advanced analytics only (the ZLens app for Snowflake, its `advancedAnalytics` switch): the question asks for a
+   * forecast, "is this unusual" or "since when" of one metric, and is read for the series programs, which measure
+   * the metric's own history and compute the rest. A forecast is then not refused as a prediction, and nothing is
+   * drafted from the question itself. Only a reading (`stopAfter: 'reading'`) carries it; without it, nothing changes.
+   */
+  seriesReading?: boolean;
+  /**
+   * The host's `advancedAnalytics` switch (the ZLens app for Snowflake only): a prediction Ask declines (which
+   * customers will churn) points at the metric forecast ZLens can give, never back at Research, which would decline
+   * it the same way. Off or absent: the wording is exactly as before.
+   */
+  advancedAnalytics?: boolean;
+}
+
+/** A prediction Ask declines, in plain words; with advanced analytics on, it names the forecast ZLens can give instead. */
+function predictionGapMessage(predictive: string[], advancedAnalytics: boolean | undefined): string {
+  if (advancedAnalytics) return `Predicting which people or items will do something (${predictive.join(', ')}) is not something ZLens computes from the data; it reports what the data recorded. It can forecast one metric from its own history instead, such as "What will revenue be next month?"`;
+  return `Predicting what will happen (${predictive.join(', ')}) is not something Ask computes from the data; it reports what the data recorded. Research can investigate the history behind it`;
 }
 
 /** What the SQL draft needs of the run after the reading: the host admits a draft call on a 30 s bound, plus settling. */
@@ -694,6 +713,8 @@ async function runAskPipelineOnce(input: RunAskPipelineInput): Promise<PipelineO
   // A settled reading stands in for the question wherever later stages quote it.
   const settled = input.resolvedIntent;
   if (settled) input = { ...input, question: settled.intent.reading || input.question };
+  // Advanced analytics: a forecast, "unusual" or "since when" question read for the series programs (reading only).
+  const seriesReading = input.seriesReading === true && input.stopAfter === 'reading';
   const now = input.now ?? (() => Date.now());
   const started = now();
   const deadline = input.deadlineMs ? started + input.deadlineMs : undefined;
@@ -1214,7 +1235,7 @@ async function runAskPipelineOnce(input: RunAskPipelineInput): Promise<PipelineO
   // the drafter declines is read into a reading as before. Anything the
   // reading owns (an edit of the last analysis, an answer to a clarification,
   // a picked meaning, a forecast, a question about causes) is read first.
-  if (ownReading && !certifiedQuestion && input.draftFirst && aiSqlAvailable
+  if (ownReading && !certifiedQuestion && input.draftFirst && aiSqlAvailable && !seriesReading
     && predictiveOperatorsIn(input.question).length === 0 && causalOperatorsIn(input.question).length === 0) {
     // No reading was made, so nothing has checked the question's terms yet: a
     // term no listed column holds or defines is declined, not invented, and
@@ -1312,11 +1333,12 @@ async function runAskPipelineOnce(input: RunAskPipelineInput): Promise<PipelineO
   // A FORECAST IS NOT A MEASUREMENT, on any lane short of a fully governed
   // reading: nothing is drafted as a proxy for what will happen.
   {
-    // A settled reading has no question wording to hold it to.
-    const predictive = settled ? [] : predictiveOperatorsIn(input.question);
+    // A settled reading has no question wording to hold it to. A series reading (advanced analytics) is read for the
+    // forecast program, which forecasts from the measured history: not a proxy.
+    const predictive = settled || seriesReading ? [] : predictiveOperatorsIn(input.question);
     const governedReading =intentRefs(resolution.intent).length > 0 && readingLane(resolution.intent, input.vocabulary) === 'governed';
     if (predictive.length > 0 && !governedReading) {
-      const message = `Predicting what will happen (${predictive.join(', ')}) is not something Ask computes from the data; it reports what the data recorded. Research can investigate the history behind it`;
+      const message = predictionGapMessage(predictive, input.advancedAnalytics);
       return { kind: 'gap', gap: 'unsupported', message, nearest: [], text: composeGapText('unsupported', message, [], false), receipt, intent: resolution.intent, offerExploration: false };
     }
   }
@@ -1567,7 +1589,7 @@ async function runAskPipelineOnce(input: RunAskPipelineInput): Promise<PipelineO
     // would be a substitute measure. It is an unsupported gap, nothing runs.
     const predictive = settled ? [] : predictiveOperatorsIn(input.question);
     if (predictive.length > 0) {
-      const message = `Predicting what will happen (${predictive.join(', ')}) is not something Ask computes from the data; it reports what the data recorded. Research can investigate the history behind it`;
+      const message = predictionGapMessage(predictive, input.advancedAnalytics);
       return { kind: 'gap', gap: 'unsupported', message, nearest: [], text: composeGapText('unsupported', message, [], false), receipt, intent, offerExploration: false };
     }
     const operators = settled ? [] : causalOperatorsIn(input.question);

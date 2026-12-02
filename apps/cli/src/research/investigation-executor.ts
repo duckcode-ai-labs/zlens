@@ -8,6 +8,20 @@
 import { breakdownWordingProblems } from '@zlens/core';
 import {
   ASK_NARRATION_SYSTEM_PROMPT,
+  classifyAnalysisQuestion,
+  classifySeriesQuestion,
+  forecastLedgerEntries,
+  forecastTrackRecord,
+  runSeriesInvestigation,
+  seriesAnswerText,
+  type ForecastLedgerEntryV1,
+  type ForecastRecipeStatusV1,
+  type InvestigationReceiptV1,
+  type InvestigationRuntime,
+  type SeriesAnswerV1,
+  type SeriesFrameV1,
+  type SeriesInvestigationOutcome,
+  type SeriesRequestV1,
   breakdownAnswer,
   breakdownAnswerText,
   breakdownRecipeStatus,
@@ -32,7 +46,6 @@ import {
   type SignedFindingStatusV1,
   type InvestigationContextSource,
   type InvestigationFrameSource,
-  type InvestigationOutcome,
   type InvestigationReportV1,
   type PipelineOutcome,
   type PipelineReceipt,
@@ -50,6 +63,18 @@ export const RESEARCH_READING_GUIDANCE = [
   'Read what can be measured: the measure the question names (a metric, or a numeric column with its aggregation when no metric declares it), the period it names as `time.window`, and the restrictions it states.',
   'Name the LEVEL the question asks about (revenue, orders, points scored), never a metric that is itself a change, a growth rate or a running total (revenue_growth_mom, cumulative_revenue): Research compares the periods itself, so a growth metric would be compared as if it were a level.',
   'Put the causal words ("why", "what drove", "what changed") in `unresolved` with material=false and no options.',
+].join(' ');
+
+/**
+ * What the reader is told when a forecast, "is this unusual" or "since when" question is read for the series programs
+ * (advanced analytics, the app for Snowflake only). ZLens measures the metric over its history and computes the rest.
+ */
+export const SERIES_READING_GUIDANCE = [
+  'THIS QUESTION ASKS ABOUT ONE METRIC OVER TIME: a forecast, whether a value is unusual for its history, or since when its level changed. ZLens measures the metric over its own history and computes the forecast or the check itself, so the question is never a reason to leave the measure out.',
+  'Read what can be measured: the measure the question names (a metric, or a numeric column with its aggregation when no metric declares it), its date field as `time.ref`, and the restrictions it states.',
+  'Name the LEVEL the question asks about (revenue, orders), never a metric that is itself a change, a growth rate or a running total.',
+  'A future period ("next month", "next quarter") is not in the data: leave it out of `time.window`. A past period the question names ("was November unusual") goes in `time.window`.',
+  'Put the forecasting or comparing words ("what will", "next quarter", "unusual", "since when") in `unresolved` with material=false and no options.',
 ].join(' ');
 
 /** Held back at the end of the run for the report and persistence. */
@@ -119,8 +144,49 @@ export interface InvestigationExecutorDeps {
   analysisRecords?: {
     recipeFor(metricRef: string): BreakdownRecipeRefV1 | undefined;
     signedFindingFor(frame: InvestigationFrameV1): (SignedFindingStatusV1 & { figures: { current: string; prior: string } }) | undefined;
+    /** The forecast recipe a person approved for a metric (Phase 2). It never makes a forecast Certified. */
+    forecastRecipeFor?(metricRef: string): ApprovedForecastRecipe | undefined;
+  };
+  /**
+   * With the switch on: the forecast ledger. Every forecast given is kept, and a later answer about the same series
+   * scores the earlier ones against what happened (its track record).
+   */
+  forecastLedger?: {
+    entries(): ForecastLedgerEntryV1[];
+    record(entries: ForecastLedgerEntryV1[]): void;
   };
   now?: () => Date;
+}
+
+/** An approved forecast recipe, as the executor compares it with the forecast it just gave. */
+export interface ApprovedForecastRecipe {
+  /** `changed`: the file was edited after it was approved. */
+  state: 'approved' | 'changed';
+  grain: string;
+  horizon: number;
+  method: string;
+  methodLabel?: string;
+  level: number;
+  filters: string;
+  by?: string;
+  byName?: string;
+  at?: string;
+}
+
+const SERIES_KINDS = new Set(['forecast', 'unusual', 'since_when']);
+
+/**
+ * The series program a request asks for (advanced analytics only): the one Ask routed it to, or, asked in Research
+ * directly, the one its words name. A "why" question stays the breakdown. Undefined for every other request.
+ */
+export function seriesRequestFor(request: Pick<AgentRunRequest, 'question' | 'clarificationSourceQuestion' | 'workspaceContext'>): SeriesRequestV1 | undefined {
+  const question = request.clarificationSourceQuestion ?? request.question;
+  const asked = recordOf(request.workspaceContext?.askAnalysis)?.kind;
+  if (asked === 'where_changed') return undefined;
+  const words = classifySeriesQuestion(question);
+  if (typeof asked === 'string' && SERIES_KINDS.has(asked)) return { ...words, kind: asked as SeriesRequestV1['kind'] };
+  if (words.kind === 'none' || classifyAnalysisQuestion(question).kind === 'where_changed') return undefined;
+  return { ...words, kind: words.kind };
 }
 
 const recordOf = (value: unknown): Record<string, unknown> | undefined =>
@@ -172,10 +238,7 @@ export function createInvestigationExecutor(deps: InvestigationExecutorDeps): Ag
     // Advanced analytics: an approved, unchanged recipe decides which dimensions the change is broken down by.
     const records = deps.advancedAnalytics ? deps.analysisRecords : undefined;
     let recipeApplied = false;
-    const outcome = await runInvestigation({
-      question: request.question,
-      source,
-      runtime: {
+    const runtime: InvestigationRuntime = {
         read: async (question) => { reading = await scope.read(question, { guidance: RESEARCH_READING_GUIDANCE }); return reading; },
         runIntent: (intent, { allowAiSql }) => {
           // Advanced analytics: a snapshot metric (Snowflake NON ADDITIVE BY) is never added up across those dimensions.
@@ -202,7 +265,29 @@ export function createInvestigationExecutor(deps: InvestigationExecutorDeps): Ag
         ...(request.signal ? { signal: request.signal } : {}),
         ...(contextSources?.length ? { contextSources } : {}),
         ...(deps.advancedAnalytics ? { advancedAnalytics: true } : {}),
-      },
+    };
+
+    // Advanced analytics (the app for Snowflake only): a forecast, "is this unusual" or "since when" question is
+    // answered by the series programs from the metric's own history, read through the same pipeline.
+    const series = deps.advancedAnalytics ? seriesRequestFor(request) : undefined;
+    if (series) {
+      const seriesOutcome = await runSeriesInvestigation({
+        question: request.question,
+        request: series,
+        source,
+        runtime: { ...runtime, read: async (question) => { reading = await scope.read(question, { guidance: SERIES_READING_GUIDANCE, seriesReading: true }); return reading; } },
+        ...(deps.now ? { now: deps.now } : {}),
+      });
+      const frameIntent = source.kind === 'run' ? source.intent : reading?.kind === 'reading' ? reading.intent : undefined;
+      const seriesReceipt = investigationRootReceipt({ scope, reading, outcome: seriesOutcome, steps, startedAt, ...(frameIntent ? { intent: frameIntent } : {}) });
+      const seriesTelemetry = investigationTelemetry(seriesReceipt, seriesOutcome, scope, startedAt);
+      return seriesOutcomeResult({ runId, outcome: seriesOutcome, receipt: seriesReceipt, telemetry: seriesTelemetry, startedAt, routeReason: routeDecision?.reason, deps, now: deps.now?.() ?? new Date() });
+    }
+
+    const outcome = await runInvestigation({
+      question: request.question,
+      source,
+      runtime,
       ...(deps.now ? { now: deps.now } : {}),
     });
 
@@ -369,7 +454,7 @@ async function frameSource(deps: InvestigationExecutorDeps, request: AgentRunReq
 function investigationRootReceipt(input: {
   scope: AskRequestScope;
   reading?: PipelineOutcome;
-  outcome: InvestigationOutcome;
+  outcome: { receipt: InvestigationReceiptV1 };
   steps: AskStoryStepV1[];
   startedAt: number;
   intent?: AnalyticalIntentV1;
@@ -395,7 +480,7 @@ function investigationRootReceipt(input: {
   };
 }
 
-function investigationTelemetry(receipt: PipelineReceipt, outcome: InvestigationOutcome, scope: AskRequestScope, startedAt: number): NonNullable<AgentRouteExecutorResult['telemetry']> {
+function investigationTelemetry(receipt: PipelineReceipt, outcome: { receipt: InvestigationReceiptV1 }, scope: AskRequestScope, startedAt: number): NonNullable<AgentRouteExecutorResult['telemetry']> {
   const queries = outcome.receipt.queries.map((query) => query.receipt);
   const calls = receipt.dispatches.length + queries.reduce((total, query) => total + query.dispatches.length, 0);
   return {
@@ -564,6 +649,175 @@ function reportResult(input: {
     artifacts: [artifact],
     evaluations,
     nextActions,
+    telemetry,
+    askPipelineReceipt: receipt,
+  };
+}
+
+const GRAIN_ADVERB: Record<string, string> = { day: 'daily', week: 'weekly', month: 'monthly', quarter: 'quarterly', year: 'yearly' };
+
+/** "3 Dec 2026", the way a byline reads. */
+const bylineDay = (iso: string | undefined) => {
+  const at = iso ? new Date(iso) : undefined;
+  return at && !Number.isNaN(at.getTime()) ? at.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' }) : iso ?? '';
+};
+
+/** An approved forecast recipe against the forecast just given: approved as it stands, or what changed. */
+export function forecastRecipeStatus(recipe: ApprovedForecastRecipe, analysis: SeriesAnswerV1): ForecastRecipeStatusV1 | undefined {
+  const forecast = analysis.forecast;
+  if (!forecast) return undefined;
+  const differences = [
+    recipe.state === 'changed' ? 'the recipe file was edited after it was approved' : '',
+    recipe.grain !== analysis.grain ? `it was approved ${GRAIN_ADVERB[recipe.grain] ?? recipe.grain}, and this forecast is ${GRAIN_ADVERB[analysis.grain] ?? analysis.grain}` : '',
+    recipe.horizon !== forecast.horizon ? `it was approved for ${recipe.horizon} ahead, and this forecast is ${forecast.horizon} ahead` : '',
+    recipe.method !== forecast.method.id ? `it was approved with ${recipe.methodLabel ?? recipe.method}, and the test now picks ${forecast.method.label}` : '',
+    Math.abs(recipe.level - forecast.level) > 1e-9 ? `it was approved with a ${Math.round(recipe.level * 100)}% range, and this one is ${Math.round(forecast.level * 100)}%` : '',
+    recipe.filters !== analysis.filters ? 'it was approved for other restrictions' : '',
+  ].filter(Boolean);
+  return {
+    state: differences.length ? 'changed' : 'approved',
+    grain: recipe.grain as SeriesAnswerV1['grain'], horizon: recipe.horizon, method: recipe.method,
+    ...(recipe.methodLabel ? { methodLabel: recipe.methodLabel } : {}),
+    ...(recipe.by ? { by: recipe.by } : {}), ...(recipe.byName ? { byName: recipe.byName } : {}), ...(recipe.at ? { at: recipe.at } : {}),
+    ...(differences.length ? { changed: differences.join('; ') } : {}),
+  };
+}
+
+/** The recipe's line on the answer. A person's approval of the recipe never changes the forecast's label. */
+export function forecastRecipeLine(status: ForecastRecipeStatusV1, analysis: SeriesAnswerV1): string {
+  const who = status.byName ?? status.by ?? 'a person';
+  const what = `${GRAIN_ADVERB[status.grain] ?? status.grain}, ${status.horizon} ahead, ${status.methodLabel ?? status.method}`;
+  if (status.state === 'approved') return `Forecast recipe approved by ${who}, ${bylineDay(status.at)} (${what}).`;
+  return `Changed since approved: ${who} approved this forecast recipe on ${bylineDay(status.at)} (${what}), but ${status.changed}.${analysis.line ? '' : ''}`;
+}
+
+/** The recent history and the forecast (or the period checked), as a small table every reader can render. */
+function seriesTable(analysis: SeriesAnswerV1) {
+  const column = analysis.metric.label.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '') || 'value';
+  const history = analysis.series ?? [];
+  const shiftAt = analysis.shift?.period;
+  const rows: Array<Record<string, unknown>> = history.slice(analysis.program === 'since_when' ? -24 : -12).map((point) => ({
+    period: point.label, [column]: point.value, range_low: null, range_high: null,
+    kind: analysis.program === 'unusual' && analysis.unusual?.period === point.period ? 'checked'
+      : shiftAt ? (point.period >= shiftAt ? 'after the shift' : 'before the shift') : 'actual',
+  }));
+  if (analysis.program === 'unusual' && analysis.unusual) {
+    const target = rows.find((row) => row.kind === 'checked');
+    if (target) { target.range_low = analysis.unusual.low; target.range_high = analysis.unusual.high; }
+  }
+  for (const point of analysis.forecast?.points ?? []) {
+    rows.push({ period: point.label, [column]: point.value, range_low: point.low, range_high: point.high, kind: 'forecast' });
+  }
+  return {
+    columns: ['period', column, 'range_low', 'range_high', 'kind'],
+    rows,
+    rowCount: rows.length,
+    columnsMeta: [
+      { name: 'period', kind: 'text' as const },
+      { name: column, kind: 'number' as const },
+      { name: 'range_low', kind: 'number' as const },
+      { name: 'range_high', kind: 'number' as const },
+      { name: 'kind', kind: 'text' as const },
+    ],
+  };
+}
+
+const SERIES_TITLES: Record<SeriesAnswerV1['program'], (metric: string) => string> = {
+  forecast: (metric) => `Forecast of ${metric}`,
+  unusual: (metric) => `${capitalize(metric)} against its history`,
+  since_when: (metric) => `Shifts in the level of ${metric}`,
+};
+
+/**
+ * A series answer as the run's result (advanced analytics only). Answered: its trust follows where its history came
+ * from (governed definitions, or SQL the AI wrote) and is never certified, whatever vouched for that history; the
+ * second line is the one the program's checks chose. Refused: Not in this data, with the reason in plain words.
+ */
+export function seriesOutcomeResult(input: {
+  runId: string;
+  outcome: SeriesInvestigationOutcome;
+  receipt: PipelineReceipt;
+  telemetry: NonNullable<AgentRouteExecutorResult['telemetry']>;
+  startedAt: number;
+  routeReason?: string;
+  deps: Pick<InvestigationExecutorDeps, 'analysisRecords' | 'forecastLedger'>;
+  now: Date;
+}): AgentRouteExecutorResult {
+  const { runId, outcome, receipt, telemetry } = input;
+  if (outcome.kind === 'reading_ended') return { ...toExecutorResult(runId, outcome.outcome, input.startedAt), askPipelineReceipt: receipt };
+  if (outcome.kind === 'clarify') {
+    return {
+      summary: outcome.question, answer: outcome.question, status: 'needs_clarification', trustState: 'not_applicable', stopReason: 'needs_clarification',
+      resolvedRoute: 'clarify', answerRefusalCode: 'ambiguous',
+      clarificationOptions: outcome.options.map((ref) => ({ id: ref, label: ref.replace(/^[a-z_]+:/i, '').split('.').pop()!.replace(/_/g, ' '), kind: 'vocabulary' as const })),
+      artifacts: [{ id: `${runId}:clarify`, kind: 'answer', title: 'One question first', trustState: 'not_applicable', payload: { kind: 'no_answer', text: outcome.question, answer: outcome.question } }],
+      evaluations: [], nextActions: [{ id: 'clarify', label: 'Clarify question', route: 'research' }],
+      telemetry, askPipelineReceipt: receipt,
+    };
+  }
+  const refusal = (message: string, analysis?: SeriesAnswerV1): AgentRouteExecutorResult => ({
+    summary: message, answer: message, status: 'blocked', trustState: 'blocked', stopReason: 'blocked', resolvedRoute: 'research', answerRefusalCode: 'modeling_gap',
+    artifacts: [{
+      id: `${runId}:gap`, kind: 'answer', title: 'Not in this data', trustState: 'blocked',
+      payload: { kind: 'no_answer', text: message, answer: message, gap: { kind: 'not_modeled', message, nearest: [] }, ...(analysis ? { analysis } : {}) },
+    }],
+    evaluations: [{ id: 'series-refused', label: 'What the data can show', passed: false, severity: 'info', message }],
+    nextActions: [], telemetry, askPipelineReceipt: receipt,
+  });
+  if (outcome.kind === 'not_investigable') return refusal(outcome.reason);
+  const analysis: SeriesAnswerV1 = { ...outcome.analysis };
+  if (analysis.refused) return refusal(seriesAnswerText(analysis), analysis);
+
+  // The forecast ledger: score the forecasts given here earlier, then keep this one.
+  let recipeLine: string | undefined;
+  if (analysis.program === 'forecast' && analysis.forecast) {
+    let earlier: ForecastLedgerEntryV1[] = [];
+    try { earlier = input.deps.forecastLedger?.entries() ?? []; } catch { earlier = []; }
+    const track = forecastTrackRecord(earlier, analysis.series ?? [], outcome.frame);
+    if (track) analysis.trackRecord = track;
+    const approved = input.deps.analysisRecords?.forecastRecipeFor?.(analysis.metric.ref);
+    const status = approved ? forecastRecipeStatus(approved, analysis) : undefined;
+    if (status) { analysis.recipe = status; recipeLine = forecastRecipeLine(status, analysis); }
+    try { input.deps.forecastLedger?.record(forecastLedgerEntries(analysis, { runId, issuedAt: input.now.toISOString() })); } catch { /* the answer stands without its ledger line */ }
+  }
+  const answer = seriesAnswerText(analysis, recipeLine ? { recipeLine } : {});
+  // Never certified (D4): who vouches for the history decides between From Metrics and AI-generated.
+  const governed = analysis.trust === 'governed';
+  const trustState = governed ? 'governed' as const : 'review_required' as const;
+  const passed = analysis.checks.filter((check) => check.passed).map((check) => check.text.replace(/[.\s]+$/, ''));
+  const evaluations: AgentRunEvaluation[] = [
+    { id: 'route-decision', label: 'Route decision', passed: true, severity: 'info', message: input.routeReason ?? 'Answered from the metric\'s own history.' },
+    {
+      id: 'series-history', label: 'History read', passed: true, severity: governed ? 'info' : 'warning',
+      message: governed
+        ? `${capitalize(analysis.metric.label)}'s history was measured on governed definitions${analysis.history ? `: ${analysis.history.points} periods, ${analysis.history.from} to ${analysis.history.to}` : ''}.`
+        : `${capitalize(analysis.metric.label)}'s history was measured with SQL the AI wrote${analysis.history ? `: ${analysis.history.points} periods, ${analysis.history.from} to ${analysis.history.to}` : ''}.`,
+    },
+    {
+      id: 'series-line', label: analysis.line?.words ?? 'What the answer proves', passed: Boolean(analysis.line), severity: analysis.line ? 'info' : 'warning',
+      message: analysis.line ? `${passed.join('. ')}.` : analysis.withheld ?? 'No second line.',
+    },
+    ...(analysis.program === 'forecast' ? [{
+      id: 'forecast-label', label: 'Forecast label', passed: true, severity: 'info' as const,
+      message: 'A forecast\'s label rests on its backtest and its track record; an approval of its recipe does not change it.',
+    }] : []),
+  ];
+  return {
+    summary: analysis.text.split(/(?<=\.)\s/)[0] ?? analysis.text,
+    answer,
+    status: governed ? 'completed' : 'needs_review',
+    trustState,
+    stopReason: governed ? 'governed_semantic_answer' : 'human_review_required',
+    resolvedRoute: 'research',
+    artifacts: [{
+      id: `${runId}:series`,
+      kind: 'answer',
+      title: SERIES_TITLES[analysis.program](analysis.metric.label),
+      trustState,
+      payload: { kind: 'series_analysis', text: answer, answer, analysis, result: seriesTable(analysis), reviewStatus: trustState },
+    }],
+    evaluations,
+    nextActions: [],
     telemetry,
     askPipelineReceipt: receipt,
   };

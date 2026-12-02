@@ -1,7 +1,12 @@
 /**
- * The series programs change nothing that runs today: no product file
- * reaches them, the package does not export them, and Ask's own refusals of
- * forecast and "why" questions read the same questions the same way.
+ * The series programs change nothing in the standard open-source version.
+ * Since Phase 2 (forecast-in-ask) they are reached through one file only,
+ * `research/investigation/series-answer.ts`, and that file is reached only
+ * through `runSeriesInvestigation`, which the host calls only with its
+ * `advancedAnalytics` switch on (the ZLens app for Snowflake). Ask's own
+ * refusals of forecast and "why" questions read the same questions the same
+ * way, and the pipeline's forecast refusal keeps its words without the switch
+ * (ask-pipeline/series-question.test.ts).
  */
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { dirname, join, relative, sep } from 'node:path';
@@ -16,21 +21,29 @@ function sourceFiles(directory: string): string[] {
   return readdirSync(directory).flatMap((name) => {
     const path = join(directory, name);
     if (statSync(path).isDirectory()) return sourceFiles(path);
-    return name.endsWith('.ts') ? [path] : [];
+    return name.endsWith('.ts') && !name.endsWith('.test.ts') ? [path] : [];
   });
 }
 
-describe('the series programs are not reachable yet (standard OSS unchanged)', () => {
-  it('no file outside the series folder imports from it', () => {
+describe('the series programs are reached only through the switch-guarded series answer (standard OSS unchanged)', () => {
+  it('only series-answer.ts imports from the series folder', () => {
     const outside = sourceFiles(sourceRoot).filter((path) => !path.startsWith(here + sep));
     const importers = outside.filter((path) => /from\s+['"][^'"]*\/series\/[^'"]*['"]/.test(readFileSync(path, 'utf8')));
-    expect(importers.map((path) => relative(sourceRoot, path))).toEqual([]);
+    expect(importers.map((path) => relative(sourceRoot, path).split(sep).join('/')).sort()).toEqual([
+      'research/investigation/series-answer.ts',
+    ]);
   });
 
-  it('neither the package entry nor the investigation index exports it', () => {
-    for (const entry of ['index.ts', join('research', 'investigation', 'index.ts')]) {
-      expect(readFileSync(join(sourceRoot, entry), 'utf8')).not.toMatch(/series/);
-    }
+  it('the package entry does not export the series folder itself; the investigation index exports only the series answer and the ledger', () => {
+    expect(readFileSync(join(sourceRoot, 'index.ts'), 'utf8')).not.toMatch(/\/series\//);
+    const index = readFileSync(join(sourceRoot, 'research', 'investigation', 'index.ts'), 'utf8');
+    expect(index).not.toMatch(/\/series\//);
+    expect(index).toMatch(/from '\.\/series-answer\.js'/);
+  });
+
+  it('nothing in the agent package calls the series answer: only the host does, with its switch on', () => {
+    const callers = sourceFiles(sourceRoot).filter((path) => !path.endsWith(`${sep}series-answer.ts`) && /runSeriesInvestigation\s*\(/.test(readFileSync(path, 'utf8')));
+    expect(callers.map((path) => relative(sourceRoot, path))).toEqual([]);
   });
 
   it('Ask still reads a forecast question as a forecast and a "why" question as causal, so both keep their refusals', () => {

@@ -1,0 +1,481 @@
+/**
+ * FORECAST, "IS THIS UNUSUAL" AND "SINCE WHEN", ANSWERED (advanced analytics
+ * Phase 2). The ZLens app for Snowflake only: the host calls this only with its
+ * `advancedAnalytics` switch on.
+ *
+ * The question is read once (or the answer it follows starts it), framed like
+ * any investigation (the metric, its date field, the restrictions), and the
+ * metric's history is measured as one series through the same pipeline as
+ * every other reading: a certified saved query first, then a semantic metric,
+ * then SQL the AI writes. The series programs (`series/`) compute every figure
+ * from that history; no model computes or words a number, and their own checks
+ * choose the second label line (or refuse: Not in this data, with the reason).
+ *
+ * A forecast never says Certified, whatever vouches for its history (D4): the
+ * best it can say is "Forecast, backtested", and its track record.
+ */
+import { resolveAnalysisLine, type AnalysisLineId } from '@zlens/core';
+import type { Grain, IntentPredicate } from '../../ask-pipeline/intent.js';
+import type { AskStoryStepV1 } from '../../ask-pipeline/outcomes.js';
+import { readingLane } from '../../ask-pipeline/resolve-intent.js';
+import type { SeriesQuestionV1 } from '../../ask-pipeline/series-question.js';
+import { formatDecimal } from '../../analytical-execution-graph.js';
+import { recordReadingCalls, runInvestigationQuery, type InvestigationRun } from './context.js';
+import { planInvestigationFrame, type InvestigationFramePlan } from './frame.js';
+import { bucketDayOf, investigationIntent, resultColumns, timeBucket, type InvestigationFrameCore } from './intents.js';
+import { DEFAULT_INVESTIGATION_LIMITS } from './loop.js';
+import { figureOf, observeFreshness } from './programs.js';
+import { addDays, addGrains, dayOf, formatDay, parseDay, startOfGrain, windowLabel } from './windows.js';
+import { checkUnusual } from './series/unusual.js';
+import { forecastSeries } from './series/forecast.js';
+import { sinceWhen } from './series/level-shift.js';
+import { formatFigure, percentArticle } from './series/stats.js';
+import type { ForecastAnsweredV1, LevelShiftCheckedV1, SeriesCheckV1, SeriesRefusalReasonV1, UnusualCheckedV1 } from './series/types.js';
+import type {
+  InvestigationFrameSource, InvestigationLimits, InvestigationProgramKind, InvestigationProgramRecordV1, InvestigationQueryV1,
+  InvestigationReceiptV1, InvestigationRuntime,
+} from './types.js';
+
+export type SeriesProgramKind = 'forecast' | 'unusual' | 'since_when';
+
+/** What the question asked of the series: the program, and what its words named. */
+export type SeriesRequestV1 = Omit<SeriesQuestionV1, 'kind'> & { kind: SeriesProgramKind };
+
+/**
+ * How far back the history is read, by grain: room for two seasons, the backtest's origins and the "unusual"
+ * baseline's eight seasons, and inside one query's row limit.
+ */
+export const SERIES_HISTORY_SPAN: Record<Grain, number> = { day: 400, week: 260, month: 180, quarter: 100, year: 50 };
+
+/** A forecast for a quarter or a year that the quarters or years cannot support is answered month by month. */
+const MONTHS_IN: Partial<Record<Grain, number>> = { quarter: 3, year: 12 };
+
+export interface SeriesPointViewV1 { period: string; label: string; value: number }
+
+/**
+ * What a series answer proves, on the answer (`payload.analysis`, version 1), in the same shape as a breakdown's:
+ * the second line, why it is withheld, who vouches for the history, and the checks. Never `certified`.
+ */
+export interface SeriesAnswerV1 {
+  version: 1;
+  program: SeriesProgramKind;
+  line?: { id: AnalysisLineId; words: string; sentence: string };
+  /** Not in this data: why the program would not answer, in plain words. */
+  refused?: { reason: SeriesRefusalReasonV1 | 'no_history'; message: string };
+  withheld?: string;
+  /** Who vouches for the history the program read: governed definitions, or SQL the AI wrote. Never certified. */
+  trust: 'governed' | 'ai_generated';
+  checks: Array<{ id: string; passed: boolean; required: boolean; text: string }>;
+  metric: { ref: string; label: string };
+  grain: Grain;
+  /** The restrictions every query kept, as stable JSON. */
+  filters: string;
+  history?: { from: string; to: string; points: number; through?: string };
+  /** The recent history, for a chart or a table: complete periods only. */
+  series?: SeriesPointViewV1[];
+  forecast?: {
+    level: number;
+    horizon: number;
+    method: { id: string; label: string };
+    baseline: { id: string; label: string };
+    baselineReason?: string;
+    /** The figures as the answer states them, rounded to what the range supports. */
+    points: Array<{ period: string; label: string; step: number; value: number; low: number; high: number; rounding: number }>;
+    backtest: { origins: number; tested: number; held: number; errorPct?: number; baselineErrorPct?: number };
+    /** The months shown because the quarters or years could not support a forecast. */
+    byMonthInstead?: { asked: Grain };
+  };
+  unusual?: {
+    period: string; label: string; actual: number; expected: number; low: number; high: number; rounding: number;
+    level: number; direction: 'above' | 'below' | 'inside'; unusual: boolean; tested: number; held: number;
+  };
+  shift?: { period: string; label: string; direction: 'up' | 'down'; size: number; noise: number; rounding: number } | null;
+  /** The forecasts given here earlier, scored against what happened (the ledger; the host fills it). */
+  trackRecord?: ForecastTrackRecordV1;
+  /** The forecast recipe a person approved for this metric (the host fills it). */
+  recipe?: ForecastRecipeStatusV1;
+  /** The finding in plain words, built from the computed facts only (the engines' own text). */
+  text: string;
+}
+
+export interface ForecastTrackRecordV1 {
+  scored: number;
+  held: number;
+  periods: Array<{ period: string; label: string; actual: number; low: number; high: number; held: boolean }>;
+  text: string;
+}
+
+export interface ForecastRecipeStatusV1 {
+  state: 'approved' | 'changed';
+  grain: Grain;
+  horizon: number;
+  method: string;
+  methodLabel?: string;
+  by?: string;
+  byName?: string;
+  at?: string;
+  /** With `changed`: what differs from the approved recipe, in plain words. */
+  changed?: string;
+}
+
+export type SeriesInvestigationOutcome =
+  | { kind: 'series'; analysis: SeriesAnswerV1; receipt: InvestigationReceiptV1; queries: InvestigationQueryV1[]; frame: SeriesFrameV1; seriesQueryId?: string }
+  | { kind: 'reading_ended'; outcome: import('../../ask-pipeline/outcomes.js').PipelineOutcome; receipt: InvestigationReceiptV1 }
+  | { kind: 'clarify'; question: string; options: string[]; receipt: InvestigationReceiptV1 }
+  | { kind: 'not_investigable'; reason: string; receipt: InvestigationReceiptV1 };
+
+/** What a series answer was measured on: enough for the ledger and a later answer about the same series. */
+export interface SeriesFrameV1 {
+  metric: { ref: string; label: string };
+  timeRef: string;
+  grain: Grain;
+  baseFilters: IntentPredicate[];
+  filters: string;
+  lane: 'governed' | 'ai';
+  reading: string;
+}
+
+/** The restrictions a series was measured under, as stable JSON (the same form a signed finding keeps). */
+export function seriesFilters(baseFilters: IntentPredicate[]): string {
+  const filters = [...baseFilters].map((filter) => ({ ref: filter.ref, op: filter.op, values: filter.values })).sort((left, right) => JSON.stringify(left).localeCompare(JSON.stringify(right)));
+  return JSON.stringify(filters);
+}
+
+const capitalize = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
+
+/** The checks a program ran, in the answer's shape: a failed check is a required one. */
+const checksOf = (checks: SeriesCheckV1[]) => checks
+  .filter((check) => check.status !== 'not_run')
+  .map((check) => ({ id: check.id, passed: check.status === 'passed', required: check.status === 'failed', text: capitalize(check.reason) }));
+
+/** The second line the program's own checks chose. */
+function lineOf(id: AnalysisLineId, sentence?: string): SeriesAnswerV1['line'] {
+  const line = resolveAnalysisLine(id, sentence);
+  return line ? { id: line.id, words: line.words, sentence: line.sentence } : undefined;
+}
+
+/**
+ * The first complete period's end: the day after the last complete bucket. A bucket the data has not reached the end
+ * of is still filling in and is left out (a partial month forecast as a full one looks like a drop).
+ */
+export function completeSeriesEnd(observedThrough: string | undefined, grain: Grain, now: Date): string {
+  const through = observedThrough ? parseDay(observedThrough) : undefined;
+  if (!through) return formatDay(startOfGrain(dayOf(now), grain));
+  return formatDay(startOfGrain(through, grain));
+}
+
+interface MeasuredSeries {
+  ok: true;
+  points: SeriesPointViewV1[];
+  queryId?: string;
+  tier?: string;
+  aiSql: boolean;
+}
+
+/** The metric by `grain` over its history up to `end` (exclusive), one query through the pipeline. */
+async function measureSeries(run: InvestigationRun, core: InvestigationFrameCore, grain: Grain, end: string): Promise<MeasuredSeries | { ok: false; message: string; queryId?: string; stopped?: boolean }> {
+  const endDay = parseDay(end)!;
+  const start = formatDay(addGrains(endDay, grain, -SERIES_HISTORY_SPAN[grain]));
+  const window = { start, end };
+  const lastLabel = windowLabel({ start: formatDay(addGrains(endDay, grain, -1)), end }, grain);
+  const result = await runInvestigationQuery(run, {
+    purpose: 'headline', programId: 'series', allowAiSql: true,
+    label: `${core.metric.label} by ${grain} up to ${lastLabel}`,
+    intent: investigationIntent({ ...core, grain }, { reading: `${core.metric.label} by ${grain} up to ${lastLabel}.`, window, timeGrain: grain, groupBy: [timeBucket({ ...core, grain }, grain)], shape: 'trend' }),
+  });
+  if (result.status === 'stopped') return { ok: false, message: 'The run stopped before the history was measured.', stopped: true };
+  if (result.status === 'no_rows') return { ok: false, message: `The data holds no ${core.metric.label} before ${lastLabel}.`, queryId: result.id };
+  if (result.status === 'unanswered') return { ok: false, message: result.message, queryId: result.id };
+  if (result.rows.truncated) return { ok: false, message: `The history of ${core.metric.label} has more ${grain}s than one query returns, so it was not read in full.`, queryId: result.id };
+  const picked = resultColumns(result.rows, { ...core, grain }, run.runtime.vocabulary(), { time: true });
+  if (!picked.ok) return { ok: false, message: picked.reason, queryId: result.id };
+  // Rows by bucket (a warehouse may return a timestamp inside the bucket): the metric over each bucket's rows.
+  const buckets = new Map<string, Array<Record<string, unknown>>>();
+  for (const row of result.rows.rows) {
+    const day = bucketDayOf(row[picked.columns.time!]);
+    const parsed = day ? parseDay(day) : undefined;
+    if (!parsed) continue;
+    const bucket = formatDay(startOfGrain(parsed, grain));
+    if (bucket < start || bucket >= end) continue;
+    buckets.set(bucket, [...(buckets.get(bucket) ?? []), row]);
+  }
+  const points = [...buckets.entries()]
+    .map(([period, rows]) => {
+      const value = figureOf(core.metric, rows, picked.columns);
+      return value === undefined ? undefined : { period, label: windowLabel({ start: period, end: formatDay(addGrains(parseDay(period)!, grain, 1)) }, grain), value: Number(formatDecimal(value)) };
+    })
+    .filter((point): point is SeriesPointViewV1 => Boolean(point) && Number.isFinite(point!.value))
+    .sort((left, right) => left.period.localeCompare(right.period));
+  // A semantic engine can return every bucket of the window, zero-filled: the history starts at the first bucket that
+  // holds a value (as the headline reads it), never at the window's start.
+  const first = points.findIndex((point) => point.value !== 0);
+  if (first > 0) points.splice(0, first);
+  if (!points.length || first < 0) return { ok: false, message: `The data holds no ${core.metric.label} before ${lastLabel}.`, queryId: result.id };
+  const record = run.queries.find((query) => query.id === result.id);
+  return { ok: true, points, queryId: result.id, ...(record?.tier ? { tier: record.tier } : {}), aiSql: result.aiSql };
+}
+
+/** The period a question about one value names, when it names exactly one bucket of the series' grain. */
+function statedTarget(plan: InvestigationFramePlan, grain: Grain): string | undefined {
+  const stated = plan.stated?.current;
+  if (!stated || plan.stated?.trailing) return undefined;
+  const start = parseDay(stated.start);
+  if (!start || formatDay(startOfGrain(start, grain)) !== stated.start) return undefined;
+  return formatDay(addGrains(start, grain, 1)) === stated.end ? stated.start : undefined;
+}
+
+export async function runSeriesInvestigation(input: {
+  question: string;
+  request: SeriesRequestV1;
+  source: InvestigationFrameSource;
+  runtime: InvestigationRuntime;
+  limits?: Partial<InvestigationLimits>;
+  now?: () => Date;
+}): Promise<SeriesInvestigationOutcome> {
+  const { runtime, request } = input;
+  const limits: InvestigationLimits = { ...DEFAULT_INVESTIGATION_LIMITS, ...input.limits };
+  const receipt: InvestigationReceiptV1 = { version: 1, programs: [], queries: [], budget: { statementsCap: limits.maxStatements, statementsUsed: 0, aiCalls: 0 }, contextSources: [] };
+  const run: InvestigationRun = { question: input.question, runtime, limits, queries: [], receipt, caveats: [] };
+  const now = (input.now ?? (() => new Date()))();
+  const step = (phase: AskStoryStepV1['phase'], title: string, state: AskStoryStepV1['state'], extra: { detail?: string; ms?: number; programId?: string } = {}) => {
+    try { runtime.onStep({ version: 1, phase, title, state, at: Date.now(), ...(extra.detail ? { detail: extra.detail.slice(0, 600) } : {}), ...(extra.ms !== undefined ? { ms: extra.ms } : {}), ...(extra.programId ? { programId: extra.programId } : {}) }); } catch { /* a progress view never fails a run */ }
+  };
+  const record = (kind: InvestigationProgramKind, id: string, title: string): InvestigationProgramRecordV1 => {
+    const entry: InvestigationProgramRecordV1 = { id, kind, title, outcome: 'done', queryIds: [] };
+    receipt.programs.push(entry);
+    return entry;
+  };
+
+  // 1. The reading: the answer this one follows, or one reading of the question.
+  let reading;
+  let lane: 'governed' | 'ai';
+  if (input.source.kind === 'run') {
+    reading = input.source.intent;
+    lane = readingLane(reading, runtime.vocabulary());
+    step('frame', 'Started from the answer it follows', 'done', { detail: reading.reading, programId: 'frame' });
+  } else {
+    const outcome = await runtime.read(input.question);
+    recordReadingCalls(run, outcome);
+    if (outcome.kind !== 'reading') return { kind: 'reading_ended', outcome, receipt };
+    reading = outcome.intent;
+    lane = outcome.lane;
+  }
+  const planned = planInvestigationFrame({ reading, vocabulary: runtime.vocabulary(), lane, question: input.question });
+  const frameRecord = record('frame', 'frame', 'Framed the series to read');
+  if (planned.status === 'clarify') {
+    frameRecord.outcome = 'skipped'; frameRecord.reason = planned.question;
+    return { kind: 'clarify', question: planned.question.replace(/^Research needs a measure to investigate\./, 'This needs a measure to read over time.'), options: planned.options, receipt };
+  }
+  if (planned.status === 'not_investigable') {
+    frameRecord.outcome = 'skipped'; frameRecord.reason = planned.reason;
+    return { kind: 'not_investigable', reason: planned.reason, receipt };
+  }
+  const { plan } = planned;
+  if (plan.periodAxis) {
+    const reason = `A ${request.kind === 'forecast' ? 'forecast' : 'check against history'} reads ${plan.metric.label} over a date field, and no date field is known for it.`;
+    frameRecord.outcome = 'skipped'; frameRecord.reason = reason;
+    return { kind: 'not_investigable', reason, receipt };
+  }
+  const askedGrain = request.kind === 'forecast' && request.grain ? request.grain : plan.grain;
+  const core: InvestigationFrameCore = { metric: plan.metric, timeRef: plan.timeRef, grain: askedGrain, baseFilters: plan.baseFilters };
+  const frame: SeriesFrameV1 = {
+    metric: { ref: plan.metric.ref, label: plan.metric.label }, timeRef: plan.timeRef, grain: askedGrain,
+    baseFilters: plan.baseFilters, filters: seriesFilters(plan.baseFilters), lane: plan.lane, reading: plan.reading,
+  };
+  step('frame', `Reading ${plan.metric.label} by ${askedGrain}`, 'done', { programId: 'frame', ...(plan.baseFilters.length ? { detail: `Keeping the question's ${plan.baseFilters.length === 1 ? 'filter' : 'filters'}.` } : {}) });
+
+  // 2. How far the data runs: a period still filling in is not part of the history.
+  const freshnessStarted = Date.now();
+  const freshnessRecord = record('freshness', 'freshness', 'Checked how far the data runs');
+  const fresh = await observeFreshness(run, plan);
+  freshnessRecord.queryIds = fresh.queryIds;
+  freshnessRecord.ms = Date.now() - freshnessStarted;
+  if (!fresh.observedThrough) freshnessRecord.outcome = 'failed';
+  step('check', fresh.observedThrough ? `The data runs through ${formatDay(addDays(parseDay(fresh.observedThrough)!, -1))}` : 'Could not read how far the data runs, so the current period is left out', fresh.observedThrough ? 'done' : 'missed', { ms: freshnessRecord.ms, programId: 'freshness' });
+
+  const base = (): Omit<SeriesAnswerV1, 'text' | 'checks' | 'trust'> => ({
+    version: 1, program: request.kind, metric: frame.metric, grain: frame.grain, filters: frame.filters,
+  });
+  const refusedAnswer = (reason: NonNullable<SeriesAnswerV1['refused']>['reason'], message: string, checks: SeriesAnswerV1['checks'], trust: SeriesAnswerV1['trust'], extra: Partial<SeriesAnswerV1> = {}): SeriesAnswerV1 => ({
+    ...base(), ...extra, trust, checks, refused: { reason, message }, withheld: message, text: message,
+  });
+
+  // 3. The history, one series, and the program.
+  const seriesRecord = record('headline', 'series', `Measured ${plan.metric.label} by ${askedGrain} over its history`);
+  const attempts: Array<{ grain: Grain; horizon?: number; byMonthInstead?: Grain }> = [{ grain: askedGrain, ...(request.horizon ? { horizon: request.horizon } : {}) }];
+  if (request.kind === 'forecast' && MONTHS_IN[askedGrain] && plan.metric.additivity === 'additive') {
+    attempts.push({ grain: 'month', horizon: MONTHS_IN[askedGrain]! * (request.horizon ?? 1), byMonthInstead: askedGrain });
+  }
+  let outcome: SeriesAnswerV1 | undefined;
+  let seriesQueryId: string | undefined;
+  for (const attempt of attempts) {
+    const started = Date.now();
+    const end = completeSeriesEnd(fresh.observedThrough, attempt.grain, now);
+    const measured = await measureSeries(run, core, attempt.grain, end);
+    seriesRecord.ms = (seriesRecord.ms ?? 0) + Date.now() - started;
+    if (measured.queryId) { seriesRecord.queryIds.push(measured.queryId); seriesQueryId = measured.queryId; }
+    if (!measured.ok) {
+      seriesRecord.outcome = 'failed'; seriesRecord.reason = measured.message;
+      step('analyze', `Could not measure ${plan.metric.label} by ${attempt.grain}`, 'failed', { ms: Date.now() - started, detail: measured.message, programId: 'series' });
+      outcome = refusedAnswer('no_history', measured.message, [], lane === 'governed' ? 'governed' : 'ai_generated');
+      break;
+    }
+    const trust: SeriesAnswerV1['trust'] = measured.tier === 'certified' || measured.tier === 'semantic' ? 'governed' : 'ai_generated';
+    step('analyze', `Measured ${measured.points.length} ${attempt.grain}s of ${plan.metric.label}`, 'done', { ms: Date.now() - started, programId: 'series', detail: `${measured.points[0]!.label} to ${measured.points[measured.points.length - 1]!.label}` });
+    const gaps = plan.metric.additivity === 'additive' ? 'zero' as const : 'refuse' as const;
+    const seriesInput = { points: measured.points.map((point) => ({ period: point.period, value: point.value })), grain: attempt.grain, gaps, label: plan.metric.label };
+    const recent = measured.points.slice(-36);
+    const history = { from: measured.points[0]!.label, to: measured.points[measured.points.length - 1]!.label, points: measured.points.length, ...(fresh.observedThrough ? { through: fresh.observedThrough } : {}) };
+    const programStarted = Date.now();
+    if (request.kind === 'forecast') {
+      const result = forecastSeries({ ...seriesInput, horizon: attempt.horizon ?? 1, ...(request.level ? { level: request.level } : {}) });
+      const programRecord = record('verdict', 'forecast', 'Forecast from the history, tested on its own past');
+      programRecord.ms = Date.now() - programStarted;
+      if (result.status === 'refused') {
+        programRecord.outcome = 'skipped'; programRecord.reason = result.message;
+        // Quarters or years too few: the months may hold enough history (an additive metric only).
+        if (result.reason === 'short_history' && attempt !== attempts[attempts.length - 1]) {
+          step('analyze', `Too few ${attempt.grain}s to forecast; reading months instead`, 'missed', { detail: result.message, programId: 'forecast' });
+          continue;
+        }
+        step('analyze', 'The forecast was not given', 'done', { detail: result.message, programId: 'forecast' });
+        outcome = refusedAnswer(result.reason, result.message, checksOf(result.checks), trust, { grain: attempt.grain, history, series: recent });
+        break;
+      }
+      step('analyze', `Forecast ${result.points.length === 1 ? result.points[0]!.label : `${result.points.length} ${attempt.grain}s ahead`} (${result.method.label})`, 'done', { programId: 'forecast', ms: programRecord.ms });
+      outcome = forecastAnswer(result, { ...base(), grain: attempt.grain }, trust, history, recent, attempt.byMonthInstead);
+      break;
+    }
+    if (request.kind === 'unusual') {
+      const target = statedTarget(plan, attempt.grain);
+      const inSeries = target && measured.points.some((point) => point.period === target) ? target : undefined;
+      const result = checkUnusual({ ...seriesInput, ...(inSeries ? { target: inSeries } : {}), ...(request.level ? { level: request.level } : {}) });
+      const programRecord = record('verdict', 'unusual', 'Checked the value against the range its history expects');
+      programRecord.ms = Date.now() - programStarted;
+      if (result.status === 'refused') {
+        programRecord.outcome = 'skipped'; programRecord.reason = result.message;
+        outcome = refusedAnswer(result.reason, result.message, checksOf(result.checks), trust, { history, series: recent });
+        break;
+      }
+      step('analyze', `${capitalize(result.target.label)} is ${result.direction === 'inside' ? 'inside' : result.direction} the range its history expects`, 'done', { programId: 'unusual', ms: programRecord.ms });
+      outcome = unusualAnswer(result, { ...base(), grain: attempt.grain }, trust, history, recent, target && !inSeries ? target : undefined);
+      break;
+    }
+    const result = sinceWhen(seriesInput);
+    const programRecord = record('verdict', 'since_when', 'Looked for the latest shift in the level');
+    programRecord.ms = Date.now() - programStarted;
+    if (result.status === 'refused') {
+      programRecord.outcome = 'skipped'; programRecord.reason = result.message;
+      outcome = refusedAnswer(result.reason, result.message, checksOf(result.checks), trust, { history, series: recent });
+      break;
+    }
+    step('analyze', result.shift ? `The level shifted around ${result.shift.label}` : 'No level shift stands out', 'done', { programId: 'since_when', ms: programRecord.ms });
+    outcome = sinceWhenAnswer(result, { ...base(), grain: attempt.grain }, trust, history, recent);
+    break;
+  }
+  if (!outcome) outcome = refusedAnswer('no_history', `The history of ${plan.metric.label} could not be read.`, [], lane === 'governed' ? 'governed' : 'ai_generated');
+  record('report', 'report', 'Wrote the answer');
+  step('report', 'Wrote the answer', 'done', { programId: 'report', detail: outcome.text.slice(0, 300) });
+  return { kind: 'series', analysis: outcome, receipt, queries: run.queries, frame: { ...frame, grain: outcome.grain }, ...(seriesQueryId ? { seriesQueryId } : {}) };
+}
+
+function forecastAnswer(result: ForecastAnsweredV1, base: Omit<SeriesAnswerV1, 'text' | 'checks' | 'trust'>, trust: SeriesAnswerV1['trust'], history: SeriesAnswerV1['history'], series: SeriesPointViewV1[], byMonthInstead?: Grain): SeriesAnswerV1 {
+  // A model more accurate in a test too short to check its range: neither of the contract's sentences is true, so
+  // the answer carries no second line and says why in plain words (an open question for the contract).
+  const line = result.lineSentence ? lineOf(result.labelLine, result.lineSentence) : undefined;
+  const errorOf = (score: { errorPct?: number }) => (score.errorPct === undefined ? undefined : Number(score.errorPct.toFixed(1)));
+  const methodError = errorOf(result.backtest.methodScore);
+  const baselineError = errorOf(result.backtest.baselineScore);
+  const intro = byMonthInstead ? `There are too few ${byMonthInstead}s of history to forecast a ${byMonthInstead}, so this forecasts its months. ` : '';
+  return {
+    ...base,
+    trust,
+    ...(line ? { line } : { withheld: BASELINE_RANGE_NOT_CHECKED }),
+    checks: checksOf(result.checks),
+    ...(history ? { history } : {}),
+    series,
+    forecast: {
+      level: result.level, horizon: result.horizon,
+      method: { id: result.method.id, label: result.method.label },
+      baseline: { id: result.baseline.id, label: result.baseline.label },
+      ...(result.baselineReason ? { baselineReason: result.baselineReason } : {}),
+      points: result.points.map((point) => ({ period: point.period, label: point.label, step: point.step, value: point.rounded.value, low: point.rounded.low, high: point.rounded.high, rounding: point.rounded.step })),
+      backtest: {
+        origins: result.backtest.origins, tested: result.backtest.tested, held: result.backtest.held,
+        ...(methodError !== undefined ? { errorPct: methodError } : {}),
+        ...(baselineError !== undefined ? { baselineErrorPct: baselineError } : {}),
+      },
+      ...(byMonthInstead ? { byMonthInstead: { asked: byMonthInstead } } : {}),
+    },
+    text: `${intro}${result.text}`,
+  };
+}
+
+function unusualAnswer(result: UnusualCheckedV1, base: Omit<SeriesAnswerV1, 'text' | 'checks' | 'trust'>, trust: SeriesAnswerV1['trust'], history: SeriesAnswerV1['history'], series: SeriesPointViewV1[], missingTarget?: string): SeriesAnswerV1 {
+  const sentence = result.history.tested
+    ? `The expected range is ${formatFigure(result.rounded.low, result.rounded.step)} to ${formatFigure(result.rounded.high, result.rounded.step)} (${percentArticle(Number((result.range.level * 100).toFixed(1)))} ${Number((result.range.level * 100).toFixed(1))}% range); a range built this way held for ${result.history.held} of ${result.history.tested} earlier periods checked.`
+    : `The expected range is ${formatFigure(result.rounded.low, result.rounded.step)} to ${formatFigure(result.rounded.high, result.rounded.step)} (${percentArticle(Number((result.range.level * 100).toFixed(1)))} ${Number((result.range.level * 100).toFixed(1))}% range).`;
+  const line = lineOf('unusual_vs_history', sentence);
+  const fact = result.facts[0]?.values ?? {};
+  const intro = missingTarget ? `The data has no complete value for the period asked about, so this checks the latest complete one. ` : '';
+  return {
+    ...base,
+    trust,
+    ...(line ? { line } : {}),
+    checks: checksOf(result.checks),
+    ...(history ? { history } : {}),
+    series,
+    unusual: {
+      period: result.target.period, label: result.target.label,
+      actual: typeof fact.actual === 'number' ? fact.actual : result.target.value,
+      expected: result.rounded.value, low: result.rounded.low, high: result.rounded.high, rounding: result.rounded.step,
+      level: result.range.level, direction: result.direction, unusual: result.unusual,
+      tested: result.history.tested, held: result.history.held,
+    },
+    text: `${intro}${result.text}`,
+  };
+}
+
+function sinceWhenAnswer(result: LevelShiftCheckedV1, base: Omit<SeriesAnswerV1, 'text' | 'checks' | 'trust'>, trust: SeriesAnswerV1['trust'], history: SeriesAnswerV1['history'], series: SeriesPointViewV1[]): SeriesAnswerV1 {
+  const shift = result.shift;
+  const sentence = shift
+    ? 'A step this size stands out from the period-to-period noise; the test is set so that pure noise shows a step about once in 100 series.'
+    : 'No step in the level stands out from the period-to-period noise; the test is set so that pure noise shows a step about once in 100 series.';
+  const line = lineOf('unusual_vs_history', sentence);
+  return {
+    ...base,
+    trust,
+    ...(line ? { line } : {}),
+    checks: checksOf(result.checks),
+    ...(history ? { history } : {}),
+    series,
+    shift: shift
+      ? { period: shift.period, label: shift.label, direction: shift.size > 0 ? 'up' : 'down', size: shift.rounded.size, noise: shift.rounded.noise, rounding: shift.rounded.step }
+      : null,
+    text: result.text,
+  };
+}
+
+/**
+ * A baseline forecast shown because a model was more accurate in a test too short to check the model's range. The
+ * contract has no fixed sentence for this case yet (forecast-engines, open question 4), so it carries no second line.
+ */
+export const BASELINE_RANGE_NOT_CHECKED = 'This shows the simple baseline: a model was more accurate in the test, but there were too few tests to check its range.';
+
+/** Words that state a forecast as certain. A forecast's answer never uses them. */
+export const FORECAST_CERTAINTY_WORDS = /\b(?:will be|will reach|will hit|definitely|certainly|guaranteed?|for sure|without (?:a )?doubt|surely|precisely|exactly)\b/i;
+
+/**
+ * The answer in plain words: the program's own sentences (built from the computed facts only), then the line's fixed
+ * sentence, then the track record and the recipe. A refusal is its reason. No model writes or edits any of it.
+ */
+export function seriesAnswerText(analysis: SeriesAnswerV1, extra: { recipeLine?: string } = {}): string {
+  if (analysis.refused) return analysis.refused.message;
+  const parts = [analysis.text];
+  // "Unusual" states its expected range and how often such a range held in its own sentences: that is its line.
+  if (analysis.line && analysis.program !== 'unusual') parts.push(analysis.line.sentence);
+  else if (!analysis.line && analysis.withheld) parts.push(analysis.withheld);
+  if (analysis.trackRecord) parts.push(analysis.trackRecord.text);
+  if (extra.recipeLine) parts.push(extra.recipeLine);
+  return parts.join('\n\n');
+}

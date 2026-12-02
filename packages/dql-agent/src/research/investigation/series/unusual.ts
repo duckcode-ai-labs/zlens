@@ -15,7 +15,7 @@ import { formatDay, parseDay } from '../windows.js';
 import { findLevelShifts } from './level-shift.js';
 import { grainWords, historyFloor, intermittency, prepareSeries, refused } from './prepare.js';
 import { designColumns, designRow, leastSquares, predictRow } from './regression.js';
-import { MAD_TO_SD, fixed, formatFigure, median, medianAbsoluteDeviation, roundTo, roundingStep } from './stats.js';
+import { MAD_TO_SD, fixed, formatFigure, median, medianAbsoluteDeviation, roundTo, roundingStep, percentArticle } from './stats.js';
 import { SERIES_THRESHOLDS, TWO_SIDED_NORMAL_Z } from './thresholds.js';
 import type { SeriesCheckV1, SeriesInputV1, UnusualResultV1 } from './types.js';
 
@@ -174,7 +174,7 @@ export function checkUnusual(input: UnusualInputV1): UnusualResultV1 {
     details: { period: target.label, historyFrom: first.label, historyTo: last.label, direction, metric: label },
   }];
   const where = direction === 'inside' ? 'inside' : direction;
-  let text = `${capitalize(label)} in ${target.label} was ${formatFigure(actual, actualStep)}, ${where} the range expected from the last ${history.length} ${grainWords(grain, history.length)} (${formatFigure(rounded.low, step)} to ${formatFigure(rounded.high, step)}, a ${levelPct}% range).`;
+  let text = `${capitalize(label)} in ${target.label} was ${formatFigure(actual, actualStep)}, ${where} the range expected from the last ${history.length} ${grainWords(grain, history.length)} (${formatFigure(rounded.low, step)} to ${formatFigure(rounded.high, step)}, ${percentArticle(levelPct)} ${levelPct}% range).`;
   if (tested) text += ` A range built this way held for ${held} of the ${tested} earlier ${grainWords(grain, tested)} checked.`;
   return {
     status: 'checked',

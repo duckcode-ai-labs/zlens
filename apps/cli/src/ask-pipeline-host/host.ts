@@ -181,6 +181,11 @@ export interface AskPipelineHostDeps {
   priorIntent(request: AgentRunRequest): PriorIntent | undefined | Promise<PriorIntent | undefined>;
   guidance?(request: AgentRunRequest): string | undefined;
   /**
+   * The `advancedAnalytics` switch (the ZLens app for Snowflake only): a prediction Ask declines points at the
+   * metric forecast ZLens can give, never back at Research. Off or absent: exactly as before.
+   */
+  advancedAnalytics?: boolean;
+  /**
    * The request-bound context pack for this envelope (CTX-010): complete
    * eligible admission, the selected skills, the approved hints, the domain
    * briefing. The vocabulary the interpreter reads is a view over it.
@@ -1861,7 +1866,7 @@ export interface AskRequestScope {
   manifest(): DQLManifest | undefined;
   hasConnection: boolean;
   /** The proven, policed reading of a question; nothing is prepared or executed. */
-  read(question: string, options?: AskScopeRunOptions & { allowAiSql?: boolean }): Promise<PipelineOutcome>;
+  read(question: string, options?: AskScopeRunOptions & { allowAiSql?: boolean; seriesReading?: boolean }): Promise<PipelineOutcome>;
   /** A settled reading through every later stage of the pipeline. */
   runIntent(intent: AnalyticalIntentV1, options: AskScopeRunOptions & { allowAiSql: boolean; origin?: 'research_program' | 'source_run' }): Promise<PipelineOutcome>;
   /** One provider call on the run's ledger, for Research's own small prompts. */
@@ -4155,6 +4160,7 @@ export function createAskPipelineHost(deps: AskPipelineHostDeps): AskPipelineHos
       provider: ledgered,
       describeRelations,
       explorationAuto: deps.autoExploration !== false,
+      ...(deps.advancedAnalytics ? { advancedAnalytics: true } : {}),
       // Nothing governed at all (a warehouse-first project with no certified
       // block, metric or measure in scope): draft from the question itself.
       // ZLENS_ASK_DRAFT_FIRST=0 keeps the reading step first, for comparison.
@@ -4326,6 +4332,8 @@ export function createAskPipelineHost(deps: AskPipelineHostDeps): AskPipelineHos
         const outcome = await runPipeline(state, {
           // A clarification the user picked for this question applies to its reading.
           question, stopAfter: 'reading', clauseCoverage: false,
+          // Advanced analytics: a forecast, "unusual" or "since when" question read for the series programs.
+          ...(runOptions.seriesReading ? { seriesReading: true } : {}),
           ...(runOptions.guidance ? { guidance: [deps.guidance?.(request), runOptions.guidance].filter(Boolean).join('\n\n') } : {}),
           explorationAuto: (runOptions.allowAiSql ?? true) && deps.autoExploration !== false,
           ...(runOptions.deadlineMs ? { deadlineMs: runOptions.deadlineMs } : {}),
