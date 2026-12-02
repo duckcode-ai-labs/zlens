@@ -342,7 +342,7 @@ describe('SnowflakeSemanticProvider: the chosen views, read fresh', () => {
     expect(snowflakeMetricFacts(layer.getMetric('deposits')!)?.validDimensions).toEqual(['bank_sv_customers.segment']);
     expect(layer.getMetric('m_account_balance')?.metricType).toBe(SNOWFLAKE_SEMI_ADDITIVE_METRIC_TYPE);
     expect(provider.reports.map((report) => report.view)).toEqual(['BANK.CORE.GONE_SV', 'BANK.CORE.BANK_SV']);
-    expect(provider.reports[0]!.leftOut[0]!.reason).toMatch(/cannot describe it \(Semantic view does not exist or not authorized\.\)\. Your Snowflake admin grants REFERENCES/);
+    expect(provider.reports[0]!.leftOut[0]!.reason).toMatch(/cannot describe it \(Semantic view does not exist or not authorized\.\)\. Your Snowflake admin grants SELECT/);
 
     // The same choice within the hour comes from the cache; another choice does not.
     const again: string[] = [];

@@ -395,7 +395,7 @@ export class SnowflakeSemanticProvider {
   private populateLayerFromCache(layer: SemanticLayer, cache: SnowflakeCacheEntry): void {
     for (const missing of cache.missingViews ?? []) {
       const view = `${missing.database}.${missing.schema}.${missing.name}`;
-      const reason = `ZLens cannot describe it (${missing.error}). Your Snowflake admin grants REFERENCES on it to this app`;
+      const reason = `ZLens cannot describe it (${missing.error}). Your Snowflake admin grants SELECT on it to this app`;
       const note = `view ${view} left out: ${reason}`;
       this.notes.push(`${missing.name}: ${note}`);
       this.reports.push({
