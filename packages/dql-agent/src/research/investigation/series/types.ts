@@ -147,9 +147,24 @@ export interface ForecastPointV1 {
   rounded: RoundedFigureV1;
 }
 
+/**
+ * Why a forecast shows the baseline. `model_range_not_checked`: a model was
+ * more accurate, but too few past forecasts could be scored to check its
+ * range; the contract has no sentence for this case yet, so `lineSentence`
+ * is left empty.
+ */
+export type BaselineReasonV1 = 'no_model_better' | 'model_range_did_not_hold' | 'model_range_not_checked';
+
 export interface ForecastAnsweredV1 {
   status: 'answered';
   labelLine: Extract<AnalysisLabelLineIdV1, 'forecast_backtested' | 'baseline_forecast'>;
+  /** With `baseline_forecast`: why the baseline is shown. */
+  baselineReason?: BaselineReasonV1;
+  /**
+   * The fixed sentence that goes with the line, chosen by the same checks
+   * (`FORECAST_LINE_SENTENCES`). Undefined only for `model_range_not_checked`.
+   */
+  lineSentence?: string;
   method: { id: ForecastMethodIdV1; label: string; parameters?: Record<string, number> };
   baseline: { id: 'seasonal_naive' | 'seasonal_naive_drift'; label: string };
   /** The range's level: 0.8 is an 80% range. */

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { verifyAskNarration } from '../../../ask-result-narration.js';
 import { forecastSeries, planForecast } from './forecast.js';
+import { FORECAST_LINE_SENTENCES } from './label-lines.js';
 import { precomputedForecastCandidate } from './snowflake-forecast.js';
 import type { ForecastAnsweredV1, ForecastResultV1, SeriesInputV1 } from './types.js';
 
@@ -61,7 +62,10 @@ describe('forecast: the label comes from the backtest', () => {
     expect(lines.filter((line) => line === 'baseline_forecast').length).toBeGreaterThanOrEqual(34);
     expect(lines.filter((line) => line === 'forecast_backtested').length).toBeLessThanOrEqual(3);
     const one = answered(forecastSeries(monthly(seasonalRandomWalk(60, 2))));
-    expect(one).toMatchObject({ labelLine: 'baseline_forecast', method: { id: 'seasonal_naive' }, baseline: { id: 'seasonal_naive' } });
+    expect(one).toMatchObject({
+      labelLine: 'baseline_forecast', method: { id: 'seasonal_naive' }, baseline: { id: 'seasonal_naive' },
+      baselineReason: 'no_model_better', lineSentence: FORECAST_LINE_SENTENCES.baseline_no_model_better,
+    });
     expect(one.checks.find((check) => check.id === 'beats_baseline')?.status).toBe('failed');
     expect(one.text).toContain('This repeats the same period last season.');
     expect(one.points[0]!.label).toBe('January 2020');
@@ -74,6 +78,8 @@ describe('forecast: the label comes from the backtest', () => {
       expect(result.method.id).toBe('holt_winters_additive');
     }
     const one = answered(forecastSeries(monthly(trendingSeason(60, 1))));
+    expect(one.lineSentence).toBe(FORECAST_LINE_SENTENCES.forecast_backtested);
+    expect(one.baselineReason).toBeUndefined();
     expect(one.backtest.methodScore.mase!).toBeLessThan(0.95 * one.backtest.baselineScore.mase!);
     expect(one.backtest.methodScore.skill!).toBeGreaterThanOrEqual(0.05);
     expect(one.backtest.coverage!).toBeGreaterThanOrEqual(0.7);
@@ -225,6 +231,39 @@ describe('forecast: outside candidates go through the same backtest', () => {
     const result = answered(forecastSeries({ ...input, extraCandidates: [precomputedForecastCandidate({ runs })] }));
     expect(result).toMatchObject({ labelLine: 'forecast_backtested', method: { id: 'snowflake_forecast', label: 'Snowflake FORECAST' } });
     expect(result.points[0]!.value).toBe(1555);
+  });
+
+  it('a model more accurate in the test whose own range did not hold leaves the baseline, said with the contract’s sentence for that case', () => {
+    const values = seasonalRandomWalk(60, 2);
+    const input = monthly(values);
+    const plan = planForecast(input);
+    if (!plan.ok) throw new Error('expected a plan');
+    // Misses that are small but each larger than every one before: the least
+    // error of all, yet a range cut from earlier misses never holds.
+    const runs = new Map(plan.plan.origins.map((origin, index) => [origin.lastPeriod, [values[origin.trainingLength]! - 0.1 * (index + 1)]]));
+    const result = answered(forecastSeries({ ...input, extraCandidates: [precomputedForecastCandidate({ runs })] }));
+    expect(result).toMatchObject({
+      labelLine: 'baseline_forecast', method: { id: 'seasonal_naive' },
+      baselineReason: 'model_range_did_not_hold', lineSentence: FORECAST_LINE_SENTENCES.baseline_model_range_did_not_hold,
+    });
+    const outside = result.backtest.candidates.find((candidate) => candidate.id === 'snowflake_forecast')!;
+    expect(outside.skill!).toBeGreaterThan(0.5);
+    expect(outside.held).toBe(0);
+    expect(result.checks.filter((check) => check.id === 'beats_baseline').map((check) => check.status)).toEqual(['passed']);
+    expect(result.checks.find((check) => check.id === 'range_held' && check.status === 'failed')?.reason).toMatch(/under the 70% a 80% range needs, so the baseline is shown/);
+    expect(result.facts.find((fact) => fact.kind === 'forecast_backtest')?.details).toMatchObject({ baselineReason: 'model_range_did_not_hold' });
+  });
+
+  it('a model more accurate in a test too short to check its range leaves the baseline with no sentence chosen', () => {
+    const values = steadySeason(24, 13);
+    const input = monthly(values);
+    const plan = planForecast(input);
+    if (!plan.ok) throw new Error('expected a plan');
+    const runs = new Map(plan.plan.origins.map((origin) => [origin.lastPeriod, [values[origin.trainingLength]!]]));
+    const result = answered(forecastSeries({ ...input, extraCandidates: [precomputedForecastCandidate({ runs })] }));
+    expect(result.backtest.tested).toBeLessThan(8);
+    expect(result).toMatchObject({ labelLine: 'baseline_forecast', baselineReason: 'model_range_not_checked' });
+    expect(result.lineSentence).toBeUndefined();
   });
 
   it('a candidate missing an origin is left out, with the reason', () => {

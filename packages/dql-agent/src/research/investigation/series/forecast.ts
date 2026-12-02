@@ -7,7 +7,9 @@
  * - `forecast_backtested` when a model missed at least 5% less than the
  *   baseline and its range held close to its stated level (scored at least
  *   8 times, from earlier origins only);
- * - `baseline_forecast` otherwise: the baseline's forecast and range;
+ * - `baseline_forecast` otherwise: the baseline's forecast and range, with
+ *   the reason (no model did better, or a model did but its range did not
+ *   hold) choosing the contract's sentence;
  * - Not in this data (a refusal) when the history is under 12 points or 2
  *   seasons, the series is mostly zeros, a recent level shift leaves too
  *   little history, the horizon is too far, or even the baseline's range held
@@ -21,13 +23,14 @@ import {
   backtestOrigins, rangeHalfWidths, runBacktest, scoreCandidate,
   type CandidateBacktestV1, type ForecastCandidateV1,
 } from './backtest.js';
+import { FORECAST_LINE_SENTENCES } from './label-lines.js';
 import { findLevelShifts } from './level-shift.js';
 import { grainWords, historyFloor, intermittency, periodAfter, periodLabel, prepareSeries, refused } from './prepare.js';
 import { fitSmoothing, seasonalNaiveForecast, seasonalNaiveScale, smoothingForecast } from './smoothing.js';
 import { fixed, formatFigure, minErrorsForLevel, roundTo, roundingStep } from './stats.js';
 import { SERIES_THRESHOLDS } from './thresholds.js';
 import type {
-  ForecastAnsweredV1, ForecastCandidateScoreV1, ForecastPointV1, ForecastResultV1, PreparedSeriesV1,
+  BaselineReasonV1, ForecastAnsweredV1, ForecastCandidateScoreV1, ForecastPointV1, ForecastResultV1, PreparedSeriesV1,
   SeriesCheckV1, SeriesInputV1, SeriesRefusedV1,
 } from './types.js';
 
@@ -231,11 +234,17 @@ export function forecastSeries(input: ForecastInputV1): ForecastResultV1 {
   const heldWords = (score: ForecastCandidateScoreV1) => `the ${rangeWords} of ${score.label} held ${score.held} of ${score.tested} times in the test`;
   let chosen: number;
   let labelLine: ForecastAnsweredV1['labelLine'];
+  let baselineReason: BaselineReasonV1 | undefined;
   if (beats && bestIndex !== undefined && rangeFormed(bestIndex) && scoredEnough(best!) && coverageClose(best!)) {
     chosen = bestIndex;
     labelLine = 'forecast_backtested';
     checks.push({ id: 'range_held', status: 'passed', reason: heldWords(best!) });
   } else {
+    // A model that was more accurate but whose range did not hold (or could
+    // not be checked) still leaves the baseline on screen, said truthfully.
+    baselineReason = !(beats && best) ? 'no_model_better'
+      : bestIndex !== undefined && rangeFormed(bestIndex) && scoredEnough(best) ? 'model_range_did_not_hold'
+      : 'model_range_not_checked';
     if (beats && best) {
       checks.push({
         id: 'range_held', status: 'failed',
@@ -305,7 +314,7 @@ export function forecastSeries(input: ForecastInputV1): ForecastResultV1 {
       ...(baselineScore.mase !== undefined ? { baselineMase: fixed(baselineScore.mase, 2) } : {}),
       ...(methodScore.skill !== undefined ? { skillPct: fixed(methodScore.skill * 100, 0) } : {}),
     },
-    details: { method: method.label, baseline: baseline.label, labelLine },
+    details: { method: method.label, baseline: baseline.label, labelLine, ...(baselineReason ? { baselineReason } : {}) },
   });
   const first = plan.labels[0]!;
   const last = plan.labels[plan.labels.length - 1]!;
@@ -331,9 +340,15 @@ export function forecastSeries(input: ForecastInputV1): ForecastResultV1 {
   } else if (labelLine === 'baseline_forecast' && baselineErrorPct !== undefined) {
     sentences.push(`In the test, ${baseline.label} missed by ${baselineErrorPct}% on average.`);
   }
+  const lineSentence = labelLine === 'forecast_backtested' ? FORECAST_LINE_SENTENCES.forecast_backtested
+    : baselineReason === 'no_model_better' ? FORECAST_LINE_SENTENCES.baseline_no_model_better
+    : baselineReason === 'model_range_did_not_hold' ? FORECAST_LINE_SENTENCES.baseline_model_range_did_not_hold
+    : undefined;
   const answer: ForecastAnsweredV1 = {
     status: 'answered',
     labelLine,
+    ...(baselineReason ? { baselineReason } : {}),
+    ...(lineSentence ? { lineSentence } : {}),
     method: { id: method.id, label: method.label, ...(final.parameters ? { parameters: final.parameters } : {}) },
     baseline: { id: baseline.id as 'seasonal_naive' | 'seasonal_naive_drift', label: baseline.label },
     level, horizon,
