@@ -1,9 +1,9 @@
 /**
  * The series programs change nothing in the standard open-source version.
- * Since Phase 2 (forecast-in-ask) they are reached through one file only,
- * `research/investigation/series-answer.ts`, and that file is reached only
- * through `runSeriesInvestigation`, which the host calls only with its
- * `advancedAnalytics` switch on (the ZLens app for Snowflake). Ask's own
+ * Since Phase 2 they are reached only through the files on
+ * SWITCH_GUARDED_IMPORTERS (forecast-in-ask: `research/investigation/series-answer.ts`,
+ * reached only through `runSeriesInvestigation`, which the host calls only with its
+ * `advancedAnalytics` switch on, the ZLens app for Snowflake). Ask's own
  * refusals of forecast and "why" questions read the same questions the same
  * way, and the pipeline's forecast refusal keeps its words without the switch
  * (ask-pipeline/series-question.test.ts).
@@ -17,6 +17,17 @@ import { causalOperatorsIn, predictiveOperatorsIn } from '../../../ask-pipeline/
 const here = dirname(fileURLToPath(import.meta.url));
 const sourceRoot = join(here, '..', '..', '..');
 
+/**
+ * The only files outside the series folder that may import it (paths from packages/dql-agent/src, sorted), each
+ * reached only behind the host's `advancedAnalytics` switch. A wave 2 session that adds one adds its line here; whoever
+ * merges second keeps every line (forecast-tiles adds `datasets/forecast-tiles.ts`).
+ */
+const SWITCH_GUARDED_IMPORTERS = [
+  'research/investigation/series-answer.ts',
+];
+
+const relativePath = (path: string) => relative(sourceRoot, path).split(sep).join('/');
+
 function sourceFiles(directory: string): string[] {
   return readdirSync(directory).flatMap((name) => {
     const path = join(directory, name);
@@ -26,12 +37,10 @@ function sourceFiles(directory: string): string[] {
 }
 
 describe('the series programs are reached only through the switch-guarded series answer (standard OSS unchanged)', () => {
-  it('only series-answer.ts imports from the series folder', () => {
+  it('only the switch-guarded files on the allow-list import from the series folder', () => {
     const outside = sourceFiles(sourceRoot).filter((path) => !path.startsWith(here + sep));
     const importers = outside.filter((path) => /from\s+['"][^'"]*\/series\/[^'"]*['"]/.test(readFileSync(path, 'utf8')));
-    expect(importers.map((path) => relative(sourceRoot, path).split(sep).join('/')).sort()).toEqual([
-      'research/investigation/series-answer.ts',
-    ]);
+    expect(importers.map(relativePath).sort()).toEqual([...SWITCH_GUARDED_IMPORTERS].sort());
   });
 
   it('the package entry does not export the series folder itself; the investigation index exports only the series answer and the ledger', () => {
@@ -41,9 +50,9 @@ describe('the series programs are reached only through the switch-guarded series
     expect(index).toMatch(/from '\.\/series-answer\.js'/);
   });
 
-  it('nothing in the agent package calls the series answer: only the host does, with its switch on', () => {
+  it('only the host (with its switch on) and the allow-listed files call the series answer', () => {
     const callers = sourceFiles(sourceRoot).filter((path) => !path.endsWith(`${sep}series-answer.ts`) && /runSeriesInvestigation\s*\(/.test(readFileSync(path, 'utf8')));
-    expect(callers.map((path) => relative(sourceRoot, path))).toEqual([]);
+    expect(callers.map(relativePath).filter((path) => !SWITCH_GUARDED_IMPORTERS.includes(path))).toEqual([]);
   });
 
   it('Ask still reads a forecast question as a forecast and a "why" question as causal, so both keep their refusals', () => {
