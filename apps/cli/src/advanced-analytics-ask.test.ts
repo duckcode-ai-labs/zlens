@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { AgentRouteExecutorResult, AgentRunRequest } from '@zlens/agent';
-import { ANALYSIS_FOLLOW_UPS, answerHasTimeField, notInThisDataResult, routeAskSeriesQuestion, routeAskWhyToBreakdown, withAnalysisFollowUps } from './advanced-analytics-ask.js';
+import { ANALYSIS_FOLLOW_UPS, answerHasTimeField, notInThisDataResult, routeAskPatternQuestion, routeAskSeriesQuestion, routeAskWhyToBreakdown, withAnalysisFollowUps } from './advanced-analytics-ask.js';
 
 /** A question from the Ask page, which sends the stakeholder audience. */
 const request = (question: string, requestedMode?: AgentRunRequest['requestedMode'], extra: Partial<AgentRunRequest> = {}) => ({ question, audience: 'stakeholder', ...(requestedMode ? { requestedMode } : {}), ...extra }) as AgentRunRequest;
@@ -133,5 +133,27 @@ describe('forecast, "is this unusual" and "since when" inside Ask: routing (Phas
     const notebook = { question: 'What will revenue be next month?', requestedMode: 'ask', audience: 'analyst' } as AgentRunRequest;
     expect(routeAskSeriesQuestion(notebook)).toBeUndefined();
     expect(notebook.requestedMode).toBe('ask');
+  });
+});
+
+describe('pattern questions inside Ask: routing (wave 3, called only with the switch on)', () => {
+  it('sends "what goes with churn" and "which customers cancel more often" to the pattern scan, and records it', () => {
+    for (const question of ['What goes with churn?', 'Which customers cancel more often?', 'What do churned customers have in common?']) {
+      const routed = request(question, 'ask', { workspaceContext: { surface: 'ask' } });
+      expect(routeAskPatternQuestion(routed)?.kind, question).toBe('pattern');
+      expect(routed.requestedMode).toBe('research');
+      expect(routed.workspaceContext).toMatchObject({ surface: 'ask', askAnalysis: { kind: 'pattern' } });
+    }
+  });
+
+  it('leaves a cause, a "why", a forecast, a prediction, other modes and the Notebook\'s assistant where they are', () => {
+    for (const question of ['Does the monthly plan cause churn?', 'Why do customers churn?', 'What will churn be next month?', 'Which customers will churn next quarter?', 'revenue by month']) {
+      const untouched = request(question, 'ask');
+      expect(routeAskPatternQuestion(untouched), question).toBeUndefined();
+      expect(untouched.requestedMode).toBe('ask');
+    }
+    expect(routeAskPatternQuestion(request('What goes with churn?', 'research'))).toBeUndefined();
+    const notebook = { question: 'What goes with churn?', requestedMode: 'ask', audience: 'analyst' } as AgentRunRequest;
+    expect(routeAskPatternQuestion(notebook)).toBeUndefined();
   });
 });

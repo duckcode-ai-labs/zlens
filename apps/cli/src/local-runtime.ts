@@ -929,7 +929,7 @@ import { withWaitingDraftRules } from './ask-pipeline-host/draft-rules.js';
 import { modelingRelationshipEdges } from './ask-pipeline-host/join-relationships.js';
 import { createInvestigationExecutor } from './research/investigation-executor.js';
 import { advancedAnalyticsEnabled } from './advanced-analytics.js';
-import { notInThisDataResult, routeAskSeriesQuestion, routeAskWhyToBreakdown, withAnalysisFollowUps } from './advanced-analytics-ask.js';
+import { notInThisDataResult, routeAskPatternQuestion, routeAskSeriesQuestion, routeAskWhyToBreakdown, withAnalysisFollowUps } from './advanced-analytics-ask.js';
 import { appendForecastLedger, readForecastLedger } from './forecast-ledger-store.js';
 import { approveForecastRecipe, certifyRecipe, readForecastRecipe, readRecipe, signFinding, signedFindingFor } from './analysis-certification.js';
 import type { AnalyticalIntentV1 } from '@zlens/agent';
@@ -19407,7 +19407,7 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
         if (askedAppView) appViewByAgentRun.set(runId, askedAppView);
         // Advanced analytics (the app for Snowflake only): "why did it change" in Ask is answered by the breakdown,
         // inline, with Research's time budget (advanced-analytics-ask.ts).
-        if (advancedAnalytics && !askedAppView && !routeAskWhyToBreakdown(parsed.request)) routeAskSeriesQuestion(parsed.request);
+        if (advancedAnalytics && !askedAppView && !routeAskWhyToBreakdown(parsed.request) && !routeAskSeriesQuestion(parsed.request)) routeAskPatternQuestion(parsed.request);
         if (idempotencyKey) await agentRunStore.claimRequest(idempotencyKey, runId, requestFingerprint);
         // This is host-selected rollout state, never user ingress. In
         // particular, it lets `AgentRunEngine` route explicit Research through
