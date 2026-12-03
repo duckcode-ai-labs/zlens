@@ -21114,7 +21114,8 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
         });
         json(200, { ok: true, recipe: { state: 'approved', grain: record.recipe.grain, horizon: record.recipe.horizon, method: record.recipe.method, methodLabel: record.recipe.methodLabel, by: record.approval!.certifiedBy, ...(record.approval!.certifiedByName ? { byName: record.approval!.certifiedByName } : {}), at: record.approval!.certifiedAt } });
       } catch (error) {
-        json(500, { error: error instanceof Error ? error.message : String(error) });
+        // The failure's own text goes to the server's log under a reference, never to the person (code scanning #733).
+        json(500, { error: plainFailureMessage(logUnderReference('Approving a forecast recipe failed', error), 'ZLens could not approve this forecast recipe.') });
       }
       return;
     }
@@ -21162,7 +21163,9 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
         const { finding } = record;
         json(200, { ok: true, signedFinding: { by: finding.signedBy, ...(finding.signedByName ? { byName: finding.signedByName } : {}), at: finding.signedAt, ...(finding.reason ? { reason: finding.reason } : {}), figuresMatch: true } });
       } catch (error) {
-        json(500, { error: error instanceof Error ? error.message : String(error) });
+        // The failure's own text goes to the server's log under a reference, never to the person (code scanning #732).
+        const signing = path === '/api/analysis/findings/sign';
+        json(500, { error: plainFailureMessage(logUnderReference(signing ? 'Signing a finding failed' : 'Approving a breakdown recipe failed', error), signing ? 'ZLens could not sign this finding.' : 'ZLens could not approve this breakdown recipe.') });
       }
       return;
     }

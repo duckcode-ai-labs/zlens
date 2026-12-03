@@ -1,9 +1,9 @@
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import type { Server } from 'node:http';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { startLocalServer } from '../local-runtime.js';
 import { FORECAST_LEDGER_PATH } from '../forecast-ledger-store.js';
 import { createSeededSqliteExecutor, type GoldenSeed } from '../testkit/seeded-sqlite-executor.js';
@@ -183,5 +183,41 @@ describe('forecast, "is this unusual" and the ledger inside Ask', () => {
     expect(analysis.unusual.label).toBe('August 2025');
     expect(unusual.answer).toMatch(/Order total in August 2025 was [\d,.]+, (?:inside|above|below) the range expected from the last \d+ months/i);
     expect(unusual.trustState).not.toBe('certified');
+  }, 120_000);
+
+  it('on: a failure while approving or signing is a plain sentence with a reference; its own words go only to the log (code scanning #732, #733)', async () => {
+    const asked = await run(base.on, { question: 'revenue by month', requestedMode: 'ask', audience: 'stakeholder' });
+    const forecast = await followUp(base.on, "What's next?", asked.id);
+    const why = await followUp(base.on, 'Why did it change?', asked.id);
+    // A file where each record's folder should be: writing the record fails with the file system's own words, which
+    // name the project's path.
+    const analysis = join(roots.on, 'semantic-layer', 'analysis');
+    mkdirSync(analysis, { recursive: true });
+    const folders = ['forecasts', 'breakdowns', 'findings'];
+    const kept = folders.filter((name) => existsSync(join(analysis, name)));
+    for (const name of kept) renameSync(join(analysis, name), join(analysis, `${name}.kept`));
+    for (const name of folders) writeFileSync(join(analysis, name), 'not a folder');
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      for (const [path, runId, sentence] of [
+        ['/api/analysis/forecast-recipes/approve', forecast.id, 'ZLens could not approve this forecast recipe.'],
+        ['/api/analysis/recipes/certify', why.id, 'ZLens could not approve this breakdown recipe.'],
+        ['/api/analysis/findings/sign', why.id, 'ZLens could not sign this finding.'],
+      ] as const) {
+        const response = await post(base.on, path, { runId, reason: 'We lost a large renewal.' });
+        expect(response.status, path).toBe(500);
+        const message = String(response.body.error);
+        expect(message, path).toMatch(new RegExp(`^${sentence.replace(/\./g, '\\.')} Try again; if it keeps happening, ask your administrator about reference [a-z]{8}\\.$`));
+        expect(message, path).not.toContain(roots.on);
+        expect(message, path).not.toMatch(/ENOTDIR|EEXIST|semantic-layer/);
+        const reference = /reference ([a-z]{8})/.exec(message)![1]!;
+        const logged = warn.mock.calls.map((call) => call.map(String).join(' ')).find((line) => line.includes(reference));
+        expect(logged, path).toMatch(/ENOTDIR|EEXIST|not a directory|file already exists/);
+      }
+    } finally {
+      warn.mockRestore();
+      for (const name of folders) rmSync(join(analysis, name), { force: true });
+      for (const name of kept) renameSync(join(analysis, `${name}.kept`), join(analysis, name));
+    }
   }, 120_000);
 });
