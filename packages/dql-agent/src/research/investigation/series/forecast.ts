@@ -24,7 +24,7 @@ import {
   type CandidateBacktestV1, type ForecastCandidateV1,
 } from './backtest.js';
 import { FORECAST_LINE_SENTENCES } from './label-lines.js';
-import { findLevelShifts } from './level-shift.js';
+import { findLevelShifts, levelWanders, recentRun, wanderingReason } from './level-shift.js';
 import { grainWords, historyFloor, intermittency, periodAfter, periodLabel, prepareSeries, refused } from './prepare.js';
 import { fitSmoothing, seasonalNaiveForecast, seasonalNaiveScale, smoothingForecast } from './smoothing.js';
 import { fixed, formatFigure, minErrorsForLevel, percentArticle, roundTo, roundingStep } from './stats.js';
@@ -98,6 +98,8 @@ export interface ForecastPlanV1 {
   origins: Array<{ trainingLength: number; lastPeriod: string }>;
   checks: SeriesCheckV1[];
   startsAfterShift?: { period: string; label: string };
+  /** The level wanders from period to period, so no single shift was looked for: the answer says so. */
+  levelWanders?: { autocorrelation?: number };
 }
 
 /**
@@ -129,8 +131,19 @@ export function planForecast(input: ForecastInputV1): { ok: true; plan: Forecast
   let historyStart = 0;
   let startsAfterShift: ForecastPlanV1['startsAfterShift'];
   const search = findLevelShifts(series.values, seasonLength);
+  // The shift test assumes independent noise: when the level wanders, a shift it finds is not claimed, a run of
+  // recent periods away from last season is the wandering itself, and the answer says what could not be checked.
+  // Wandering is judged on the history before the tail the shift test cannot see, so a change too recent to place
+  // does not read as wandering.
+  const tail = Math.max(SERIES_THRESHOLDS.shiftMinSegment, Math.ceil(SERIES_THRESHOLDS.shiftTrim * series.values.length));
+  const shiftIndexes = search.tested ? search.shifts.map((shift) => shift.index) : [];
+  const wandering = search.tested ? levelWanders(series.values.slice(0, series.values.length - tail), seasonLength, shiftIndexes.filter((index) => index < series.values.length - tail)) : { wanders: false };
+  let levelWandersNote: ForecastPlanV1['levelWanders'];
   if (!search.tested) {
     checks.push({ id: 'level_shift', status: 'not_run', reason: search.reason });
+  } else if (wandering.wanders) {
+    levelWandersNote = { ...(wandering.autocorrelation !== undefined ? { autocorrelation: wandering.autocorrelation } : {}) };
+    checks.push({ id: 'level_shift', status: 'not_run', reason: wanderingReason(grain, wandering.autocorrelation) });
   } else if (search.shifts.length) {
     const shift = search.shifts[search.shifts.length - 1]!;
     const at = series.points[shift.index]!;
@@ -155,6 +168,22 @@ export function planForecast(input: ForecastInputV1): { ok: true; plan: Forecast
   }
   const values = series.values.slice(historyStart);
   const points = series.points.slice(historyStart);
+  // The shift test cannot place a shift in its trimmed tail: there, the latest periods in a row all missing "same
+  // period last season" well beyond its past misses, on one side, mean the level moved too recently to forecast from.
+  const run = levelWandersNote ? undefined : recentRun(values, seasonLength, level);
+  if (run) {
+    const tail = points.slice(-run.length);
+    const reason = `the latest ${run.length} ${grainWords(grain, run.length)} (${tail[0]!.label} to ${tail[tail.length - 1]!.label}) all fell ${run.direction} the range that ${seasonLength > 1 ? 'the same period a season earlier' : 'the period before'} missed by in the past`;
+    checks.push({ id: 'level_shift', status: 'failed', reason });
+    return {
+      ok: false,
+      refusal: refused(
+        'recent_level_shift',
+        `The latest ${run.length} ${grainWords(grain, run.length)} of ${label} all fell ${run.direction} the range expected from ${seasonLength > 1 ? 'the same period a season earlier' : 'the period before'}, so the level may have moved too recently to measure or forecast from.`,
+        checks,
+      ),
+    };
+  }
   const maxHorizon = Math.floor(values.length * SERIES_THRESHOLDS.maxHorizonShare);
   if (horizon > maxHorizon) {
     checks.push({ id: 'horizon', status: 'failed', reason: `${horizon} ${grainWords(grain, horizon)} ahead is more than a third of the ${values.length} ${grainWords(grain, values.length)} of history` });
@@ -173,6 +202,7 @@ export function planForecast(input: ForecastInputV1): { ok: true; plan: Forecast
       labels: points.map((point) => point.label),
       horizon, level, origins, checks,
       ...(startsAfterShift ? { startsAfterShift } : {}),
+      ...(levelWandersNote ? { levelWanders: levelWandersNote } : {}),
     },
   };
 }
@@ -224,15 +254,27 @@ export function forecastSeries(input: ForecastInputV1): ForecastResultV1 {
     if (bestIndex === undefined || score.mae < scores[bestIndex]!.mae) bestIndex = index;
   });
   const best = bestIndex === undefined ? undefined : scores[bestIndex]!;
-  const beats = best !== undefined && baselineScore.mae > 0 && best.mae <= (1 - SERIES_THRESHOLDS.minSkill) * baselineScore.mae;
+  const beatsOnAverage = best !== undefined && baselineScore.mae > 0 && best.mae <= (1 - SERIES_THRESHOLDS.minSkill) * baselineScore.mae;
+  // A model must also win where this forecast reaches: at its farthest step, not only on average across the steps
+  // (contract, settled 3 Dec 2026). A model that drifts off at long range is not "backtested" for that range.
+  const maeAtStep = (run: CandidateBacktestV1, step: number) => run.errors.reduce((total, row) => total + Math.abs(row[step]!), 0) / Math.max(1, run.errors.length);
+  const farthest = horizon - 1;
+  const modelAtHorizon = bestIndex !== undefined && horizon > 1 ? maeAtStep(runs[bestIndex]!, farthest) : undefined;
+  const baselineAtHorizon = horizon > 1 ? maeAtStep(runs[0]!, farthest) : undefined;
+  const beatsAtHorizon = modelAtHorizon === undefined || baselineAtHorizon === undefined
+    || (baselineAtHorizon > 0 && modelAtHorizon <= (1 - SERIES_THRESHOLDS.minSkill) * baselineAtHorizon);
+  const beats = beatsOnAverage && beatsAtHorizon;
   const relative = (score: ForecastCandidateScoreV1) => (score.mase !== undefined
     ? `${fixed(score.mase, 2)} times the typical change from one ${seasonLength > 1 ? 'season' : grainWords(grain, 1)} to the next`
     : `an average of ${fixed(score.mae, 4)}`);
+  const ahead = `${horizon} ${grainWords(grain, horizon)} ahead`;
   checks.push({
     id: 'beats_baseline',
     status: beats ? 'passed' : 'failed',
     reason: best
-      ? `${best.label} missed by ${relative(best)}, against ${relative(baselineScore)} for ${baseline.label}${beats ? '' : ` (it needs ${SERIES_THRESHOLDS.minSkill * 100}% less)`}`
+      ? beatsOnAverage && !beatsAtHorizon
+        ? `${best.label} missed less than ${baseline.label} on average (${relative(best)}, against ${relative(baselineScore)}), but not ${ahead}, the farthest this forecast reaches (an average miss of ${fixed(modelAtHorizon!, 4)} against ${fixed(baselineAtHorizon!, 4)}; it needs ${SERIES_THRESHOLDS.minSkill * 100}% less there too)`
+        : `${best.label} missed by ${relative(best)}, against ${relative(baselineScore)} for ${baseline.label}${beats ? (horizon > 1 ? `, and less ${ahead} too` : '') : ` (it needs ${SERIES_THRESHOLDS.minSkill * 100}% less)`}`
       : `no model beyond ${baseline.label} could be tested${scores.slice(1).map((score) => (score.skipped ? `: ${score.label} was left out because ${score.skipped}` : '')).join('')}`,
   });
 
@@ -346,15 +388,17 @@ export function forecastSeries(input: ForecastInputV1): ForecastResultV1 {
   } else if (labelLine === 'baseline_forecast' && baselineErrorPct !== undefined) {
     sentences.push(`In the test, ${baseline.label} missed by ${baselineErrorPct}% on average.`);
   }
+  // What could not be checked: a level that wanders has no single shift to find.
+  if (plan.levelWanders) sentences.push(`The level of ${label} wanders from one ${grainWords(grain, 1)} to the next, so this could not check for one clear change in level.`);
   const lineSentence = labelLine === 'forecast_backtested' ? FORECAST_LINE_SENTENCES.forecast_backtested
-    : baselineReason === 'no_model_better' ? FORECAST_LINE_SENTENCES.baseline_no_model_better
     : baselineReason === 'model_range_did_not_hold' ? FORECAST_LINE_SENTENCES.baseline_model_range_did_not_hold
-    : undefined;
+    : baselineReason === 'model_range_not_checked' ? FORECAST_LINE_SENTENCES.baseline_model_range_not_checked
+    : FORECAST_LINE_SENTENCES.baseline_no_model_better;
   const answer: ForecastAnsweredV1 = {
     status: 'answered',
     labelLine,
     ...(baselineReason ? { baselineReason } : {}),
-    ...(lineSentence ? { lineSentence } : {}),
+    lineSentence,
     method: { id: method.id, label: method.label, ...(final.parameters ? { parameters: final.parameters } : {}) },
     baseline: { id: baseline.id as 'seasonal_naive' | 'seasonal_naive_drift', label: baseline.label },
     level, horizon,

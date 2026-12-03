@@ -12,12 +12,12 @@
  */
 import type { AskNarrationFactV1 } from '../../../ask-result-narration.js';
 import { formatDay, parseDay } from '../windows.js';
-import { findLevelShifts } from './level-shift.js';
+import { findLevelShifts, levelWanders, sinceWhen, wanderingReason } from './level-shift.js';
 import { grainWords, historyFloor, intermittency, prepareSeries, refused } from './prepare.js';
 import { designColumns, designRow, leastSquares, predictRow } from './regression.js';
-import { MAD_TO_SD, fixed, formatFigure, median, medianAbsoluteDeviation, roundTo, roundingStep, percentArticle } from './stats.js';
+import { MAD_TO_SD, benjaminiHochberg, fixed, formatFigure, median, medianAbsoluteDeviation, normalTwoSidedP, roundTo, roundingStep, percentArticle } from './stats.js';
 import { SERIES_THRESHOLDS, TWO_SIDED_NORMAL_Z } from './thresholds.js';
-import type { SeriesCheckV1, SeriesInputV1, UnusualResultV1 } from './types.js';
+import type { LevelShiftV1, SeriesCheckV1, SeriesInputV1, SeriesRefusedV1, UnusualCheckedV1, UnusualResultV1 } from './types.js';
 
 export interface UnusualInputV1 extends SeriesInputV1 {
   /** The period to check; the latest when absent. The history is every period before it. */
@@ -112,8 +112,12 @@ export function checkUnusual(input: UnusualInputV1): UnusualResultV1 {
   if (sparse.intermittent) return refused('intermittent', sparse.message, checks);
 
   const search = findLevelShifts(history, seasonLength);
+  // A level that wanders has no single shift to start the history from: the shift test's 1% does not hold for it.
+  const wandering = search.tested && search.shifts.length ? levelWanders(history, seasonLength, search.shifts.map((shift) => shift.index)) : { wanders: false };
   if (!search.tested) {
     checks.push({ id: 'level_shift', status: 'not_run', reason: search.reason });
+  } else if (wandering.wanders) {
+    checks.push({ id: 'level_shift', status: 'not_run', reason: wanderingReason(grain, wandering.autocorrelation) });
   } else if (search.shifts.length) {
     const shift = search.shifts[search.shifts.length - 1]!;
     const at = points[historyStart + shift.index]!;
@@ -176,6 +180,7 @@ export function checkUnusual(input: UnusualInputV1): UnusualResultV1 {
   const where = direction === 'inside' ? 'inside' : direction;
   let text = `${capitalize(label)} in ${target.label} was ${formatFigure(actual, actualStep)}, ${where} the range expected from the last ${history.length} ${grainWords(grain, history.length)} (${formatFigure(rounded.low, step)} to ${formatFigure(rounded.high, step)}, ${percentArticle(levelPct)} ${levelPct}% range).`;
   if (tested) text += ` A range built this way held for ${held} of the ${tested} earlier ${grainWords(grain, tested)} checked.`;
+  if (wandering.wanders) text += ` The level of ${label} wanders from one ${grainWords(grain, 1)} to the next, so this could not check for one clear change in level.`;
   return {
     status: 'checked',
     labelLine: 'unusual_vs_history',
@@ -188,5 +193,133 @@ export function checkUnusual(input: UnusualInputV1): UnusualResultV1 {
     direction,
     history: { from: first.period, to: last.period, points: history.length, seasonLength, tested, held },
     checks, facts, text,
+  };
+}
+
+export interface UnusualWindowInputV1 extends SeriesInputV1 {
+  /** The window's first period and the period after its last (`YYYY-MM-DD`, half-open). */
+  from: string;
+  to: string;
+  /** The per-period range's level, 0.99 unless asked; the scan's false-finding rate is 1 minus it. */
+  level?: number;
+}
+
+export interface UnusualWindowPointV1 {
+  period: string;
+  label: string;
+  actual: number;
+  expected: number;
+  low: number;
+  high: number;
+  step: number;
+  direction: 'above' | 'below';
+  /** The chance of a value this far out if nothing were unusual, before the correction. */
+  pValue: number;
+}
+
+export interface UnusualWindowCheckedV1 {
+  status: 'checked';
+  labelLine: 'unusual_vs_history';
+  /** Periods in the window checked against their own history; the correction counts every one. */
+  scanned: number;
+  /** Periods in the window that could not be checked, and why (the first reason). */
+  notChecked: number;
+  notCheckedReason?: string;
+  level: number;
+  /** The false-finding rate the Benjamini-Hochberg correction holds the scan to. */
+  falseFindingRate: number;
+  /** Values that stand out after the correction, in period order. */
+  standOut: UnusualWindowPointV1[];
+  /** A shift in the level inside the window (one test over the series, at its 1% false-alarm rate). */
+  shift?: LevelShiftV1;
+  /** The level wanders, so no single shift was looked for. */
+  levelWanders?: boolean;
+  history: { from: string; to: string; points: number };
+  checks: SeriesCheckV1[];
+  facts: AskNarrationFactV1[];
+  text: string;
+}
+
+export type UnusualWindowResultV1 = UnusualWindowCheckedV1 | SeriesRefusedV1;
+
+/**
+ * "Is anything unusual in this window": every period in the window against the range its own history expects (the
+ * same check as one period), with the Benjamini-Hochberg correction for the number of periods checked, as the pattern
+ * scan corrects for segments (contract, settled 3 Dec 2026). A level shift inside the window is reported once, from
+ * the shift test over the series, and the values out of range at its start are the shift, not spikes of their own.
+ * The answer always says how many periods it scanned.
+ */
+export function scanUnusualWindow(input: UnusualWindowInputV1): UnusualWindowResultV1 {
+  const level = input.level ?? SERIES_THRESHOLDS.unusualLevel;
+  const z = TWO_SIDED_NORMAL_Z[String(level)];
+  if (z === undefined) return checkUnusual({ ...input, level }) as SeriesRefusedV1;
+  const prepared = prepareSeries(input);
+  if (!prepared.ok) return prepared.refusal;
+  const { series } = prepared;
+  const { points, grain, label } = series;
+  const inWindow = points.filter((point) => point.period >= input.from && point.period < input.to);
+  if (!inWindow.length) return refused('invalid_series', `The series has no period from ${input.from} to before ${input.to}.`, prepared.checks);
+  const rate = Math.round((1 - level) * 1e9) / 1e9;
+  const checked: Array<{ point: typeof inWindow[number]; result: UnusualCheckedV1; pValue: number }> = [];
+  let firstRefusal: SeriesRefusedV1 | undefined;
+  let notChecked = 0;
+  for (const point of inWindow) {
+    const result = checkUnusual({ ...input, level, target: point.period });
+    if (result.status === 'refused') { notChecked += 1; firstRefusal ??= result; continue; }
+    const halfWidth = (result.range.high - result.range.low) / 2;
+    const statistic = halfWidth > 0 ? ((result.target.value - result.expected) / halfWidth) * z : Number.POSITIVE_INFINITY;
+    checked.push({ point, result, pValue: normalTwoSidedP(statistic) });
+  }
+  // The shift test once over the series up to the window's end: a shift inside the window is reported as one.
+  const shiftResult = sinceWhen({ ...input, points: input.points.filter((point) => String(point.period instanceof Date ? point.period.toISOString() : point.period).slice(0, 10) < input.to) });
+  const shift = shiftResult.status === 'checked' && shiftResult.shift && shiftResult.shift.period >= input.from && shiftResult.shift.period < input.to ? shiftResult.shift : undefined;
+  const levelWandersNow = shiftResult.status === 'checked' && shiftResult.checks.some((check) => check.id === 'level_shift' && check.status === 'not_run' && /wanders/.test(check.reason));
+  if (!checked.length && !shift) return firstRefusal ?? refused('short_history', `No period from ${input.from} to before ${input.to} could be checked against its history.`, prepared.checks);
+  const kept = benjaminiHochberg(checked.map((entry) => entry.pValue), rate);
+  const nearShift = (period: string) => shift !== undefined && Math.abs(points.findIndex((point) => point.period === period) - shift.index) <= 2;
+  const standOut: UnusualWindowPointV1[] = checked
+    .filter((entry, index) => kept[index] && entry.result.direction !== 'inside' && !nearShift(entry.point.period))
+    .map(({ point, result, pValue }) => ({
+      period: point.period, label: point.label,
+      actual: roundTo(result.target.value, result.rounded.step / 10), expected: result.rounded.value, low: result.rounded.low, high: result.rounded.high, step: result.rounded.step,
+      direction: result.direction === 'above' ? 'above' as const : 'below' as const,
+      pValue,
+    }));
+  const checks: SeriesCheckV1[] = [...prepared.checks, {
+    id: 'range_held', status: checked.length ? 'passed' : 'not_run',
+    reason: `${checked.length} ${grainWords(grain, checked.length)} in the window checked against their own history at ${percentArticle(fixed(level * 100, 1))} ${fixed(level * 100, 1)}% range, corrected for ${checked.length} checks (Benjamini-Hochberg, ${fixed(rate * 100, 1)}% false findings)${notChecked ? `; ${notChecked} could not be checked (${firstRefusal?.message ?? 'no history'})` : ''}`,
+  }];
+  const levelPct = fixed(level * 100, 1);
+  const first = inWindow[0]!;
+  const last = inWindow[inWindow.length - 1]!;
+  const facts: AskNarrationFactV1[] = [{
+    factId: 'f-unusual-window', kind: 'unusual_window',
+    values: { scanned: checked.length, standOut: standOut.length, notChecked, levelPct, falseFindingPct: fixed(rate * 100, 1) },
+    details: { from: first.label, to: last.label, metric: label, ...(shift ? { shift: shift.label } : {}) },
+  }];
+  const listed = standOut.map((point) => `${point.label} (${formatFigure(point.actual, point.step / 10)}, ${point.direction} ${formatFigure(point.low, point.step)} to ${formatFigure(point.high, point.step)})`);
+  const sentences = [
+    `Checked ${checked.length} ${grainWords(grain, checked.length)} of ${label}, ${first.label} to ${last.label}, each against the ${levelPct}% range its own history expects, correcting for the ${checked.length} checks.`,
+    standOut.length
+      ? `${standOut.length === 1 ? 'One stands' : `${standOut.length} stand`} out: ${listed.join('; ')}.`
+      : shift ? 'No single value stands out beyond the shift in level.' : 'Nothing stands out.',
+  ];
+  if (shift) sentences.push(`The level shifted ${shift.size > 0 ? 'up' : 'down'} around ${shift.label}, by about ${formatFigure(Math.abs(shift.rounded.size), shift.rounded.step)}.`);
+  if (notChecked) sentences.push(`${notChecked} ${grainWords(grain, notChecked)} could not be checked: ${firstRefusal?.message ?? 'too little history before them.'}`);
+  if (levelWandersNow) sentences.push(`The level of ${label} wanders from one ${grainWords(grain, 1)} to the next, so this could not check for one clear change in level.`);
+  return {
+    status: 'checked',
+    labelLine: 'unusual_vs_history',
+    scanned: checked.length,
+    notChecked,
+    ...(firstRefusal && notChecked ? { notCheckedReason: firstRefusal.message } : {}),
+    level,
+    falseFindingRate: rate,
+    standOut,
+    ...(shift ? { shift } : {}),
+    ...(levelWandersNow ? { levelWanders: true } : {}),
+    history: { from: points[0]!.label, to: last.label, points: points.filter((point) => point.period < input.to).length },
+    checks, facts,
+    text: sentences.join(' '),
   };
 }

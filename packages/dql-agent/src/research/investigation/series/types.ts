@@ -150,10 +150,11 @@ export interface ForecastPointV1 {
 }
 
 /**
- * Why a forecast shows the baseline. `model_range_not_checked`: a model was
- * more accurate, but too few past forecasts could be scored to check its
- * range; the contract has no sentence for this case yet, so `lineSentence`
- * is left empty.
+ * Why a forecast shows the baseline. `no_model_better` includes a model that
+ * missed less on average but not at the farthest step the forecast reaches.
+ * `model_range_not_checked`: a model was more accurate, but too few past
+ * forecasts could be scored to check its range (its own contract sentence
+ * since 3 Dec 2026).
  */
 export type BaselineReasonV1 = 'no_model_better' | 'model_range_did_not_hold' | 'model_range_not_checked';
 
@@ -164,9 +165,9 @@ export interface ForecastAnsweredV1 {
   baselineReason?: BaselineReasonV1;
   /**
    * The fixed sentence that goes with the line, chosen by the same checks
-   * (`FORECAST_LINE_SENTENCES`). Undefined only for `model_range_not_checked`.
+   * (`FORECAST_LINE_SENTENCES`), one for every reason (contract, 3 Dec 2026).
    */
-  lineSentence?: string;
+  lineSentence: string;
   method: { id: ForecastMethodIdV1; label: string; parameters?: Record<string, number> };
   baseline: { id: 'seasonal_naive' | 'seasonal_naive_drift'; label: string };
   /** The range's level: 0.8 is an 80% range. */

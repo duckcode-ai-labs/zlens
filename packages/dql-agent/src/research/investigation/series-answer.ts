@@ -26,7 +26,7 @@ import { bucketDayOf, investigationIntent, resultColumns, timeBucket, type Inves
 import { DEFAULT_INVESTIGATION_LIMITS } from './loop.js';
 import { figureOf, observeFreshness } from './programs.js';
 import { addDays, addGrains, dayOf, formatDay, parseDay, startOfGrain, windowLabel } from './windows.js';
-import { checkUnusual } from './series/unusual.js';
+import { checkUnusual, scanUnusualWindow, type UnusualWindowCheckedV1 } from './series/unusual.js';
 import { forecastSeries } from './series/forecast.js';
 import { sinceWhen } from './series/level-shift.js';
 import { formatFigure, percentArticle } from './series/stats.js';
@@ -90,6 +90,15 @@ export interface SeriesAnswerV1 {
     level: number; direction: 'above' | 'below' | 'inside'; unusual: boolean; tested: number; held: number;
   };
   shift?: { period: string; label: string; direction: 'up' | 'down'; size: number; noise: number; rounding: number } | null;
+  /** "Anything unusual in this window": every period checked, corrected for how many (Benjamini-Hochberg). */
+  scan?: {
+    scanned: number;
+    notChecked: number;
+    level: number;
+    falseFindingRate: number;
+    standOut: Array<{ period: string; label: string; actual: number; expected: number; low: number; high: number; rounding: number; direction: 'above' | 'below' }>;
+    shift?: { period: string; label: string; direction: 'up' | 'down'; size: number; noise: number; rounding: number };
+  };
   /** The forecasts given here earlier, scored against what happened (the ledger; the host fills it). */
   trackRecord?: ForecastTrackRecordV1;
   /** The forecast recipe a person approved for this metric (the host fills it). */
@@ -224,6 +233,23 @@ function statedTarget(plan: InvestigationFramePlan, grain: Grain): string | unde
   return formatDay(addGrains(start, grain, 1)) === stated.end ? stated.start : undefined;
 }
 
+/**
+ * The window a question about several periods names ("anything unusual in the last 26 weeks"), within the complete
+ * periods the series holds; undefined for a question about one period or none.
+ */
+function statedWindow(plan: InvestigationFramePlan, grain: Grain, points: SeriesPointViewV1[]): { from: string; to: string } | undefined {
+  const stated = plan.stated?.current;
+  if (!stated || !points.length) return undefined;
+  const start = parseDay(stated.start);
+  const end = parseDay(stated.end);
+  if (!start || !end) return undefined;
+  const from = formatDay(startOfGrain(start, grain));
+  const lastEnd = formatDay(addGrains(parseDay(points[points.length - 1]!.period)!, grain, 1));
+  const to = stated.end < lastEnd ? stated.end : lastEnd;
+  const inside = points.filter((point) => point.period >= from && point.period < to).length;
+  return inside > 1 ? { from, to } : undefined;
+}
+
 export async function runSeriesInvestigation(input: {
   question: string;
   request: SeriesRequestV1;
@@ -347,6 +373,21 @@ export async function runSeriesInvestigation(input: {
       break;
     }
     if (request.kind === 'unusual') {
+      // A question about a window of periods scans every one, corrected for how many it checks (contract, 3 Dec).
+      const window = statedWindow(plan, attempt.grain, measured.points);
+      if (window) {
+        const scan = scanUnusualWindow({ ...seriesInput, from: window.from, to: window.to, ...(request.level ? { level: request.level } : {}) });
+        const programRecord = record('verdict', 'unusual', `Checked every ${attempt.grain} in the window against the range its history expects`);
+        programRecord.ms = Date.now() - programStarted;
+        if (scan.status === 'refused') {
+          programRecord.outcome = 'skipped'; programRecord.reason = scan.message;
+          outcome = refusedAnswer(scan.reason, scan.message, checksOf(scan.checks), trust, { history, series: recent });
+          break;
+        }
+        step('analyze', `Checked ${scan.scanned} ${attempt.grain}s; ${scan.standOut.length} stand out after the correction`, 'done', { programId: 'unusual', ms: programRecord.ms });
+        outcome = windowAnswer(scan, { ...base(), grain: attempt.grain }, trust, history, recent);
+        break;
+      }
       const target = statedTarget(plan, attempt.grain);
       const inSeries = target && measured.points.some((point) => point.period === target) ? target : undefined;
       const result = checkUnusual({ ...seriesInput, ...(inSeries ? { target: inSeries } : {}), ...(request.level ? { level: request.level } : {}) });
@@ -380,9 +421,8 @@ export async function runSeriesInvestigation(input: {
 }
 
 function forecastAnswer(result: ForecastAnsweredV1, base: Omit<SeriesAnswerV1, 'text' | 'checks' | 'trust'>, trust: SeriesAnswerV1['trust'], history: SeriesAnswerV1['history'], series: SeriesPointViewV1[], byMonthInstead?: Grain): SeriesAnswerV1 {
-  // A model more accurate in a test too short to check its range: neither of the contract's sentences is true, so
-  // the answer carries no second line and says why in plain words (an open question for the contract).
-  const line = result.lineSentence ? lineOf(result.labelLine, result.lineSentence) : undefined;
+  // The engine's checks chose the line and its fixed sentence (one for every reason since 3 Dec 2026).
+  const line = lineOf(result.labelLine, result.lineSentence);
   const errorOf = (score: { errorPct?: number }) => (score.errorPct === undefined ? undefined : Number(score.errorPct.toFixed(1)));
   const methodError = errorOf(result.backtest.methodScore);
   const baselineError = errorOf(result.backtest.baselineScore);
@@ -390,7 +430,7 @@ function forecastAnswer(result: ForecastAnsweredV1, base: Omit<SeriesAnswerV1, '
   return {
     ...base,
     trust,
-    ...(line ? { line } : { withheld: BASELINE_RANGE_NOT_CHECKED }),
+    ...(line ? { line } : {}),
     checks: checksOf(result.checks),
     ...(history ? { history } : {}),
     series,
@@ -436,6 +476,26 @@ function unusualAnswer(result: UnusualCheckedV1, base: Omit<SeriesAnswerV1, 'tex
   };
 }
 
+function windowAnswer(scan: UnusualWindowCheckedV1, base: Omit<SeriesAnswerV1, 'text' | 'checks' | 'trust'>, trust: SeriesAnswerV1['trust'], history: SeriesAnswerV1['history'], series: SeriesPointViewV1[]): SeriesAnswerV1 {
+  const levelPct = Number((scan.level * 100).toFixed(1));
+  const sentence = `Each of the ${scan.scanned} periods was checked against ${percentArticle(levelPct)} ${levelPct}% range from its own history, correcting for the ${scan.scanned} checks.`;
+  const line = lineOf('unusual_vs_history', sentence);
+  return {
+    ...base,
+    trust,
+    ...(line ? { line } : {}),
+    checks: checksOf(scan.checks),
+    ...(history ? { history } : {}),
+    series,
+    scan: {
+      scanned: scan.scanned, notChecked: scan.notChecked, level: scan.level, falseFindingRate: scan.falseFindingRate,
+      standOut: scan.standOut.map((point) => ({ period: point.period, label: point.label, actual: point.actual, expected: point.expected, low: point.low, high: point.high, rounding: point.step, direction: point.direction })),
+      ...(scan.shift ? { shift: { period: scan.shift.period, label: scan.shift.label, direction: scan.shift.size > 0 ? 'up' as const : 'down' as const, size: scan.shift.rounded.size, noise: scan.shift.rounded.noise, rounding: scan.shift.rounded.step } } : {}),
+    },
+    text: scan.text,
+  };
+}
+
 function sinceWhenAnswer(result: LevelShiftCheckedV1, base: Omit<SeriesAnswerV1, 'text' | 'checks' | 'trust'>, trust: SeriesAnswerV1['trust'], history: SeriesAnswerV1['history'], series: SeriesPointViewV1[]): SeriesAnswerV1 {
   const shift = result.shift;
   const sentence = shift
@@ -455,12 +515,6 @@ function sinceWhenAnswer(result: LevelShiftCheckedV1, base: Omit<SeriesAnswerV1,
     text: result.text,
   };
 }
-
-/**
- * A baseline forecast shown because a model was more accurate in a test too short to check the model's range. The
- * contract has no fixed sentence for this case yet (forecast-engines, open question 4), so it carries no second line.
- */
-export const BASELINE_RANGE_NOT_CHECKED = 'This shows the simple baseline: a model was more accurate in the test, but there were too few tests to check its range.';
 
 /** Words that state a forecast as certain. A forecast's answer never uses them. */
 export const FORECAST_CERTAINTY_WORDS = /\b(?:will be|will reach|will hit|definitely|certainly|guaranteed?|for sure|without (?:a )?doubt|surely|precisely|exactly)\b/i;

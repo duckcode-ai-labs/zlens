@@ -107,4 +107,11 @@ describe('the alternate fixed sentence (contract section 2, settled 2 Dec 2026)'
     expect(resolveAnalysisLine('baseline_forecast', 'The model is certified.')?.sentence).toBe('No model did better than "same period last season" in the test.');
     expect(breakdownWordingProblems(`${alternate} Revenue rose.`)).toEqual([]);
   });
+
+  it('has the third sentence settled on 3 Dec 2026: too few tests to check a model\'s range', async () => {
+    const { analysisLineSentence } = await import('./analysis-lines.js');
+    const sentence = 'A model was more accurate in the test, but there were too few tests to check its range, so this shows the simple baseline.';
+    expect(analysisLineSentence('baseline_forecast', 'model_range_not_checked')).toBe(sentence);
+    expect(resolveAnalysisLine('baseline_forecast', sentence)).toEqual({ id: 'baseline_forecast', words: 'Baseline forecast only', sentence });
+  });
 });

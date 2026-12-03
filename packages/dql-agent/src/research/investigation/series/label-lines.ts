@@ -13,6 +13,8 @@ export const FORECAST_LINE_SENTENCES = {
   baseline_no_model_better: analysisLineSentence('baseline_forecast')!,
   /** `baseline_forecast` when a model was more accurate but its own range did not hold. */
   baseline_model_range_did_not_hold: analysisLineSentence('baseline_forecast', 'model_range_did_not_hold')!,
+  /** `baseline_forecast` when a model was more accurate but too few tests could check its range (contract, 3 Dec 2026). */
+  baseline_model_range_not_checked: analysisLineSentence('baseline_forecast', 'model_range_not_checked')!,
 } as const satisfies Record<string, string>;
 
 /** The label line ids a forecast can carry. */

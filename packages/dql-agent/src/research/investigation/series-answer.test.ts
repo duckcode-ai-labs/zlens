@@ -177,6 +177,16 @@ describe('"is this unusual" and "since when"', () => {
     expect(analysis.trust).not.toBe('certified');
   });
 
+  it('a question about a window checks every period in it, corrected for how many, and says how many (3 Dec 2026)', async () => {
+    const year: AnalyticalIntentV1 = { ...byMonth, groupBy: [], time: { ref: TIME, grain: 'month', window: { start: '2024-08-01', end: '2025-08-01' } } } as AnalyticalIntentV1;
+    const spiked = days('2021-01-01', '2025-08-21', (month, value) => (month === '2025-03' ? value * 1.6 : value));
+    const { analysis } = await series({ kind: 'unusual' }, spiked, { source: fromRun(year) });
+    expect(analysis.scan).toMatchObject({ scanned: 12, falseFindingRate: 0.01 });
+    expect(analysis.scan?.standOut.map((point) => point.label)).toEqual(['March 2025']);
+    expect(analysis.line?.id).toBe('unusual_vs_history');
+    expect(seriesAnswerText(analysis)).toMatch(/^Checked 12 months of Revenue, August 2024 to July 2025, each against the 99% range its own history expects, correcting for the 12 checks\. One stands out: March 2025/);
+  });
+
   it('a period the question names is the one checked', async () => {
     const june: AnalyticalIntentV1 = { ...byMonth, groupBy: [], time: { ref: TIME, grain: 'month', window: { start: '2025-06-01', end: '2025-07-01' } } } as AnalyticalIntentV1;
     const { analysis } = await series({ kind: 'unusual' }, LONG, { source: fromRun(june) });

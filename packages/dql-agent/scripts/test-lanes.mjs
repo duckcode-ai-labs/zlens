@@ -92,7 +92,8 @@ const REQUIRED_TEST_FILES = [
 // 222 with forecast, "is this unusual" and "since when" in Ask for advanced analytics wave 2 (forecast-in-ask:
 // ask-pipeline/series-question.test.ts, research/investigation/series-answer.test.ts and forecast-ledger.test.ts, +3 files).
 // 223 with forecast tiles and the "unusual" marker in Apps, advanced analytics wave 2 (datasets/forecast-tiles.test.ts, +1 file, +9 tests).
-const EXPECTED_TEST_FILES = 223;
+// 224 with the engine-honesty rules settled on 3 Dec 2026 (research/investigation/series/honesty.test.ts, +1 file).
+const EXPECTED_TEST_FILES = 224;
 // Keep the aggregate receipt exact. The Ask pipeline suites (intent contract,
 // vocabulary, governed defaults and host proofs, prepare tiers), the engine,
 // observability, retrieval, semantic-proof, research-ledger, conversation and
@@ -281,10 +282,13 @@ const EXPECTED_TEST_FILES = 223;
 // for Snowflake only (series-question +8, series-answer +11, forecast-ledger +5; series/isolation.test.ts 3 -> 4).
 // 3170 with forecast tiles and the "unusual" marker in Apps over a governed Dataset, the app for Snowflake only
 // (datasets/forecast-tiles.test.ts +9).
-const EXPECTED_TESTS = 3170;
+// 3185 with the engine-honesty rules settled on 3 Dec 2026: a model wins at the forecast's own horizon, a change too
+// recent for the shift test, a wandering level, and a window corrected for its checks (series/honesty.test.ts +14,
+// series-answer.test.ts +1).
+const EXPECTED_TESTS = 3185;
 // The heavy lane's share of EXPECTED_TESTS (catalog.test.ts 77 + project-state.test.ts 4), pinned so
 // a lane run on its own (CI runs the two lanes as separate steps) is audited as exactly as both together.
-// The ordinary lane's share is the difference: 3089.
+// The ordinary lane's share is the difference: 3104.
 const EXPECTED_HEAVY_TESTS = 81;
 
 const LANES = ['all', 'ordinary', 'heavy'];

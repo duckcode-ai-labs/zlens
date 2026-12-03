@@ -695,10 +695,15 @@ export function forecastRecipeLine(status: ForecastRecipeStatusV1, analysis: Ser
 function seriesTable(analysis: SeriesAnswerV1) {
   const column = analysis.metric.label.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '') || 'value';
   const history = analysis.series ?? [];
-  const shiftAt = analysis.shift?.period;
-  const rows: Array<Record<string, unknown>> = history.slice(analysis.program === 'since_when' ? -24 : -12).map((point) => ({
-    period: point.label, [column]: point.value, range_low: null, range_high: null,
-    kind: analysis.program === 'unusual' && analysis.unusual?.period === point.period ? 'checked'
+  const shiftAt = analysis.shift?.period ?? analysis.scan?.shift?.period;
+  // A window scan lists the values that stand out with the range each one's history expected.
+  const standOut = new Map((analysis.scan?.standOut ?? []).map((point) => [point.period, point]));
+  const shown = analysis.program === 'since_when' ? 24 : analysis.scan ? Math.max(12, analysis.scan.scanned) : 12;
+  const rows: Array<Record<string, unknown>> = history.slice(-shown).map((point) => ({
+    period: point.label, [column]: point.value,
+    range_low: standOut.get(point.period)?.low ?? null, range_high: standOut.get(point.period)?.high ?? null,
+    kind: standOut.has(point.period) ? 'stands out'
+      : analysis.program === 'unusual' && analysis.unusual?.period === point.period ? 'checked'
       : shiftAt ? (point.period >= shiftAt ? 'after the shift' : 'before the shift') : 'actual',
   }));
   if (analysis.program === 'unusual' && analysis.unusual) {

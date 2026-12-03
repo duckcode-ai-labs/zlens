@@ -62,6 +62,23 @@ export const SERIES_THRESHOLDS = {
   shiftMaxBreaks: 3,
   /** Very noisy: the typical move from one period to the next is above this share of the typical level. */
   noisyShare: 0.5,
+  /**
+   * The level wanders (a random walk) when the robust correlation of each period-to-period change (of the residuals
+   * from level, trend and season) with the one before is above this. Steady noise gives about -0.5, a random walk about
+   * 0; halfway between. The shift test assumes independent noise, so a shift it finds in such a series is not claimed.
+   */
+  wanderingChangeCorrelation: -0.25,
+  /**
+   * A change too recent for the shift test (inside its trimmed tail): this many latest periods in a row, or more, all
+   * outside the range "same period last season" missed by in the past, on the same side. With an 80% range, three in a
+   * row on one side happen by chance about 2 times in 1,000.
+   */
+  recentRunMin: 3,
+  /**
+   * A question about a window of periods: values standing out are kept only after the Benjamini-Hochberg correction
+   * for the number of periods checked, at this false-finding rate (the "unusual" level's own 1%).
+   */
+  windowFalseFindingRate: 0.01,
 } as const;
 
 /** Periods in one season, by grain. A year has no season inside it. */
