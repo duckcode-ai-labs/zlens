@@ -1,4 +1,4 @@
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import type { Server } from 'node:http';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -185,18 +185,16 @@ describe('forecast, "is this unusual" and the ledger inside Ask', () => {
     expect(unusual.trustState).not.toBe('certified');
   }, 120_000);
 
-  it('on: a failure while approving or signing is a plain sentence with a reference; its own words go only to the log (code scanning #732, #733)', async () => {
+  // Read-only folders cannot stop root, so the failure cannot be made that way when the suite runs as root.
+  it.skipIf(process.getuid?.() === 0)('on: a failure while approving or signing is a plain sentence with a reference; its own words go only to the log (code scanning #732, #733)', async () => {
     const asked = await run(base.on, { question: 'revenue by month', requestedMode: 'ask', audience: 'stakeholder' });
     const forecast = await followUp(base.on, "What's next?", asked.id);
     const why = await followUp(base.on, 'Why did it change?', asked.id);
-    // A file where each record's folder should be: writing the record fails with the file system's own words, which
-    // name the project's path.
-    const analysis = join(roots.on, 'semantic-layer', 'analysis');
-    mkdirSync(analysis, { recursive: true });
-    const folders = ['forecasts', 'breakdowns', 'findings'];
-    const kept = folders.filter((name) => existsSync(join(analysis, name)));
-    for (const name of kept) renameSync(join(analysis, name), join(analysis, `${name}.kept`));
-    for (const name of folders) writeFileSync(join(analysis, name), 'not a folder');
+    // Each record's folder made read-only: writing the record fails with the file system's own words, which name the
+    // project's path. Nothing is moved or replaced, so nothing watching the project sees a folder disappear.
+    const folders = ['forecasts', 'breakdowns', 'findings'].map((name) => join(roots.on, 'semantic-layer', 'analysis', name));
+    for (const folder of folders) mkdirSync(folder, { recursive: true });
+    for (const folder of folders) chmodSync(folder, 0o555);
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
     try {
       for (const [path, runId, sentence] of [
@@ -207,17 +205,17 @@ describe('forecast, "is this unusual" and the ledger inside Ask', () => {
         const response = await post(base.on, path, { runId, reason: 'We lost a large renewal.' });
         expect(response.status, path).toBe(500);
         const message = String(response.body.error);
-        expect(message, path).toMatch(new RegExp(`^${sentence.replace(/\./g, '\\.')} Try again; if it keeps happening, ask your administrator about reference [a-z]{8}\\.$`));
+        expect(message.startsWith(`${sentence} Try again; if it keeps happening, ask your administrator about reference `), message).toBe(true);
+        expect(message, path).toMatch(/ reference [a-z]{8}\.$/);
         expect(message, path).not.toContain(roots.on);
-        expect(message, path).not.toMatch(/ENOTDIR|EEXIST|semantic-layer/);
+        expect(message, path).not.toMatch(/EACCES|EPERM|permission|semantic-layer/i);
         const reference = /reference ([a-z]{8})/.exec(message)![1]!;
         const logged = warn.mock.calls.map((call) => call.map(String).join(' ')).find((line) => line.includes(reference));
-        expect(logged, path).toMatch(/ENOTDIR|EEXIST|not a directory|file already exists/);
+        expect(logged, path).toMatch(/EACCES|EPERM|permission denied|operation not permitted/i);
       }
     } finally {
       warn.mockRestore();
-      for (const name of folders) rmSync(join(analysis, name), { force: true });
-      for (const name of kept) renameSync(join(analysis, `${name}.kept`), join(analysis, name));
+      for (const folder of folders) chmodSync(folder, 0o755);
     }
   }, 120_000);
 });
