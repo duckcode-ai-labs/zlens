@@ -167,6 +167,9 @@ import type {
 } from '@zlens/core';
 import type { AgentAnswerCascade, AgentConversationContext, AgentConversationDqlArtifact } from '../llm/types';
 import type {
+  AnalysisCellConfig,
+  AnalysisCellRun,
+  AnalysisCellSource,
   Cell,
   ExecutionTarget,
   NotebookFile,
@@ -10076,6 +10079,38 @@ export const api = {
    * metric, grain, horizon, method and range. It never makes the forecast Certified.
    * → POST /api/analysis/forecast-recipes/approve
    */
+  /**
+   * The fields a breakdown or forecast cell's source offers (advanced analytics, the app for Snowflake only).
+   * → POST /api/notebook/analysis-cells/fields (start and poll: the source runs once, briefly).
+   */
+  async analysisCellFields(body: {
+    source: AnalysisCellSource;
+    sourceCell?: { name: string; type: 'sql' | 'dql'; content: string; aiWritten?: boolean };
+    executionTarget?: ExecutionTarget;
+  }): Promise<{
+    ok: true;
+    trust: AnalysisCellRun['trust'];
+    source: AnalysisCellRun['source'];
+    metric?: { name: string; label: string; additive: boolean };
+    fields: Array<{ name: string; kind: 'time' | 'number' | 'text' }>;
+  }> {
+    return requestLong('/api/notebook/analysis-cells/fields', { method: 'POST', body: JSON.stringify(body) });
+  },
+
+  /**
+   * Run a breakdown or forecast cell: its statements in order, then the arithmetic (advanced analytics, the app for
+   * Snowflake only). A failed statement answers 422 with every statement so far in `details.statements`.
+   * → POST /api/notebook/analysis-cells/run (start and poll, so a long run outlasts a 90 s proxy limit)
+   */
+  async runAnalysisCell(body: {
+    kind: 'breakdown' | 'forecast';
+    config: AnalysisCellConfig;
+    sourceCell?: { name: string; type: 'sql' | 'dql'; content: string; aiWritten?: boolean };
+    executionTarget?: ExecutionTarget;
+  }): Promise<{ ok: true; run: AnalysisCellRun }> {
+    return requestLong('/api/notebook/analysis-cells/run', { method: 'POST', body: JSON.stringify(body) });
+  },
+
   async approveForecastRecipe(runId: string): Promise<{ ok: true; recipe: { state: 'approved'; grain: string; horizon: number; method: string; methodLabel?: string; by: string; byName?: string; at: string } }> {
     return request('/api/analysis/forecast-recipes/approve', { method: 'POST', body: JSON.stringify({ runId }) });
   },

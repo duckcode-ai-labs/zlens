@@ -154,6 +154,7 @@ const CELL_CONFIG_KEYS = [
   "singleValueConfig",
   "tableConfig",
   "chatConfig",
+  "analysisConfig",
   "upstream",
   "blockBinding",
   "dqlArtifact",
