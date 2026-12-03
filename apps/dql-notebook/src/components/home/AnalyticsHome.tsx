@@ -25,9 +25,13 @@ import {
   type ThreadItem,
 } from '../agent/UnifiedAgentRunPanel';
 import { isSnowflakeApp } from '../../snowflake-app/snowflake-app-mode';
+import { useAdvancedAnalytics } from '../agent/advanced-analytics-mode';
 
 // A Home that summarises (RFC 0010 HH-16) loads after Ask, never before it.
 const HomeSummary = React.lazy(() => import('./HomeSummary').then((module) => ({ default: module.HomeSummary })));
+// Advanced analytics (D8, the ZLens app for Snowflake only): what changed since the last visit. Loaded and shown only
+// with the server's switch on; everywhere else the Home is exactly as before.
+const WhatChanged = React.lazy(() => import('./WhatChanged').then((module) => ({ default: module.WhatChanged })));
 
 /**
  * Analytics Home — the stakeholder ChatGPT-style entry. Text→SQL questions run
@@ -790,6 +794,10 @@ export function AnalyticsHome() {
   const openAnswerInNotebook = useOpenAnswerInNotebook();
   const t = themes[state.themeMode];
   const [domainContext, setDomainContext] = useState<DomainScope | undefined>(() => initialDomainScope());
+  const advancedAnalytics = useAdvancedAnalytics();
+  // A follow-up from "What changed since your last visit" asks its question here (switch on only).
+  // It belongs to the chat it was asked in, and is dropped once that run starts, so no later panel asks it again.
+  const [homeAsk, setHomeAsk] = useState<{ text: string; nonce: number; conversationId: string } | undefined>(undefined);
 
   // A tab that arrives on /ask?thread=… keeps that identity through hydration.
   const pendingThreadIdRef = React.useRef<string | undefined>(typeof window === 'undefined' ? undefined : askThreadIdFromLocation(window.location));
@@ -1103,6 +1111,14 @@ export function AnalyticsHome() {
       />
 
       <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
+        {advancedAnalytics && historyVerified && activeItems.length === 0 ? (
+          <React.Suspense fallback={null}>
+            <WhatChanged
+              onAsk={(text) => setHomeAsk({ text, nonce: Date.now(), conversationId: activeId })}
+              onOpenApp={(appId, pageId) => dispatch({ type: 'OPEN_APP', appId, ...(pageId ? { dashboardId: pageId } : {}) })}
+            />
+          </React.Suspense>
+        ) : null}
         {/* Above Ask on a new chat: my Apps, what moved, and what the host adds. */}
         {historyVerified && activeItems.length === 0 ? (
           <React.Suspense fallback={null}>
@@ -1126,11 +1142,12 @@ export function AnalyticsHome() {
             workspaceContext={domainContext}
             audience="stakeholder"
             initialMode="auto"
+            autoRun={advancedAnalytics && homeAsk && homeAsk.conversationId === activeId ? { text: homeAsk.text, mode: 'auto', nonce: homeAsk.nonce } : undefined}
             initialItems={activeItems}
             onItemsChange={handleItemsChange}
             threadId={activeThreadId}
             onThreadIdChange={handleThreadIdChange}
-            onRunningChange={setIsRunning}
+            onRunningChange={advancedAnalytics ? (running) => { setIsRunning(running); if (running) setHomeAsk(undefined); } : setIsRunning}
             onOpenResearch={openResearch}
             onOpenApp={openApp}
             onInsertSql={(sql, title, meta?: SqlNotebookDraftMeta) => openEditableNotebookCell({

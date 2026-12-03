@@ -931,6 +931,7 @@ import { createInvestigationExecutor } from './research/investigation-executor.j
 import { advancedAnalyticsEnabled } from './advanced-analytics.js';
 import { notInThisDataResult, routeAskSeriesQuestion, routeAskWhyToBreakdown, withAnalysisFollowUps } from './advanced-analytics-ask.js';
 import { appendForecastLedger, readForecastLedger } from './forecast-ledger-store.js';
+import { handleWhatChangedRoute } from './what-changed/check.js';
 import { approveForecastRecipe, certifyRecipe, readForecastRecipe, readRecipe, signFinding, signedFindingFor } from './analysis-certification.js';
 import type { AnalyticalIntentV1 } from '@zlens/agent';
 import {
@@ -20590,6 +20591,29 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
         res.end(serializeJSON({ error: error instanceof Error ? error.message : String(error) }));
       }
       return;
+    }
+
+    // Advanced analytics (D8, the ZLens app for Snowflake only): "What changed since your last visit" on the home page.
+    // With the switch off these paths do not exist. Each watched number is read once, without AI (what-changed/).
+    if (advancedAnalytics && path.startsWith('/api/what-changed')) {
+      if (currentPrincipal()?.source === 'link') {
+        res.writeHead(403, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(serializeJSON({ error: 'A page link opens one App only.' }));
+        return;
+      }
+      const whatChangedRowLimit = 5_000;
+      const handled = await handleWhatChangedRoute(req, res, path, {
+        projectRoot,
+        personKey: () => ownFilesKey() ?? NOBODY_FILES,
+        baselineOwner: () => (hostHooks ? homePersonKey(currentPrincipal()) : undefined),
+        mayOpenApp: mayOpenAppForHome,
+        manifest: () => buildManifest({ projectRoot }),
+        semanticLayer: () => semanticLayer,
+        ledger: () => readForecastLedger(projectRoot),
+        runCertifiedQuery: (name) => executeCertifiedBlockByNameForAgent(name, { rowLimit: whatChangedRowLimit }, true),
+        runSemanticSource: (source, name) => executeDqlArtifactSourceForAgent(source, { name, reviewRequired: false }, { rowLimit: whatChangedRowLimit }),
+      });
+      if (handled) return;
     }
 
     // HH-16: what the host adds to this person's Home (e.g. their open requests).
