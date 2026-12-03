@@ -46,9 +46,10 @@ export interface AnalysisLineDefinition {
 /**
  * Why a line uses one of its alternate sentences. `model_range_did_not_hold`: a model was more accurate in the
  * backtest but its own range did not hold, so the simple baseline is shown (contract, section 2, settled 2 Dec 2026).
+ * `model_range_not_checked`: a model was more accurate but too few tests could check its range (settled 3 Dec 2026).
  * The same name as `forecast-engines`' `baselineReason`.
  */
-export type AnalysisLineSentenceReason = 'model_range_did_not_hold';
+export type AnalysisLineSentenceReason = 'model_range_did_not_hold' | 'model_range_not_checked';
 
 export const ANALYSIS_LINES: Record<AnalysisLineId, AnalysisLineDefinition> = {
   exact_breakdown: {
@@ -80,6 +81,8 @@ export const ANALYSIS_LINES: Record<AnalysisLineId, AnalysisLineDefinition> = {
     sentence: 'No model did better than "same period last season" in the test.',
     alternateSentences: {
       model_range_did_not_hold: 'A model was more accurate in the test, but its range did not hold, so this shows the simple baseline.',
+      // Settled on 3 Dec 2026 (contract, section 3): too few tests to check the model's own range.
+      model_range_not_checked: 'A model was more accurate in the test, but there were too few tests to check its range, so this shows the simple baseline.',
     },
     certifiable: false,
   },

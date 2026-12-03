@@ -256,7 +256,7 @@ describe('forecast: outside candidates go through the same backtest', () => {
     expect(result.facts.find((fact) => fact.kind === 'forecast_backtest')?.details).toMatchObject({ baselineReason: 'model_range_did_not_hold' });
   });
 
-  it('a model more accurate in a test too short to check its range leaves the baseline with no sentence chosen', () => {
+  it('a model more accurate in a test too short to check its range leaves the baseline, with the contract sentence for it (3 Dec 2026)', () => {
     const values = steadySeason(24, 13);
     const input = monthly(values);
     const plan = planForecast(input);
@@ -265,7 +265,7 @@ describe('forecast: outside candidates go through the same backtest', () => {
     const result = answered(forecastSeries({ ...input, extraCandidates: [outside(runs)] }));
     expect(result.backtest.tested).toBeLessThan(8);
     expect(result).toMatchObject({ labelLine: 'baseline_forecast', baselineReason: 'model_range_not_checked' });
-    expect(result.lineSentence).toBeUndefined();
+    expect(result.lineSentence).toBe('A model was more accurate in the test, but there were too few tests to check its range, so this shows the simple baseline.');
   });
 
   it('a candidate missing an origin is left out, with the reason', () => {

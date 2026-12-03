@@ -14,7 +14,7 @@
 import type { AskNarrationFactV1 } from '../../../ask-result-narration.js';
 import { grainWords, historyFloor, prepareSeries, refused } from './prepare.js';
 import { designColumns, leastSquares } from './regression.js';
-import { MAD_TO_SD, fixed, formatFigure, median, medianAbsoluteDeviation, roundTo, roundingStep } from './stats.js';
+import { MAD_TO_SD, conformalHalfWidth, fixed, formatFigure, median, medianAbsoluteDeviation, roundTo, roundingStep } from './stats.js';
 import { SERIES_THRESHOLDS } from './thresholds.js';
 import type { LevelShiftResultV1, LevelShiftV1, SeriesCheckV1, SeriesInputV1 } from './types.js';
 
@@ -140,6 +140,82 @@ export function findLevelShifts(values: readonly number[], seasonLength: number)
 }
 
 /**
+ * How the changes from one period to the next move together, once the level, trend and season are fitted (no steps):
+ * the lag-1 correlation of the residual changes once any given steps are fitted too, each change clipped at 3 robust
+ * standard deviations. Steady noise around the level gives about -0.5; a level that wanders (a random walk) gives about
+ * 0, since fitting a step removes only its own jump from the changes.
+ * Undefined when too few points are left to say.
+ */
+export function wanderingStatistic(values: readonly number[], seasonLength: number, shiftIndexes: readonly number[] = []): number | undefined {
+  const n = values.length;
+  const seasonal = seasonLength > 1 && n >= 2 * seasonLength;
+  const columns = designColumns(n, { seasonLength: seasonal ? seasonLength : 1, trend: true });
+  // A fitted step removes only its own jump from the changes: a wandering level keeps every other change.
+  for (const index of shiftIndexes) if (index > 0 && index < n) columns.push(Array.from({ length: n }, (_, t) => (t >= index ? 1 : 0)));
+  const fit = leastSquares(columns, values);
+  if (fit.degreesOfFreedom < SERIES_THRESHOLDS.shiftMinDegreesOfFreedom) return undefined;
+  const raw = fit.residuals.slice(1).map((value, index) => value - fit.residuals[index]!);
+  // A step is one large change: clip every change at 3 robust standard deviations so it cannot pull the estimate.
+  const limit = 3 * MAD_TO_SD * medianAbsoluteDeviation(raw);
+  if (!(limit > 0)) return undefined;
+  const changes = raw.map((value) => Math.max(-limit, Math.min(limit, value)));
+  const centre = changes.reduce((total, value) => total + value, 0) / changes.length;
+  let together = 0;
+  let total = 0;
+  changes.forEach((value, t) => {
+    total += (value - centre) ** 2;
+    if (t > 0) together += (value - centre) * (changes[t - 1]! - centre);
+  });
+  return total > 0 ? together / total : undefined;
+}
+
+/**
+ * Whether the level wanders from period to period (a random walk) rather than holding steady, with or without a step:
+ * the residual changes from one period to the next do not pull back the way steady noise does
+ * (`wanderingStatistic` above SERIES_THRESHOLDS.wanderingChangeCorrelation). The shift test assumes independent noise,
+ * so for a wandering series its 1% false-alarm rate does not hold, and the shifts it finds are not claimed.
+ * The steps the search finds are fitted first, so a real step reads as the steady series it is.
+ */
+export function levelWanders(values: readonly number[], seasonLength: number, shiftIndexes: readonly number[] = []): { wanders: boolean; autocorrelation?: number } {
+  // Every step the search finds: the ones listed, and any before the first of them, which it does not list.
+  const indexes = new Set(shiftIndexes);
+  const search = findLevelShifts(shiftIndexes.length ? values.slice(0, Math.min(...shiftIndexes)) : values, seasonLength);
+  if (search.tested) for (const shift of search.shifts) indexes.add(shift.index);
+  const statistic = wanderingStatistic(values, seasonLength, [...indexes]);
+  return statistic === undefined ? { wanders: false } : { wanders: statistic > SERIES_THRESHOLDS.wanderingChangeCorrelation, autocorrelation: statistic };
+}
+
+/** The plain reason a wandering level gets: what could not be checked. */
+export function wanderingReason(grain: Parameters<typeof grainWords>[0], autocorrelation: number | undefined): string {
+  return `the level wanders from one ${grainWords(grain, 1)} to the next (its changes do not pull back as steady noise does${autocorrelation === undefined ? '' : `: ${fixed(autocorrelation, 2)}, where steady noise gives about -0.5`}), so a test for one clear change in level does not apply`;
+}
+
+/**
+ * A change too recent for the shift test, which cannot place a shift in its trimmed tail: the latest periods in a row
+ * that fell outside the range "same period last season" (the last value, without a season) missed by before them, all
+ * on the same side. Returns the run when it is at least SERIES_THRESHOLDS.recentRunMin long.
+ */
+export function recentRun(values: readonly number[], seasonLength: number, level: number): { length: number; direction: 'above' | 'below' } | undefined {
+  const lag = seasonLength > 1 ? seasonLength : 1;
+  const errors = values.map((value, t) => (t >= lag ? value - values[t - lag]! : Number.NaN));
+  const tail = Math.max(SERIES_THRESHOLDS.shiftMinSegment, Math.ceil(SERIES_THRESHOLDS.shiftTrim * values.length));
+  const before = errors.slice(lag, Math.max(lag, values.length - tail)).filter((error) => Number.isFinite(error));
+  const halfWidth = conformalHalfWidth(before.map(Math.abs), level);
+  if (halfWidth === undefined) return undefined;
+  let length = 0;
+  let sign = 0;
+  for (let t = values.length - 1; t >= Math.max(lag, values.length - tail); t -= 1) {
+    const error = errors[t]!;
+    if (!(Math.abs(error) > halfWidth)) break;
+    const side = Math.sign(error);
+    if (sign !== 0 && side !== sign) break;
+    sign = side;
+    length += 1;
+  }
+  return length >= SERIES_THRESHOLDS.recentRunMin ? { length, direction: sign > 0 ? 'above' : 'below' } : undefined;
+}
+
+/**
  * The typical move from one period to the next once the level, trend and
  * season are fitted: robust, so one shift or one spike does not inflate it.
  */
@@ -197,17 +273,22 @@ export function sinceWhen(input: SeriesInputV1): LevelShiftResultV1 {
     checks.push({ id: 'level_shift', status: 'not_run', reason: search.reason });
     return refused('short_history', `The history is too short to test for a level shift: ${search.reason}.`, checks);
   }
-  const shifts = search.shifts.map((scan) => shiftView(scan, points));
+  // A level that wanders from period to period has no single shift to place: the test's 1% does not hold for it.
+  const wandering = search.shifts.length ? levelWanders(values, seasonLength, search.shifts.map((scan) => scan.index)) : { wanders: false };
+  const shifts = wandering.wanders ? [] : search.shifts.map((scan) => shiftView(scan, points));
   const latest = shifts[shifts.length - 1];
   const first = points[0]!;
   const last = points[points.length - 1]!;
   const facts: AskNarrationFactV1[] = [{
     factId: 'f-level-shift-history', kind: 'level_shift_history',
     values: { points: values.length, seasonLength },
-    details: { from: first.label, to: last.label, metric: label },
+    details: { from: first.label, to: last.label, metric: label, ...(wandering.wanders ? { wanders: 'yes' } : {}) },
   }];
   let text: string;
-  if (latest) {
+  if (wandering.wanders) {
+    checks.push({ id: 'level_shift', status: 'not_run', reason: wanderingReason(grain, wandering.autocorrelation) });
+    text = `The level of ${label} wanders from one ${grainWords(grain, 1)} to the next over the ${values.length} ${grainWords(grain, values.length)} from ${first.label} to ${last.label}, so no single change in level can be placed.`;
+  } else if (latest) {
     checks.push({
       id: 'level_shift', status: 'passed',
       reason: `a shift around ${latest.label} passes the test (${fixed(latest.statistic, 1)} against ${latest.critical}) and is ${fixed(latest.sizeInNoise, 1)} times the noise`,

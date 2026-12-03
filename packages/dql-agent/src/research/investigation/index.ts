@@ -15,7 +15,7 @@ export {
   type OffsettingMoversV1, type SimpsonsParadoxV1,
 } from './verdicts.js';
 export {
-  runSeriesInvestigation, seriesAnswerText, seriesFilters, completeSeriesEnd, SERIES_HISTORY_SPAN, BASELINE_RANGE_NOT_CHECKED, FORECAST_CERTAINTY_WORDS,
+  runSeriesInvestigation, seriesAnswerText, seriesFilters, completeSeriesEnd, SERIES_HISTORY_SPAN, FORECAST_CERTAINTY_WORDS,
   type SeriesAnswerV1, type SeriesFrameV1, type SeriesInvestigationOutcome, type SeriesProgramKind, type SeriesRequestV1,
   type SeriesPointViewV1, type ForecastTrackRecordV1, type ForecastRecipeStatusV1,
 } from './series-answer.js';

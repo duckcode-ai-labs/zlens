@@ -97,3 +97,28 @@ export function fixed(value: number, decimals: number): number {
 export function percentArticle(percent: number): 'a' | 'an' {
   return /^(8|11|18)(?!\d{2})/.test(String(Math.abs(percent))) ? 'an' : 'a';
 }
+
+/**
+ * Two-sided p-value of a standard normal statistic: the chance of a value at least this far from 0 either way.
+ * Complementary error function by the rational approximation of Abramowitz and Stegun 7.1.26 (error below 1.5e-7).
+ */
+export function normalTwoSidedP(statistic: number): number {
+  const x = Math.abs(statistic) / Math.SQRT2;
+  const t = 1 / (1 + 0.3275911 * x);
+  const poly = t * (0.254829592 + t * (-0.284496736 + t * (1.421413741 + t * (-1.453152027 + t * 1.061405429))));
+  return Math.min(1, Math.max(0, poly * Math.exp(-x * x)));
+}
+
+/**
+ * Which of `pValues` stand out after the Benjamini-Hochberg correction at false-finding rate `rate`: the largest k with
+ * the k-th smallest p at most k / m * rate, and every p at or below it.
+ */
+export function benjaminiHochberg(pValues: readonly number[], rate: number): boolean[] {
+  const m = pValues.length;
+  const order = pValues.map((p, index) => ({ p, index })).sort((left, right) => left.p - right.p);
+  let cutoff = -1;
+  order.forEach((entry, rank) => { if (entry.p <= ((rank + 1) / m) * rate) cutoff = rank; });
+  const kept = new Array<boolean>(m).fill(false);
+  for (let rank = 0; rank <= cutoff; rank += 1) kept[order[rank]!.index] = true;
+  return kept;
+}
