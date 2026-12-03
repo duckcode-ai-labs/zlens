@@ -1,9 +1,9 @@
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import type { Server } from 'node:http';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { startLocalServer } from '../local-runtime.js';
 import { FORECAST_LEDGER_PATH } from '../forecast-ledger-store.js';
 import { createSeededSqliteExecutor, type GoldenSeed } from '../testkit/seeded-sqlite-executor.js';
@@ -183,5 +183,39 @@ describe('forecast, "is this unusual" and the ledger inside Ask', () => {
     expect(analysis.unusual.label).toBe('August 2025');
     expect(unusual.answer).toMatch(/Order total in August 2025 was [\d,.]+, (?:inside|above|below) the range expected from the last \d+ months/i);
     expect(unusual.trustState).not.toBe('certified');
+  }, 120_000);
+
+  // Read-only folders cannot stop root, so the failure cannot be made that way when the suite runs as root.
+  it.skipIf(process.getuid?.() === 0)('on: a failure while approving or signing is a plain sentence with a reference; its own words go only to the log (code scanning #732, #733)', async () => {
+    const asked = await run(base.on, { question: 'revenue by month', requestedMode: 'ask', audience: 'stakeholder' });
+    const forecast = await followUp(base.on, "What's next?", asked.id);
+    const why = await followUp(base.on, 'Why did it change?', asked.id);
+    // Each record's folder made read-only: writing the record fails with the file system's own words, which name the
+    // project's path. Nothing is moved or replaced, so nothing watching the project sees a folder disappear.
+    const folders = ['forecasts', 'breakdowns', 'findings'].map((name) => join(roots.on, 'semantic-layer', 'analysis', name));
+    for (const folder of folders) mkdirSync(folder, { recursive: true });
+    for (const folder of folders) chmodSync(folder, 0o555);
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      for (const [path, runId, sentence] of [
+        ['/api/analysis/forecast-recipes/approve', forecast.id, 'ZLens could not approve this forecast recipe.'],
+        ['/api/analysis/recipes/certify', why.id, 'ZLens could not approve this breakdown recipe.'],
+        ['/api/analysis/findings/sign', why.id, 'ZLens could not sign this finding.'],
+      ] as const) {
+        const response = await post(base.on, path, { runId, reason: 'We lost a large renewal.' });
+        expect(response.status, path).toBe(500);
+        const message = String(response.body.error);
+        expect(message.startsWith(`${sentence} Try again; if it keeps happening, ask your administrator about reference `), message).toBe(true);
+        expect(message, path).toMatch(/ reference [a-z]{8}\.$/);
+        expect(message, path).not.toContain(roots.on);
+        expect(message, path).not.toMatch(/EACCES|EPERM|permission|semantic-layer/i);
+        const reference = /reference ([a-z]{8})/.exec(message)![1]!;
+        const logged = warn.mock.calls.map((call) => call.map(String).join(' ')).find((line) => line.includes(reference));
+        expect(logged, path).toMatch(/EACCES|EPERM|permission denied|operation not permitted/i);
+      }
+    } finally {
+      warn.mockRestore();
+      for (const folder of folders) chmodSync(folder, 0o755);
+    }
   }, 120_000);
 });
