@@ -4,7 +4,7 @@ import { parseNumberCell } from '../report-match/read-export.js';
 import type { CompareOutcome } from '../report-match/run.js';
 import { precisionPhrase } from './certificate.js';
 import { formNotes, TOOL_WORDS, type ExportForm } from './form.js';
-import type { CheckRunExport } from './store.js';
+import type { CheckRunExport, ExportColumns } from './store.js';
 
 /**
  * The checklist (check release, item 4): one row per tile, in three states.
@@ -42,7 +42,34 @@ export interface ChecklistRow {
   form?: ExportForm;
   /** Counts the comparison made: values compared and equal, rows found. */
   counts?: { values: number; equal: number; rows: number; rowsInFile: number };
+  /** What the comparison suggests the person pair or name as the key, to compare again. */
+  suggested?: ExportColumns;
+  /** What the person paired or named as the key for the export compared. */
+  columns?: ExportColumns;
   notes: string[];
+}
+
+/**
+ * The comparison speaks to the command line (`map it with --map "A=b"`); the check's screen has its own way:
+ * the file's Columns, or comparing again with what is suggested.
+ */
+export function screenWords(text: string): string {
+  return text
+    .replace(/:? ?[Mm]ap it with --map "[^"]*"\.?/g, ': pair them and compare again.')
+    .replace(/Say which: --map "[^"]*", or --key "[^"]*"\.?/g, 'Pair it with a column of the tile, or name it as the key, under the file\'s Columns.')
+    .replace(/Add that field to the view, or compare a saved query at that grain\.?/g, 'Add that field to the view and export again, or name the column that tells the rows apart as the key, under the file\'s Columns.')
+    .replace(/,? or (?:compare|name) a saved query (?:at that grain|with --query)\.?/g, '.')
+    .replace(/ ?Map one with --map "[^"]*"(?:, or name a saved query with --query)?\.?/g, ' Pair one with a column of the tile under the file\'s Columns.')
+    .replace(/--map "([^"]*)"/g, '$1 under the file\'s Columns')
+    .replace(/--key "([^"]*)"/g, '$1 as the key')
+    .replace(/\.\./g, '.');
+}
+
+/** The suggestion in words, as the button that accepts it says it. */
+export function suggestionWords(suggested: ExportColumns): string {
+  const pairs = Object.entries(suggested.map ?? {}).map(([header, column]) => `${header} as ${column}`);
+  const keys = (suggested.keys ?? []).map((key) => `${key} as the key`);
+  return [...pairs, ...keys].join(', ');
 }
 
 const plural = (count: number, one: string, many = `${one}s`) => `${count.toLocaleString('en-US')} ${count === 1 ? one : many}`;
@@ -116,9 +143,12 @@ export function checklistRow(input: ChecklistInput): ChecklistRow {
     exportFile: latest.fileName,
     comparedAt: latest.at,
     ...(latest.form ? { form: latest.form } : {}),
+    ...(latest.suggested ? { suggested: latest.suggested } : {}),
+    ...(latest.columns ? { columns: latest.columns } : {}),
     notes: latest.form ? formNotes(latest.form) : [],
   };
-  if (latest.stopped || !latest.verdict) return { ...shared, state: 'not-checked', why: `${latest.fileName} could not be compared: ${latest.stopped ?? 'no result was kept.'}` };
+  const suggestion = latest.suggested ? ` Compare again with ${suggestionWords(latest.suggested)}.` : '';
+  if (latest.stopped || !latest.verdict) return { ...shared, state: 'not-checked', why: `${latest.fileName} could not be compared: ${screenWords(latest.stopped ?? 'no result was kept.')}${suggestion}` };
   // A certified tile was checked again when it was certified; its own edit check is the receipt's.
   if (input.status !== 'certified' && input.sourceNow !== undefined && latest.tileSourceSha256 && input.sourceNow !== latest.tileSourceSha256) {
     return { ...shared, state: 'not-checked', why: `Its SQL changed after it was compared with ${latest.fileName}. Compare it again.` };
@@ -152,7 +182,7 @@ export function checklistRow(input: ChecklistInput): ChecklistRow {
     };
   }
   const missing = comparison?.missing ?? [];
-  return { ...shared, ...extra, notes, state: 'not-checked', why: `Not proven against the ${tool} export: ${missing[0] ?? 'nothing could be compared.'}` };
+  return { ...shared, ...extra, notes, state: 'not-checked', why: `Not proven against the ${tool} export: ${screenWords(missing[0] ?? 'nothing could be compared.')}` };
 }
 
 export function checklistCounts(rows: ChecklistRow[]): { matches: number; differs: number; notChecked: number; certified: number } {

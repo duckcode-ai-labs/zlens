@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { Comparison } from '../report-match/compare.js';
 import { certificateLine, precisionPhrase } from './certificate.js';
-import { checklistCounts, checklistRow, largestDifference } from './checklist.js';
+import { checklistCounts, checklistRow, largestDifference, screenWords, suggestionWords } from './checklist.js';
 import { formMoment, formNotes, readExportForm, saysNoFilters, type ExportForm } from './form.js';
 import { matchExportsToTiles, matchExportToTile, plainName } from './names.js';
 import { checkedTileKind, planCheckedPage } from './page.js';
@@ -285,5 +285,18 @@ describe('the readiness report on uploaded workbooks', () => {
     expect(report.notRead).toEqual([{ file: 'notes.docx', reason: 'Only Tableau workbooks (.twb, .twbx) and Power BI files (.pbix, .pbit) are read here.' }]);
     const privateDir = join(projectRoot, '.dql', 'local', 'private', 'readiness');
     expect(existsSync(privateDir) ? readdirSync(privateDir) : []).toEqual([]);
+  });
+});
+
+describe('the comparison\'s command-line words, on the check\'s screen', () => {
+  it('says what to do on the screen instead of a flag', () => {
+    expect(screenWords('Count of order_id was not compared. The saved query\'s orders may be the same number: map it with --map "Count of order_id=orders".'))
+      .toBe('Count of order_id was not compared. The saved query\'s orders may be the same number: pair them and compare again.');
+    expect(screenWords('The key West repeats in the file, so the view has a field the export does not show. Add that field to the view, or compare a saved query at that grain.'))
+      .toBe('The key West repeats in the file, so the view has a field the export does not show. Add that field to the view and export again, or name the column that tells the rows apart as the key, under the file\'s Columns.');
+    expect(screenWords('Region could be the metric revenue or the dimension region. Say which: --map "Region=revenue", or --key "Region".'))
+      .toBe('Region could be the metric revenue or the dimension region. Pair it with a column of the tile, or name it as the key, under the file\'s Columns.');
+    expect(screenWords('Sales changes the rows, and the saved query has no such column. It has region, revenue. Map it with --map "Sales=column".')).not.toMatch(/--/);
+    expect(suggestionWords({ map: { 'Count of order_id': 'orders' }, keys: ['order_id'] })).toBe('Count of order_id as orders, order_id as the key');
   });
 });

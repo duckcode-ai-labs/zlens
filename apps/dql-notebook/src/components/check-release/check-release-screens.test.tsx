@@ -6,7 +6,7 @@ import { NotebookProvider } from '../../store/NotebookStore';
 import { PAGE_NAMES } from '../shell/page-title';
 import { CheckReleasePage } from './CheckReleasePage';
 import { isCheckRelease, setCheckRelease } from './check-release-mode';
-import { CHECK_WORDS, exportFileProblem, formProblems, sheetFromFileName, stateLabel, toolWords } from './check-release-words';
+import { CHECK_WORDS, columnsWords, exportFileProblem, formProblems, parseKeys, parsePairs, sheetFromFileName, stateLabel, toolWords } from './check-release-words';
 
 /**
  * Check a moved report (the ZLens app for Snowflake only): the switch the launch check sets, the entry on the
@@ -68,5 +68,20 @@ describe('the export form', () => {
       'Say when the files were exported.',
     ]);
     expect(formProblems({ tool: 'powerbi', sheet: 'Sales', signedInAs: 'a', filters: 'none', exportedAt: '2026-12-03T10:00' })).toEqual([]);
+  });
+});
+
+describe('columns whose names differ', () => {
+  it('reads the pairs and the key as a person writes them, and says them back', () => {
+    expect(parsePairs('Count of order_id = orders; Average of amount=average_order;  ; bad')).toEqual({ 'Count of order_id': 'orders', 'Average of amount': 'average_order' });
+    expect(parseKeys('key: order_id, region, order_id')).toEqual(['order_id', 'region']);
+    expect(parseKeys('')).toEqual([]);
+    expect(columnsWords({ map: { 'Count of order_id': 'orders' }, keys: ['order_id'] })).toBe('Count of order_id as orders, order_id as the key');
+  });
+
+  it('offers to compare again with a suggestion only with the file at hand, and never pairs unasked', () => {
+    const page = read('./CheckReleasePage.tsx');
+    expect(page).toMatch(/row\.suggested \? \(\s*held \?/);
+    expect(page).toContain('data-testid="check-release-compare-again"');
   });
 });

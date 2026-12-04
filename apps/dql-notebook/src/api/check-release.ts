@@ -19,6 +19,12 @@ export interface ExportForm {
   tileAppliesFilters?: boolean;
 }
 
+/** Export columns paired with the tile's (`map`) or named as the key (`keys`), for one file. */
+export interface ExportColumns {
+  map?: Record<string, string>;
+  keys?: string[];
+}
+
 export interface ChecklistRow {
   name: string;
   path: string;
@@ -31,6 +37,10 @@ export interface ChecklistRow {
   comparedAt?: string;
   form?: ExportForm;
   counts?: { values: number; equal: number; rows: number; rowsInFile: number };
+  /** A pairing or key the comparison suggests: comparing again with it is the person's call. */
+  suggested?: ExportColumns;
+  /** What was paired or named as the key for the export compared. */
+  columns?: ExportColumns;
   notes: string[];
 }
 
@@ -58,7 +68,11 @@ export interface CompareResult {
   matchedBy?: 'sheet' | 'file name';
   verdict?: 'matches' | 'differs' | 'not-proven';
   stopped?: string;
+  suggested?: ExportColumns;
 }
+
+/** One export as the compare route takes it: the file, its form, and any columns paired or named as the key. */
+export type ExportToCompare = UploadedFile & { form: ExportForm } & ExportColumns;
 
 export type CertifyOutcome =
   | { name: string; path: string; outcome: 'certified' | 'already certified' }
@@ -120,7 +134,7 @@ export const checkReleaseApi = {
     return { run: created.run, notes };
   },
 
-  compare: (id: string, files: Array<UploadedFile & { form: ExportForm }>) =>
+  compare: (id: string, files: ExportToCompare[]) =>
     requestLong<{ results: CompareResult[]; run: CheckChecklist }>(`/api/check-release/runs/${encodeURIComponent(id)}/compare`, post({ files })),
 
   certifyMatches: (id: string, paths?: string[]) =>

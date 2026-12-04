@@ -10,12 +10,13 @@ import {
   type ChecklistRow,
   type CompareResult,
   type ExportForm,
+  type ExportToCompare,
   type ReadinessReport,
 } from '../../api/check-release';
 import { api } from '../../api/client';
 import { useDispatch, useNotebookStore } from '../../store/NotebookStore';
 import { themes, type Theme } from '../../themes/notebook-theme';
-import { CHECK_WORDS, exportFileProblem, formProblems, sheetFromFileName, stateLabel, toolWords } from './check-release-words';
+import { CHECK_WORDS, columnsWords, exportFileProblem, formProblems, parseKeys, parsePairs, sheetFromFileName, stateLabel, toolWords } from './check-release-words';
 
 /**
  * Check a moved report (the ZLens app for Snowflake only): bring in the new dashboard's SQL, compare each tile with
@@ -200,8 +201,13 @@ function StartCheck({ t, onStarted, onCancel }: { t: Theme; onStarted: (run: Che
   );
 }
 
+/** The exports sent in this visit, by file name, so a suggested pairing can be tried without picking the file again. */
+type HeldExports = Record<string, ExportToCompare>;
+
 function CheckView({ t, run, notes = [], onChange, onBack }: { t: Theme; run: CheckChecklist; notes?: string[]; onChange: (run: CheckChecklist) => void; onBack: () => void }): JSX.Element {
   const words = toolWords(run.tool);
+  const [held, setHeld] = useState<HeldExports>({});
+  const hold = (files: ExportToCompare[]) => setHeld((current) => ({ ...current, ...Object.fromEntries(files.map((file) => [file.name, file])) }));
   return (
     <div style={{ display: 'grid', gap: 16 }}>
       <button type="button" onClick={onBack} style={{ ...linkButton(t), display: 'inline-flex', alignItems: 'center', gap: 5, justifySelf: 'start', textDecoration: 'none' }}>
@@ -212,8 +218,8 @@ function CheckView({ t, run, notes = [], onChange, onBack }: { t: Theme; run: Ch
         <span style={muted(t)}>{words.tool} · {plural(run.rows.length, 'tile')}</span>
       </header>
       {notes.length ? <Notice t={t} tone="warning">{notes.join(' ')}</Notice> : null}
-      <Exports t={t} run={run} onChange={onChange} />
-      <Checklist t={t} run={run} onChange={onChange} />
+      <Exports t={t} run={run} onChange={onChange} onSent={hold} />
+      <Checklist t={t} run={run} onChange={onChange} held={held} onSent={hold} />
       <PageStep t={t} run={run} onChange={onChange} />
     </div>
   );
@@ -226,6 +232,16 @@ interface PickedExport {
   sheet: string;
   parameters: string;
   tileAppliesFilters: boolean;
+  /** `Count of order_id = orders`: export columns paired with the tile's. */
+  pairs: string;
+  /** `order_id`: the export columns that tell its rows apart. */
+  keys: string;
+}
+
+function columnsOf(item: PickedExport): { map?: Record<string, string>; keys?: string[] } {
+  const map = parsePairs(item.pairs);
+  const keys = parseKeys(item.keys);
+  return { ...(Object.keys(map).length ? { map } : {}), ...(keys.length ? { keys } : {}) };
 }
 
 interface SharedForm {
@@ -235,7 +251,7 @@ interface SharedForm {
   refreshedAt: string;
 }
 
-function Exports({ t, run, onChange }: { t: Theme; run: CheckChecklist; onChange: (run: CheckChecklist) => void }): JSX.Element {
+function Exports({ t, run, onChange, onSent }: { t: Theme; run: CheckChecklist; onChange: (run: CheckChecklist) => void; onSent: (files: ExportToCompare[]) => void }): JSX.Element {
   const words = toolWords(run.tool);
   const [picked, setPicked] = useState<PickedExport[]>([]);
   const [shared, setShared] = useState<SharedForm>({ signedInAs: '', filters: '', exportedAt: '', refreshedAt: '' });
@@ -257,8 +273,9 @@ function Exports({ t, run, onChange }: { t: Theme; run: CheckChecklist; onChange
     setBusy(true);
     setError(null);
     try {
-      const files = await Promise.all(picked.map(async (item, index) => ({ ...(await fileAsUpload(item.file)), form: forms[index]! })));
+      const files: ExportToCompare[] = await Promise.all(picked.map(async (item, index) => ({ ...(await fileAsUpload(item.file)), form: forms[index]!, ...columnsOf(item) })));
       const answer = await checkReleaseApi.compare(run.id, files);
+      onSent(files);
       setResults(answer.results);
       setPicked([]);
       onChange(answer.run);
@@ -282,7 +299,7 @@ function Exports({ t, run, onChange }: { t: Theme; run: CheckChecklist; onChange
           data-testid="check-release-export-input"
           onChange={(event) => {
             const files = Array.from(event.target.files ?? []);
-            setPicked((current) => [...current, ...files.map((file) => ({ file, sheet: sheetFromFileName(file.name), parameters: '', tileAppliesFilters: false }))]);
+            setPicked((current) => [...current, ...files.map((file) => ({ file, sheet: sheetFromFileName(file.name), parameters: '', tileAppliesFilters: false, pairs: '', keys: '' }))]);
             setResults(null);
             event.target.value = '';
           }}
@@ -315,6 +332,7 @@ function Exports({ t, run, onChange }: { t: Theme; run: CheckChecklist; onChange
                   <th style={th(t)}>{capital(words.sheet)} it was exported from</th>
                   <th style={th(t)}>Parameters on screen</th>
                   <th style={th(t)}>The tile's SQL applies the filters</th>
+                  <th style={th(t)}>Columns (if the names differ)</th>
                   <th style={th(t)} />
                 </tr>
               </thead>
@@ -325,6 +343,12 @@ function Exports({ t, run, onChange }: { t: Theme; run: CheckChecklist; onChange
                     <td style={td(t)}><input value={item.sheet} onChange={(event) => setPicked(update(picked, index, { sheet: event.target.value }))} style={input(t)} aria-label={`${capital(words.sheet)} of ${item.file.name}`} /></td>
                     <td style={td(t)}><input value={item.parameters} onChange={(event) => setPicked(update(picked, index, { parameters: event.target.value }))} placeholder="none" style={input(t)} aria-label={`Parameters of ${item.file.name}`} /></td>
                     <td style={td(t, { textAlign: 'center' })}><input type="checkbox" checked={item.tileAppliesFilters} onChange={(event) => setPicked(update(picked, index, { tileAppliesFilters: event.target.checked }))} aria-label={`The tile's SQL applies the filters of ${item.file.name}`} /></td>
+                    <td style={td(t)}>
+                      <div style={{ display: 'grid', gap: 4 }}>
+                        <input value={item.pairs} onChange={(event) => setPicked(update(picked, index, { pairs: event.target.value }))} placeholder="Count of order_id = orders" style={input(t)} aria-label={`Column pairs of ${item.file.name}`} title="An export column = the tile's column, separated by ;" />
+                        <input value={item.keys} onChange={(event) => setPicked(update(picked, index, { keys: event.target.value }))} placeholder="key: order_id" style={input(t)} aria-label={`Key columns of ${item.file.name}`} title="The export columns that tell its rows apart, separated by commas" />
+                      </div>
+                    </td>
                     <td style={td(t, { textAlign: 'right' })}><button type="button" style={linkButton(t)} onClick={() => setPicked(picked.filter((_, at) => at !== index))}>Remove</button></td>
                   </tr>
                 ))}
@@ -345,6 +369,7 @@ function Exports({ t, run, onChange }: { t: Theme; run: CheckChecklist; onChange
               <strong>{result.fileName}</strong>
               {result.tileName ? ` → ${result.tileName}` : ''}
               {result.stopped ? <span style={{ color: t.error }}> · not compared: {result.stopped}</span> : result.verdict ? ` · ${stateLabel(result.verdict === 'not-proven' ? 'not-checked' : result.verdict)}` : ''}
+              {result.suggested ? <span style={muted(t)}> · it suggests {columnsWords(result.suggested)}: see the checklist</span> : null}
             </li>
           ))}
         </ul>
@@ -355,7 +380,27 @@ function Exports({ t, run, onChange }: { t: Theme; run: CheckChecklist; onChange
 
 // ── Checklist ──────────────────────────────────────────────────────────────
 
-function Checklist({ t, run, onChange }: { t: Theme; run: CheckChecklist; onChange: (run: CheckChecklist) => void }): JSX.Element {
+function Checklist({ t, run, onChange, held, onSent }: { t: Theme; run: CheckChecklist; onChange: (run: CheckChecklist) => void; held: HeldExports; onSent: (files: ExportToCompare[]) => void }): JSX.Element {
+  const [again, setAgain] = useState<string | null>(null);
+  /** The same file, compared again with what the comparison suggested, added to what the person had said. */
+  const compareAgain = async (row: ChecklistRow) => {
+    const file = row.exportFile ? held[row.exportFile] : undefined;
+    if (!file || !row.suggested) return;
+    const map = { ...(file.map ?? {}), ...(row.suggested.map ?? {}) };
+    const keys = [...new Set([...(file.keys ?? []), ...(row.suggested.keys ?? [])])];
+    const next: ExportToCompare = { ...file, ...(Object.keys(map).length ? { map } : {}), ...(keys.length ? { keys } : {}) };
+    setAgain(row.path);
+    setError(null);
+    try {
+      const answer = await checkReleaseApi.compare(run.id, [next]);
+      onSent([next]);
+      onChange(answer.run);
+    } catch (failure) {
+      setError(message(failure));
+    } finally {
+      setAgain(null);
+    }
+  };
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [outcomes, setOutcomes] = useState<CertifyOutcome[] | null>(null);
@@ -395,7 +440,16 @@ function Checklist({ t, run, onChange }: { t: Theme; run: CheckChecklist; onChan
           </thead>
           <tbody>
             {run.rows.map((row) => (
-              <ChecklistLine key={row.path} t={t} row={row} open={open === row.path} onToggle={() => setOpen(open === row.path ? null : row.path)} />
+              <ChecklistLine
+                key={row.path}
+                t={t}
+                row={row}
+                open={open === row.path}
+                onToggle={() => setOpen(open === row.path ? null : row.path)}
+                held={Boolean(row.exportFile && held[row.exportFile])}
+                busy={again === row.path}
+                onCompareAgain={() => void compareAgain(row)}
+              />
             ))}
           </tbody>
         </table>
@@ -423,12 +477,13 @@ function Checklist({ t, run, onChange }: { t: Theme; run: CheckChecklist; onChan
   );
 }
 
-function ChecklistLine({ t, row, open, onToggle }: { t: Theme; row: ChecklistRow; open: boolean; onToggle: () => void }): JSX.Element {
+function ChecklistLine({ t, row, open, onToggle, held, busy, onCompareAgain }: { t: Theme; row: ChecklistRow; open: boolean; onToggle: () => void; held: boolean; busy: boolean; onCompareAgain: () => void }): JSX.Element {
   const tone = row.state === 'matches' ? t.success : row.state === 'differs' ? t.error : t.textMuted;
   const Icon = row.state === 'matches' ? CheckCircle2 : row.state === 'differs' ? XCircle : CircleDashed;
   const details = [
     ...(row.exportFile ? [`Compared with ${row.exportFile}${row.form ? `, the ${toolWords(row.form.tool).sheet} ${row.form.sheet}, exported ${row.form.exportedAt} as ${row.form.signedInAs}` : ''}.`] : []),
     ...(row.form ? [`Filters on screen: ${row.form.filters}.`] : []),
+    ...(row.columns ? [`Compared with ${columnsWords(row.columns)}.`] : []),
     ...row.notes,
   ];
   return (
@@ -441,6 +496,17 @@ function ChecklistLine({ t, row, open, onToggle }: { t: Theme; row: ChecklistRow
         <td style={td(t)}>
           {row.why}
           {details.length ? <> <button type="button" style={linkButton(t)} onClick={onToggle} aria-expanded={open}>{open ? 'Less' : 'More'}</button></> : null}
+          {row.suggested ? (
+            held ? (
+              <div style={{ marginTop: 6 }}>
+                <button type="button" style={button(t, !busy)} disabled={busy} onClick={onCompareAgain} data-testid="check-release-compare-again">
+                  {busy ? 'Comparing…' : `Compare again with ${columnsWords(row.suggested)}`}
+                </button>
+              </div>
+            ) : (
+              <div style={muted(t, { marginTop: 6 })}>Add {row.exportFile} again, with {columnsWords(row.suggested)} under its Columns.</div>
+            )
+          ) : null}
         </td>
         <td style={td(t, { color: row.status === 'certified' ? t.success : t.textSecondary })}>{row.status === 'certified' ? 'Certified' : row.status === 'missing' ? 'Missing' : 'Draft'}</td>
       </tr>

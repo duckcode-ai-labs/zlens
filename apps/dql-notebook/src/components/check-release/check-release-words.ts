@@ -1,4 +1,4 @@
-import type { CheckTool, ChecklistState, ExportForm } from '../../api/check-release';
+import type { CheckTool, ChecklistState, ExportColumns, ExportForm } from '../../api/check-release';
 
 /**
  * The check release's words. They say "check", "match the export on these cells" and "works with Tableau and Power
@@ -33,6 +33,23 @@ export function sheetFromFileName(fileName: string): string {
     .replace(/[\s_-]*(?:crosstab|cross tab|summary data|full data|data|export)$/i, '')
     .replace(/[_]+/g, ' ')
     .trim();
+}
+
+/** `Count of order_id = orders; Average of amount = average_order`: export column = tile column. */
+export function parsePairs(text: string): Record<string, string> {
+  return Object.fromEntries(text.split(/[;\n]/).map((part) => part.split('=')).filter((pair) => pair.length === 2 && pair[0]!.trim() && pair[1]!.trim()).map(([header, column]) => [header!.trim(), column!.trim()]));
+}
+
+/** `order_id, region`: the export columns that tell its rows apart. */
+export function parseKeys(text: string): string[] {
+  return [...new Set(text.replace(/^\s*keys?\s*:\s*/i, '').split(/[,;\n]/).map((part) => part.trim()).filter(Boolean))];
+}
+
+/** The pairing or key in words, as the button that compares again with it says it. */
+export function columnsWords(columns: ExportColumns): string {
+  const pairs = Object.entries(columns.map ?? {}).map(([header, column]) => `${header} as ${column}`);
+  const keys = (columns.keys ?? []).map((key) => `${key} as the key`);
+  return [...pairs, ...keys].join(', ');
 }
 
 /** A file the comparison cannot read, said before it is sent. */

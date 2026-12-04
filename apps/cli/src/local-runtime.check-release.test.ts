@@ -351,3 +351,90 @@ describe('checking the same report again', () => {
     expect(refused.body.error).toContain('A saved query named Total Revenue already exists with other SQL');
   });
 });
+
+describe('checking a report moved from Power BI, with its "Export data" files', () => {
+  /** Power BI's CSV: UTF-8 with its mark, comma separated, numbers unformatted, headers as the visual names its fields. */
+  const powerBiCsv = (lines: Array<string | Array<string | number>>) => Buffer.concat([
+    Buffer.from([0xef, 0xbb, 0xbf]),
+    Buffer.from(`${lines.map((line) => (Array.isArray(line) ? line.join(',') : line)).join('\r\n')}\r\n`, 'utf8'),
+  ]).toString('base64');
+  const pbiForm = (sheet: string, extra: Record<string, unknown> = {}) => ({ tool: 'powerbi', sheet, signedInAs: 'analyst.one', filters: 'none', exportedAt: '2026-12-03T10:00', refreshedAt: '2026-12-03T06:00', ...extra });
+
+  it('compares summarized, filtered, card and underlying data exports, and offers the pairing or key it cannot assume', async () => {
+    const root = project();
+    const { call } = await serve(root, { checkRelease: true });
+    const tiles = `${TILES}\n-- name: Order Details\nSELECT order_id, customer_id, region, amount FROM orders ORDER BY order_id;\n`;
+    const session = await call('POST', '/api/block-studio/imports', { inputMode: 'paste', sourceKind: 'raw-sql', sources: [{ path: 'sales-review.sql', content: tiles }], domain: 'sales', owner: 'analyst' });
+    const saved = await call('POST', `/api/block-studio/imports/${encodeURIComponent(session.body.id)}/save-all`);
+    const created = await call('POST', '/api/check-release/runs', { report: 'Sales review', tool: 'powerbi', importId: session.body.id, tiles: saved.body.saved });
+    expect(created.status, JSON.stringify(created.body)).toBe(201);
+    const runId: string = created.body.run.id;
+
+    const rows = orders();
+    const sum = (list: Order[]) => list.reduce((total, row) => total + row.amount, 0);
+    // Sums as Power BI prints a Fixed decimal column. A double written in full (508.10999999999996) differs from the
+    // same sum added in another order in its last digits; comparing it at its own precision is #454.
+    const fixed = (value: number) => String(Math.round(value * 100) / 100);
+    const byRegion = (pick: (list: Order[]) => number, print: (value: number) => string = fixed) => REGIONS.slice().sort().map((region) => [region, print(pick(rows.filter((row) => row.region === region)))]);
+    const files = {
+      // Summarized data, a renamed measure: its header is the measure's name.
+      revenue: { name: 'Revenue by Region.csv', base64: powerBiCsv([['Region', 'Revenue'], ...byRegion(sum)]), form: pbiForm('Revenue by Region') },
+      // Summarized data, implicit measures: the headers read "Count of order_id" and "Average of amount".
+      orders: { name: 'Orders by Region.csv', base64: powerBiCsv([['region', 'Count of order_id'], ...byRegion((list) => list.length, String)]), form: pbiForm('Orders by Region') },
+      average: { name: 'Average Order by Region.csv', base64: powerBiCsv([['region', 'Average of amount'], ...byRegion((list) => sum(list) / list.length, String)]), form: pbiForm('Average Order by Region') },
+      // A visual with a date filter: the Applied filters block comes first, and the tile's SQL applies it.
+      sinceJune: {
+        name: 'Revenue since June.csv',
+        base64: powerBiCsv(['Applied filters:', 'order_date is on or after 6/1/2026', '', ['Region', 'Revenue'], ...byRegion((list) => sum(list.filter((row) => row.day >= '2026-06-01')))]),
+        form: pbiForm('Revenue since June', { filters: 'order_date is on or after 6/1/2026', tileAppliesFilters: true }),
+      },
+      // A card: one column.
+      total: { name: 'Total Revenue.csv', base64: powerBiCsv([['Total Revenue'], [fixed(sum(rows))]]), form: pbiForm('Total Revenue') },
+      // Underlying data: the rows behind a table visual, unsummarized.
+      details: { name: 'Order Details.csv', base64: powerBiCsv([['order_id', 'customer_id', 'region', 'amount'], ...rows.map((row) => [row.id, row.customer, row.region, String(row.amount)])]), form: pbiForm('Order Details') },
+    };
+    const first = await call('POST', `/api/check-release/runs/${runId}/compare`, { files: Object.values(files) });
+    expect(first.status, JSON.stringify(first.body)).toBe(200);
+    const results = Object.fromEntries((first.body.results as Array<Record<string, any>>).map((result) => [result.fileName, result]));
+    const row = (run: { rows: Array<Record<string, any>> }, name: string) => run.rows.find((item) => item.name === name)!;
+
+    expect(row(first.body.run, 'Revenue By Region')).toMatchObject({ state: 'matches' });
+    expect(row(first.body.run, 'Total Revenue')).toMatchObject({ state: 'matches' });
+    // The filter line is answered by the form, and the seeded fault (> for >=) is still caught.
+    expect(row(first.body.run, 'Revenue Since June')).toMatchObject({ state: 'differs' });
+    // An implicit measure is not paired unasked: the suggestion comes back, in the screen's words.
+    expect(results['Orders by Region.csv']).toMatchObject({ verdict: 'not-proven' });
+    expect(row(first.body.run, 'Orders By Region')).toMatchObject({ state: 'not-checked', suggested: { map: { 'Count of order_id': 'orders' } } });
+    expect(row(first.body.run, 'Orders By Region').why).toContain('pair them and compare again');
+    expect(row(first.body.run, 'Average Order By Region')).toMatchObject({ suggested: { map: { 'Average of amount': 'average_order' } } });
+    // Underlying data repeats the region on every row: the id that tells the rows apart is offered as the key.
+    expect(results['Order Details.csv'].suggested).toEqual({ keys: ['order_id'] });
+    const details = row(first.body.run, 'Order Details');
+    expect(details).toMatchObject({ state: 'not-checked', suggested: { keys: ['order_id'] } });
+    expect(details.why).toContain('name the column that tells the rows apart as the key');
+    expect(details.why).toContain('Compare again with order_id as the key.');
+    for (const item of first.body.run.rows as Array<{ why: string }>) expect(item.why).not.toMatch(/--map|--key|--query/);
+
+    // The person accepts each suggestion: the same files, compared again with it.
+    const again = await call('POST', `/api/check-release/runs/${runId}/compare`, {
+      files: [
+        { ...files.orders, map: { 'Count of order_id': 'orders' } },
+        { ...files.average, map: { 'Average of amount': 'average_order' } },
+        { ...files.details, keys: ['order_id'] },
+      ],
+    });
+    expect(again.status, JSON.stringify(again.body)).toBe(200);
+    // The dropped join and the rounding are caught once the columns are paired; the rows behind the table match.
+    expect(row(again.body.run, 'Orders By Region')).toMatchObject({ state: 'differs', columns: { map: { 'Count of order_id': 'orders' } } });
+    expect(row(again.body.run, 'Average Order By Region')).toMatchObject({ state: 'differs' });
+    expect(row(again.body.run, 'Order Details'), JSON.stringify(row(again.body.run, 'Order Details'))).toMatchObject({ state: 'matches', columns: { keys: ['order_id'] } });
+    expect(again.body.run.counts).toEqual({ matches: 3, differs: 3, notChecked: 1, certified: 0 });
+
+    // Certify all that match: the three matches, Power BI's words in the certificate.
+    const certified = await call('POST', `/api/check-release/runs/${runId}/certify`, {});
+    expect(certified.body.counts).toMatchObject({ certified: 3, refused: 0 });
+    const detailsPath: string = (certified.body.results as Array<Record<string, any>>).find((result) => result.name === 'Order Details')!.path;
+    const receipt = (loadYaml(readFileSync(join(root, blockCompanionRelativePath(root, detailsPath)!), 'utf-8')) as { certification: { checks: string[] } }).certification;
+    expect(receipt.checks[0]).toMatch(/^Matches the Power BI export of the visual Order Details on these cells: /);
+  });
+});

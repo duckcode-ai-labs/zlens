@@ -1,8 +1,9 @@
 import { blockSourceStatus } from '../certification-receipt.js';
 import { readComparisonDetail, writeComparisonDetail, type MatchRecord } from '../report-match/record.js';
+import { readExport } from '../report-match/read-export.js';
 import type { CompareOutcome, CompareRequest } from '../report-match/run.js';
 import { certificateLine } from './certificate.js';
-import { checklistCounts, checklistRow, type ChecklistRow } from './checklist.js';
+import { checklistCounts, checklistRow, screenWords, type ChecklistRow } from './checklist.js';
 import { readExportForm, TOOL_WORDS, type CheckTool } from './form.js';
 import { matchExportsToTiles } from './names.js';
 import { buildCheckedPage, type PageTile } from './page.js';
@@ -18,6 +19,7 @@ import {
   type CheckRun,
   type CheckRunExport,
   type CheckRunTile,
+  type ExportColumns,
 } from './store.js';
 
 /**
@@ -74,6 +76,38 @@ const isRecord = (value: unknown): value is Record<string, unknown> => typeof va
 const text = (value: unknown): string => (typeof value === 'string' ? value.trim() : '');
 
 const refuse = (status: number, error: string, extra: Record<string, unknown> = {}): CheckReleaseResponse => ({ status, body: { error, ...extra } });
+
+const MAX_COLUMN_CHOICES = 50;
+const shortText = (value: unknown): string => (typeof value === 'string' ? value.trim().slice(0, 200) : '');
+
+/** The columns a file's form pairs (`map`: export column → tile column) or names as the key (`keys`), as sent. */
+function readColumns(raw: Record<string, unknown>): ExportColumns | undefined {
+  const map = isRecord(raw.map)
+    ? Object.fromEntries(Object.entries(raw.map).slice(0, MAX_COLUMN_CHOICES).map(([header, column]) => [header.trim().slice(0, 200), shortText(column)]).filter(([header, column]) => header && column))
+    : {};
+  const keys = Array.isArray(raw.keys) ? [...new Set(raw.keys.slice(0, MAX_COLUMN_CHOICES).map(shortText).filter(Boolean))] : [];
+  if (!Object.keys(map).length && !keys.length) return undefined;
+  return { ...(Object.keys(map).length ? { map } : {}), ...(keys.length ? { keys } : {}) };
+}
+
+/**
+ * When a key repeats in the file (rows behind a visual, Power BI's underlying data), the column that tells the rows
+ * apart: one whose values are all present and all different, named like an id. Offered, never used unasked.
+ */
+function suggestedKeys(bytes: Buffer, fileName: string, already: string[] = []): string[] | undefined {
+  try {
+    const table = readExport(bytes, fileName);
+    const distinct = table.headers.filter((header, index) => {
+      if (already.includes(header)) return false;
+      const values = table.rows.map((row) => (row[index] ?? '').trim());
+      return values.length > 1 && values.every(Boolean) && new Set(values).size === values.length;
+    });
+    const idLike = distinct.find((header) => /(^|[\s_.-])(id|key|number|no|code)$/i.test(header.trim()) || /^id$/i.test(header.trim()));
+    return idLike ? [idLike] : undefined;
+  } catch {
+    return undefined;
+  }
+}
 
 /** What the list of checks shows: no forms, no values. */
 function runSummary(run: CheckRun) {
@@ -177,14 +211,14 @@ async function compareExports(run: CheckRun, body: unknown, person: string, deps
     const fileName = text(raw.name).split(/[\\/]/).pop() ?? '';
     const base64 = typeof raw.base64 === 'string' ? raw.base64 : '';
     const { form, problems } = readExportForm(raw.form, now);
-    return { fileName, base64, form, problems };
+    return { fileName, base64, form, problems, columns: readColumns(raw) };
   });
   const tiles = currentTiles(run, deps);
   const pairs = matchExportsToTiles(prepared.map((file) => ({ fileName: file.fileName, ...(file.form ? { sheet: file.form.sheet } : {}) })), tiles);
   const results: CheckRunExport[] = [];
   for (const [index, file] of prepared.entries()) {
     const pair = pairs[index]!.match;
-    const entry: CheckRunExport = { fileName: file.fileName || `file ${index + 1}`, at: now.toISOString(), ...(file.form ? { form: file.form } : {}) };
+    const entry: CheckRunExport = { fileName: file.fileName || `file ${index + 1}`, at: now.toISOString(), ...(file.form ? { form: file.form } : {}), ...(file.columns ? { columns: file.columns } : {}) };
     const stop = (why: string) => results.push({ ...entry, stopped: why });
     if (!file.fileName || !file.base64) {
       stop('The file is empty or has no name.');
@@ -209,11 +243,14 @@ async function compareExports(run: CheckRun, body: unknown, person: string, deps
       results.push({ ...paired, stopped: 'Its saved query is no longer in the project.' });
       continue;
     }
+    const bytes = Buffer.from(file.base64, 'base64');
     try {
       const compared = await deps.compare({
-        file: { name: file.fileName, bytes: Buffer.from(file.base64, 'base64') },
+        file: { name: file.fileName, bytes },
         query: tile.name,
         report: `${run.report} · ${file.form.sheet}`,
+        ...(file.columns?.map ? { map: file.columns.map } : {}),
+        ...(file.columns?.keys ? { keys: file.columns.keys } : {}),
         // The tile's SQL applies what was on screen, as the form says: the export's own filter line is answered.
         ...(file.form.tileAppliesFilters ? { waive: [`Applied filters: the tile's SQL applies the filters on screen, as its form says (${file.form.filters.slice(0, 200)})`] } : {}),
       }, tile.path);
@@ -227,10 +264,13 @@ async function compareExports(run: CheckRun, body: unknown, person: string, deps
         comparisonId: outcome.id,
         verdict: outcome.comparison.verdict,
         tileSourceSha256: tileSourceFingerprint(source),
+        ...(outcome.suggestedMap && outcome.comparison.verdict === 'not-proven' ? { suggested: { map: outcome.suggestedMap } } : {}),
         ...('refused' in recorded ? { stopped: recorded.refused } : {}),
       });
     } catch (error) {
-      results.push({ ...paired, stopped: error instanceof Error ? error.message : String(error) });
+      const why = error instanceof Error ? error.message : String(error);
+      const keys = /repeats in the file/.test(why) ? suggestedKeys(bytes, file.fileName, file.columns?.keys) : undefined;
+      results.push({ ...paired, stopped: why, ...(keys ? { suggested: { keys } } : {}) });
     }
   }
   const latest = readCheckRun(deps.projectRoot, person, run.id) ?? run;
@@ -243,7 +283,8 @@ async function compareExports(run: CheckRun, body: unknown, person: string, deps
         fileName: result.fileName,
         ...(result.tileName ? { tileName: result.tileName, matchedBy: result.matchedBy } : {}),
         ...(result.verdict ? { verdict: result.verdict } : {}),
-        ...(result.stopped ? { stopped: result.stopped } : {}),
+        ...(result.stopped ? { stopped: screenWords(result.stopped) } : {}),
+        ...(result.suggested ? { suggested: result.suggested } : {}),
       })),
       run: checkReleaseChecklist(updated, person, deps),
     },

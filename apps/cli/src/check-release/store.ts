@@ -35,6 +35,15 @@ export interface CheckRunExport {
   tileSourceSha256?: string;
   /** Why it was not compared: no tile by that name, a form problem, or the comparison stopped. */
   stopped?: string;
+  /** The columns the person paired (export column → tile column) or named as the key, for this file. */
+  columns?: ExportColumns;
+  /** A pairing or key the comparison suggests, for the person to accept by comparing again with it. */
+  suggested?: ExportColumns;
+}
+
+export interface ExportColumns {
+  map?: Record<string, string>;
+  keys?: string[];
 }
 
 export interface CheckRun {
