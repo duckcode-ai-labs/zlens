@@ -318,3 +318,36 @@ describe('checking a moved report, with the switch on', () => {
     expect((await call('POST', '/api/check-release/runs', { report: 'x', tool: 'tableau', tiles: [{ path: 'blocks/none.dql' }] })).body.error).toBe('There is no saved query at blocks/none.dql.');
   });
 });
+
+describe('checking the same report again', () => {
+  it('reuses the saved queries whose SQL is the pasted SQL, and leaves out one whose SQL is not, saying why', async () => {
+    const root = project();
+    const { call } = await serve(root, { checkRelease: true });
+    const first = await bringInTiles(call);
+    expect(first.rows).toHaveLength(6);
+
+    // The same report pasted again, one tile's SQL changed since.
+    const pasted = TILES.replace('ROUND(AVG(amount), 0)', 'AVG(amount)');
+    const session = await call('POST', '/api/block-studio/imports', { inputMode: 'paste', sourceKind: 'raw-sql', sources: [{ path: 'sales-review.sql', content: pasted }], domain: 'sales', owner: 'analyst' });
+    const saved = await call('POST', `/api/block-studio/imports/${encodeURIComponent(session.body.id)}/save-all`);
+    // The import itself is unchanged: an existing name is still its BLOCK_EXISTS.
+    expect(saved.body.saved).toHaveLength(0);
+    expect(saved.body.errors.map((item: { error: string }) => item.error)).toEqual(Array(6).fill('BLOCK_EXISTS'));
+
+    const second = await call('POST', '/api/check-release/runs', { report: 'Sales review', tool: 'tableau', importId: session.body.id, tiles: saved.body.saved });
+    expect(second.status, JSON.stringify(second.body)).toBe(201);
+    expect(second.body.reused).toEqual(['Revenue By Region', 'Orders By Region', 'Revenue Since June', 'Total Revenue', 'Customer Count']);
+    expect(second.body.leftOut).toEqual([{
+      name: 'Average Order By Region',
+      why: 'A saved query named Average Order By Region already exists with other SQL, so this tile was left out. Change its SQL in Saved queries and compare again in the check that has it, or give the tile another name.',
+    }]);
+    expect(second.body.run.rows.map((row: { path: string }) => row.path)).toEqual(first.rows.filter((row) => row.name !== 'Average Order By Region').map((row) => row.path));
+
+    // Every tile's SQL changed: nothing to check, and the answer says why.
+    const changed = await call('POST', '/api/block-studio/imports', { inputMode: 'paste', sourceKind: 'raw-sql', sources: [{ path: 'one.sql', content: '-- name: Total Revenue\nSELECT SUM(amount) * 2 AS total_revenue FROM orders;\n' }], domain: 'sales', owner: 'analyst' });
+    await call('POST', `/api/block-studio/imports/${encodeURIComponent(changed.body.id)}/save-all`);
+    const refused = await call('POST', '/api/check-release/runs', { report: 'Sales review', tool: 'tableau', importId: changed.body.id, tiles: [] });
+    expect(refused.status).toBe(400);
+    expect(refused.body.error).toContain('A saved query named Total Revenue already exists with other SQL');
+  });
+});

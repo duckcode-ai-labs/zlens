@@ -20057,6 +20057,29 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
             return undefined;
           }
         },
+        // The pasted tiles the import did not save because a saved query of that name is already there (BLOCK_EXISTS):
+        // a check of the same report again reuses it when its SQL is the pasted SQL.
+        existingTiles: (importId) => {
+          let session: ReturnType<typeof loadBlockStudioImportSession>;
+          try {
+            session = loadBlockStudioImportSession(projectRoot, importId);
+          } catch {
+            return [];
+          }
+          const sqlOf = (source: string | null | undefined) => (source ? (extractBlockStudioSql(source) ?? '').replace(/;\s*$/, '').replace(/\s+/g, ' ').trim() : '');
+          return session.candidates.filter((candidate) => candidate.reviewStatus !== 'saved' && candidate.reviewStatus !== 'rejected').flatMap((candidate) => {
+            const blockPath = blockStudioArtifactRelativePath(projectRoot, { name: candidate.name, domain: candidate.domain });
+            if (!existsSync(join(projectRoot, blockPath))) return [];
+            let source: string;
+            try {
+              source = readBlockSource(projectRoot, blockPath);
+            } catch {
+              return [];
+            }
+            const pasted = sqlOf(candidate.dqlSource);
+            return [{ name: candidate.name, path: blockPath, sameSql: Boolean(pasted) && pasted === sqlOf(source) }];
+          });
+        },
         compare: (request, queryPath) => compareReportExport(request, queryPath),
         // A check records each comparison, as comparing does on a person's own computer: certifying reads the record.
         record: (outcome) => (outcome.readerDependent
@@ -47083,6 +47106,29 @@ export function ownerlessReviewDqlArtifactFromAnswer(
   };
 }
 
+/** Where `saveBlockStudioArtifacts` writes a saved query of this name and domain: the path it refuses with BLOCK_EXISTS when taken. */
+export function blockStudioArtifactRelativePath(
+  projectRoot: string,
+  options: { name: string; domain?: string; folderPath?: string; currentPath?: string },
+): string {
+  return blockStudioArtifactLocation(projectRoot, options).relativePath;
+}
+
+function blockStudioArtifactLocation(
+  projectRoot: string,
+  options: { name: string; domain?: string; folderPath?: string; currentPath?: string },
+): { slug: string; safeDomain: string; safeFolderPath: string; relativePath: string } {
+  const slug = options.name.toLowerCase().replace(/[^a-z0-9_]+/g, '-').replace(/^[-_]+|[-_]+$/g, '') || 'block';
+  const safeDomain = (options.domain ?? '')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9._/-]+/g, '-')
+    .replace(/^\/+|\/+$/g, '') || 'uncategorized';
+  const safeFolderPath = normalizeBlockStudioFolderPath(options.folderPath);
+  const previousPath = options.currentPath ? normalize(options.currentPath).replace(/^\/+/, '') : null;
+  return { slug, safeDomain, safeFolderPath, relativePath: canonicalBlockRelativePath(projectRoot, safeDomain, safeFolderPath, slug, previousPath) };
+}
+
 export function saveBlockStudioArtifacts(
   projectRoot: string,
   options: {
@@ -47109,15 +47155,8 @@ export function saveBlockStudioArtifacts(
     certification?: CertificationReceipt;
   },
 ): string {
-  const slug = options.name.toLowerCase().replace(/[^a-z0-9_]+/g, '-').replace(/^[-_]+|[-_]+$/g, '') || 'block';
-  const safeDomain = (options.domain ?? '')
-    .trim()
-    .toLowerCase()
-    .replace(/[^a-z0-9._/-]+/g, '-')
-    .replace(/^\/+|\/+$/g, '') || 'uncategorized';
-  const safeFolderPath = normalizeBlockStudioFolderPath(options.folderPath);
   const previousPath = options.currentPath ? normalize(options.currentPath).replace(/^\/+/, '') : null;
-  const targetRelativePath = canonicalBlockRelativePath(projectRoot, safeDomain, safeFolderPath, slug, previousPath);
+  const { slug, safeDomain, safeFolderPath, relativePath: targetRelativePath } = blockStudioArtifactLocation(projectRoot, options);
   const targetPath = join(projectRoot, targetRelativePath);
 
   if (existsSync(targetPath) && previousPath !== targetRelativePath) {

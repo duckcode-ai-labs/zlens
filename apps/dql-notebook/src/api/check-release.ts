@@ -104,11 +104,20 @@ export const checkReleaseApi = {
       ...(input.owner?.trim() ? { owner: input.owner.trim() } : {}),
     });
     const saved = await api.saveAllBlockStudioImportCandidates(session.id);
-    if (!saved.saved.length) {
-      throw new Error(saved.errors[0]?.error ?? 'No tile was saved. Put a -- name: line above each statement.');
+    // A tile whose saved query already exists (a second check of the same report) is not an error here: the server
+    // reuses it when its SQL is the pasted SQL, and says why when it is not.
+    const errors = saved.errors.filter((item) => item.error !== 'BLOCK_EXISTS');
+    if (!saved.saved.length && errors.length === saved.errors.length) {
+      throw new Error(errors[0]?.error ?? 'No tile was saved. Put a -- name: line above each statement.');
     }
-    const created = await requestJson<{ run: CheckChecklist }>('/api/check-release/runs', post({ report: input.report, tool: input.tool, importId: session.id, tiles: saved.saved }));
-    return { run: created.run, errors: saved.errors };
+    const created = await requestJson<{ run: CheckChecklist; reused?: string[]; leftOut?: Array<{ name: string; why: string }> }>(
+      '/api/check-release/runs', post({ report: input.report, tool: input.tool, importId: session.id, tiles: saved.saved }));
+    const notes = [
+      ...(created.reused?.length ? [`Already saved with the same SQL, so reused: ${created.reused.join(', ')}.`] : []),
+      ...(created.leftOut ?? []).map((item) => item.why),
+      ...errors.map((item) => item.error),
+    ];
+    return { run: created.run, notes };
   },
 
   compare: (id: string, files: Array<UploadedFile & { form: ExportForm }>) =>

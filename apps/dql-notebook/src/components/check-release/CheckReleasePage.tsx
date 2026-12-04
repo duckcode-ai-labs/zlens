@@ -55,6 +55,8 @@ export function CheckReleasePage(): JSX.Element {
 function Checks({ t }: { t: Theme }): JSX.Element {
   const [runs, setRuns] = useState<CheckSummary[] | null>(null);
   const [active, setActive] = useState<CheckChecklist | null>(null);
+  /** What bringing in the tiles said (tiles reused or left out), shown above the check it started. */
+  const [startNotes, setStartNotes] = useState<string[]>([]);
   const [starting, setStarting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const refreshList = useCallback(() => {
@@ -63,15 +65,16 @@ function Checks({ t }: { t: Theme }): JSX.Element {
   useEffect(refreshList, [refreshList]);
   const open = (id: string) => {
     setError(null);
-    checkReleaseApi.get(id).then((answer) => { setActive(answer.run); setStarting(false); }).catch((failure: unknown) => setError(message(failure)));
+    checkReleaseApi.get(id).then((answer) => { setActive(answer.run); setStartNotes([]); setStarting(false); }).catch((failure: unknown) => setError(message(failure)));
   };
   if (active) {
     return (
       <CheckView
         t={t}
         run={active}
+        notes={startNotes}
         onChange={(run) => { setActive(run); refreshList(); }}
-        onBack={() => { setActive(null); refreshList(); }}
+        onBack={() => { setActive(null); setStartNotes([]); refreshList(); }}
       />
     );
   }
@@ -80,7 +83,7 @@ function Checks({ t }: { t: Theme }): JSX.Element {
       <StartCheck
         t={t}
         {...(runs?.length ? { onCancel: () => setStarting(false) } : {})}
-        onStarted={(run) => { setActive(run); setStarting(false); refreshList(); }}
+        onStarted={(run, notes) => { setActive(run); setStartNotes(notes); setStarting(false); refreshList(); }}
       />
     );
   }
@@ -126,7 +129,7 @@ SELECT region, SUM(amount) AS revenue FROM orders GROUP BY region;
 -- name: Total Revenue
 SELECT SUM(amount) AS total_revenue FROM orders;`;
 
-function StartCheck({ t, onStarted, onCancel }: { t: Theme; onStarted: (run: CheckChecklist) => void; onCancel?: () => void }): JSX.Element {
+function StartCheck({ t, onStarted, onCancel }: { t: Theme; onStarted: (run: CheckChecklist, notes: string[]) => void; onCancel?: () => void }): JSX.Element {
   const [report, setReport] = useState('');
   const [tool, setTool] = useState<CheckTool>('tableau');
   const [domain, setDomain] = useState('');
@@ -135,7 +138,6 @@ function StartCheck({ t, onStarted, onCancel }: { t: Theme; onStarted: (run: Che
   const [sql, setSql] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [notes, setNotes] = useState<string[]>([]);
   // Certify needs an owner on each saved query: the person checking, from who is signed in, as the import does.
   useEffect(() => {
     let cancelled = false;
@@ -151,8 +153,7 @@ function StartCheck({ t, onStarted, onCancel }: { t: Theme; onStarted: (run: Che
     setError(null);
     try {
       const started = await checkReleaseApi.start({ report: report.trim(), tool, sql, domain, owner: owner.trim() });
-      setNotes(started.errors.map((item) => item.error));
-      onStarted(started.run);
+      onStarted(started.run, started.notes);
     } catch (failure) {
       setError(message(failure));
     } finally {
@@ -189,7 +190,6 @@ function StartCheck({ t, onStarted, onCancel }: { t: Theme; onStarted: (run: Che
         <textarea value={sql} onChange={(event) => setSql(event.target.value)} placeholder={SQL_EXAMPLE} rows={12} spellCheck={false} style={{ ...input(t), height: 'auto', padding: 10, fontFamily: t.fontMono, fontSize: 12.5, resize: 'vertical' }} aria-label="Tiles SQL" />
       </Field>
       {error ? <Notice t={t} tone="error">{error}</Notice> : null}
-      {notes.length ? <Notice t={t} tone="warning">{notes.join(' ')}</Notice> : null}
       <div style={{ display: 'flex', gap: 8 }}>
         <button type="button" style={button(t, ready, true)} disabled={!ready} onClick={() => void start()} data-testid="check-release-start-button">
           {busy ? 'Saving the drafts…' : statements ? `Bring in ${plural(statements, 'tile')}` : 'Bring in the tiles'}
@@ -200,7 +200,7 @@ function StartCheck({ t, onStarted, onCancel }: { t: Theme; onStarted: (run: Che
   );
 }
 
-function CheckView({ t, run, onChange, onBack }: { t: Theme; run: CheckChecklist; onChange: (run: CheckChecklist) => void; onBack: () => void }): JSX.Element {
+function CheckView({ t, run, notes = [], onChange, onBack }: { t: Theme; run: CheckChecklist; notes?: string[]; onChange: (run: CheckChecklist) => void; onBack: () => void }): JSX.Element {
   const words = toolWords(run.tool);
   return (
     <div style={{ display: 'grid', gap: 16 }}>
@@ -211,6 +211,7 @@ function CheckView({ t, run, onChange, onBack }: { t: Theme; run: CheckChecklist
         <h2 style={{ margin: 0, fontSize: 19, fontWeight: 650 }}>{run.report}</h2>
         <span style={muted(t)}>{words.tool} · {plural(run.rows.length, 'tile')}</span>
       </header>
+      {notes.length ? <Notice t={t} tone="warning">{notes.join(' ')}</Notice> : null}
       <Exports t={t} run={run} onChange={onChange} />
       <Checklist t={t} run={run} onChange={onChange} />
       <PageStep t={t} run={run} onChange={onChange} />

@@ -39,6 +39,11 @@ export interface CheckReleaseDeps {
   savedQueryAt: (path: string) => { name: string; filePath: string; domain?: string } | undefined;
   /** The saved query's source on disk, or undefined when the file is gone. */
   readSource: (path: string) => string | undefined;
+  /**
+   * The import's pasted tiles that were not saved because a saved query of that name already exists: its path, and
+   * whether its SQL is the pasted SQL. A second check of the same report reuses those; others are left out, saying why.
+   */
+  existingTiles?: (importId: string) => Array<{ name: string; path: string; sameSql: boolean }>;
   /** One export compared with one saved query, as the compare route does it. */
   compare: (request: CompareRequest, queryPath: string) => Promise<CompareOutcome>;
   /** Writes the project's match records for a comparison, or says why it can't stand for everyone. */
@@ -119,8 +124,17 @@ async function createRun(body: unknown, person: string, deps: CheckReleaseDeps):
   if (report.length > 200) return refuse(400, 'The report name is longer than 200 characters.');
   const tool = body.tool === 'tableau' || body.tool === 'powerbi' ? (body.tool as CheckTool) : undefined;
   if (!tool) return refuse(400, 'Say which tool the old report is in: tableau or powerbi.');
-  const asked = Array.isArray(body.tiles) ? body.tiles : [];
-  if (!asked.length) return refuse(400, 'Bring in at least one tile: paste its SQL with a -- name: line, and save the drafts.');
+  const importId = text(body.importId);
+  const existing = importId && deps.existingTiles ? deps.existingTiles(importId) : [];
+  const reused = existing.filter((tile) => tile.sameSql);
+  const leftOut = existing.filter((tile) => !tile.sameSql).map((tile) => ({
+    name: tile.name,
+    why: `A saved query named ${tile.name} already exists with other SQL, so this tile was left out. Change its SQL in Saved queries and compare again in the check that has it, or give the tile another name.`,
+  }));
+  const asked = [...(Array.isArray(body.tiles) ? body.tiles : []), ...reused.map((tile) => ({ path: tile.path }))];
+  if (!asked.length) {
+    return refuse(400, leftOut[0]?.why ?? 'Bring in at least one tile: paste its SQL with a -- name: line, and save the drafts.', leftOut.length ? { leftOut } : {});
+  }
   if (asked.length > MAX_TILES) return refuse(400, `A check holds up to ${MAX_TILES} tiles. Split the report into two checks.`);
   const tiles: CheckRunTile[] = [];
   const seen = new Set<string>();
@@ -137,12 +151,19 @@ async function createRun(body: unknown, person: string, deps: CheckReleaseDeps):
     report,
     tool,
     createdAt: (deps.now?.() ?? new Date()).toISOString(),
-    ...(text(body.importId) ? { importId: text(body.importId) } : {}),
+    ...(importId ? { importId } : {}),
     tiles,
     exports: [],
   };
   writeCheckRun(deps.projectRoot, person, run);
-  return { status: 201, body: { run: checkReleaseChecklist(run, person, deps) } };
+  return {
+    status: 201,
+    body: {
+      run: checkReleaseChecklist(run, person, deps),
+      ...(reused.length ? { reused: reused.map((tile) => tile.name) } : {}),
+      ...(leftOut.length ? { leftOut } : {}),
+    },
+  };
 }
 
 /** Each export with its form, paired with a tile by name, compared and recorded. One file's problem never stops the others. */
