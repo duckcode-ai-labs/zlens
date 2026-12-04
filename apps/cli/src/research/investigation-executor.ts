@@ -20,6 +20,7 @@ import {
   seriesAnswerText,
   type ForecastLedgerEntryV1,
   type ForecastRecipeStatusV1,
+  type InvestigationQueryV1,
   type InvestigationReceiptV1,
   type InvestigationRuntime,
   type SeriesAnswerV1,
@@ -71,7 +72,7 @@ export const RESEARCH_READING_GUIDANCE = [
 
 /**
  * What the reader is told when a forecast, "is this unusual" or "since when" question is read for the series programs
- * (advanced analytics, the app for Snowflake only). ZLens measures the metric over its history and computes the rest.
+ * (advanced analytics, the new answers). ZLens measures the metric over its history and computes the rest.
  */
 export const SERIES_READING_GUIDANCE = [
   'THIS QUESTION ASKS ABOUT ONE METRIC OVER TIME: a forecast, whether a value is unusual for its history, or since when its level changed. ZLens measures the metric over its own history and computes the forecast or the check itself, so the question is never a reason to leave the measure out.',
@@ -147,7 +148,7 @@ export interface InvestigationExecutorDeps {
    */
   narrationMayCarryValues?(request: Parameters<AgentRouteExecutor>[0]['request']): boolean | Promise<boolean>;
   /**
-   * The `advancedAnalytics` switch (the ZLens app for Snowflake only, advanced-analytics.ts). On: a report says
+   * The gate for the new answers (`analysisAnswersEnabled` in advanced-analytics.ts; both versions). On: a report says
    * what it proves (the second label line, its checks, "spread out"), its first label follows where its figures
    * came from, and AI wording that names a cause is not used. Off: exactly as before.
    */
@@ -294,7 +295,7 @@ export function createInvestigationExecutor(deps: InvestigationExecutorDeps): Ag
         ...(deps.advancedAnalytics ? { advancedAnalytics: true } : {}),
     };
 
-    // Advanced analytics (the app for Snowflake only): a forecast, "is this unusual" or "since when" question is
+    // The new answers (both versions): a forecast, "is this unusual" or "since when" question is
     // answered by the series programs from the metric's own history, read through the same pipeline.
     const series = deps.advancedAnalytics ? seriesRequestFor(request) : undefined;
     if (series) {
@@ -652,7 +653,7 @@ function reportResult(input: {
       : []),
     ...(caveat('coverage_gap') ? [{ id: 'review-data-coverage', label: 'Review data coverage', route: 'generated_answer' as const }] : []),
     ...(basisQuery?.sql ? [
-      // The app for Snowflake says "breakdown", never "driver": readers take a driver as a cause (D2).
+      // With the new answers on, it says "breakdown", never "driver": readers take a driver as a cause (D2).
       { id: 'create-block', label: driverQuery ? (input.advancedAnalytics ? 'Save the breakdown as a saved query' : 'Save the driver breakdown as a block') : input.advancedAnalytics ? 'Save the trend as a saved query' : 'Save the trend as a block', route: 'dql_block_draft' as const, artifactKind: 'dql_block_draft' as const },
       { id: 'insert-sql', label: driverQuery ? (input.advancedAnalytics ? 'Open the breakdown as SQL' : 'Open the driver breakdown as SQL') : 'Open the trend query as SQL', route: 'sql_cell' as const, artifactKind: 'sql_cell' as const },
     ] : []),
@@ -812,6 +813,8 @@ export function seriesOutcomeResult(input: {
   });
   if (outcome.kind === 'not_investigable') return refusal(outcome.reason);
   const analysis: SeriesAnswerV1 = { ...outcome.analysis };
+  const failedQuery = analysis.refused ? queryThatDidNotRun(outcome.queries) : undefined;
+  if (failedQuery) return couldNotComputeResult({ runId, failed: failedQuery, receipt, telemetry });
   if (analysis.refused) return refusal(seriesAnswerText(analysis), analysis);
 
   // The forecast ledger: score the forecasts given here earlier, then keep this one.
@@ -875,6 +878,40 @@ export function seriesOutcomeResult(input: {
  * from and is never certified. Nothing stands out after the correction, or the scan could not run: Not in this data,
  * with the reason in plain words (proposal, section 3.2).
  */
+/**
+ * The query, if any, that did not run: a warehouse error, or SQL the engine could not prepare (outcome `failed`).
+ * A query that ran and found nothing is not one.
+ */
+export function queryThatDidNotRun(queries: readonly InvestigationQueryV1[] | undefined): InvestigationQueryV1 | undefined {
+  return queries?.find((query) => query.outcome === 'failed');
+}
+
+/**
+ * OTHER WAREHOUSES (contract wave 4, layer D): a forecast, "unusual", "since when" or pattern answer that was not given
+ * because a query it needed did not run ends as the standard version shows a failed query: "Couldn't run this query"
+ * with a plain sentence and the engine's own message kept for review. Never "Not in this data" (nothing showed the data
+ * lacks it), never a figure, never a second label line.
+ */
+export function couldNotComputeResult(input: {
+  runId: string;
+  failed: InvestigationQueryV1;
+  receipt: PipelineReceipt;
+  telemetry: NonNullable<AgentRouteExecutorResult['telemetry']>;
+}): AgentRouteExecutorResult {
+  const { runId, failed, receipt, telemetry } = input;
+  const text = `ZLens could not compute this here: a query it needed did not run (${failed.label}). No figure was estimated.`;
+  const message = failed.message?.trim() || 'the query did not answer';
+  return {
+    summary: text, answer: text, status: 'blocked', trustState: 'blocked', stopReason: 'blocked', resolvedRoute: 'research', answerRefusalCode: 'execution_error',
+    artifacts: [{
+      id: `${runId}:failed`, kind: 'answer', title: 'The query failed on the warehouse', trustState: 'blocked',
+      payload: { kind: 'no_answer', text, answer: text, executionError: message, failedStage: 'execute' },
+    }],
+    evaluations: [{ id: 'analysis-query-failed', label: 'A query did not run', passed: false, severity: 'warning', message }],
+    nextActions: [], telemetry, askPipelineReceipt: receipt,
+  };
+}
+
 export function patternOutcomeResult(input: {
   runId: string;
   outcome: PatternInvestigationOutcome;
@@ -896,6 +933,10 @@ export function patternOutcomeResult(input: {
     };
   }
   const { analysis } = outcome;
+  // A scan that could not run because a query it needed did not run is not "Not in this data". "Nothing stands out"
+  // stays: it names how many segments were tested and which fields could not be read.
+  const failedQuery = analysis.refused && !analysis.nothingStandsOut ? queryThatDidNotRun(outcome.queries) : undefined;
+  if (failedQuery) return couldNotComputeResult({ runId, failed: failedQuery, receipt, telemetry });
   const answer = patternAnswerText(analysis);
   if (analysis.refused) {
     return {

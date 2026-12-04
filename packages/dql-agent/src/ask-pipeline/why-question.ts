@@ -1,8 +1,9 @@
 /**
  * WHICH ANALYSIS A QUESTION ASKS FOR (advanced analytics, Phase 1).
  *
- * Only the ZLens app for Snowflake reads this (the host's `advancedAnalytics`
- * switch); everywhere else Ask declines "why" and offers Research, as before.
+ * Only a host with the new answers on reads this (the host's `advancedAnalytics`
+ * option; ZLens sets it in both versions unless a test turns it off); without
+ * it Ask declines "why" and offers Research, as before.
  *
  * - `where_changed`: "Why did revenue fall in November?", "What drove the
  *   drop?". The data can show exactly where a change sits, so the answer is the

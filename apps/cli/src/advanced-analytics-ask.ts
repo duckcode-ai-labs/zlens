@@ -1,8 +1,9 @@
 /**
- * "WHY" INSIDE ASK (advanced analytics Phase 1, decision D7). The ZLens app for
- * Snowflake only: every function here is called only when the server's
- * `advancedAnalytics` switch is on (advanced-analytics.ts). With it off, Ask
- * declines "why" and offers Research, exactly as before.
+ * "WHY" INSIDE ASK (advanced analytics Phase 1, decision D7). The new answers,
+ * on in both versions since 4 Dec 2026: every function here is called only when
+ * the server's gate for them is on (`analysisAnswersEnabled`,
+ * advanced-analytics.ts). With the test override off, Ask declines "why" and
+ * offers Research, exactly as before.
  *
  * - A "why did it change" question in Ask runs as the Research breakdown, in
  *   the same thread, with Research's time budget: the answer comes back inline

@@ -13,7 +13,7 @@ import {
   type PipelineOutcome,
   type PipelineReceipt,
 } from '@zlens/agent';
-import { ADVANCED_ANALYTICS_TEST_ENV, advancedAnalyticsEnabled, advancedAnalyticsTestOverride } from './advanced-analytics.js';
+import { ADVANCED_ANALYTICS_TEST_ENV, advancedAnalyticsEnabled, advancedAnalyticsTestOverride, analysisAnswersEnabled } from './advanced-analytics.js';
 import type { AskPipelineHost, AskRequestScope } from './ask-pipeline-host/host.js';
 import { startLocalServer } from './local-runtime.js';
 import { createInvestigationExecutor } from './research/investigation-executor.js';
@@ -32,6 +32,26 @@ describe('the advancedAnalytics switch', () => {
     expect(advancedAnalyticsEnabled({ snowflakeAppSettingsOn: true, env: { [ADVANCED_ANALYTICS_TEST_ENV]: 'off' } })).toBe(false);
     expect(advancedAnalyticsTestOverride({ [ADVANCED_ANALYTICS_TEST_ENV]: 'maybe' })).toBeUndefined();
     expect(advancedAnalyticsEnabled({ snowflakeAppSettingsOn: false, env: { [ADVANCED_ANALYTICS_TEST_ENV]: 'maybe' } })).toBe(false);
+  });
+});
+
+describe('the gate for the new answers (contract wave 4, layer D)', () => {
+  it('is on in both versions with no override: the standard version too', () => {
+    expect(analysisAnswersEnabled({ env: {} })).toBe(true);
+    expect(analysisAnswersEnabled({ env: { [ADVANCED_ANALYTICS_TEST_ENV]: 'maybe' } })).toBe(true);
+  });
+
+  it('takes the same override as `advancedAnalytics`: off puts everything back as it was before this build', () => {
+    expect(analysisAnswersEnabled({ override: false, env: {} })).toBe(false);
+    expect(analysisAnswersEnabled({ override: true, env: { [ADVANCED_ANALYTICS_TEST_ENV]: '0' } })).toBe(true);
+    expect(analysisAnswersEnabled({ env: { [ADVANCED_ANALYTICS_TEST_ENV]: '0' } })).toBe(false);
+    expect(analysisAnswersEnabled({ env: { [ADVANCED_ANALYTICS_TEST_ENV]: 'off' } })).toBe(false);
+    expect(analysisAnswersEnabled({ env: { [ADVANCED_ANALYTICS_TEST_ENV]: '1' } })).toBe(true);
+  });
+
+  it('leaves the Snowflake-only switch exactly as it was: off on a laptop with no override', () => {
+    expect(advancedAnalyticsEnabled({ snowflakeAppSettingsOn: false, env: {} })).toBe(false);
+    expect(analysisAnswersEnabled({ env: {} })).toBe(true);
   });
 });
 
@@ -81,6 +101,43 @@ describe('the page learns the switch from the launch check', () => {
     });
     const launch = await (await fetch(`http://127.0.0.1:${port}/api/onboarding/launch`, { headers: { 'Sf-Context-Current-User': 'JSMITH' } })).json();
     expect(launch).toMatchObject({ snowflakeAppManaged: true, advancedAnalytics: true });
+  });
+
+  it('on a laptop with no override, says the new answers are on and the Snowflake-only switch is not (layer D)', async () => {
+    const projectRoot = project();
+    const port = await startLocalServer({
+      rootDir: projectRoot, projectRoot, executor: {} as QueryExecutor, preferredPort: 0, host: '127.0.0.1',
+      captureServer: (created) => { servers.push(created); },
+    });
+    const launch = await (await fetch(`http://127.0.0.1:${port}/api/onboarding/launch`)).json() as Record<string, unknown>;
+    expect(launch).toMatchObject({ analysisAnswers: true });
+    expect(launch).not.toHaveProperty('advancedAnalytics');
+    expect(launch).not.toHaveProperty('snowflakeAppManaged');
+  });
+
+  it('with the override off, says neither: the launch check reads exactly as before this build', async () => {
+    const projectRoot = project();
+    const port = await startLocalServer({
+      rootDir: projectRoot, projectRoot, executor: {} as QueryExecutor, preferredPort: 0, host: '127.0.0.1',
+      advancedAnalytics: false,
+      captureServer: (created) => { servers.push(created); },
+    });
+    const launch = await (await fetch(`http://127.0.0.1:${port}/api/onboarding/launch`)).json() as Record<string, unknown>;
+    expect(launch).not.toHaveProperty('analysisAnswers');
+    expect(launch).not.toHaveProperty('advancedAnalytics');
+  });
+
+  it('in the ZLens app for Snowflake, says both', async () => {
+    const projectRoot = project();
+    const port = await startLocalServer({
+      rootDir: projectRoot, projectRoot, executor: {} as QueryExecutor, preferredPort: 0, host: '127.0.0.1',
+      snowflakeIngress: {},
+      snowflakeAppSettings: { userConfiguration: 'ZLENS_USER', appName: 'ZLENS_APP', ttlMs: 0 },
+      snowflakeAppQuery: fakeSnowflake,
+      captureServer: (created) => { servers.push(created); },
+    });
+    const launch = await (await fetch(`http://127.0.0.1:${port}/api/onboarding/launch`, { headers: { 'Sf-Context-Current-User': 'JSMITH' } })).json();
+    expect(launch).toMatchObject({ snowflakeAppManaged: true, advancedAnalytics: true, analysisAnswers: true });
   });
 
   it('says it is on under the test override, and nothing else changes', async () => {

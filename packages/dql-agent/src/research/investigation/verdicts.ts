@@ -176,8 +176,8 @@ export function investigationConfidence(input: ConfidenceInputV1): { level: 'hig
 export const shareNumber = (value: string | undefined) => (value === undefined ? undefined : parseExactDecimal(value));
 
 /*
- * ADVANCED ANALYTICS (the ZLens app for Snowflake only). The checks below are
- * read only when the host's `advancedAnalytics` switch is on; the verdicts
+ * ADVANCED ANALYTICS (the new answers). The checks below are
+ * read only when the host's `advancedAnalytics` option is on; the verdicts
  * above stay exactly as they are (advanced analytics contract, section 3).
  */
 export const ADVANCED_VERDICT_THRESHOLDS = {

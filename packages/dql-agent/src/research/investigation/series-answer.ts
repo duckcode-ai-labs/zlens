@@ -1,7 +1,7 @@
 /**
  * FORECAST, "IS THIS UNUSUAL" AND "SINCE WHEN", ANSWERED (advanced analytics
- * Phase 2). The ZLens app for Snowflake only: the host calls this only with its
- * `advancedAnalytics` switch on.
+ * Phase 2). The new answers: the host calls this only with its
+ * `advancedAnalytics` option on (ZLens: both versions unless a test turns it off).
  *
  * The question is read once (or the answer it follows starts it), framed like
  * any investigation (the metric, its date field, the restrictions), and the
