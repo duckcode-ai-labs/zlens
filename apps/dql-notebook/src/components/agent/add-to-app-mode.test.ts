@@ -2,10 +2,11 @@ import { beforeAll, describe, expect, it, vi } from 'vitest';
 import type * as UnifiedAgentRunPanelModule from './UnifiedAgentRunPanel';
 
 let addToAppMode: typeof UnifiedAgentRunPanelModule.addToAppMode;
+let showsResearchDeeper: typeof UnifiedAgentRunPanelModule.showsResearchDeeper;
 
 beforeAll(async () => {
   vi.stubGlobal('window', { location: { origin: 'http://localhost' } });
-  ({ addToAppMode } = await import('./UnifiedAgentRunPanel'));
+  ({ addToAppMode, showsResearchDeeper } = await import('./UnifiedAgentRunPanel'));
 });
 
 describe('An answer\'s add button (the App\'s Ask AI panel, wave 4 layer A)', () => {
@@ -22,5 +23,19 @@ describe('An answer\'s add button (the App\'s Ask AI panel, wave 4 layer A)', ()
     // Without an App to add to, the picker stays.
     expect(addToAppMode({ pageTarget: target })).toBe('picker');
     expect(addToAppMode({ appId: 'commerce-pilot', dashboardId: 'overview', addHidden: true })).toBe('hidden');
+  });
+
+  it('offers "Research deeper" on every App panel answer, and nowhere else changes', () => {
+    const answer = { isAnswer: true, pinnable: true };
+    // Every other page: only when the server offered no research action of its own, as before.
+    expect(showsResearchDeeper({ ...answer, hasResearchAction: false })).toBe(true);
+    expect(showsResearchDeeper({ ...answer, hasResearchAction: true })).toBe(false);
+    expect(showsResearchDeeper({ ...answer, hasResearchAction: true, appContext: { appId: 'commerce-pilot', dashboardId: 'overview' } })).toBe(false);
+    // The App's "Ask AI" panel: on every answer, including the page answers that carry one.
+    const appPanel = { appId: 'commerce-pilot', dashboardId: 'overview', offerResearchDeeper: true };
+    expect(showsResearchDeeper({ ...answer, hasResearchAction: true, appContext: appPanel })).toBe(true);
+    // Never on something that is not an answer.
+    expect(showsResearchDeeper({ isAnswer: false, pinnable: true, hasResearchAction: false, appContext: appPanel })).toBe(false);
+    expect(showsResearchDeeper({ isAnswer: true, pinnable: false, hasResearchAction: false, appContext: appPanel })).toBe(false);
   });
 });

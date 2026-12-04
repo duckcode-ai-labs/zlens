@@ -92,6 +92,7 @@ import {
   readBlockSource,
   formatNumber,
   flowGridLayout,
+  moveGridItem,
   settleGridLayout,
 } from '@zlens/core';
 import { placePlannedItems, plannedPageDescription, withoutDescription, withoutRequestDescription } from './app-page-layout.js';
@@ -8530,16 +8531,16 @@ export function addAskResultToAppBuildDraft(
     };
   }
 
-  // Under the tile the answer was asked from: the tiles below it move down to make room.
+  operations.push({ type: 'add_tile', pageId: page.id, tile });
+  // Under the tile the answer was asked from (the App's "Ask AI" panel): the tiles below it move down to make
+  // room. One layout change, because the draft settles the page after every change: moving the lower tiles first
+  // would let them rise back before the new tile arrives, and the new tile would land at the end.
   const anchor = cleanString(input.afterTileId) ? page.layout.items.find((candidate) => candidate.i === cleanString(input.afterTileId)) : undefined;
   if (anchor) {
-    const y = anchor.y + anchor.h;
-    for (const other of page.layout.items) {
-      if (other.y >= y) operations.push({ type: 'update_tile', pageId: page.id, tileId: other.i, patch: { y: other.y + tile.h } });
-    }
-    tile = { ...tile, x: tile.w >= 12 ? 0 : Math.min(anchor.x, 12 - tile.w), y };
+    const x = tile.w >= 12 ? 0 : Math.min(anchor.x, 12 - tile.w);
+    const items = moveGridItem([...page.layout.items, tile], tile.i, x, anchor.y + anchor.h, page.layout.cols || 12);
+    operations.push({ type: 'set_layout', pageId: page.id, layout: { ...page.layout, items } });
   }
-  operations.push({ type: 'add_tile', pageId: page.id, tile });
   try {
     const next = applyAppBuildDraftOperations(draft, draft.revision, operations);
     writeStoredAppBuildDraft(projectRoot, next, { expectedRevision: draft.revision, operations });

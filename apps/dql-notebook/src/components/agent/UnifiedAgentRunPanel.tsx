@@ -319,6 +319,8 @@ interface UnifiedAgentRunPanelProps {
    * button (a reader of the App). Unset: the App picker, as on every other page.
    */
   appPageTarget?: AppPageAddTarget | null;
+  /** Offer "Research deeper" on every answer (the App's "Ask AI" panel). Unset: as on every other page. */
+  offerResearchDeeper?: boolean;
   /** Reports whether a run is in flight, so a host can avoid unmounting mid-run. */
   onRunningChange?: (running: boolean) => void;
   /** Use Ask's answer-first narrative/result card inside a compact authoring panel. */
@@ -402,6 +404,7 @@ export function UnifiedAgentRunPanel({
   onOpenResearch,
   onOpenApp,
   appPageTarget,
+  offerResearchDeeper,
   onRunningChange,
   answerFirstCards = false,
   insertDqlActionLabel,
@@ -1109,6 +1112,7 @@ export function UnifiedAgentRunPanel({
     dashboardTitle: typeof workspaceContext?.dashboardTitle === 'string' ? workspaceContext.dashboardTitle : undefined,
     ...(appPageTarget ? { pageTarget: appPageTarget } : {}),
     ...(appPageTarget === null ? { addHidden: true } : {}),
+    ...(offerResearchDeeper ? { offerResearchDeeper: true } : {}),
   };
 
   const handleNextAction = (run: AgentRun, action: AgentRun['nextActions'][number]) => {
@@ -3444,7 +3448,7 @@ function AskRunCard(props: AskRunCardProps) {
   const mayAuthorBlocks = hostAllows(hostUiState, 'dataset.author');
   const isAnswer = run.route === 'certified_answer' || run.route === 'semantic_answer' || run.route === 'generated_answer';
   const hasResearchAction = run.nextActions.some((a) => a.route === 'research');
-  const showResearchDeeper = isAnswer && pinnable && !hasResearchAction;
+  const showResearchDeeper = showsResearchDeeper({ isAnswer, pinnable, hasResearchAction, appContext });
   const sourceArtifact = answerDqlArtifactFromRun(run);
   // A certified answer already IS a certified saved query: nothing to save or certify (claims check, V12).
   const canSaveBlock = !certified && mayAuthorBlocks && pinnable && !sourceArtifact?.sourcePath && Boolean(sourceArtifact?.source ?? answerSqlFromRun(run));
@@ -5604,6 +5608,20 @@ export interface AskAppContext {
   pageTarget?: AppPageAddTarget;
   /** No add button at all (a reader of the App's "Ask AI" panel). */
   addHidden?: boolean;
+  /**
+   * Offer "Research deeper" on every answer, even one whose server list already
+   * holds a research action (the App's "Ask AI" panel). Unset elsewhere.
+   */
+  offerResearchDeeper?: boolean;
+}
+
+/**
+ * Whether an answer card shows its own "Research deeper" button. Every page but
+ * the App's "Ask AI" panel shows it only when the server offered no research
+ * action; that panel shows it on every answer that can be researched.
+ */
+export function showsResearchDeeper(input: { isAnswer: boolean; pinnable: boolean; hasResearchAction: boolean; appContext?: AskAppContext }): boolean {
+  return input.isAnswer && input.pinnable && (!input.hasResearchAction || input.appContext?.offerResearchDeeper === true);
 }
 
 /**

@@ -2228,7 +2228,7 @@ export const APP_STYLES = `
 .dql-app-ai-starter { padding: 4px 10px; border: 1px solid var(--dql-app-line-2); border-radius: 999px; background: var(--dql-app-surface); color: var(--dql-app-ink); font: 12px var(--font-ui); cursor: pointer; }
 .dql-app-ai-starter:hover:not(:disabled) { border-color: var(--dql-app-accent); color: var(--dql-app-accent); }
 .dql-app-ai-starter:disabled { opacity: .55; cursor: default; }
-.dql-app-ai-no-provider { display: flex; gap: 8px; align-items: flex-start; margin: 14px; padding: 10px 12px; border: 1px dashed var(--dql-app-line-2); border-radius: 10px; color: var(--dql-app-muted); font: 12px/1.45 var(--font-ui); }
+.dql-app-ai-no-provider { display: flex; gap: 8px; align-items: flex-start; margin: 14px; padding: 10px 12px; border: 1px dashed var(--dql-app-line-2); border-radius: 8px; color: var(--dql-app-muted); font: 12px/1.45 var(--font-ui); }
 .dql-app-ask-ai-button { display: inline-flex; align-items: center; gap: 6px; color: var(--dql-app-accent); font-weight: 600; }
 .dql-app-ask-ai-button.on { background: var(--dql-app-accent-soft); border-color: var(--dql-app-accent); }
 

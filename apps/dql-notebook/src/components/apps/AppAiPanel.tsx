@@ -152,6 +152,7 @@ export function AppAiPanel({
             onRunningChange={setRunning}
             onOpenApp={onOpenApp}
             appPageTarget={pageTarget}
+            offerResearchDeeper
             answerFirstCards
             examplePrompts={[]}
             composerPlaceholder={focus.kind === 'tile' ? `Ask about ${focus.title}…` : `Ask about ${dashboardTitle}…`}
