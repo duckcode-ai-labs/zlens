@@ -53,8 +53,8 @@ export interface ForecastRecipeView {
 }
 
 export interface AnalysisView {
-  /** Phase 2: the series program that answered (forecast, "unusual", "since when"); absent on a breakdown. */
-  program?: 'forecast' | 'unusual' | 'since_when';
+  /** The program that answered (forecast, "unusual", "since when", or the pattern scan); absent on a breakdown. */
+  program?: 'forecast' | 'unusual' | 'since_when' | 'pattern';
   /** A forecast's track record from the ledger: how often the range held for the periods that have happened. */
   trackRecord?: { scored: number; held: number; text: string };
   /** A forecast's approved recipe. */
@@ -121,7 +121,7 @@ export function signedByline(signed: AnalysisSignedView): string {
 }
 
 const TRUSTS = new Set(['certified', 'governed', 'ai_generated']);
-const PROGRAMS = new Set(['forecast', 'unusual', 'since_when']);
+const PROGRAMS = new Set(['forecast', 'unusual', 'since_when', 'pattern']);
 
 export function forecastRecipeViewOf(value: unknown): ForecastRecipeView | undefined {
   const recipe = rec(value);

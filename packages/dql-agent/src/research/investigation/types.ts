@@ -58,7 +58,7 @@ export interface InvestigationFrameV1 {
 /** An exact decimal and how it reads. */
 export interface InvestigationNumber { value: string; formatted: string }
 
-export type InvestigationQueryPurpose = 'source' | 'freshness' | 'headline' | 'coverage' | 'contribution' | 'drill' | 'mix_rate' | 'seasonality';
+export type InvestigationQueryPurpose = 'source' | 'freshness' | 'headline' | 'coverage' | 'contribution' | 'drill' | 'mix_rate' | 'seasonality' | 'pattern';
 
 export interface InvestigationQueryV1 {
   id: string;

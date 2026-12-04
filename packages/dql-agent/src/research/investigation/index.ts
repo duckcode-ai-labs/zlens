@@ -23,3 +23,7 @@ export {
   forecastLedgerEntries, forecastTrackRecord, parseForecastLedgerEntry, sameForecastSeries, TRACK_RECORD_MAX_PERIODS,
   type ForecastLedgerEntryV1,
 } from './forecast-ledger.js';
+export {
+  runPatternInvestigation, patternAnswerText, patternOutcomeOf, PATTERN_CANDIDATE_DIMENSIONS,
+  type PatternAnswerV1, type PatternInvestigationOutcome,
+} from './pattern-answer.js';
