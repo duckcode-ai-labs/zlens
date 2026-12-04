@@ -70,7 +70,8 @@ import { AiPinsPanel, DraftsPanel, EmptyPanel, NotebookListPanel, PanelCard, Set
 import { FollowPageButton } from './FollowPageButton';
 import { AskAboutApp } from './AskAboutApp';
 import { AppAiPanel } from './AppAiPanel';
-import { APP_TILE_OPEN_EVIDENCE_EVENT, appAiPanelMemoryKey, readAppAiPanelOpen, writeAppAiPanelOpen, type AppAiFocus, type AppAiTileFocus } from './app-ai-focus';
+import { APP_TILE_OPEN_EVIDENCE_EVENT, APP_TILE_QUESTION_WORDS, appAiPanelMemoryKey, readAppAiPanelOpen, writeAppAiPanelOpen, type AppAiFocus, type AppAiTileFocus, type AppTileQuestionKind, type AppTileQuestionRunner } from './app-ai-focus';
+import { useAnalysisAnswers } from '../agent/advanced-analytics-mode';
 import { ResearchPanel } from './ResearchPanel';
 import { formatVariableEntryValue, formatVariableValue } from './app-variables';
 import type { AppAnalysisHandoff, AppResearchSeed, CreateInvestigationResult } from './app-research-types';
@@ -1820,7 +1821,9 @@ function AppWorkspaceSurface({
         label: pageTrust.allCertified && draftCount === 0 ? allDataCertifiedLabel() : draftCount > 0 && pageTrust.allCertified ? `${pageTrust.text} · ${unpublishedChangesText(draftCount)}` : pageTrust.text,
       }
     : rollup;
-  const [askSeed, setAskSeed] = useState<{ text: string; nonce: number } | null>(null);
+  const [askSeed, setAskSeed] = useState<{ text: string; nonce: number; tileQuestion?: AppTileQuestionKind } | null>(null);
+  // The shared gate for the new answers (`analysisAnswersEnabled` on the server): "Is this unusual?" and "What's next?".
+  const analysisAnswers = useAnalysisAnswers();
   // What the "Ask AI" panel's questions are about: a tile (its "Ask" button) or the page.
   const [aiFocus, setAiFocus] = useState<AppAiFocus>({ kind: 'page' });
   const [researchSeed, setResearchSeed] = useState<AppResearchSeed | null>(null);
@@ -1957,6 +1960,19 @@ function AppWorkspaceSurface({
     onExplainChange(true);
     setAskSeed({ text: question, nonce: Date.now() });
   }, [onExplainChange]);
+  // A tile's "⋯ → Why did it change?" (it replaces the "Why did it move?" dialog): asked in the panel, no AI needed.
+  const handleAskTileWhy = useCallback((focus: AppAiTileFocus) => {
+    setAiFocus(focus);
+    onExplainChange(true);
+    setAskSeed({ text: APP_TILE_QUESTION_WORDS.why, nonce: Date.now(), tileQuestion: 'why' });
+  }, [onExplainChange]);
+  // The page hands over the way to run a tile question's probe as this reader (DashboardRenderer).
+  const tileQuestionRunnerRef = useRef<AppTileQuestionRunner | null>(null);
+  const registerTileQuestionRunner = useCallback((runner: AppTileQuestionRunner) => { tileQuestionRunnerRef.current = runner; }, []);
+  const runTileQuestion = useCallback<AppTileQuestionRunner>(
+    (tileId, kind, horizon) => tileQuestionRunnerRef.current?.(tileId, kind, horizon) ?? Promise.resolve(null),
+    [],
+  );
 
   // "Ask about this App" (HH-16): the whole App, its domain and the filters on
   // screen, through the governed Ask loop (the server scopes it; see
@@ -2460,8 +2476,9 @@ function AppWorkspaceSurface({
                   viewerFilters={viewerFilters}
                   selectedBlockId={selectedBlockId}
                   onBlockFocus={setSelectedBlockId}
-                  {...(tileAskAvailable ? { onAskTile: handleAskTile } : {})}
+                  {...(tileAskAvailable ? { onAskTile: handleAskTile, onAskTileWhy: handleAskTileWhy } : {})}
                   {...(copilotAvailable ? { onAskTileQuestion: handleAskTileQuestion } : {})}
+                  onTileQuestionRunner={registerTileQuestionRunner}
                   focusedTileId={copilotVisible && aiFocus.kind === 'tile' ? aiFocus.tileId : null}
                   onSettledRunProvider={registerSettledRun}
                   onOpenLineageNode={onOpenLineageNode}
@@ -2522,6 +2539,8 @@ function AppWorkspaceSurface({
               onFocusPage={() => setAiFocus({ kind: 'page' })}
               seed={askSeed}
               {...(aiConnected !== undefined ? { aiConnected } : {})}
+              analysisAnswers={analysisAnswers}
+              runTileQuestion={runTileQuestion}
               author={appAuthor}
               expanded={explainExpanded}
               onToggleExpanded={() => onExplainExpandedChange(!explainExpanded)}

@@ -1,11 +1,22 @@
-import { lazy, Suspense, useEffect, useMemo, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from 'react';
 import { Sparkles, X } from 'lucide-react';
-import type { AgentRunSelectedObject } from '../../api/client';
+import { api, type AgentRunSelectedObject } from '../../api/client';
 import { themes, type ThemeMode } from '../../themes/notebook-theme';
 import { AiSidePanel } from '../agent/AiSidePanel';
 import type { AppPageAddTarget } from '../agent/UnifiedAgentRunPanel';
 import { usePersistedAgentThreadId } from '../agent/usePersistedAgentThreadId';
-import { APP_AI_NEEDS_PROVIDER, appAiFocusLine, appAiStarters, appAiWorkspaceContext, type AppAiFocus, type AppAiStarter } from './app-ai-focus';
+import {
+  APP_AI_NEEDS_PROVIDER,
+  appAiFocusLine,
+  appAiStarters,
+  appAiWorkspaceContext,
+  appTileQuestionContext,
+  appTileQuestionFor,
+  type AppAiFocus,
+  type AppAiStarter,
+  type AppTileQuestionKind,
+  type AppTileQuestionRunner,
+} from './app-ai-focus';
 
 const UnifiedAgentRunPanel = lazy(() => import('../agent/UnifiedAgentRunPanel')
   .then((module) => ({ default: module.UnifiedAgentRunPanel })));
@@ -20,6 +31,13 @@ const UnifiedAgentRunPanel = lazy(() => import('../agent/UnifiedAgentRunPanel')
  * tile's id, and the server answers a question about it from that tile's own
  * results in the page run on screen (`app-tile-scope.ts`); "This page" asks
  * about the page. Both carry the App, the page and the filters on screen.
+ *
+ * A tile's own questions (wave 4, layer B) need no AI: "Why did it change?",
+ * and with the new answers on "Is this unusual?" and "What's next?". The panel
+ * first runs the tile's probe as this reader (`runTileQuestion`), then asks with
+ * that run's id; the server answers from what the probe found
+ * (`app-tile-question.ts`). A question typed while a tile is in focus is read
+ * with Ask's own words and, when it is one of these, goes the same way.
  */
 
 export function AppAiPanel({
@@ -37,6 +55,8 @@ export function AppAiPanel({
   onFocusPage,
   seed,
   aiConnected,
+  analysisAnswers = false,
+  runTileQuestion,
   author,
   expanded,
   onToggleExpanded,
@@ -58,10 +78,14 @@ export function AppAiPanel({
   focus: AppAiFocus;
   /** The focus line's ✕: ask about the whole page. */
   onFocusPage: () => void;
-  /** A question to ask now (the page's "Ask about this App" box). */
-  seed?: { text: string; nonce: number } | null;
+  /** A question to ask now (the page's "Ask about this App" box, or a tile's "Why did it change?"). */
+  seed?: { text: string; nonce: number; tileQuestion?: AppTileQuestionKind } | null;
   /** `false` when no AI provider is connected. */
   aiConnected?: boolean;
+  /** The shared gate for the new answers (`useAnalysisAnswers()`): "Is this unusual?" and "What's next?". */
+  analysisAnswers?: boolean;
+  /** Runs a tile question's probe as this reader; the probe run's id, or null when the tile cannot run it. */
+  runTileQuestion?: AppTileQuestionRunner;
   /** An author of this App: answers can be added to the page's App Studio draft. */
   author: boolean;
   expanded: boolean;
@@ -75,11 +99,12 @@ export function AppAiPanel({
   const canType = aiConnected !== false;
   const agentThread = usePersistedAgentThreadId(`app:${appId}:${dashboardId}`);
   const [running, setRunning] = useState(false);
-  const [autoRun, setAutoRun] = useState<{ text: string; mode: 'ask'; nonce: number } | undefined>(undefined);
+  const [autoRun, setAutoRun] = useState<{ text: string; mode: 'ask'; nonce: number; tag?: string } | undefined>(undefined);
   useEffect(() => {
-    if (seed?.text && canType) setAutoRun({ text: seed.text, mode: 'ask', nonce: seed.nonce });
+    // A tile question needs no AI; any other question does.
+    if (seed?.text && (canType || seed.tileQuestion)) setAutoRun({ text: seed.text, mode: 'ask', nonce: seed.nonce, ...(seed.tileQuestion ? { tag: seed.tileQuestion } : {}) });
   }, [canType, seed]);
-  const starters = appAiStarters(focus, canType);
+  const starters = appAiStarters(focus, canType, analysisAnswers);
   const line = appAiFocusLine(focus, dashboardTitle);
   const workspaceContext = useMemo(() => appAiWorkspaceContext({
     appId, appName, appDomain, appDescription, dashboardId, dashboardTitle, dashboardDescription, variables, pageRunId, focus,
@@ -95,8 +120,31 @@ export function AppAiPanel({
       if (focus.kind === 'tile') onHowComputed(focus.tileId);
       return;
     }
-    if (starter.question && canType) setAutoRun({ text: starter.question, mode: 'ask', nonce: Date.now() });
+    if (starter.question && (canType || starter.tileQuestion)) {
+      setAutoRun({ text: starter.question, mode: 'ask', nonce: Date.now(), ...(starter.tileQuestion ? { tag: starter.tileQuestion } : {}) });
+    }
   };
+  // Before a question is sent: when it is one of the tile's own questions, run the tile's probe as this reader and
+  // send that run's id with it. Any other question is sent as it is.
+  const prepareQuestion = useCallback(async ({ text, tag }: { text: string; tag?: string }) => {
+    const asked = await appTileQuestionFor({
+      focus,
+      text,
+      analysisAnswers,
+      ...(tag ? { tag } : {}),
+      classify: (question) => api.appTileQuestionKind(appId, question),
+    });
+    if (!asked || focus.kind !== 'tile') return undefined;
+    const probeRunId = focus.questions?.includes(asked.kind) && runTileQuestion
+      ? await runTileQuestion(focus.tileId, asked.kind, asked.horizon)
+      : null;
+    return appTileQuestionContext(asked.kind, probeRunId ?? undefined);
+  }, [analysisAnswers, appId, focus, runTileQuestion]);
+  const noProvider = (
+    <div className="dql-app-ai-no-provider" role="note">
+      <Sparkles size={13} aria-hidden="true" /> {APP_AI_NEEDS_PROVIDER}
+    </div>
+  );
   return (
     <AiSidePanel
       t={t}
@@ -135,7 +183,7 @@ export function AppAiPanel({
           </div>
         ) : null}
       </div>
-      {canType ? (
+      {canType || starters.some((starter) => starter.tileQuestion) ? (
         <Suspense fallback={<div style={{ padding: 16, fontSize: 12, color: t.textSecondary }}>Loading Ask AI…</div>}>
           <UnifiedAgentRunPanel
             key={`${appId}:${dashboardId}`}
@@ -156,13 +204,11 @@ export function AppAiPanel({
             answerFirstCards
             examplePrompts={[]}
             composerPlaceholder={focus.kind === 'tile' ? `Ask about ${focus.title}…` : `Ask about ${dashboardTitle}…`}
+            prepareQuestion={prepareQuestion}
+            {...(canType ? {} : { composerReplacement: noProvider, emptyHint: '' })}
           />
         </Suspense>
-      ) : (
-        <div className="dql-app-ai-no-provider" role="note">
-          <Sparkles size={13} aria-hidden="true" /> {APP_AI_NEEDS_PROVIDER}
-        </div>
-      )}
+      ) : noProvider}
     </AiSidePanel>
   );
 }

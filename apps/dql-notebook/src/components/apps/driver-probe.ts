@@ -41,6 +41,17 @@ export function driverProbeFor(
 }
 
 /**
+ * The tile questions a tile can answer in the App's "Ask AI" panel (wave 4, layer B): "Why did it change?" wherever
+ * the driver analysis can run, and "Is this unusual?" and "What's next?" only on a single line (the tile's date and
+ * no other split). The server checks the tile's definition again before anything runs.
+ */
+export function appTileQuestionsFor(item: LayoutItem, tile: RunTile | undefined): Array<'why' | 'unusual' | 'next'> {
+  if (!driverProbeFor(item, tile)) return [];
+  const query = item.query as Parameters<typeof tileQueryOutputAliases>[0];
+  return query.dimensions.length === 1 ? ['why', 'unusual', 'next'] : ['why'];
+}
+
+/**
  * The period to explain: the latest one the tile shows, unless that period
  * is still running today, in which case the one before it. A half-finished
  * period compared with a full one would explain nothing.

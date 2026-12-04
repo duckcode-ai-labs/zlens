@@ -10,9 +10,8 @@ import {
   type DashboardDatasetCrossFilter,
   type DashboardDatasetHierarchyDrill,
   type DashboardDocumentResponse,
+  type DashboardRunOptions,
   type DashboardRunResponse,
-  type DashboardDriverAnalysisV1,
-  type DashboardDriverDefinitionV1,
   type StoryEditionV1,
   type DashboardStoryBrief,
   type DashboardViewerFilter,
@@ -43,11 +42,11 @@ import { flowGridLayout, moveGridItem, settleGridLayout } from '@zlens/core/apps
 import { READER_TRUST_LABELS, readerTileFreshness, readerTileReceipt, readerTileTrust, readerTrustCounts } from './reader-trust';
 import { pageShowsSummary } from './reader-page-structure';
 import { formatBusinessLabel, tidyTitle } from './app-text';
-import { APP_TILE_OPEN_EVIDENCE_EVENT, type AppAiTileFocus } from './app-ai-focus';
+import { APP_TILE_OPEN_EVIDENCE_EVENT, type AppAiTileFocus, type AppTileQuestionRunner } from './app-ai-focus';
 import { appTrustSummary, type AppTrustSummary, type ReaderTrustItem, type ReaderTrustTile } from '@zlens/core/apps/reader-trust';
 import { dashboardTileFilterChoice, isDashboardNarrativeTile } from '@zlens/core/apps/filter-reach';
 import { plainDescription, ReaderTrustBadge, TrustLensBar } from './ReaderTrust';
-import { DriverPanel, DriverView } from './DriverView';
+import { DriverView } from './DriverView';
 import { ForecastView, UnusualMarkerNote } from './ForecastView';
 import { withUnusualMarker } from './unusual-marker';
 import { StoryView, storyEditionSummary } from './StoryView';
@@ -58,7 +57,7 @@ import { buildSnapshotBody, downloadFile, printSnapshot, snapshotToPng } from '.
 import { CanvasPageFrame } from './CanvasPageFrame';
 import { buildStoryBindingCatalog, type StoryBindingCatalog, type StoryBindingTileInput } from '@zlens/core/apps/story-bindings';
 import { resultLeaderRow, selectResultMeasures } from '@zlens/core/apps/result-measures';
-import { driverProbeFor } from './driver-probe';
+import { appTileQuestionsFor, driverProbeFor } from './driver-probe';
 import { drillFilters } from './mark-actions';
 import { useMarkInteractions } from './useMarkInteractions';
 import { numberReceiptInfo, type NumberReceiptInfo } from './NumberReceipt';
@@ -221,6 +220,8 @@ export function DashboardRenderer({
   onBlockFocus,
   onAskTile,
   onAskTileQuestion,
+  onAskTileWhy,
+  onTileQuestionRunner,
   focusedTileId,
   onSettledRunProvider,
   onOpenLineageNode,
@@ -248,6 +249,13 @@ export function DashboardRenderer({
   onAskTile?: (focus: AppAiTileFocus) => void;
   /** A question about one tile (a chart mark's "Ask AI"): asked in the "Ask AI" panel, focused on that tile. */
   onAskTileQuestion?: (focus: AppAiTileFocus, question: string) => void;
+  /** A tile's "Why did it change?" (its "⋯" menu): asked in the "Ask AI" panel, focused on that tile. */
+  onAskTileWhy?: (focus: AppAiTileFocus) => void;
+  /**
+   * Hands the parent a way to run one tile question's probe (wave 4, layer B) as this reader, with this page's
+   * filters, marks and the tile's drill path, like "Why did it move?" did. Resolves to the probe run's id.
+   */
+  onTileQuestionRunner?: (runner: AppTileQuestionRunner) => void;
   /** The tile the "Ask AI" panel is focused on, outlined on the page. */
   focusedTileId?: string | null;
   /**
@@ -286,13 +294,6 @@ export function DashboardRenderer({
   const tileExport = hosted && !editable && !readOnlyLink
     ? (tileId: string) => (format: ExportFormat) => exportAppTile(appId, dashboard.id, { tileId, format, variables: runVariables, ...viewerFilterOption() })
     : undefined;
-  /** The open "Why did it move?" panel, if any. */
-  const [driverPanel, setDriverPanel] = useState<{
-    item: DashboardDocumentResponse['dashboard']['layout']['items'][number];
-    definition: DashboardDriverDefinitionV1;
-    state: { status: 'loading' } | { status: 'ready'; analysis: DashboardDriverAnalysisV1; tile: DashboardRunResponse['tiles'][number] } | { status: 'error'; message: string };
-  } | null>(null);
-  const driverRequestRef = useRef(0);
   /** Whether the latest partial run came from a reader interaction (a mark or drill). */
   const [partialFromInteraction, setPartialFromInteraction] = useState(false);
   const [activeCrossFilters, setActiveCrossFilters] = useState<DashboardDatasetCrossFilter[]>([]);
@@ -460,39 +461,37 @@ export function DashboardRenderer({
   useEffect(() => {
     onTrustChange?.(pageTrust);
   }, [onTrustChange, pageTrust]);
-  const runDriverProbe = useCallback(async (
-    item: DashboardDocumentResponse['dashboard']['layout']['items'][number],
-    definition: DashboardDriverDefinitionV1,
-  ) => {
-    const requestId = driverRequestRef.current + 1;
-    driverRequestRef.current = requestId;
-    setDriverPanel({ item, definition, state: { status: 'loading' } });
-    try {
-      // No runScope: the probe must not supersede the page's own run.
-      // The explanation describes what is on screen: the reader's selected
-      // marks and this tile's drill path narrow both periods.
-      const drilled = drillFilters(effectiveHierarchyDrills.find((drill) => drill.tileId === item.i)?.steps)
+  // The App's "Ask AI" panel (wave 4, layer B): one tile question's probe joins a run of this page as this reader,
+  // with the page's filters and selected marks, like "Why did it move?" did. No runScope: the probe must not
+  // supersede the page's own run. "Why did it change?" explains what is on screen: this tile's drill path narrows
+  // both periods. Resolves to the probe run's id, or null when the tile cannot run it (the server then says why).
+  const runTileQuestion = useCallback<AppTileQuestionRunner>(async (tileId, kind, horizon) => {
+    const item = dashboard.layout.items.find((candidate) => candidate.i === tileId);
+    if (!item) return null;
+    let options: DashboardRunOptions;
+    if (kind === 'why') {
+      const definition = driverProbeFor(item, tileResults.get(tileId));
+      if (!definition) return null;
+      const drilled = drillFilters(effectiveHierarchyDrills.find((drill) => drill.tileId === tileId)?.steps)
         .map((filter) => ({ field: filter.field, op: filter.op as 'eq' | 'in', values: (filter.values ?? []) as Array<string | number | boolean> }));
       const driver = drilled.length ? { ...definition, filters: [...(definition.filters ?? []), ...drilled] } : definition;
-      const result = await api.runDashboard(appId, dashboard.id, runVariables, effectiveCrossFilters.length ? effectiveCrossFilters : undefined, { driverProbe: { fromTileId: item.i, driver }, ...viewerFilterOption() });
-      if (driverRequestRef.current !== requestId) return;
-      const tile = result.tiles.find((candidate) => candidate.tileType === 'driver');
-      setDriverPanel({
-        item,
-        definition,
-        state: tile?.status === 'ok' && tile.driver
-          ? { status: 'ready', analysis: tile.driver, tile }
-          : { status: 'error', message: tile?.error ?? 'The comparison did not run.' },
-      });
-    } catch (cause) {
-      if (driverRequestRef.current !== requestId) return;
-      setDriverPanel({ item, definition, state: { status: 'error', message: cause instanceof Error ? cause.message : String(cause) } });
+      options = { driverProbe: { fromTileId: tileId, driver }, tileQuestion: { kind, fromTileId: tileId } };
+    } else {
+      options = { tileQuestion: { kind, fromTileId: tileId, ...(horizon && horizon > 1 ? { horizon } : {}) } };
     }
-  }, [appId, dashboard.id, runVariables, effectiveCrossFilters, effectiveHierarchyDrills]);
+    try {
+      const result = await api.runDashboard(appId, dashboard.id, runVariables, effectiveCrossFilters.length ? effectiveCrossFilters : undefined, { ...options, ...viewerFilterOption() });
+      return result.runId || null;
+    } catch {
+      return null;
+    }
+  }, [appId, dashboard.id, dashboard.layout.items, runVariables, effectiveCrossFilters, effectiveHierarchyDrills, tileResults]);
+  useEffect(() => { onTileQuestionRunner?.(runTileQuestion); }, [onTileQuestionRunner, runTileQuestion]);
+  // A tile's "⋯ → Why did it change?": the panel, focused on the tile, asks it.
   const explainChange = useCallback((item: DashboardDocumentResponse['dashboard']['layout']['items'][number], tile: DashboardRunResponse['tiles'][number]) => {
-    const definition = driverProbeFor(item, tile);
-    if (definition) void runDriverProbe(item, definition);
-  }, [runDriverProbe]);
+    const focus = appAiTileFocus(item, tile);
+    if (focus) onAskTileWhy?.(focus);
+  }, [onAskTileWhy]);
   // Story layout (RFC 0008 step 8): readers see the page as prose whose
   // figures come from this run, plus the tiles it embeds.
   const storyNarrative = !editable && dashboard.narrative?.presentation === 'story' ? dashboard.narrative : null;
@@ -568,7 +567,7 @@ export function DashboardRenderer({
           onAskTile={editableCanvas ? undefined : onAskTile}
           runId={run?.runId}
           reader={readerContext}
-          onExplainChange={editable ? undefined : explainChange}
+          onExplainChange={editable || !onAskTileWhy ? undefined : explainChange}
           onMove={(point) => void moveTileToPoint(item.i, point)}
           onDragMove={(point) => updateDragPreview(item.i, point)}
           onDragEnd={clearDragPreview}
@@ -1382,19 +1381,6 @@ export function DashboardRenderer({
         />
       ) : null}
       {markOverlays}
-      {driverPanel ? (
-        <DriverPanel
-          title={driverPanel.state.status === 'ready' ? driverPanel.state.analysis.measure.label.toLowerCase() : driverPanel.definition.measure.replace(/_/g, ' ')}
-          definition={driverPanel.definition}
-          state={driverPanel.state}
-          onComparison={(comparison) => void runDriverProbe(driverPanel.item, { ...driverPanel.definition, comparison })}
-          onClose={() => { driverRequestRef.current += 1; setDriverPanel(null); }}
-          footer={driverPanel.state.status === 'ready' ? (() => {
-            const trust = readerTileTrust(driverPanel.item, driverPanel.state.tile);
-            return trust ? <span className={`dql-trust-badge ${trust.state}`} style={{ justifySelf: 'start', cursor: 'default' }}>{trust.label} · {trust.detail}</span> : null;
-          })() : null}
-        />
-      ) : null}
       {run?.incomplete ? (
         <div role="status" style={{ ...saveStatusStyle('var(--text-secondary)'), marginBottom: 8 }}>
           <AlertTriangle size={13} /> {run.incomplete.message}
@@ -1542,7 +1528,7 @@ export function DashboardRenderer({
                       onAskTile={onAskTile}
                       runId={run?.runId}
                       reader={readerContext}
-                      onExplainChange={editable ? undefined : explainChange}
+                      onExplainChange={editable || !onAskTileWhy ? undefined : explainChange}
                       onMove={() => undefined}
                       onDragMove={() => undefined}
                       onDragEnd={() => undefined}
@@ -1769,7 +1755,7 @@ function DashboardTile({
 }: {
   /** With a host: download this tile as a file made on the server (HH-17). */
   onExport?: (format: ExportFormat) => Promise<string>;
-  /** Reader: "Why did it move?" for a trend tile, with its driver definition. */
+  /** Reader: "Why did it change?" for a trend tile (its "⋯" menu), asked in the App's "Ask AI" panel. */
   onExplainChange?: (item: DashboardDocumentResponse['dashboard']['layout']['items'][number], tile: DashboardRunResponse['tiles'][number]) => void;
   item: DashboardDocumentResponse['dashboard']['layout']['items'][number];
   tile?: DashboardRunResponse['tiles'][number];
@@ -2061,7 +2047,7 @@ function DashboardTile({
             <div className="dql-tile-menu" role="menu" onMouseLeave={() => setTileMenuOpen(false)}>
               {canInspect ? <button type="button" role="menuitem" onClick={() => openEvidence('how')}><ShieldCheck size={14} /> How this was computed</button> : null}
               {canInspect && (item.query || blockId) ? <button type="button" role="menuitem" onClick={() => openEvidence('dql')}><Code2 size={14} /> View DQL</button> : null}
-              {onExplainChange && tile && driverProbeFor(item, tile) ? <button type="button" role="menuitem" onClick={() => { setTileMenuOpen(false); onExplainChange(item, tile); }}><Activity size={14} /> Why did it move?</button> : null}
+              {onExplainChange && tile && driverProbeFor(item, tile) ? <button type="button" role="menuitem" onClick={() => { setTileMenuOpen(false); onExplainChange(item, tile); }}><Activity size={14} /> Why did it change?</button> : null}
               {canOpenNotebook && tile ? <button type="button" role="menuitem" onClick={() => { setTileMenuOpen(false); onOpenNotebook?.(tile); }}><FileText size={14} /> Open in notebook</button> : null}
               {viewerVizChoices.length ? <><hr /><small className="dql-tile-menu-label">Show as</small>{viewerVizChoices.map((option) => <button key={option.value} type="button" role="menuitemradio" aria-checked={activeChart === option.value} className={activeChart === option.value ? 'on' : ''} onClick={() => { setTileMenuOpen(false); switchGeneratedViz(option.value); }}>{option.label}</button>)}</> : null}
               {onExport && tileResult ? <><hr />{(['csv', 'json', 'xlsx'] as const).map((format) => <button key={format} type="button" role="menuitem" onClick={() => { setTileMenuOpen(false); setExportNote(null); void onExport(format).catch((cause: unknown) => setExportNote(cause instanceof Error ? cause.message : String(cause))); }}><Download size={14} /> Download {EXPORT_LABELS[format]}</button>)}</> : null}
@@ -2337,12 +2323,14 @@ export function appAiTileFocus(item: DashboardLayoutItem, tile: DashboardRunTile
   if (item.text || tile?.tileType === 'text') return null;
   const blockId = getDashboardItemBlockId(item);
   const source: AppAiTileFocus['source'] = item.query ? 'dataset' : item.semantic ? 'semantic' : blockId ? 'block' : 'other';
+  const questions = appTileQuestionsFor(item, tile);
   return {
     kind: 'tile',
     tileId: item.i,
     title: tidyTitle(item.title) || formatBusinessLabel(blockId ?? item.i),
     ...(source === 'block' && blockId ? { blockId } : {}),
     source,
+    ...(questions.length ? { questions } : {}),
   };
 }
 

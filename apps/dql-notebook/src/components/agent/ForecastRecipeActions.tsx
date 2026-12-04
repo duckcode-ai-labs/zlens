@@ -1,10 +1,11 @@
 /**
- * APPROVE THE FORECAST RECIPE (advanced analytics Phase 2, the ZLens app for Snowflake only).
+ * APPROVE THE FORECAST RECIPE (advanced analytics Phase 2; the new answers, both versions since 4 Dec 2026).
  *
  * Under a forecast: the recipe a person approved (metric, grain, horizon, method, range) and who approved it, or
  * what changed since, and one action to approve this forecast's recipe. Approving never changes the forecast's
  * label: a forecast is never Certified (D4); its track record is what builds trust. Only answers that carry a
- * forecast analysis (`payload.analysis.program === 'forecast'`) show this, so a laptop never does.
+ * forecast analysis (`payload.analysis.program === 'forecast'`) show this: none do when the gate for the new
+ * answers (`analysisAnswersEnabled`) is off for a test.
  */
 import { useState } from 'react';
 import type React from 'react';

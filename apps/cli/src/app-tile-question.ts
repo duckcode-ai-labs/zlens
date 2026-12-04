@@ -359,10 +359,10 @@ export function appTileQuestionResult(input: {
   analysisAnswers: boolean;
 }): AgentRouteExecutorResult {
   const { evidence, startedAt } = input;
+  if (evidence.kind !== 'why' && !input.analysisAnswers) return appTileQuestionReply('This question is not available here.', startedAt);
   if (evidence.error) return appTileQuestionReply(`“${evidence.tileTitle}” could not answer this: ${evidence.error}`, startedAt);
   const tileTrust = evidence.trust?.state ?? 'review';
   if (evidence.kind === 'why' && evidence.driver) return whyResult(input, evidence.driver, tileTrust);
-  if (!input.analysisAnswers) return appTileQuestionReply('This question is not available here.', startedAt);
   // A forecast or a check against history is never Certified (contract D4): the tile's own trust decides between
   // From Metrics and AI-generated, as Ask decides for a series answer.
   const seriesTrust: 'governed' | 'review_required' = tileTrust === 'certified' || tileTrust === 'governed' ? 'governed' : 'review_required';

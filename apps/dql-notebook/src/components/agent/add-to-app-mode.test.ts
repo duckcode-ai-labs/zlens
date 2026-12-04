@@ -3,10 +3,11 @@ import type * as UnifiedAgentRunPanelModule from './UnifiedAgentRunPanel';
 
 let addToAppMode: typeof UnifiedAgentRunPanelModule.addToAppMode;
 let showsResearchDeeper: typeof UnifiedAgentRunPanelModule.showsResearchDeeper;
+let preparesQuestion: typeof UnifiedAgentRunPanelModule.preparesQuestion;
 
 beforeAll(async () => {
   vi.stubGlobal('window', { location: { origin: 'http://localhost' } });
-  ({ addToAppMode, showsResearchDeeper } = await import('./UnifiedAgentRunPanel'));
+  ({ addToAppMode, showsResearchDeeper, preparesQuestion } = await import('./UnifiedAgentRunPanel'));
 });
 
 describe('An answer\'s add button (the App\'s Ask AI panel, wave 4 layer A)', () => {
@@ -37,5 +38,16 @@ describe('An answer\'s add button (the App\'s Ask AI panel, wave 4 layer A)', ()
     // Never on something that is not an answer.
     expect(showsResearchDeeper({ isAnswer: false, pinnable: true, hasResearchAction: false, appContext: appPanel })).toBe(false);
     expect(showsResearchDeeper({ isAnswer: true, pinnable: false, hasResearchAction: false, appContext: appPanel })).toBe(false);
+  });
+
+  it('runs the App panel\'s tile probe before an ordinary question only, and nowhere else (layer B)', () => {
+    // Every other page sets no `prepareQuestion`: its questions are sent exactly as before.
+    expect(preparesQuestion({ hasPrepare: false })).toBe(false);
+    // The App's "Ask AI" panel: an ordinary question (a starter or a typed one).
+    expect(preparesQuestion({ hasPrepare: true })).toBe(true);
+    // Never a clarification, a research follow-up or a selected result.
+    expect(preparesQuestion({ hasPrepare: true, clarificationSourceQuestion: 'Why did it change?', selectedEvidenceId: 'e1' })).toBe(false);
+    expect(preparesQuestion({ hasPrepare: true, researchSourceRun: { id: 'run-1' } })).toBe(false);
+    expect(preparesQuestion({ hasPrepare: true, selectedResultBinding: { runId: 'run-1' } })).toBe(false);
   });
 });

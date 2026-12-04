@@ -1,10 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import {
   APP_AI_NEEDS_PROVIDER,
+  APP_TILE_QUESTION_WORDS,
   appAiFocusLine,
   appAiPanelMemoryKey,
   appAiStarters,
   appAiWorkspaceContext,
+  appTileQuestionContext,
+  appTileQuestionFor,
   readAppAiPanelOpen,
   writeAppAiPanelOpen,
   type AppAiFocus,
@@ -13,6 +16,8 @@ import {
 const tile: AppAiFocus = { kind: 'tile', tileId: 'revenue-by-month', title: 'Revenue by month', source: 'dataset' };
 const blockTile: AppAiFocus = { kind: 'tile', tileId: 'monthly-revenue', title: 'Monthly revenue', blockId: 'monthly_revenue_block', source: 'block' };
 const page: AppAiFocus = { kind: 'page' };
+const trendTile: AppAiFocus = { ...tile, questions: ['why', 'unusual', 'next'] } as AppAiFocus;
+const splitTrendTile: AppAiFocus = { ...tile, tileId: 'revenue-by-region', questions: ['why'] } as AppAiFocus;
 
 function memory(): Pick<Storage, 'getItem' | 'setItem' | 'removeItem'> & { data: Map<string, string> } {
   const data = new Map<string, string>();
@@ -36,6 +41,42 @@ describe('The App\'s Ask AI panel (wave 4 layer A, both versions)', () => {
     expect(appAiStarters(tile, false).map((starter) => starter.label)).toEqual(['How was this computed?']);
     expect(appAiStarters(page, false)).toEqual([]);
     expect(APP_AI_NEEDS_PROVIDER).toBe('Typed questions need an AI provider. Connect one in Settings → AI.');
+  });
+
+  it('offers a trend tile its own questions: "Why did it change?" always, the other two with the new answers on (layer B)', () => {
+    const labels = (focus: AppAiFocus, ai: boolean, answers: boolean) => appAiStarters(focus, ai, answers).map((starter) => starter.label);
+    expect(labels(trendTile, true, true)).toEqual(['Why did it change?', 'Is this unusual?', "What's next?", 'What does this show?', 'How was this computed?']);
+    // The gate for the new answers off (a test): only today's driver analysis.
+    expect(labels(trendTile, true, false)).toEqual(['Why did it change?', 'What does this show?', 'How was this computed?']);
+    // No AI connected: the tile's own questions still need none.
+    expect(labels(trendTile, false, true)).toEqual(['Why did it change?', 'Is this unusual?', "What's next?", 'How was this computed?']);
+    // A line split by a second field has a change to explain, but no single series to check or forecast.
+    expect(labels(splitTrendTile, true, true)).toEqual(['Why did it change?', 'What does this show?', 'How was this computed?']);
+    // A tile with no date and measure (a saved query, a semantic total) gets none; nor does the page.
+    expect(labels(blockTile, true, true)).toEqual(['What does this show?', 'How was this computed?']);
+    expect(labels(page, true, true)).toEqual(['Summarise this page', 'What stands out?']);
+    expect(appAiStarters(trendTile, true, true)[0]).toEqual({ id: 'tile-why', label: 'Why did it change?', question: 'Why did it change?', tileQuestion: 'why' });
+    expect(APP_TILE_QUESTION_WORDS).toEqual({ why: 'Why did it change?', unusual: 'Is this unusual?', next: "What's next?" });
+  });
+
+  it('sends a tile question with its probe run, and any other question as it was typed', async () => {
+    const classify = async (text: string) => (/why/i.test(text) ? { kind: 'why' as const } : /next \d/i.test(text) ? { kind: 'next' as const, horizon: 3 } : /unusual/i.test(text) ? { kind: 'unusual' as const } : null);
+    // A starter names its question; nothing is classified.
+    const never = async () => { throw new Error('a starter is not classified'); };
+    expect(await appTileQuestionFor({ focus: trendTile, tag: 'unusual', text: 'Is this unusual?', analysisAnswers: true, classify: never })).toEqual({ kind: 'unusual' });
+    // Typed while a tile is in focus: read with Ask's words, on the server.
+    expect(await appTileQuestionFor({ focus: trendTile, text: 'why did revenue fall?', analysisAnswers: true, classify })).toEqual({ kind: 'why' });
+    expect(await appTileQuestionFor({ focus: trendTile, text: 'forecast the next 3 months', analysisAnswers: true, classify })).toEqual({ kind: 'next', horizon: 3 });
+    expect(await appTileQuestionFor({ focus: trendTile, text: 'what does this show?', analysisAnswers: true, classify })).toBeNull();
+    // The new answers off: "why" still goes to the tile; "unusual" is asked as typed.
+    expect(await appTileQuestionFor({ focus: trendTile, text: 'why did revenue fall?', analysisAnswers: false, classify })).toEqual({ kind: 'why' });
+    expect(await appTileQuestionFor({ focus: trendTile, text: 'is this unusual?', analysisAnswers: false, classify })).toBeNull();
+    // With the page in focus nothing is a tile question, and a failed check never blocks the question.
+    expect(await appTileQuestionFor({ focus: page, text: 'why did revenue fall?', analysisAnswers: true, classify })).toBeNull();
+    expect(await appTileQuestionFor({ focus: trendTile, text: 'why?', analysisAnswers: true, classify: () => Promise.reject(new Error('offline')) })).toBeNull();
+    expect(appTileQuestionContext('why', 'app_run_2')).toEqual({ tileQuestion: { kind: 'why', runId: 'app_run_2' } });
+    // No probe run (the tile cannot run it): the server says why from the page file.
+    expect(appTileQuestionContext('next')).toEqual({ tileQuestion: { kind: 'next' } });
   });
 
   it('names what the questions are about', () => {

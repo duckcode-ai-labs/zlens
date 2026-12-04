@@ -70,7 +70,7 @@ export function driverChartItem(driver: InvestigationDriverView) {
 }
 
 /**
- * What the answer proves (the app for Snowflake only): the second line with its fixed sentence and what was
+ * What the answer proves (the new answers, both versions): the second line with its fixed sentence and what was
  * checked, or why there is no line. The server decided all of it.
  */
 export function AnalysisLineNote({ analysis, t, sentenceShown }: { analysis: AnalysisView; t: Theme; sentenceShown?: boolean }): JSX.Element {
@@ -94,7 +94,7 @@ export function InvestigationReport({ report, t, themeMode, onOpenQuery, analysi
   t: Theme;
   themeMode: ThemeMode;
   onOpenQuery?: (queryId: string) => void;
-  /** What the answer proves, when the server sent it (the app for Snowflake only). */
+  /** What the answer proves, when the server sent it (the new answers, both versions). */
   analysis?: AnalysisView;
   /** The answer's own words, shown above the report: its fixed sentence is not repeated. */
   answerText?: string;

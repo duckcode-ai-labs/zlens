@@ -6,6 +6,22 @@ import { appFilterMemoryPersonToken, type AppFilterMemoryPerson } from './app-fi
  * Plain functions, so the page and its tests read the same rules.
  */
 
+/**
+ * A tile's own questions (wave 4, layer B), answered from the tile's definition with no AI: "Why did it change?"
+ * (the driver analysis), "Is this unusual?" and "What's next?" (only with the new answers on).
+ */
+export type AppTileQuestionKind = 'why' | 'unusual' | 'next';
+
+/** The words of each tile question: its starter button and the question the thread shows (the server's words too). */
+export const APP_TILE_QUESTION_WORDS: Readonly<Record<AppTileQuestionKind, string>> = {
+  why: 'Why did it change?',
+  unusual: 'Is this unusual?',
+  next: "What's next?",
+};
+
+/** Runs one tile question's probe as this reader (the page hands it over); the probe run's id, or null. */
+export type AppTileQuestionRunner = (tileId: string, kind: AppTileQuestionKind, horizon?: number) => Promise<string | null>;
+
 /** What the panel's questions are about. */
 export type AppAiFocus =
   | { kind: 'page' }
@@ -17,6 +33,8 @@ export type AppAiFocus =
       blockId?: string;
       /** What the tile is built from. */
       source: 'block' | 'dataset' | 'semantic' | 'other';
+      /** The tile questions its definition can answer (a Dataset tile with a date and a measure). */
+      questions?: AppTileQuestionKind[];
     };
 
 /** A starter question in the panel. */
@@ -27,15 +45,21 @@ export interface AppAiStarter {
   question?: string;
   /** "How was this computed?" opens the tile's own record of how it was computed: no AI. */
   action?: 'how_computed';
+  /** A tile question: answered from the tile's own probe run, with no AI. */
+  tileQuestion?: AppTileQuestionKind;
 }
 
 /**
  * The starters for the panel's focus. Without an AI provider only the ones
- * that need none are offered.
+ * that need none are offered. "Is this unusual?" and "What's next?" read the
+ * shared gate for the new answers (`useAnalysisAnswers()`); "Why did it
+ * change?" is today's driver analysis and is offered either way.
  */
-export function appAiStarters(focus: AppAiFocus, aiConnected: boolean): AppAiStarter[] {
+export function appAiStarters(focus: AppAiFocus, aiConnected: boolean, analysisAnswers = false): AppAiStarter[] {
   if (focus.kind === 'tile') {
+    const questions = appTileQuestionsOffered(focus, analysisAnswers);
     return [
+      ...questions.map((kind) => ({ id: `tile-${kind}`, label: APP_TILE_QUESTION_WORDS[kind], question: APP_TILE_QUESTION_WORDS[kind], tileQuestion: kind })),
       ...(aiConnected ? [{ id: 'tile-show', label: 'What does this show?', question: 'What does this tile show?' }] : []),
       { id: 'tile-how', label: 'How was this computed?', action: 'how_computed' as const },
     ];
@@ -45,6 +69,38 @@ export function appAiStarters(focus: AppAiFocus, aiConnected: boolean): AppAiSta
     { id: 'page-summary', label: 'Summarise this page', question: 'Summarise this page.' },
     { id: 'page-stands-out', label: 'What stands out?', question: 'What stands out on this page?' },
   ];
+}
+
+/** The tile questions offered on a tile: "Why did it change?" always, the other two with the new answers on. */
+export function appTileQuestionsOffered(focus: AppAiFocus, analysisAnswers: boolean): AppTileQuestionKind[] {
+  if (focus.kind !== 'tile') return [];
+  return (['why', 'unusual', 'next'] as const).filter((kind) => focus.questions?.includes(kind) && (kind === 'why' || analysisAnswers));
+}
+
+/**
+ * The tile question a question is, as the panel sends it: a starter names its own; a typed one is read by the
+ * server with Ask's words (`classify`). Null when it is not one, or when the new answers are off for it.
+ */
+export async function appTileQuestionFor(input: {
+  focus: AppAiFocus;
+  tag?: string;
+  text: string;
+  analysisAnswers: boolean;
+  classify: (text: string) => Promise<{ kind: AppTileQuestionKind; horizon?: number } | null>;
+}): Promise<{ kind: AppTileQuestionKind; horizon?: number } | null> {
+  if (input.focus.kind !== 'tile') return null;
+  const tagged = input.tag === 'why' || input.tag === 'unusual' || input.tag === 'next' ? { kind: input.tag as AppTileQuestionKind } : null;
+  const asked = tagged ?? await input.classify(input.text).catch(() => null);
+  if (!asked) return null;
+  return asked.kind === 'why' || input.analysisAnswers ? asked : null;
+}
+
+/**
+ * What one tile question adds to its run's context: the kind, and the probe run's id when the tile's probe ran.
+ * Without a run id the server says, from the page file, why this tile cannot answer it.
+ */
+export function appTileQuestionContext(kind: AppTileQuestionKind, probeRunId?: string): Record<string, unknown> {
+  return { tileQuestion: { kind, ...(probeRunId ? { runId: probeRunId } : {}) } };
 }
 
 /** The panel's focus line. */

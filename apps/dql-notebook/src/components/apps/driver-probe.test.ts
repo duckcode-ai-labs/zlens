@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { driverPeriodLabel, driverProbeFor, explainablePeriod, filtersForNewDriverTile, formatDriverNumber, formatDriverShare } from './driver-probe';
+import { appTileQuestionsFor, driverPeriodLabel, driverProbeFor, explainablePeriod, filtersForNewDriverTile, formatDriverNumber, formatDriverShare } from './driver-probe';
 
 const trend = {
   i: 'trend', x: 0, y: 0, w: 6, h: 4, sourceId: 'ds', viz: { type: 'line' },
@@ -26,6 +26,16 @@ describe('"Why did it move?" probe (RFC 0008 step 7)', () => {
     expect(driverProbeFor({ ...(trend as object), query: { dimensions: [{ field: 'region' }], measures: [{ measure: 'revenue' }] } } as never, tile([{ region: 'US' }]))).toBeNull();
     expect(driverProbeFor(trend, tile([]))).toBeNull();
     expect(driverProbeFor({ ...(trend as object), sourceId: undefined } as never, tile([{ order_date_month: '2026-03-01' }]))).toBeNull();
+  });
+
+  it('offers the App panel\'s tile questions where the driver analysis can run (wave 4, layer B)', () => {
+    const rows = [{ order_date_month: '2026-07-01' }, { order_date_month: '2026-08-01' }];
+    expect(appTileQuestionsFor(trend, tile(rows))).toEqual(['why', 'unusual', 'next']);
+    // Split by a second field: one change to explain, no single series to check or forecast.
+    const split = { ...(trend as object), query: { dimensions: [{ field: 'order_date', timeGrain: 'month' }, { field: 'region' }], measures: [{ measure: 'revenue' }] } } as never;
+    expect(appTileQuestionsFor(split, tile(rows.map((row) => ({ ...row, region: 'EU' }))))).toEqual(['why']);
+    expect(appTileQuestionsFor(trend, tile([]))).toEqual([]);
+    expect(appTileQuestionsFor({ ...(trend as object), sourceId: undefined } as never, tile(rows))).toEqual([]);
   });
 
   it('labels periods and numbers for readers', () => {
