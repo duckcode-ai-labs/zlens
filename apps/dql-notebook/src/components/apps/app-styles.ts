@@ -2218,6 +2218,20 @@ export const APP_STYLES = `
      Notebook AI and Block AI read as the same panel rather than three skins. */
 }
 
+/* The App's "Ask AI" panel: its focus line and starter questions, above the conversation. */
+.dql-app-ai-focus { display: grid; gap: 8px; padding: 10px 14px; border-bottom: 1px solid var(--dql-app-line); }
+.dql-app-ai-focus-line { display: inline-flex; align-items: center; gap: 6px; justify-self: start; max-width: 100%; padding: 3px 6px 3px 10px; border-radius: 999px; background: var(--dql-app-accent-soft); color: var(--dql-app-ink); font: 12px var(--font-ui); }
+.dql-app-ai-focus-line span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dql-app-ai-focus-clear { width: 20px; height: 20px; display: grid; place-items: center; border: 0; border-radius: 999px; background: transparent; color: var(--dql-app-muted); cursor: pointer; }
+.dql-app-ai-focus-clear:hover { background: var(--dql-app-control); color: var(--dql-app-ink); }
+.dql-app-ai-starters { display: flex; flex-wrap: wrap; gap: 6px; }
+.dql-app-ai-starter { padding: 4px 10px; border: 1px solid var(--dql-app-line-2); border-radius: 999px; background: var(--dql-app-surface); color: var(--dql-app-ink); font: 12px var(--font-ui); cursor: pointer; }
+.dql-app-ai-starter:hover:not(:disabled) { border-color: var(--dql-app-accent); color: var(--dql-app-accent); }
+.dql-app-ai-starter:disabled { opacity: .55; cursor: default; }
+.dql-app-ai-no-provider { display: flex; gap: 8px; align-items: flex-start; margin: 14px; padding: 10px 12px; border: 1px dashed var(--dql-app-line-2); border-radius: 10px; color: var(--dql-app-muted); font: 12px/1.45 var(--font-ui); }
+.dql-app-ask-ai-button { display: inline-flex; align-items: center; gap: 6px; color: var(--dql-app-accent); font-weight: 600; }
+.dql-app-ask-ai-button.on { background: var(--dql-app-accent-soft); border-color: var(--dql-app-accent); }
+
 .dql-app-assistant-top {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
@@ -4814,8 +4828,12 @@ export const APP_STYLES = `
 .dql-share-copy:hover { background: var(--dql-app-control); }
 .dql-share-row input:focus-visible, .dql-share-copy:focus-visible { outline: 2px solid var(--dql-app-accent); outline-offset: 2px; }
 .dql-tile-description { margin: 4px 0 0; color: var(--dql-app-muted); font: 400 12px/1.4 var(--font-ui); overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; white-space: normal; }
-.dql-tile-menu-anchor { position: absolute; top: 8px; right: 8px; z-index: 6; transition: opacity 120ms ease; }
-.dql-tile-menu-anchor:focus-within { opacity: 1 !important; }
+.dql-tile-menu-anchor { position: absolute; top: 8px; right: 8px; z-index: 6; display: flex; align-items: center; gap: 4px; }
+.dql-tile-menu-more { position: relative; transition: opacity 120ms ease; }
+.dql-tile-menu-more:focus-within { opacity: 1 !important; }
+/* The tile's "Ask": always shown, so readers find the App's Ask AI panel without hovering. */
+.dql-tile-ask { height: 26px; display: inline-flex; align-items: center; gap: 4px; padding: 0 9px; border: 1px solid var(--dql-app-line-2); border-radius: 8px; background: var(--dql-app-surface); color: var(--dql-app-accent); font: 600 12px var(--font-ui); cursor: pointer; }
+.dql-tile-ask:hover, .dql-tile-ask:focus-visible { background: var(--dql-app-accent-soft); border-color: var(--dql-app-accent); }
 .dql-tile-menu-button { width: 28px; height: 28px; border: 0; border-radius: 8px; background: var(--dql-app-surface); color: var(--dql-app-muted); display: grid; place-items: center; cursor: pointer; }
 .dql-tile-menu-button:hover, .dql-tile-menu-button[aria-expanded="true"] { background: var(--dql-app-control); color: var(--dql-app-ink); }
 .dql-tile-menu { position: absolute; top: 32px; right: 0; width: 224px; padding: 6px; display: grid; border: 1px solid var(--dql-app-line-2); border-radius: 8px; background: var(--dql-app-surface); box-shadow: 0 12px 32px rgba(15, 23, 42, 0.16); }

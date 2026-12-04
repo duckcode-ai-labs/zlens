@@ -211,7 +211,7 @@ describe('Parameter filter coverage (F6)', () => {
 describe('Published Dataset filter presentation (APP-066)', () => {
   it('uses settled Dataset runtime scope instead of legacy binding inference', async () => {
     vi.stubGlobal('window', { location: { origin: 'http://localhost' } });
-    const { canAskDatasetChart, dashboardTileFilterNotices } = await import('./DashboardRenderer');
+    const { dashboardTileFilterNotices } = await import('./DashboardRenderer');
     const sourceId = 'app:block:commerce:a04df7dc095ea53854d5';
     const sourceRevision = 'sha256:8d04284976bfc83fb38838aa2cb988bb71430763cb05f1f4e79a4ac52b5ba609';
     const linkedItem = {
@@ -238,9 +238,6 @@ describe('Published Dataset filter presentation (APP-066)', () => {
       activeVariables: { region: ['CA'] },
     });
     expect(linked).toEqual({ unfilteredNotice: null, datasetUnboundNotices: [] });
-    // The filter run still has a real settled Dataset envelope and its
-    // server-issued run id, so the existing Ask affordance stays available.
-    expect(canAskDatasetChart(linkedTile, false, 'app_run_ca', true)).toBe(true);
 
     const excluded = dashboardTileFilterNotices({
       item: {
@@ -301,51 +298,6 @@ describe('App semantic repair approval (AGT-023, UI-018)', () => {
       tiles: [{ tileId: 'semantic-revenue', status: 'ok', tileType: 'semantic' }],
     } as never;
     expect(semanticApprovalState(['semantic-revenue'], unrepairedRun)).toEqual({ ready: true, repairedTileIds: [] });
-  });
-});
-
-describe('Dataset chart answer presentation (APP-066)', () => {
-  it('renders an exact current-chart answer and keeps interaction evidence non-publishable', async () => {
-    vi.stubGlobal('window', { location: { origin: 'http://localhost' } });
-    const { DatasetChartAnswerPanel, datasetChartAnswerRequest } = await import('./AppsView');
-    const onAsk = vi.fn();
-    // The form helper is used by the panel itself, so a caller can vary only
-    // the question — never the selected server-issued chart identity.
-    expect(datasetChartAnswerRequest(
-      { runId: 'app_run_current', tileId: 'monthly-revenue' },
-      '  What was the highest month?  ',
-    )).toEqual({
-      runId: 'app_run_current',
-      tileId: 'monthly-revenue',
-      question: 'What was the highest month?',
-    });
-    const markup = renderToStaticMarkup(createElement(DatasetChartAnswerPanel, {
-      answer: {
-        runId: 'app_run_current', tileId: 'monthly-revenue', state: 'ready',
-        answer: {
-          ok: true,
-          route: 'dataset_chart_answer',
-          answerMode: 'deterministic_context_summary',
-          answer: 'Monthly revenue is a certified Dataset chart. It returned 3 rows; the first row is revenue = 60. Its effective scope is the full Dataset result. Region is explicitly excluded from this tile, so that filter does not narrow these rows. This is a scoped interaction result and cannot be used as App publication evidence.',
-          trustState: 'certified', reviewStatus: 'certified', citations: [{ kind: 'dataset_query', name: 'Orders Dataset' }], followUps: [],
-          decision: { mode: 'answer', reason: 'current result', nextAction: 'rerun', requiresContext: false, usesCertifiedResult: false, confidence: 0.9 },
-          analyticalContext: {
-            version: 1, appId: 'commerce', dashboardId: 'overview', tileId: 'monthly-revenue', runId: 'app_run_current', evidenceScope: 'interaction', snapshotId: 'snapshot', dashboardFingerprint: 'sha256:dashboard',
-            source: { sourceId: 'source.orders', sourceRevision: 'sha256:source', contractFingerprint: 'sha256:contract', lifecycle: 'certified', trust: 'certified', label: 'Orders Dataset' },
-            authoredQueryFingerprint: 'sha256:authored', executionQueryFingerprint: 'sha256:query', filterFingerprint: 'sha256:filter', parameterFingerprint: 'sha256:params', interactionFingerprint: 'sha256:interaction', executionFingerprint: 'sha256:execution', resultFingerprint: 'sha256:result', schemaFingerprint: 'sha256:schema', personaPolicyFingerprint: 'sha256:persona',
-          },
-        },
-      },
-      onAsk,
-      onClose: () => undefined,
-    }));
-    expect(markup).toContain('About this chart');
-    expect(markup).toContain('Region is explicitly excluded');
-    expect(markup).toContain('Scoped interaction evidence');
-    expect(markup).toContain('not publishable');
-    expect(markup).toContain('Orders Dataset');
-    expect(markup).toContain('Ask about this chart');
-    expect(markup).toContain('Deterministic context summary');
   });
 });
 

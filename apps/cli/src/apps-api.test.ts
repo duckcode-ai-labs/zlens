@@ -2034,6 +2034,48 @@ describe('Apps command center API helpers', () => {
     expect(duplicate.draft.revision).toBe(result.draft.revision);
   });
 
+  it('puts an answer added from the App\'s Ask AI panel under the tile it was asked from', () => {
+    const root = createProject();
+    const draft = createStoredAppBuildDraft(root, {
+      name: 'Ask Revenue',
+      goal: 'Track monthly revenue',
+      domain: 'revenue',
+      authoringMode: 'ai',
+      sourcePolicy: 'governed_only',
+    });
+    const first = addAskResultToAppBuildDraft(root, draft.id, {
+      expectedRevision: draft.revision, expectedProposalHash: draft.proposalHash, pageId: draft.pages[0].id,
+      title: 'First note', question: 'First question?', answer: 'First answer.',
+    });
+    const second = addAskResultToAppBuildDraft(root, draft.id, {
+      expectedRevision: first.draft.revision, expectedProposalHash: first.draft.proposalHash, pageId: draft.pages[0].id,
+      title: 'Second note', question: 'Second question?', answer: 'Second answer.',
+    });
+    const before = second.draft.pages[0].layout.items;
+    const anchor = before.find((item) => item.i === first.tileId)!;
+    const below = before.find((item) => item.i === second.tileId)!;
+    expect(below.y).toBeGreaterThanOrEqual(anchor.y + anchor.h);
+
+    const added = addAskResultToAppBuildDraft(root, draft.id, {
+      expectedRevision: second.draft.revision, expectedProposalHash: second.draft.proposalHash, pageId: draft.pages[0].id,
+      title: 'Asked from the first note', question: 'Third question?', answer: 'Third answer.', afterTileId: first.tileId,
+    });
+    const items = added.draft.pages[0].layout.items;
+    const tile = items.find((item) => item.i === added.tileId)!;
+    expect(tile.y).toBe(anchor.y + anchor.h);
+    // The tiles that were below it move down by the new tile's height, so nothing overlaps.
+    expect(items.find((item) => item.i === second.tileId)!.y).toBe(below.y + tile.h);
+    expect(items.find((item) => item.i === first.tileId)!.y).toBe(anchor.y);
+
+    // A tile id the page does not have adds at the end, as before.
+    const fallback = addAskResultToAppBuildDraft(root, draft.id, {
+      expectedRevision: added.draft.revision, expectedProposalHash: added.draft.proposalHash, pageId: draft.pages[0].id,
+      title: 'Elsewhere', question: 'Fourth question?', answer: 'Fourth answer.', afterTileId: 'not-on-this-page',
+    });
+    const last = fallback.draft.pages[0].layout.items.find((item) => item.i === fallback.tileId)!;
+    expect(last.y).toBe(Math.max(...added.draft.pages[0].layout.items.map((item) => item.y + item.h)));
+  });
+
   it('routes Ask new-App creation and result addition through POST App Build endpoints (API-013, UI-005)', async () => {
     const root = createProject();
     writeBlock(root, 'revenue/monthly-revenue.dql', {

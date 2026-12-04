@@ -8881,6 +8881,8 @@ export const api = {
     runId?: string;
     /** `live`: a tile that runs the answer for each reader instead of showing its text. */
     mode?: 'text' | 'live';
+    /** Put the new tile under this tile of the page (the App's "Ask AI" panel), not at the end. */
+    afterTileId?: string;
   }): Promise<{
     ok: true; draft: AppStudioBuildDraft; pageId: string; tileId: string; deduped: boolean;
     /** The answer was saved as a saved query draft, the App's data for this tile. */

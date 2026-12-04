@@ -68,7 +68,9 @@ import { APP_STYLES } from './app-styles';
 import { appHeaderTitle, cleanStakeholderCopy, formatBusinessLabel, tidyTitle } from './app-text';
 import { AiPinsPanel, DraftsPanel, EmptyPanel, NotebookListPanel, PanelCard, SettingsPanel, StatusSeal } from './AppSidePanels';
 import { FollowPageButton } from './FollowPageButton';
-import { AskAboutApp, askAboutAppScopeLine } from './AskAboutApp';
+import { AskAboutApp } from './AskAboutApp';
+import { AppAiPanel } from './AppAiPanel';
+import { APP_TILE_OPEN_EVIDENCE_EVENT, appAiPanelMemoryKey, readAppAiPanelOpen, writeAppAiPanelOpen, type AppAiFocus, type AppAiTileFocus } from './app-ai-focus';
 import { ResearchPanel } from './ResearchPanel';
 import { formatVariableEntryValue, formatVariableValue } from './app-variables';
 import type { AppAnalysisHandoff, AppResearchSeed, CreateInvestigationResult } from './app-research-types';
@@ -302,9 +304,12 @@ export function AppsView(): JSX.Element {
   const [dashboardNavigationStack, setDashboardNavigationStack] = useState<DashboardNavigationEntry[]>([]);
   const [explainOpen, setExplainOpen] = useState(false);
   const [explainExpanded, setExplainExpanded] = useState(false);
+  // Where this person's open/closed choice for the App's "Ask AI" panel is kept (set below, once the person is known).
+  const aiPanelMemoryKeyRef = useRef<string | null>(null);
   const handleExplainChange = useCallback((open: boolean) => {
     setExplainOpen(open);
     if (!open) setExplainExpanded(false);
+    if (aiPanelMemoryKeyRef.current) writeAppAiPanelOpen(appFilterMemoryStorage(), aiPanelMemoryKeyRef.current, open);
   }, []);
   // A read-only page link reads one App: no library, drafts or personas.
   const readOnlyLink = isViewerLink();
@@ -526,6 +531,13 @@ export function AppsView(): JSX.Element {
   // filters are never reopened (and are dropped the moment someone else signs
   // in), so "Opened with your last filters" only ever means this person's.
   const person = useMemo(() => (hostPersonId ? { id: hostPersonId } : null), [hostPersonId]);
+  // The "Ask AI" panel opens as this person left it in this App, and is closed the first time.
+  useEffect(() => {
+    const appId = state.activeAppId;
+    aiPanelMemoryKeyRef.current = appId ? appAiPanelMemoryKey(appId, person) : null;
+    setExplainOpen(appId ? readAppAiPanelOpen(appFilterMemoryStorage(), aiPanelMemoryKeyRef.current!) : false);
+    setExplainExpanded(false);
+  }, [person, state.activeAppId]);
   useEffect(() => {
     const appId = state.activeAppId;
     setDashboardFilterValuesByPage({});
@@ -1808,17 +1820,9 @@ function AppWorkspaceSurface({
         label: pageTrust.allCertified && draftCount === 0 ? allDataCertifiedLabel() : draftCount > 0 && pageTrust.allCertified ? `${pageTrust.text} · ${unpublishedChangesText(draftCount)}` : pageTrust.text,
       }
     : rollup;
-  const [chartAnswer, setChartAnswer] = useState<{
-    runId: string;
-    tileId: string;
-    state: 'loading' | 'ready' | 'error';
-    answer?: Extract<AppAskResponse, { ok: true }>;
-    error?: string;
-  } | null>(null);
-  // The same settled chart can receive more than one question. A slower older
-  // answer must never replace the newer question's answer in this panel.
-  const chartAnswerRequestRef = useRef(0);
   const [askSeed, setAskSeed] = useState<{ text: string; nonce: number } | null>(null);
+  // What the "Ask AI" panel's questions are about: a tile (its "Ask" button) or the page.
+  const [aiFocus, setAiFocus] = useState<AppAiFocus>({ kind: 'page' });
   const [researchSeed, setResearchSeed] = useState<AppResearchSeed | null>(null);
   const [activeInvestigation, setActiveInvestigation] = useState<LocalAppInvestigation | null>(null);
   const [shareStatus, setShareStatus] = useState<'idle' | 'copied' | 'downloaded' | 'ready'>('idle');
@@ -1829,13 +1833,6 @@ function AppWorkspaceSurface({
   const { ready: semanticRunReady, repairedTileIds: repairedSemanticTileIds } = semanticApprovalState(semanticTileIds, dashboardRun);
   const handleDashboardRunChange = useCallback((run: DashboardRunResponse | null) => {
     setDashboardRun(run);
-    // Never display an answer grounded in a previous run as current after a
-    // filter, query, interaction, or source-driven rerun settles.
-    setChartAnswer((current) => {
-      if (current?.runId === run?.runId) return current;
-      chartAnswerRequestRef.current += 1;
-      return null;
-    });
   }, []);
 
   const [filterBusy, setFilterBusy] = useState(false);
@@ -1948,80 +1945,32 @@ function AppWorkspaceSurface({
   const currentPageRunId = dashboardRun && !dashboardRun.partial && dashboardRun.dashboardId === dashboardDoc?.dashboard.id
     ? dashboardRun.runId
     : undefined;
-  const handleAskBlock = useCallback((blockId: string, question: string) => {
-    setSelectedBlockId(blockId);
-    // Stakeholder view: route tile follow-up through the governed agent loop in the
-    // global right rail (deep research, repair, escalation). Build/analyst keeps the
-    // in-app copilot shim.
-    if (!isEditable) {
-      dispatch({
-        type: 'OPEN_GLOBAL_AI',
-        audience: 'stakeholder',
-        context: {
-          title: 'App copilot',
-          scopeHint: tidyTitle(workspaceAppName) ? `Follow up on ${tidyTitle(workspaceAppName)}` : 'Follow up on this tile',
-          selectedObject: { kind: 'block', id: blockId, title: dashboardDoc?.dashboard.metadata.title },
-          workspaceContext: {
-            // Scoped to this App and page like "Ask about this App", focused on the tile.
-            surface: 'apps',
-            appId: workspaceAppId ?? undefined,
-            appName: workspaceAppName ?? undefined,
-            dashboardId: dashboardDoc?.dashboard.id,
-            dashboardTitle: dashboardDoc?.dashboard.metadata.title,
-            dashboardFilters: variables,
-            blockId,
-            ...(currentPageRunId ? { dashboardRunId: currentPageRunId } : {}),
-          },
-          // The app's own suggested questions (uncovered gaps from the AI build).
-          suggestedQuestions: (dashboardDoc?.app as { copilot?: { suggestedQuestions?: string[] } } | undefined)?.copilot?.suggestedQuestions,
-        },
-        autoRun: { text: question, mode: 'auto' },
-      });
-      return;
-    }
+  // A tile's "Ask" button: the "Ask AI" panel, focused on that tile. Nothing is asked until the person asks.
+  const handleAskTile = useCallback((focus: AppAiTileFocus) => {
+    if (focus.blockId) setSelectedBlockId(focus.blockId);
+    setAiFocus(focus);
+    onExplainChange(true);
+  }, [onExplainChange]);
+  // A question about one tile from the page (a chart mark's "Ask AI"): asked in the panel, held to that tile.
+  const handleAskTileQuestion = useCallback((focus: AppAiTileFocus, question: string) => {
+    setAiFocus(focus);
     onExplainChange(true);
     setAskSeed({ text: question, nonce: Date.now() });
-  }, [dispatch, isEditable, workspaceAppId, workspaceAppName, dashboardDoc?.dashboard.id, dashboardDoc?.dashboard.metadata.title, onExplainChange, variables, currentPageRunId]);
+  }, [onExplainChange]);
 
   // "Ask about this App" (HH-16): the whole App, its domain and the filters on
   // screen, through the governed Ask loop (the server scopes it; see
-  // app-copilot-scope). Readers ask in the global rail; authors in App AI.
+  // app-copilot-scope), asked in the App's "Ask AI" panel with the page in focus.
   const handleAskApp = useCallback(async (question: string) => {
-    if (isEditable) {
-      onExplainChange(true);
-      setAskSeed({ text: question, nonce: Date.now() });
-      return;
-    }
     // After a filter change re-ran only the linked tiles, the whole page runs
     // once so Ask reads every tile's current result (round 3).
-    let pageRunId = currentPageRunId;
-    if (!pageRunId && dashboardRun?.partial && ensureSettledRunRef.current) {
-      const full = await ensureSettledRunRef.current();
-      if (full && !full.partial && !full.stale) pageRunId = full.runId;
+    if (!currentPageRunId && dashboardRun?.partial && ensureSettledRunRef.current) {
+      await ensureSettledRunRef.current();
     }
-    const appTitle = tidyTitle(workspaceAppName) || 'this App';
-    dispatch({
-      type: 'OPEN_GLOBAL_AI',
-      audience: 'stakeholder',
-      context: {
-        title: `Ask about ${appTitle}`,
-        scopeHint: askAboutAppScopeLine(appTitle, dashboardDoc?.dashboard.metadata.title),
-        selectedObject: { kind: 'app', id: workspaceAppId ?? undefined, title: appTitle },
-        workspaceContext: {
-          surface: 'apps',
-          appId: workspaceAppId ?? undefined,
-          appName: workspaceAppName ?? undefined,
-          dashboardId: dashboardDoc?.dashboard.id,
-          dashboardTitle: dashboardDoc?.dashboard.metadata.title,
-          dashboardFilters: variables,
-          // The page run on screen: the server answers from its own evidence of it, never from browser rows.
-          ...(pageRunId ? { dashboardRunId: pageRunId } : {}),
-        },
-        suggestedQuestions: (dashboardDoc?.app as { copilot?: { suggestedQuestions?: string[] } } | undefined)?.copilot?.suggestedQuestions,
-      },
-      autoRun: { text: question, mode: 'ask' },
-    });
-  }, [dispatch, isEditable, onExplainChange, workspaceAppId, workspaceAppName, dashboardDoc, variables, currentPageRunId, dashboardRun?.partial]);
+    setAiFocus({ kind: 'page' });
+    onExplainChange(true);
+    setAskSeed({ text: question, nonce: Date.now() });
+  }, [onExplainChange, currentPageRunId, dashboardRun?.partial]);
   // A whole-page run on demand (DashboardRenderer hands it over).
   const ensureSettledRunRef = useRef<(() => Promise<DashboardRunResponse | null>) | null>(null);
   const registerSettledRun = useCallback((ensure: () => Promise<DashboardRunResponse | null>) => { ensureSettledRunRef.current = ensure; }, []);
@@ -2034,36 +1983,6 @@ function AppWorkspaceSurface({
     }),
     ...viewerFilters.map((filter) => ({ label: formatBusinessLabel(filter.column), value: filter.values.join(', ').slice(0, 80) })),
   ], [dashboardFilters, dashboardFilterValues, viewerFilters]);
-
-  const handleAskChart = useCallback(async ({ tileId, runId, question }: { tileId: string; runId: string; question: string }) => {
-    if (!workspaceAppId || !dashboardDoc) return;
-    const requestToken = chartAnswerRequestRef.current + 1;
-    chartAnswerRequestRef.current = requestToken;
-    setChartAnswer({ runId, tileId, state: 'loading' });
-    try {
-      const response = await api.askApp(workspaceAppId, {
-        question,
-        dashboardId: dashboardDoc.dashboard.id,
-        tileId,
-        runId,
-      });
-      setChartAnswer((current) => {
-        // A late response cannot overwrite a newer question, dashboard run,
-        // or an answer panel that has since been closed.
-        if (chartAnswerRequestRef.current !== requestToken
-          || !current || current.runId !== runId || current.tileId !== tileId) return current;
-        return response.ok
-          ? { ...current, state: 'ready', answer: response }
-          : { ...current, state: 'error', error: response.error };
-      });
-    } catch (error) {
-      setChartAnswer((current) => {
-        if (chartAnswerRequestRef.current !== requestToken
-          || !current || current.runId !== runId || current.tileId !== tileId) return current;
-        return { ...current, state: 'error', error: error instanceof Error ? error.message : String(error) };
-      });
-    }
-  }, [workspaceAppId, dashboardDoc]);
 
   useEffect(() => {
     if (isEditable) return;
@@ -2083,12 +2002,17 @@ function AppWorkspaceSurface({
   }, [dashboardBlockIds, dashboardBlockKey, selectedBlockId]);
   useEffect(() => {
     setDashboardRun(null);
-    setChartAnswer(null);
     setActiveInvestigation(null);
+    setAiFocus({ kind: 'page' });
   }, [workspaceAppId, dashboardDoc?.dashboard.id]);
+  // One panel on an App page: the shell's own AI rail is not opened beside it.
+  useEffect(() => { dispatch({ type: 'CLOSE_GLOBAL_AI' }); }, [dispatch]);
   // A read-only link does not ask the owner's AI provider anything.
   const copilotAvailable = appCopilotAvailable({ readOnlyLink, hasApp: Boolean(workspaceAppId && dashboardDoc), section, aiConnected });
-  const copilotVisible = copilotAvailable && explainOpen;
+  // Without an AI provider the panel still opens from a tile's "Ask", for the answers that need none.
+  const tileAskAvailable = appCopilotAvailable({ readOnlyLink, hasApp: Boolean(workspaceAppId && dashboardDoc), section });
+  const copilotVisible = explainOpen && (copilotAvailable || (tileAskAvailable && aiFocus.kind === 'tile'));
+  const appAuthor = canWriteApp && !readerOnly && !readOnlyLink;
   const markAction = (status: 'copied' | 'downloaded' | 'ready') => {
     setShareStatus(status);
     if (status !== 'ready') window.setTimeout(() => setShareStatus('idle'), 1800);
@@ -2284,6 +2208,21 @@ function AppWorkspaceSurface({
               {promoteMessage}
             </div>
           ) : null}
+          {copilotAvailable ? (
+            <button
+              type="button"
+              className={`dql-apps-btn dql-apps-btn-line dql-app-ask-ai-button ${copilotVisible ? 'on' : ''}`}
+              aria-pressed={copilotVisible}
+              title={copilotVisible ? 'Close Ask AI' : 'Ask AI about this page and its tiles'}
+              onClick={() => {
+                if (copilotVisible) { onExplainChange(false); return; }
+                setAiFocus({ kind: 'page' });
+                onExplainChange(true);
+              }}
+            >
+              <Sparkles size={14} aria-hidden="true" /> Ask AI
+            </button>
+          ) : null}
         </div>
       </div>
 
@@ -2344,16 +2283,6 @@ function AppWorkspaceSurface({
                 onOpen={onOpenDashboard}
                 onAdd={onAddPage}
               />
-            ) : null}
-            {copilotAvailable ? (
-              <button
-                type="button"
-                className={`dql-apps-btn dql-apps-btn-line dql-apps-btn-icon ${explainOpen ? 'on' : ''}`}
-                title={explainOpen ? 'Hide AI copilot' : 'Show AI copilot'}
-                onClick={() => onExplainChange(!explainOpen)}
-              >
-                <Bot size={15} />
-              </button>
             ) : null}
             {onDashboards && !readOnlyLink ? (
               <>
@@ -2531,8 +2460,9 @@ function AppWorkspaceSurface({
                   viewerFilters={viewerFilters}
                   selectedBlockId={selectedBlockId}
                   onBlockFocus={setSelectedBlockId}
-                  {...(aiConnected === false ? {} : { onAskBlock: handleAskBlock })}
-                  onAskChart={handleAskChart}
+                  {...(tileAskAvailable ? { onAskTile: handleAskTile } : {})}
+                  {...(copilotAvailable ? { onAskTileQuestion: handleAskTileQuestion } : {})}
+                  focusedTileId={copilotVisible && aiFocus.kind === 'tile' ? aiFocus.tileId : null}
                   onSettledRunProvider={registerSettledRun}
                   onOpenLineageNode={onOpenLineageNode}
                   copilotOpen={explainOpen}
@@ -2542,20 +2472,6 @@ function AppWorkspaceSurface({
                   onTrustChange={setPageTrust}
                   onNavigateDashboard={onNavigateDashboard}
                 />
-                {chartAnswer ? (
-                  <DatasetChartAnswerPanel
-                    answer={chartAnswer}
-                    onAsk={(question) => void handleAskChart({
-                      tileId: chartAnswer.tileId,
-                      runId: chartAnswer.runId,
-                      question,
-                    })}
-                    onClose={() => {
-                      chartAnswerRequestRef.current += 1;
-                      setChartAnswer(null);
-                    }}
-                  />
-                ) : null}
               </>
             ) : section === 'notebooks' ? (
               <NotebookListPanel appDoc={appDoc} />
@@ -2590,20 +2506,28 @@ function AppWorkspaceSurface({
               <EmptyPanel title="No dashboard page selected." detail="Choose a dashboard page or add one in Build mode." />
             )}
           </div>
-          {copilotVisible ? (
-            <UnifiedAppAiPanel
-              app={app}
-              appDoc={appDoc}
-              dashboardDoc={dashboardDoc}
-              dashboardRun={dashboardRun}
-              variables={variables}
-              selectedBlockId={selectedBlockId}
-              askSeed={askSeed}
+          {copilotVisible && workspaceAppId && dashboardDoc ? (
+            <AppAiPanel
               themeMode={themeMode}
+              appId={workspaceAppId}
+              appName={tidyTitle(app?.name ?? appDoc?.app.name ?? workspaceAppName) || 'App'}
+              {...((app?.domain ?? appDoc?.app.domain) ? { appDomain: app?.domain ?? appDoc?.app.domain } : {})}
+              {...((app?.description ?? appDoc?.app.description) ? { appDescription: app?.description ?? appDoc?.app.description } : {})}
+              dashboardId={dashboardDoc.dashboard.id}
+              dashboardTitle={tidyTitle(dashboardDoc.dashboard.metadata.title) || 'Page'}
+              {...(dashboardDoc.dashboard.metadata.description ? { dashboardDescription: dashboardDoc.dashboard.metadata.description } : {})}
+              variables={variables}
+              {...(currentPageRunId ? { pageRunId: currentPageRunId } : {})}
+              focus={aiFocus}
+              onFocusPage={() => setAiFocus({ kind: 'page' })}
+              seed={askSeed}
+              {...(aiConnected !== undefined ? { aiConnected } : {})}
+              author={appAuthor}
               expanded={explainExpanded}
               onToggleExpanded={() => onExplainExpandedChange(!explainExpanded)}
               onClose={() => onExplainChange(false)}
               onOpenApp={onOpenApp}
+              onHowComputed={(tileId) => window.dispatchEvent(new CustomEvent(APP_TILE_OPEN_EVIDENCE_EVENT, { detail: tileId }))}
             />
           ) : null}
         </div>
@@ -2754,124 +2678,6 @@ function DashboardPagePicker({
   );
 }
 
-function UnifiedAppAiPanel({
-  app,
-  appDoc,
-  dashboardDoc,
-  dashboardRun,
-  variables,
-  selectedBlockId,
-  askSeed,
-  themeMode,
-  expanded,
-  onToggleExpanded,
-  onClose,
-  onOpenApp,
-}: {
-  app: AppSummary | null;
-  appDoc: AppDocumentSummary | null;
-  dashboardDoc: DashboardDocumentResponse | null;
-  dashboardRun: DashboardRunResponse | null;
-  variables: Record<string, unknown>;
-  selectedBlockId: string | null;
-  askSeed?: { text: string; nonce: number } | null;
-  themeMode: ThemeMode;
-  expanded: boolean;
-  onToggleExpanded: () => void;
-  onClose: () => void;
-  onOpenApp: (appId: string, dashboardId?: string, draftId?: string) => void;
-}) {
-  const t = themes[themeMode];
-  const dashboard = dashboardDoc?.dashboard ?? null;
-  const blockTiles = useMemo(() => getCopilotBlockTiles(dashboard, dashboardRun), [dashboard, dashboardRun]);
-  const selectedBlock = blockTiles.find((item) => item.blockId === selectedBlockId) ?? null;
-  const selectedTileRun = selectedBlock
-    ? dashboardRun?.tiles.find((tile) => tile.tileId === selectedBlock.tileId || tile.blockId === selectedBlock.blockId)
-    : null;
-  const appId = app?.id ?? appDoc?.app.id ?? 'app';
-  const dashboardId = dashboard?.id ?? 'dashboard';
-  const agentThread = usePersistedAgentThreadId(`app:${appId}:${dashboardId}`);
-  const [appAiRunning, setAppAiRunning] = useState(false);
-  const appTitle = formatBusinessLabel(app?.name ?? appDoc?.app.name ?? dashboard?.metadata.title ?? 'App workspace');
-  const dashboardTitle = formatBusinessLabel(dashboard?.metadata.title ?? 'Dashboard');
-  const scopeHint = selectedBlock
-    ? `Focused on ${formatBusinessLabel(selectedBlock.title)} in ${dashboardTitle}`
-    : `Scoped to ${dashboardTitle}`;
-  const selectedObject = selectedBlock
-    ? { kind: 'block' as const, id: selectedBlock.blockId, title: selectedBlock.title }
-    : dashboard
-      ? { kind: 'dashboard' as const, id: dashboard.id, title: dashboard.metadata.title }
-      : { kind: 'app' as const, id: appId, title: appTitle };
-  const workspaceContext = useMemo(() => ({
-    surface: 'apps',
-    appId,
-    appName: app?.name ?? appDoc?.app.name,
-    appDomain: app?.domain ?? appDoc?.app.domain,
-    appDescription: app?.description ?? appDoc?.app.description,
-    dashboardId: dashboard?.id,
-    dashboardTitle: dashboard?.metadata.title,
-    dashboardDescription: dashboard?.metadata.description,
-    dashboardFilters: variables,
-    ...(dashboardRun && !dashboardRun.partial && dashboardRun.dashboardId === dashboard?.id ? { dashboardRunId: dashboardRun.runId } : {}),
-    selectedBlock: selectedBlock ? {
-      blockId: selectedBlock.blockId,
-      tileId: selectedBlock.tileId,
-      title: selectedBlock.title,
-      visualization: selectedBlock.viz,
-      status: selectedTileRun?.status,
-      certificationStatus: selectedTileRun?.certificationStatus,
-      rowCount: selectedTileRun?.result?.rowCount,
-      columns: selectedTileRun?.result?.columns?.slice(0, 12),
-      sampleRows: sampleDashboardRows(selectedTileRun?.result?.rows, selectedTileRun?.result?.columns),
-    } : undefined,
-  }), [app, appDoc, appId, dashboard, dashboardRun, selectedBlock, selectedTileRun, variables]);
-
-  return (
-    <AiSidePanel
-      t={t}
-      title="App AI"
-      subtitle={appTitle}
-      expanded={expanded}
-      onToggleExpanded={onToggleExpanded}
-      resizable
-      minResizeWidth={390}
-      maxResizeWidth={1200}
-      fitViewportHeight
-      heightResizable
-      minResizeHeight={520}
-      onClose={onClose}
-      onNewChat={agentThread.resetThreadId}
-      running={appAiRunning}
-      ariaLabel="App AI"
-      className="dql-app-explain-panel dql-app-assistant-panel"
-    >
-      <Suspense fallback={<div style={{ padding: 16, fontSize: 12, color: t.textSecondary }}>Loading App AI…</div>}>
-        <UnifiedAgentRunPanel
-          key={`${appId}:${dashboardId}`}
-          themeMode={themeMode}
-          title="App AI"
-          scopeHint={scopeHint}
-          audience="stakeholder"
-          selectedObject={selectedObject}
-          workspaceContext={workspaceContext}
-          initialMode="auto"
-          autoRun={askSeed?.text ? { text: askSeed.text, mode: 'ask', nonce: askSeed.nonce } : undefined}
-          threadId={agentThread.threadId}
-          onThreadIdChange={agentThread.onThreadIdChange}
-          onRunningChange={setAppAiRunning}
-          onOpenApp={onOpenApp}
-          answerFirstCards
-          examplePrompts={[
-            { label: 'Explain this dashboard', prompt: 'Explain the most important business story in this dashboard and what action it suggests.' },
-            { label: 'Find the main driver', prompt: 'What is the main driver behind the current result? Use the active app filters and governed evidence.' },
-            { label: 'Check this result', prompt: 'Validate the current result against its certified saved query, semantic definitions, and lineage.' },
-          ]}
-        />
-      </Suspense>
-    </AiSidePanel>
-  );
-}
-
 function getDashboardItemBlockId(item: DashboardDocumentResponse['dashboard']['layout']['items'][number]): string | null {
   if (!item.block) return null;
   return 'blockId' in item.block ? item.block.blockId ?? null : item.block.ref ?? null;
@@ -3000,12 +2806,6 @@ function copilotBlockTileScore(
   if (String(item.trustState ?? item.display?.trustState ?? '').toLowerCase() === 'certified') score += 3000;
   if (/codex\s+e2e|test|pasted/i.test(String(item.title ?? ''))) score -= 6000;
   return score;
-}
-
-function sampleDashboardRows(rows?: Array<Record<string, unknown>>, columns?: string[]): Array<Record<string, unknown>> | undefined {
-  if (!Array.isArray(rows) || rows.length === 0) return undefined;
-  const selectedColumns = Array.isArray(columns) && columns.length > 0 ? columns.slice(0, 8) : Object.keys(rows[0] ?? {}).slice(0, 8);
-  return rows.slice(0, 5).map((row) => Object.fromEntries(selectedColumns.map((column) => [column, row[column]])));
 }
 
 function formatCopilotRouteLabel(route: AppCopilotRoute): string {
@@ -3154,110 +2954,6 @@ function AddPageDialog({
         </div>
       </div>
     </div>
-  );
-}
-
-/**
- * Keep the form's selected run and tile server-issued. The free-form question
- * can change, but the panel cannot retarget a request to another chart.
- */
-export function datasetChartAnswerRequest(
-  answer: { runId: string; tileId: string },
-  question: string,
-): { runId: string; tileId: string; question: string } | null {
-  const normalized = question.trim();
-  return normalized ? { runId: answer.runId, tileId: answer.tileId, question: normalized } : null;
-}
-
-/**
- * This deliberately small panel is fed only by the Dataset chart-answer
- * endpoint. It does not turn displayed rows into generic Ask context or reuse
- * an answer after the renderer reports a different run id.
- */
-export function DatasetChartAnswerPanel({
-  answer,
-  onClose,
-  onAsk,
-}: {
-  answer: {
-    runId: string;
-    tileId: string;
-    state: 'loading' | 'ready' | 'error';
-    answer?: Extract<AppAskResponse, { ok: true }>;
-    error?: string;
-  };
-  onClose: () => void;
-  onAsk?: (question: string) => void;
-}) {
-  const context = answer.answer?.analyticalContext;
-  const [question, setQuestion] = useState('');
-  const request = datasetChartAnswerRequest(answer, question);
-  return (
-    <section
-      aria-live="polite"
-      aria-label="Chart answer"
-      style={{
-        marginTop: 12,
-        border: '1px solid var(--border-default, var(--border-color, rgba(0,0,0,0.12)))',
-        background: 'var(--bg-1, var(--dql-app-surface, rgba(0,0,0,0.02)))',
-        borderRadius: 10,
-        padding: 14,
-        display: 'grid',
-        gap: 8,
-      }}
-    >
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
-        <strong>About this chart</strong>
-        <button type="button" className="dql-apps-btn dql-apps-btn-line" onClick={onClose}>Close</button>
-      </div>
-      {answer.state === 'loading' ? <span>Checking the current result…</span> : null}
-      {answer.state === 'error' ? <div role="alert">{answer.error}</div> : null}
-      {answer.state === 'ready' && answer.answer ? (
-        <>
-          <p style={{ margin: 0, lineHeight: 1.55 }}>{answer.answer.answer}</p>
-          <small style={{ color: 'var(--text-secondary, var(--dql-app-text-muted, #64748b))' }}>
-            {context?.evidenceScope === 'interaction'
-              ? 'Scoped interaction evidence · not publishable'
-              : context?.evidenceScope === 'incomplete'
-                ? 'Current tile evidence · page preview incomplete'
-                : 'Current full-dashboard evidence'}
-            {context?.source.label ? ` · ${context.source.label}` : ''}
-            {context?.source.trust ? ` · ${context.source.trust}` : ''}
-          </small>
-          {answer.answer.answerMode === 'deterministic_context_summary' ? (
-            <small style={{ color: 'var(--text-secondary, var(--dql-app-text-muted, #64748b))' }}>
-              Deterministic context summary · no configured AI provider
-            </small>
-          ) : null}
-        </>
-      ) : null}
-      <form
-        onSubmit={(event) => {
-          event.preventDefault();
-          if (request && answer.state !== 'loading') onAsk?.(request.question);
-        }}
-        style={{ display: 'flex', gap: 8, alignItems: 'center' }}
-      >
-        <label style={{ display: 'grid', gap: 4, flex: 1 }}>
-          <span className="sr-only">Ask about this chart</span>
-          <input
-            aria-label="Ask about this chart"
-            type="text"
-            value={question}
-            onChange={(event) => setQuestion(event.target.value)}
-            placeholder="Ask about this chart"
-            disabled={answer.state === 'loading' || !onAsk}
-          />
-        </label>
-        <button
-          type="submit"
-          className="dql-apps-btn dql-apps-btn-primary"
-          disabled={!request || answer.state === 'loading' || !onAsk}
-        >
-          Ask
-        </button>
-      </form>
-    </section>
   );
 }
 

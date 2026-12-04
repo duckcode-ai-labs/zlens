@@ -8172,6 +8172,8 @@ export interface AppBuildAskResultInput {
   runId?: string;
   /** `live`: a tile that runs the answer's SQL for each reader, instead of its text. */
   mode?: 'text' | 'live';
+  /** Put the new tile under this tile of the page (the App's "Ask AI" panel: the tile in focus), not at the end. */
+  afterTileId?: string;
 }
 
 export interface AskAnswerSavedQueryInput {
@@ -8528,6 +8530,15 @@ export function addAskResultToAppBuildDraft(
     };
   }
 
+  // Under the tile the answer was asked from: the tiles below it move down to make room.
+  const anchor = cleanString(input.afterTileId) ? page.layout.items.find((candidate) => candidate.i === cleanString(input.afterTileId)) : undefined;
+  if (anchor) {
+    const y = anchor.y + anchor.h;
+    for (const other of page.layout.items) {
+      if (other.y >= y) operations.push({ type: 'update_tile', pageId: page.id, tileId: other.i, patch: { y: other.y + tile.h } });
+    }
+    tile = { ...tile, x: tile.w >= 12 ? 0 : Math.min(anchor.x, 12 - tile.w), y };
+  }
   operations.push({ type: 'add_tile', pageId: page.id, tile });
   try {
     const next = applyAppBuildDraftOperations(draft, draft.revision, operations);
