@@ -308,6 +308,10 @@ describe('checking a moved report, with the switch on', () => {
     const { call } = await serve(root, { checkRelease: true });
     const run = await bringInTiles(call);
     expect((await call('GET', '/api/check-release/runs')).body.runs).toEqual([expect.objectContaining({ id: run.id, report: 'Sales review', tool: 'tableau', tiles: 6, exports: 0 })]);
+    // A page on the Snowflake ingress asks for a long request: a quick answer comes back as it is.
+    const asked = await call('GET', `/api/check-release/runs/${run.id}`, undefined, { Prefer: 'respond-async, wait=20' });
+    expect(asked.status).toBe(200);
+    expect(asked.body.run.id).toBe(run.id);
     expect((await call('GET', '/api/check-release/runs/chk_0000000000000000')).status).toBe(404);
     expect((await call('GET', '/api/check-release/runs/../../etc')).status).toBeGreaterThanOrEqual(400);
     expect((await call('POST', '/api/check-release/runs', { report: 'x', tool: 'looker', tiles: [] })).body.error).toContain('tableau or powerbi');

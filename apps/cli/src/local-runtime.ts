@@ -20039,7 +20039,9 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
     // with its exports, the matches certified, the page built. Without the switch these paths fall through to the
     // answer any unknown path gets (route-actions: dataset.author, dataset.certify, app.author).
     if (checkRelease && (path === '/api/check-release' || path.startsWith('/api/check-release/'))) {
-      const answer = await routeCheckRelease({ method: req.method ?? 'GET', path, body: () => readJSON(req, 70 * 1024 * 1024) }, {
+      // Comparing many exports, or certifying many tiles, can outlast the Snowflake ingress's 90 s: a page that asks
+      // for it is answered as a long request it polls (long-request.ts).
+      await answerLongRequest(req, res as unknown as ServerResponse, async () => (await routeCheckRelease({ method: req.method ?? 'GET', path, body: () => readJSON(req, 70 * 1024 * 1024) }, {
         projectRoot,
         person: () => {
           const owner = currentRecordOwner();
@@ -20066,12 +20068,8 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
           scheduleProjectRefresh('check-release-certify');
         },
         pageBuilt: () => refreshLocalMetadataCatalog(projectRoot),
-      });
-      if (answer) {
-        res.writeHead(answer.status, { 'Content-Type': 'application/json; charset=utf-8' });
-        res.end(serializeJSON(answer.body));
-        return;
-      }
+      })) ?? { status: 404, body: { error: 'Not found.' } }, { serialize: serializeJSON });
+      return;
     }
 
     // Comparing an old report's export with ZLens's own table. Comparing reads
