@@ -84,4 +84,12 @@ describe('columns whose names differ', () => {
     expect(page).toMatch(/row\.suggested \? \(\s*held \?/);
     expect(page).toContain('data-testid="check-release-compare-again"');
   });
+
+  it('replaces the compared file line after Compare again, so the list above the checklist does not contradict it', () => {
+    const page = read('./CheckReleasePage.tsx');
+    // The results list lives in the check view; Compare again merges its answer in by file name.
+    expect(page).toMatch(/onResults=\{\(next\) => showResults\(next, false\)\}/);
+    expect(page).toMatch(/onSent\(\[next\]\);\s*onResults\(answer\.results\);/);
+    expect(page).toMatch(/next\.find\(\(result\) => result\.fileName === item\.fileName\) \?\? item/);
+  });
 });

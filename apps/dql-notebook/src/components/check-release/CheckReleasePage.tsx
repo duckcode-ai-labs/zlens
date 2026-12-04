@@ -208,6 +208,12 @@ function CheckView({ t, run, notes = [], onChange, onBack }: { t: Theme; run: Ch
   const words = toolWords(run.tool);
   const [held, setHeld] = useState<HeldExports>({});
   const hold = (files: ExportToCompare[]) => setHeld((current) => ({ ...current, ...Object.fromEntries(files.map((file) => [file.name, file])) }));
+  // What the last compare said per file. Compare again replaces its file's line, so the list never contradicts the checklist.
+  const [results, setResults] = useState<CompareResult[] | null>(null);
+  const showResults = (next: CompareResult[] | null, replace = true) => setResults((current) => (replace || !current || !next ? next : [
+    ...current.map((item) => next.find((result) => result.fileName === item.fileName) ?? item),
+    ...next.filter((result) => !current.some((item) => item.fileName === result.fileName)),
+  ]));
   return (
     <div style={{ display: 'grid', gap: 16 }}>
       <button type="button" onClick={onBack} style={{ ...linkButton(t), display: 'inline-flex', alignItems: 'center', gap: 5, justifySelf: 'start', textDecoration: 'none' }}>
@@ -218,8 +224,8 @@ function CheckView({ t, run, notes = [], onChange, onBack }: { t: Theme; run: Ch
         <span style={muted(t)}>{words.tool} · {plural(run.rows.length, 'tile')}</span>
       </header>
       {notes.length ? <Notice t={t} tone="warning">{notes.join(' ')}</Notice> : null}
-      <Exports t={t} run={run} onChange={onChange} onSent={hold} />
-      <Checklist t={t} run={run} onChange={onChange} held={held} onSent={hold} />
+      <Exports t={t} run={run} onChange={onChange} onSent={hold} results={results} onResults={(next) => showResults(next)} />
+      <Checklist t={t} run={run} onChange={onChange} held={held} onSent={hold} onResults={(next) => showResults(next, false)} />
       <PageStep t={t} run={run} onChange={onChange} />
     </div>
   );
@@ -251,13 +257,19 @@ interface SharedForm {
   refreshedAt: string;
 }
 
-function Exports({ t, run, onChange, onSent }: { t: Theme; run: CheckChecklist; onChange: (run: CheckChecklist) => void; onSent: (files: ExportToCompare[]) => void }): JSX.Element {
+function Exports({ t, run, onChange, onSent, results, onResults }: {
+  t: Theme;
+  run: CheckChecklist;
+  onChange: (run: CheckChecklist) => void;
+  onSent: (files: ExportToCompare[]) => void;
+  results: CompareResult[] | null;
+  onResults: (results: CompareResult[] | null) => void;
+}): JSX.Element {
   const words = toolWords(run.tool);
   const [picked, setPicked] = useState<PickedExport[]>([]);
   const [shared, setShared] = useState<SharedForm>({ signedInAs: '', filters: '', exportedAt: '', refreshedAt: '' });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [results, setResults] = useState<CompareResult[] | null>(null);
   const forms: ExportForm[] = picked.map((item) => ({
     tool: run.tool,
     sheet: item.sheet.trim(),
@@ -276,7 +288,7 @@ function Exports({ t, run, onChange, onSent }: { t: Theme; run: CheckChecklist; 
       const files: ExportToCompare[] = await Promise.all(picked.map(async (item, index) => ({ ...(await fileAsUpload(item.file)), form: forms[index]!, ...columnsOf(item) })));
       const answer = await checkReleaseApi.compare(run.id, files);
       onSent(files);
-      setResults(answer.results);
+      onResults(answer.results);
       setPicked([]);
       onChange(answer.run);
     } catch (failure) {
@@ -300,7 +312,7 @@ function Exports({ t, run, onChange, onSent }: { t: Theme; run: CheckChecklist; 
           onChange={(event) => {
             const files = Array.from(event.target.files ?? []);
             setPicked((current) => [...current, ...files.map((file) => ({ file, sheet: sheetFromFileName(file.name), parameters: '', tileAppliesFilters: false, pairs: '', keys: '' }))]);
-            setResults(null);
+            onResults(null);
             event.target.value = '';
           }}
         />
@@ -380,7 +392,14 @@ function Exports({ t, run, onChange, onSent }: { t: Theme; run: CheckChecklist; 
 
 // ── Checklist ──────────────────────────────────────────────────────────────
 
-function Checklist({ t, run, onChange, held, onSent }: { t: Theme; run: CheckChecklist; onChange: (run: CheckChecklist) => void; held: HeldExports; onSent: (files: ExportToCompare[]) => void }): JSX.Element {
+function Checklist({ t, run, onChange, held, onSent, onResults }: {
+  t: Theme;
+  run: CheckChecklist;
+  onChange: (run: CheckChecklist) => void;
+  held: HeldExports;
+  onSent: (files: ExportToCompare[]) => void;
+  onResults: (results: CompareResult[]) => void;
+}): JSX.Element {
   const [again, setAgain] = useState<string | null>(null);
   /** The same file, compared again with what the comparison suggested, added to what the person had said. */
   const compareAgain = async (row: ChecklistRow) => {
@@ -394,6 +413,7 @@ function Checklist({ t, run, onChange, held, onSent }: { t: Theme; run: CheckChe
     try {
       const answer = await checkReleaseApi.compare(run.id, [next]);
       onSent([next]);
+      onResults(answer.results);
       onChange(answer.run);
     } catch (failure) {
       setError(message(failure));
