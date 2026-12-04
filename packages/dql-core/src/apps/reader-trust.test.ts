@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { CHECKED_TILE_DRAFT_DETAIL, DIFFERS_SINCE_CERTIFIED, DIFFERS_SINCE_CERTIFIED_SHORT, DRAFT_NOT_CHECKED, NOT_CERTIFIED_YET, isReportCheckTile, isReportVisualTile, READER_TRUST_LABELS, appTrustSummary, certifiedByAcross, changedSinceCertifiedDetail, checkedNotCertifiedDetail, differsSinceCertifiedWarning, readerTrustCounts, certifiedByLabel, certifiedDateLabel, certifierDisplayName, plainCertificationChecks, readerTileTrust, readerTrustSummary } from './reader-trust.js';
+import { CHECKED_TILE_DRAFT_DETAIL, checkedTileDraftDetail, DIFFERS_SINCE_CERTIFIED, DIFFERS_SINCE_CERTIFIED_SHORT, DRAFT_NOT_CHECKED, NOT_CERTIFIED_YET, isReportCheckTile, isReportVisualTile, READER_TRUST_LABELS, appTrustSummary, certifiedByAcross, changedSinceCertifiedDetail, checkedNotCertifiedDetail, differsSinceCertifiedWarning, readerTrustCounts, certifiedByLabel, certifiedDateLabel, certifierDisplayName, plainCertificationChecks, readerTileTrust, readerTrustSummary } from './reader-trust.js';
 
 describe('shared reader trust (RFC 0008 steps 6 and 10)', () => {
   it('gives the server and the reader one answer for the same run tile', () => {
@@ -199,5 +199,9 @@ describe('shared reader trust (RFC 0008 steps 6 and 10)', () => {
     expect(readerTileTrust(checked, { status: 'ok', certificationStatus: 'certified' })).toMatchObject({ state: 'certified', label: 'Certified' });
     expect(readerTileTrust(checked, { status: 'ok', certificationStatus: 'draft', certification: { at: '2026-12-04T10:00:00.000Z' } })?.label).toBe(NOT_CERTIFIED_YET);
     expect(isReportCheckTile({ sourceEvidence: [{ kind: 'report_visual' }] })).toBe(false);
+    // With what its check found when the page was built, the tile says that too.
+    const differs = { block: { blockId: 'Orders By Region' }, sourceEvidence: [{ kind: 'report_check', reason: 'Not certified: 4 values of 4 differ from the Tableau export. Largest: East, Orders: the export says 10, ZLens 8; ZLens is 2 lower (20%).' }] };
+    expect(readerTileTrust(differs, { status: 'ok', certificationStatus: 'draft' })?.detail).toBe(`${CHECKED_TILE_DRAFT_DETAIL} When the page was built: 4 values of 4 differ from the Tableau export. Largest: East, Orders: the export says 10, ZLens 8; ZLens is 2 lower (20%).`);
+    expect(checkedTileDraftDetail({ sourceEvidence: [{ kind: 'report_check', reason: 'Not certified: no export was compared with it' }] })).toBe(`${CHECKED_TILE_DRAFT_DETAIL} When the page was built: No export was compared with it.`);
   });
 });
