@@ -97,6 +97,18 @@ describe('reading an export', () => {
     expect(lineItems.rows).toEqual([['911395']]);
   });
 
+  it('reads a one-column Tableau crosstab whose number is grouped as one column, and a title above a tab table', () => {
+    const total = readExport(utf16('Total Revenue\r\n2,412.3\r\n'), 'Total Revenue.csv');
+    expect(total.headers).toEqual(['Total Revenue']);
+    expect(total.rows).toEqual([['2,412.3']]);
+    expect(total.tool).toBe('tableau');
+    const titled = readExport(utf16('Sales review\nRegion\tRevenue\nEast\t1,200.50\n'), 'Sales review.csv');
+    expect(titled.headers).toEqual(['Region', 'Revenue']);
+    expect(titled.rows).toEqual([['East', '1,200.50']]);
+    // A UTF-8 file with no separator on its first line still falls back to a comma, as before.
+    expect(readExport(Buffer.from('Sales review\nRegion,Revenue\nEast,1200.50\n'), 'a.csv').headers).toEqual(['Region', 'Revenue']);
+  });
+
   it('keeps every Applied filters line', () => {
     const table = readExport(Buffer.from('Applied filters: Region is East\nApplied filters: Year is 2026\nRegion,Sales\nEast,1\n'), 'a.csv');
     expect(table.appliedFilters).toBe('Region is East; Year is 2026');
