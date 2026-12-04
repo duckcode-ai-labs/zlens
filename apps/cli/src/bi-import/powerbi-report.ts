@@ -1,4 +1,6 @@
-import { readPowerBiReportDefinition, readPowerBiReportLayout } from './powerbi.js';
+import { extractPowerBiModel, readPowerBiReportDefinition, readPowerBiReportLayout } from './powerbi.js';
+import { readPowerBiDataModel } from './powerbi-datamodel.js';
+import type { BiReadOptions } from './powerbi-whole-report.js';
 import type {
   BiLiteral,
   BiReport,
@@ -690,8 +692,12 @@ const MODEL_NOT_READ = 'A .pbix keeps its model compressed, so ZLens does not re
 /**
  * A .pbix: its report's visuals as questions (drafted once each Power BI table
  * is matched to a database table), and its compressed model listed as not read.
+ * With the whole-report import (`powerBiWholeReport`, Snowflake app only) the
+ * model is read as a template's is, and a report with no model of its own is
+ * named as connecting live to one.
  */
-export function extractPowerBiReportFile(zip: Buffer, displayPath: string): ExtractedBiFile {
+export function extractPowerBiReportFile(zip: Buffer, displayPath: string, options: BiReadOptions = {}): ExtractedBiFile {
+  if (options.powerBiWholeReport) return extractWholePowerBiReport(zip, displayPath, options);
   const fileName = displayPath.split('/').pop() ?? displayPath;
   let entries: ReturnType<typeof listZipEntries>;
   try {
@@ -735,6 +741,142 @@ export function extractPowerBiReportFile(zip: Buffer, displayPath: string): Extr
     inventory: { tool: 'powerbi', dataSources: [], calculations: [], tablesWithoutSql: 0, pages },
     report,
   };
+}
+
+// ── A .pbix, whole (Snowflake app) ──────────────────────────────────────────
+
+/** A report part's questions and pages, PBIR or Layout. Paths are relative to `Report/`. */
+function readReportPart(files: Array<{ path: string; text: string }>): { report: BiReport; pages: BiReportPage[] } | undefined {
+  const definition = files.filter((file) => /^definition\/.+\.json$/i.test(file.path));
+  if (definition.length) return { report: readPowerBiReportQuestions(definition), pages: readPowerBiReportDefinition(definition) };
+  const layout = files.find((file) => file.path === 'Layout');
+  if (layout) return { report: readPowerBiLayoutQuestions(layout.text), pages: readPowerBiReportLayout(layout.text) };
+  return undefined;
+}
+
+/**
+ * Where a report with no model of its own gets its data: the published
+ * semantic model or Analysis Services database its `Connections` entry (a
+ * .pbix) or `definition.pbir` (a PBIP report) names. Undefined when it names
+ * none.
+ */
+export function liveConnection(text: string): { kind: 'service' | 'analysis-services' | 'other'; model?: string } | undefined {
+  let json: any;
+  try {
+    json = JSON.parse(text);
+  } catch {
+    return undefined;
+  }
+  // definition.pbir: `datasetReference.byConnection` (a published model); `byPath` is a model in the project.
+  const byConnection = json?.datasetReference?.byConnection;
+  if (byConnection) {
+    const model = String(byConnection.pbiModelDatabaseName ?? byConnection.pbiModelVirtualServerName ?? '').trim();
+    const connection = String(byConnection.connectionString ?? '');
+    // `initial catalog=Sales` or, with spaces in the name, `initial catalog="Sales model"`.
+    const catalog = /initial catalog=(?:"([^"]+)"|([^;"]+))/i.exec(connection);
+    const named = (catalog?.[1] ?? catalog?.[2])?.trim();
+    // The service's addresses: `powerbi://api.powerbi.com/…`, `pbiazure://api.powerbi.com`, or a `semanticmodelid=`.
+    const service = /(?:powerbi|pbiazure):\/\//i.test(connection) || /semanticmodelid=/i.test(connection) || !connection;
+    return { kind: service ? 'service' : 'analysis-services', ...(named || model ? { model: named || model } : {}) };
+  }
+  const connections = Array.isArray(json?.Connections) ? json.Connections : [];
+  const live = connections.find((item: any) => /live/i.test(String(item?.ConnectionType ?? '')) || item?.PbiModelDatabaseName || item?.PbiServiceModelId);
+  if (!live) return undefined;
+  const type = String(live.ConnectionType ?? '');
+  const model = String(live.PbiModelDatabaseName ?? live.Name ?? '').trim();
+  return {
+    kind: /pbiServiceLive/i.test(type) || live.PbiServiceModelId ? 'service' : /analysisServices/i.test(type) ? 'analysis-services' : 'other',
+    ...(model ? { model } : {}),
+  };
+}
+
+/** Why a thin report's visuals on measures or relationships can't be drafted from its own file. */
+export function thinReportReason(connection: NonNullable<ReturnType<typeof liveConnection>>): string {
+  const where = connection.kind === 'service' ? 'a semantic model published in the Power BI service' : connection.kind === 'analysis-services' ? 'an Analysis Services model' : 'a model on a server';
+  const named = connection.model && !/^[0-9a-f-]{36}$/i.test(connection.model) ? ` (${connection.model})` : '';
+  return `This report has no model of its own: it connects live to ${where}${named}. Its measures, relationships and Power Query steps are in that model, not in this file. Import the model's own file (its .pbix, .pbit or PBIP project) for its queries and measures; this report's visuals that need them are left out.`;
+}
+
+function extractWholePowerBiReport(zip: Buffer, displayPath: string, options: BiReadOptions): ExtractedBiFile {
+  const fileName = displayPath.split('/').pop() ?? displayPath;
+  let entries: ReturnType<typeof listZipEntries>;
+  try {
+    entries = listZipEntries(zip);
+  } catch (error) {
+    const reason = `ZLens could not read this .pbix: ${error instanceof Error ? error.message : String(error)} Save it again from Power BI.`;
+    return { sources: [], skipped: [{ sourcePath: displayPath, kind: 'unreadable', reason, sql: fileName }] };
+  }
+  const reportFiles = entries
+    .filter((entry) => /^Report\/(?:definition\/.+\.json|Layout)$/i.test(entry.name))
+    .map((entry) => ({ path: entry.name.slice('Report/'.length), text: decodeModelText(readZipEntry(zip, entry)) }));
+  const part = readReportPart(reportFiles);
+  const dataModel = entries.find((entry) => entry.name === 'DataModel');
+  const skipped: ExtractedBiFile['skipped'] = [];
+  let model: ExtractedBiFile | undefined;
+  let thin: string | undefined;
+  if (dataModel) {
+    try {
+      model = extractPowerBiModel(readPowerBiDataModel(storedEntry(zip, dataModel)), displayPath, options);
+    } catch (error) {
+      skipped.push({
+        sourcePath: displayPath,
+        kind: 'unreadable',
+        reason: `ZLens could not read this .pbix's model: ${error instanceof Error ? error.message : String(error)} Its report's visuals are read; for its queries and measures, in Power BI Desktop choose File → Export → Power BI template and import the .pbit.`,
+        sql: `${fileName} (DataModel)`,
+      });
+    }
+  } else {
+    const connections = entries.find((entry) => entry.name === 'Connections');
+    const connection = connections ? liveConnection(decodeModelText(readZipEntry(zip, connections))) : undefined;
+    if (connection) {
+      thin = thinReportReason(connection);
+      skipped.push({ sourcePath: displayPath, kind: 'unreadable', reason: thin, sql: `${fileName} (live connection)` });
+    }
+  }
+  if (!part && !model) {
+    return { sources: [], skipped: [...skipped, { sourcePath: displayPath, kind: 'unreadable', reason: 'ZLens found no report and no model in this .pbix.', sql: fileName }] };
+  }
+  const report = part?.report;
+  if (report) {
+    for (const item of report.questions) {
+      if (!item.leftOut) continue;
+      item.leftOut = wholeReportLeftOut(item.leftOut, { modelRead: Boolean(model), thin: Boolean(thin) });
+      skipped.push({ sourcePath: reportQuestionPath(displayPath, item), kind: 'visual', reason: item.leftOut, sql: questionWords(item) });
+    }
+  }
+  const inventory = model?.inventory ?? { tool: 'powerbi' as const, dataSources: [], calculations: [], tablesWithoutSql: 0, pages: [] };
+  inventory.pages = part?.pages ?? [];
+  return {
+    sources: model?.sources ?? [],
+    skipped: [...skipped, ...(model?.skipped ?? [])],
+    inventory,
+    ...(model?.models ? { models: model.models } : {}),
+    ...(report ? { report } : {}),
+  };
+}
+
+/**
+ * A visual's reason, said for what the whole-report import knows: today's
+ * reasons blame the unread model, which is read now (or which the report does
+ * not hold at all).
+ */
+function wholeReportLeftOut(reason: string, known: { modelRead: boolean; thin: boolean }): string {
+  if (!known.modelRead && !known.thin) return reason;
+  const instead = known.thin ? "in the published model this report connects to, not in this file" : 'read from its model; ZLens does not draft a visual on them yet';
+  return reason
+    .replace(/A \.pbix keeps its measures in its compressed model, which ZLens does not read yet\./g, known.thin ? `Its measures are ${instead}.` : 'Its measures are read from the model (they become metric drafts), but ZLens does not draft a visual on a measure yet.')
+    .replace(/Joining them needs the report's relationships, which are in its compressed model\./g, known.thin ? `Joining them needs the relationships, which are ${instead}.` : 'ZLens read the relationships that join them from the model, but does not draft a visual on two tables yet.')
+    .replace(/reaches it through a relationship in the report's compressed model, which ZLens does not read yet\./g, known.thin ? `reaches it through a relationship ${instead}.` : 'reaches it through a relationship ZLens read from the model, but does not draft a visual through one yet.');
+}
+
+/** A stored zip entry's bytes, in place: a model is already compressed, and may be larger than other entries ZLens reads. */
+function storedEntry(zip: Buffer, entry: ReturnType<typeof listZipEntries>[number]): Buffer {
+  if (entry.method !== 0) return readZipEntry(zip, entry, 1024 * 1024 * 1024);
+  const local = entry.localHeaderOffset;
+  if (local + 30 > zip.length || zip.readUInt32LE(local) !== 0x04034b50) throw new Error('Its model entry is damaged.');
+  const start = local + 30 + zip.readUInt16LE(local + 26) + zip.readUInt16LE(local + 28);
+  if (start + entry.compressedSize > zip.length) throw new Error('Its model entry is cut short.');
+  return zip.subarray(start, start + entry.compressedSize);
 }
 
 /** Where a visual's draft came from, for the draft list: `report.pbix#Page 1/Net revenue by nation, 1997`. */

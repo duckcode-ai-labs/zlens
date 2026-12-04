@@ -224,6 +224,47 @@ export interface BiCalculationModel {
   readsExtract?: boolean;
   /** Why no calculation on it can become a metric: a published data source, a text file. */
   noTables?: string;
+  /**
+   * Power BI, whole-report import only (the `powerBiWholeReport` switch): the
+   * model's relationships, roles, hierarchies and calculation groups, as the
+   * model has them. Absent in the standard version.
+   */
+  relationships?: BiModelRelationship[];
+  roles?: BiModelRole[];
+  hierarchies?: BiModelHierarchy[];
+  calculationGroups?: BiModelCalculationGroup[];
+}
+
+/** A Power BI relationship. Power BI's defaults: active, many to one, filtering one way. */
+export interface BiModelRelationship {
+  fromTable: string;
+  fromColumn: string;
+  toTable: string;
+  toColumn: string;
+  /** An inactive relationship filters only where a measure turns it on (USERELATIONSHIP). */
+  active: boolean;
+  fromCardinality: 'one' | 'many';
+  toCardinality: 'one' | 'many';
+  crossFilter: 'single' | 'both' | 'automatic';
+}
+
+/** A Power BI role: who sees which rows, as DAX filters per table. ZLens reads them; it does not apply them. */
+export interface BiModelRole {
+  name: string;
+  filters: Array<{ table: string; expression: string }>;
+}
+
+export interface BiModelHierarchy {
+  table: string;
+  name: string;
+  /** Top level first: each level's name and the column it shows. */
+  levels: Array<{ name: string; column: string }>;
+}
+
+/** A calculation group: a table whose items rewrite whatever measure a visual shows. */
+export interface BiModelCalculationGroup {
+  table: string;
+  items: Array<{ name: string; expression: string }>;
 }
 
 /** A BI file's contents, counted: where its data comes from, its calculations and its report. */
