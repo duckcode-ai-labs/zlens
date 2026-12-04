@@ -1,8 +1,9 @@
 /**
  * WHICH SERIES PROGRAM A QUESTION ASKS FOR (advanced analytics, Phase 2).
  *
- * Only the ZLens app for Snowflake reads this (the host's `advancedAnalytics`
- * switch); everywhere else Ask declines a forecast as before.
+ * Only a host with the new answers on reads this (the host's `advancedAnalytics`
+ * option; ZLens sets it in both versions unless a test turns it off); without
+ * it Ask declines a forecast as before.
  *
  * - `forecast`: "What will revenue be next month?", "What does next quarter
  *   look like?", "Forecast orders for the next 3 months". A metric's own

@@ -1,6 +1,6 @@
 /**
- * THE FORECAST LEDGER (advanced analytics Phase 2, decision D4). The ZLens app
- * for Snowflake only.
+ * THE FORECAST LEDGER (advanced analytics Phase 2, decision D4). The new
+ * answers: only a host with them on keeps it.
  *
  * Every forecast the app gives is kept: the metric, the grain, the
  * restrictions, the period it forecast, the figures as the answer stated them

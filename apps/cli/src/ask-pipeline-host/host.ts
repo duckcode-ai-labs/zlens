@@ -181,7 +181,7 @@ export interface AskPipelineHostDeps {
   priorIntent(request: AgentRunRequest): PriorIntent | undefined | Promise<PriorIntent | undefined>;
   guidance?(request: AgentRunRequest): string | undefined;
   /**
-   * The `advancedAnalytics` switch (the ZLens app for Snowflake only): a prediction Ask declines points at the
+   * The gate for the new answers (`analysisAnswersEnabled`, both versions): a prediction Ask declines points at the
    * metric forecast ZLens can give, never back at Research. Off or absent: exactly as before.
    */
   advancedAnalytics?: boolean;

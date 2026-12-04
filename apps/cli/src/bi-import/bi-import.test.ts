@@ -5,6 +5,7 @@ import { deflateRawSync } from 'node:zlib';
 import { afterEach, describe, expect, it } from 'vitest';
 import { createBlockStudioImportSession } from '../block-studio-import.js';
 import { readBiFile } from './index.js';
+import { convertCalculationsToMetricDrafts } from './metric-drafts.js';
 import { readPowerQuery, readPowerQueryParameter } from './power-query.js';
 import { readPowerBiReportLayout } from './powerbi.js';
 import { listZipEntries, readZipFile } from './zip.js';
@@ -215,6 +216,98 @@ GROUP BY 1
     expect(listZipEntries(twbx).map((entry) => entry.name)).toEqual(['revenue.twb', 'Data/Extracts/orders.hyper']);
     const extracted = readBiFile(twbx, 'reports/revenue.twbx');
     expect(extracted.sources.map((source) => source.path)).toEqual(['reports/revenue.twbx#Orders/Revenue by store']);
+  });
+});
+
+/**
+ * Tableau 2020.2 to 2024 write the newer data model under feature-flag names
+ * (`_.fcp.ObjectModelEncapsulateLegacy.true...relation`) next to a `false`
+ * copy for older versions, with the plain `<relation>` only in the object
+ * graph; 2025.1 and later write the same workbook with plain names. Written by
+ * hand after that structure.
+ */
+describe('a workbook saved by Tableau 2020.2 to 2024 (feature-flag element names)', () => {
+  const FLAG = '_.fcp.ObjectModelEncapsulateLegacy';
+  const ORDERS = `<relation connection='postgres.1' name='ORDERS' table='[public].[orders]' type='table' />`;
+  const CUSTOMERS = `<relation connection='postgres.1' name='CUSTOMERS' table='[public].[customers]' type='table' />`;
+  const JOIN = `<relation join='inner' type='join'><clause type='join'><expression op='='><expression op='[ORDERS].[customer_id]' /><expression op='[CUSTOMERS].[id]' /></expression></clause>${ORDERS}${CUSTOMERS}</relation>`;
+  const QUERY = `<relation connection='postgres.1' name='Custom SQL Query' type='text'>SELECT * FROM public.orders WHERE amount &gt; 0</relation>`;
+  /** For each shape: what the copy for older versions holds, and what the current one holds; then the object graph's objects. */
+  const SHAPES = {
+    table: { legacy: ORDERS, current: ORDERS, objects: [ORDERS] },
+    join: { legacy: JOIN, current: JOIN, objects: [JOIN] },
+    relationships: { legacy: ORDERS, current: `<relation type='collection'>${ORDERS}${CUSTOMERS}</relation>`, objects: [ORDERS, CUSTOMERS] },
+    'custom SQL': { legacy: QUERY, current: QUERY, objects: [QUERY] },
+  };
+  /** `<relation …>` as `<prefix…relation …>`: only the outer element carries the flag. */
+  const renamed = (relation: string, prefix: string) => relation
+    .replace(/^<relation/, `<${prefix}relation`)
+    .replace(/<\/relation>$/, `</${prefix}relation>`);
+
+  function recentWorkbook(shape: keyof typeof SHAPES, flagged: boolean): string {
+    const { legacy, current, objects } = SHAPES[shape];
+    const tag = (name: string) => (flagged ? `${FLAG}.true...${name}` : name);
+    const table = shape === 'custom SQL' ? 'Custom SQL Query' : 'ORDERS';
+    const records = [['Sales', 'amount', 'real', table], ['Region', 'region', 'string', table], ['Segment', 'segment', 'string', 'CUSTOMERS']]
+      .map(([local, remote, type, parent]) => `<metadata-record class='column'><remote-name>${remote}</remote-name><local-name>[${local}]</local-name><parent-name>[${parent}]</parent-name><local-type>${type}</local-type><${tag('object-id')}>[${parent}_1]</${tag('object-id')}></metadata-record>`)
+      .join('\n');
+    return `<?xml version='1.0' encoding='utf-8' ?>
+<workbook source-build='2023.1.0' version='18.1'>
+  <document-format-change-manifest>${flagged ? `<${FLAG}.true...ObjectModelEncapsulateLegacy /><_.fcp.ObjectModelTableType.true...ObjectModelTableType />` : '<ObjectModelEncapsulateLegacy /><ObjectModelTableType />'}</document-format-change-manifest>
+  <datasources>
+    <datasource caption='Orders' inline='true' name='federated.recent' version='18.1'>
+      <connection class='federated'>
+        <named-connections><named-connection caption='warehouse' name='postgres.1'><connection class='postgres' dbname='analytics' /></named-connection></named-connections>
+        ${flagged ? renamed(legacy, `${FLAG}.false...`) + renamed(current, `${FLAG}.true...`) : current}
+        <metadata-records>${records}</metadata-records>
+      </connection>
+      <column caption='Total Sales' datatype='real' name='[Calculation_1]' role='measure' type='quantitative'><calculation class='tableau' formula='SUM([Sales])' /></column>
+      <${flagged ? '_.fcp.ObjectModelTableType.true...column' : 'column'} caption='Orders' datatype='table' name='[__tableau_internal_object_id__].[ORDERS_1]' role='measure' type='quantitative' />
+      <${tag('object-graph')}>
+        <objects>${objects.map((relation, index) => `<object caption='Object ${index + 1}' id='Object_${index + 1}'><properties context=''>${relation}</properties></object>`).join('')}</objects>
+        ${shape === 'relationships' ? `<relationships><relationship><expression op='='><expression op='[customer_id]' /><expression op='[id]' /></expression><first-end-point object-id='Object_1' /><second-end-point object-id='Object_2' /></relationship></relationships>` : ''}
+      </${tag('object-graph')}>
+    </datasource>
+  </datasources>
+  <worksheets><worksheet name='Sales'><table><view><datasources><datasource caption='Orders' name='federated.recent' /></datasources></view></table></worksheet></worksheets>
+</workbook>`;
+  }
+  const read = (shape: keyof typeof SHAPES, flagged = true) => readBiFile(Buffer.from(recentWorkbook(shape, flagged)), 'reports/recent.twb');
+  const ordersTable = { name: 'ORDERS', source: { schema: 'public', table: 'orders', database: 'analytics', connector: 'PostgreSQL' } };
+
+  it('reads it as the same workbook saved with plain names', () => {
+    for (const shape of Object.keys(SHAPES) as Array<keyof typeof SHAPES>) expect(read(shape), shape).toEqual(read(shape, false));
+  });
+
+  it('finds the table of a single-table data source once, so its calculations become metric drafts', () => {
+    const extracted = read('table');
+    expect(extracted.models![0]!.tables).toEqual([ordersTable]);
+    expect(extracted.models![0]!.noTables).toBeUndefined();
+    expect(extracted.models![0]!.joins).toBeUndefined();
+    expect(extracted.inventory!.tablesWithoutSql).toBe(1);
+    expect(extracted.skipped.find((item) => item.kind === 'no-sql')?.sql).toBe('public.orders');
+    const converted = convertCalculationsToMetricDrafts(extracted.inventory!.calculations, extracted.models!, { domain: 'imported', importedAt: '2026-12-04T00:00:00Z' });
+    expect(converted.conversions[0]).toMatchObject({ outcome: 'drafted', metric: 'total_sales' });
+    expect(converted.drafts[0]!.definition).toMatchObject({ type: 'sum', sql: 'amount', table: 'public.orders' });
+  });
+
+  it('reads a join once, the outer join included', () => {
+    expect(read('join').models![0]).toMatchObject({
+      tables: [ordersTable, { name: 'CUSTOMERS' }],
+      joins: { tables: 2, inner: ['ORDERS with CUSTOMERS'] },
+    });
+  });
+
+  it('reads every table of relationships, each once', () => {
+    expect(read('relationships').models![0]!.tables.map((table) => table.name)).toEqual(['ORDERS', 'CUSTOMERS']);
+    expect(read('relationships').models![0]!.joins).toBeUndefined();
+  });
+
+  it('keeps one Custom SQL query, and names it as what the calculations read', () => {
+    const extracted = read('custom SQL');
+    expect(extracted.sources.map((source) => source.path)).toEqual(['reports/recent.twb#Orders/Orders']);
+    expect(extracted.models![0]!.tables).toEqual([{ name: 'Custom SQL Query', noTable: 'It reads Custom SQL, a query rather than a table.' }]);
+    expect(extracted.models![0]!.noTables).toBeUndefined();
   });
 });
 

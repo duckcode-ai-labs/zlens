@@ -3,11 +3,13 @@ import { dirname, join } from 'node:path';
 import { parseForecastLedgerEntry, type ForecastLedgerEntryV1 } from '@zlens/agent';
 
 /**
- * THE FORECAST LEDGER'S STORE (advanced analytics Phase 2). The ZLens app for Snowflake only: nothing writes or reads
- * it unless the server's `advancedAnalytics` switch is on, so a laptop's project never gets the file.
+ * THE FORECAST LEDGER'S STORE (advanced analytics Phase 2). Both versions: nothing writes or reads it unless the
+ * server's gate for the new answers is on (`analysisAnswersEnabled`); with the test override off a project never gets
+ * the file.
  *
  * One line per forecast period given, in the project's own local folder (`.dql/local`, which no commit and no History
- * version carries), on the app's own volume: it never leaves the app. The answer scores the earlier lines against
+ * version carries). In the app for Snowflake that folder is on the app's own volume: it never leaves the app. The
+ * answer scores the earlier lines against
  * the periods that have happened since (`forecastTrackRecord`).
  */
 export const FORECAST_LEDGER_PATH = '.dql/local/analysis/forecast-ledger.jsonl';

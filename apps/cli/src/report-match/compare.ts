@@ -319,12 +319,22 @@ function compareColumn(
   };
 }
 
+/**
+ * A float written out in full, as Power BI's CSV export writes one (`508.10999999999996`): 15 or more significant
+ * digits, more than any number format shows. Like a value with no printed form, it is the full value.
+ */
+function writtenInFull(printed: PrintedNumber, places: number): boolean {
+  if (printed.scale !== 1 || printed.percent || printed.value === 0 || !Number.isFinite(printed.value)) return false;
+  return places + Math.floor(Math.log10(Math.abs(printed.value))) + 1 >= 15;
+}
+
 /** Within half a printed unit. Both ends count, so rounding half up and half to even agree. */
 function isEqual(printed: PrintedNumber, ours: number, columnDecimals: number, tolerance: number): boolean {
   const places = printed.decimals === null ? null : columnDecimals;
   const unit = places === null ? 0 : 10 ** -places * printed.scale * (printed.percent ? 0.01 : 1);
-  // A number with no printed form is its full value, so only the float's own noise is allowed.
-  const noise = places === null ? Math.max(Math.abs(ours), Math.abs(printed.value)) * 1e-12 : 0;
+  // A number with no printed form, or one written out in full, is its full value: only the float's own noise is
+  // allowed, so the same sum added up in another order still matches.
+  const noise = places === null || writtenInFull(printed, places) ? Math.max(Math.abs(ours), Math.abs(printed.value)) * 1e-12 : 0;
   const limit = Math.max(unit / 2, noise, Math.abs(printed.value) * tolerance) * (1 + 1e-9);
   return Math.abs(ours - printed.value) <= limit;
 }
@@ -332,7 +342,7 @@ function isEqual(printed: PrintedNumber, ours: number, columnDecimals: number, t
 function precisionWords(sample: PrintedNumber | undefined, decimals: number, tolerance: number): string {
   const within = tolerance ? `, within ${(tolerance * 100).toLocaleString('en-US')}%` : '';
   if (!sample) return `nothing compared${within}`;
-  if (sample.decimals === null) return `the full value${within}`;
+  if (sample.decimals === null || writtenInFull(sample, decimals)) return `the full value${within}`;
   if (sample.percent) return `${10 ** -decimals}%${within}`;
   if (sample.scale > 1) return `the nearest ${(10 ** -decimals * sample.scale).toLocaleString('en-US')}${within}`;
   return `${decimals === 0 ? 'whole numbers' : `${decimals} decimal${decimals === 1 ? '' : 's'}`}${within}`;

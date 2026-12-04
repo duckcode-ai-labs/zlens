@@ -61,7 +61,7 @@ export function readExport(bytes: Buffer, fileName: string): ExportTable {
     });
   }
   const { text, encoding } = decode(bytes);
-  const separator = detectSeparator(text);
+  const separator = detectSeparator(text, encoding);
   return tableFromRows(parseDelimited(text, separator, fileName), { fileName, sha256, notes: [], encoding, separator });
 }
 
@@ -246,7 +246,12 @@ function utf8OrLatin1(bytes: Buffer): string {
   }
 }
 
-function detectSeparator(text: string): string {
+/**
+ * The separator a delimited export uses, read from its first lines. When the first line holds none (a one-column
+ * file, or a title above the table), a UTF-16 file is tab separated: Tableau's crosstab and Excel's Unicode text
+ * both are, and a grouped number such as `2,412.3` is a value, not two. Other files fall back to a comma.
+ */
+function detectSeparator(text: string, encoding: 'utf-8' | 'utf-16le' | 'utf-16be' = 'utf-8'): string {
   const candidates = ['\t', ',', ';', '|'];
   const lines = text.split(/\r?\n/).filter((line) => line.trim() !== '').slice(0, 20);
   // Power BI's filter line is not the table.
@@ -264,6 +269,7 @@ function detectSeparator(text: string): string {
       bestScore = score;
     }
   }
+  if (!bestScore && encoding !== 'utf-8') return '\t';
   return best;
 }
 

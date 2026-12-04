@@ -765,6 +765,13 @@ export interface SetupLaunchResponse {
   setupStage?: WarehouseSetupStage;
   /** The server's `advancedAnalytics` switch: present (true) only in the ZLens app for Snowflake. */
   advancedAnalytics?: boolean;
+  /**
+   * The server's gate for the new answers (why it changed, unusual, forecast, since when, patterns) in Ask, Research
+   * and the App's AI panel: present (true) in both versions unless a test turns it off.
+   */
+  analysisAnswers?: boolean;
+  /** The server's `checkRelease` switch (check a moved report): present (true) only in the ZLens app for Snowflake. */
+  checkRelease?: boolean;
   /** The server's `powerBiWholeReport` switch: present (true) only in the ZLens app for Snowflake. */
   powerBiWholeReport?: boolean;
 }
@@ -10069,7 +10076,7 @@ export const api = {
 
   /** Certify a saved term: checks it, then writes its status and receipt. → POST /api/terms/certify  body { filePath, name } */
   /**
-   * Approve the breakdown recipe of a stored answer (advanced analytics, the app for Snowflake only): its metric,
+   * Approve the breakdown recipe of a stored answer (advanced analytics, the new answers): its metric,
    * the chosen dimensions, and what it is compared with. → POST /api/analysis/recipes/certify
    */
   async certifyBreakdownRecipe(runId: string, dimensions: string[]): Promise<{ ok: true; recipe: { state: 'certified'; dimensions: Array<{ ref: string; label: string }>; by: string; byName?: string; at: string } }> {
@@ -10077,7 +10084,7 @@ export const api = {
   },
 
   /**
-   * Approve the forecast recipe of a stored forecast (advanced analytics Phase 2, the app for Snowflake only): its
+   * Approve the forecast recipe of a stored forecast (advanced analytics Phase 2, the new answers): its
    * metric, grain, horizon, method and range. It never makes the forecast Certified.
    * → POST /api/analysis/forecast-recipes/approve
    */
@@ -10118,8 +10125,8 @@ export const api = {
   },
 
   /**
-   * Sign one finding of a stored answer, with the reason in the person's own words (advanced analytics, the app for
-   * Snowflake only). → POST /api/analysis/findings/sign
+   * Sign one finding of a stored answer, with the reason in the person's own words (advanced analytics, the new
+   * answers). → POST /api/analysis/findings/sign
    */
   async signAnalysisFinding(runId: string, reason: string): Promise<{ ok: true; signedFinding: { by: string; byName?: string; at: string; reason?: string; figuresMatch: boolean } }> {
     return request('/api/analysis/findings/sign', { method: 'POST', body: JSON.stringify({ runId, reason }) });

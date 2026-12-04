@@ -43,6 +43,8 @@ import {
 } from 'lucide-react';
 import { useDispatch, useNotebookStore } from '../../store/NotebookStore';
 import { POWERBI_MIGRATION_WORDS, requestPowerBiMigration } from '../block-studio/migration-start';
+import { useCheckRelease } from '../check-release/check-release-mode';
+import { CHECK_WORDS } from '../check-release/check-release-words';
 import {
   api,
   type AppDocumentSummary,
@@ -1309,6 +1311,9 @@ function AppLibrarySurface({
   const canAuthor = hostAllows(hostUi, 'app.author');
   const reader = hostReader(hostUi);
   const words = appLibraryWords(reader, useSnowflakeApp());
+  // Check a moved report: the app for Snowflake only (check-release-mode.ts).
+  const checkRelease = useCheckRelease();
+  const dispatch = useDispatch();
   return (
     <main className="dql-apps-wrap">
       <div id="app-studio-launcher" hidden={!launchExpanded || !canAuthor}>
@@ -1360,6 +1365,18 @@ function AppLibrarySurface({
             >
               <FileInput size={13} aria-hidden="true" />
               {POWERBI_MIGRATION_WORDS.title}
+            </button>
+          ) : null}
+          {canAuthor && checkRelease ? (
+            <button
+              type="button"
+              className="dql-app-card-act"
+              data-testid="apps-check-release"
+              title={CHECK_WORDS.entryDetail}
+              onClick={() => dispatch({ type: 'SET_MAIN_VIEW', view: 'check_release' })}
+            >
+              <ShieldCheck size={13} aria-hidden="true" />
+              {CHECK_WORDS.entry}
             </button>
           ) : null}
           {words.localCounts ? (

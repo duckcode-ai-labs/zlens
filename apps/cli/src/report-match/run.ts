@@ -1,6 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { SemanticLayer, type CubeDefinition, type DimensionDefinition, type MetricDefinition } from '@zlens/core';
 import type { BiWorksheet } from '../bi-import/types.js';
+import type { ExportForm } from '../check-release/form.js';
 import { compareExport, ComparisonStopped, sqlFilterColumns, type CompareOptions, type Comparison, type ComparisonPlan } from './compare.js';
 import { ExportRefused, MAX_EXPORT_BYTES, MAX_EXPORT_ROWS, readExport, type ExportTable } from './read-export.js';
 import { isFilterAnswered, isShownFilterAnswered, parseStatedFilter, resolveFilterField, resolveMetricTarget, resolveQueryTarget, type TargetCatalog, type TargetChoices } from './resolve-target.js';
@@ -94,6 +95,11 @@ export interface CompareOutcome {
    */
   suggestedMap?: Record<string, string>;
   comparison: Comparison;
+  /**
+   * The short form a check release asks for each export (the worksheet or visual, who was signed in, the
+   * filters, when it was exported): kept with the comparison in the person's private folder, never in a record.
+   */
+  exportForm?: ExportForm;
 }
 
 /** Whitespace counts: inside a quoted value, it is the value. */
