@@ -327,6 +327,7 @@ import {
   readBlockVisualization,
   readBlockVisualizationSource,
   checkCalculatedMetric,
+  UNUSUAL_MARKER_DEFAULT_LEVEL,
 } from '@zlens/core';
 import {
   dashboardSemanticFiltersForTile,
@@ -379,6 +380,17 @@ import { captureReviewRequiredDraft } from './review-draft-capture.js';
 import { scopeAppCopilotRequest } from './app-copilot-scope.js';
 import { answerFromAppView, appViewExecutorResult, asksAboutAppView, buildAppViewTiles, type AppViewContextV1, type AppViewTileV1 } from './app-view-answer.js';
 import { focusAppViewOnTile } from './app-tile-scope.js';
+import {
+  AppTileQuestionError,
+  appTileNextProbeItem,
+  appTileQuestionEvidence,
+  appTileQuestionProblem,
+  appTileQuestionReply,
+  appTileQuestionResult,
+  readAppTileQuestion,
+  type AppTileQuestionEvidence,
+  type AppTileQuestionRequest,
+} from './app-tile-question.js';
 import { appAskScopeKey, appAskThreadDecision } from './app-ask-scope.js';
 import { rethrowIfCancelled } from './llm/cancellation.js';
 import { fetchLatestPublishedDqlVersion, resolveDqlRuntimeVersionStatus } from './version-status.js';
@@ -5725,6 +5737,9 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
   const compiledSemanticQueries = new Map<string, SemanticRuntimeCompileResult>();
   // RFC 0010: a run's evidence is found only by the person (and App persona) who ran it —
   // a run id alone must never let someone sign, draft from or ask about another person's figures.
+  // The App panel's tile questions (wave 4, layer B): what the reader's own probe run found, for the answer that
+  // follows it. Found again only by the person who ran it, like dashboardRunEvidence.
+  const appTileQuestionByRun = new PersonScopedMap<string, AppTileQuestionEvidence>(activePersonaPolicyFingerprint);
   const dashboardRunEvidence = new PersonScopedMap<string, {
     /** Values a story may bind to, from this run (RFC 0008 step 8). */
     storyBindings?: StoryBindingCatalog;
@@ -8310,11 +8325,51 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
     const focused = focusAppViewOnTile(context, focusedTileId, evidence.tileRelations);
     return 'unavailable' in focused ? { appId, unavailable: focused.unavailable } : focused;
   };
+  /**
+   * The App panel's tile questions (wave 4, layer B): "Why did it change?", "Is this unusual?", "What's next?". The
+   * panel first runs the tile's probe as this reader (`tileQuestion` on the page run) and then asks here with that
+   * run's id; the answer is read from what the probe found and the tile on screen, with no AI. Without a run id, the
+   * tile could not run the question, and the answer says why from the page file. Undefined when this is not one.
+   */
+  const answerAppTileQuestion = (runId: string, asked: AskedAppView, workspace: Record<string, unknown>): AgentRouteExecutorResult | undefined => {
+    const raw = workspace.tileQuestion && typeof workspace.tileQuestion === 'object' && !Array.isArray(workspace.tileQuestion)
+      ? workspace.tileQuestion as Record<string, unknown>
+      : undefined;
+    if (!raw) return undefined;
+    const startedAt = Date.now();
+    const kind = raw.kind === 'why' || raw.kind === 'unusual' || raw.kind === 'next' ? raw.kind : undefined;
+    const tileId = typeof workspace.tileId === 'string' ? workspace.tileId.trim() : '';
+    if (!kind || !tileId) return appTileQuestionReply('This question is asked from one tile. Choose a tile’s “Ask” and ask again.', startedAt);
+    if (kind !== 'why' && !analysisAnswers) return appTileQuestionReply('This question is not available here.', startedAt);
+    if ('unavailable' in asked) return appTileQuestionReply(`Ask can't see this page's current results: ${asked.unavailable}. Refresh the page, then ask again.`, startedAt);
+    const probeRunId = typeof raw.runId === 'string' ? raw.runId.trim() : '';
+    if (!probeRunId) {
+      const page = loadAppDashboard(projectRoot, asked.context.appId, asked.context.dashboardId)?.dashboard;
+      const item = page?.layout.items.find((candidate) => candidate.i === tileId);
+      return appTileQuestionReply(appTileQuestionProblem(item, kind) ?? 'This tile could not run this question. Refresh the page, then ask again.', startedAt);
+    }
+    const evidence = appTileQuestionByRun.get(probeRunId);
+    if (!evidence || evidence.expiresAt < Date.now() || evidence.appId !== asked.context.appId || evidence.dashboardId !== asked.context.dashboardId
+      || evidence.fromTileId !== tileId || evidence.kind !== kind) {
+      return appTileQuestionReply('This tile’s figures for the question are no longer available. Ask again from the tile.', startedAt);
+    }
+    return appTileQuestionResult({
+      runId,
+      startedAt,
+      evidence,
+      tile: asked.context.tiles.find((tile) => tile.tileId === tileId),
+      pageRunId: asked.context.runId,
+      probeRunId,
+      analysisAnswers,
+    });
+  };
   /** Answer a question about the App page from the results it shows, or undefined to ask the ordinary way. */
   const answerFromAskedAppView = async (runId: string, request: AgentRunRequest, onStep?: (step: AskStoryStepV1) => void): Promise<AgentRouteExecutorResult | undefined> => {
     const asked = appViewByAgentRun.get(runId);
     if (!asked) return undefined;
     const workspace = request.workspaceContext ?? {};
+    const tileAnswer = answerAppTileQuestion(runId, asked, workspace);
+    if (tileAnswer) return tileAnswer;
     const scope = workspace.appScope as { originalQuestion?: unknown } | undefined;
     const question = typeof scope?.originalQuestion === 'string' && scope.originalQuestion.trim() ? scope.originalQuestion : request.question;
     const focusedTile = typeof workspace.tileId === 'string' || typeof workspace.blockId === 'string';
@@ -19422,8 +19477,15 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
         if (askedAppView) appViewByAgentRun.set(runId, askedAppView);
         // The new answers (both versions): "why did it change" in Ask is answered by the breakdown, inline, with
         // Research's time budget; forecast, unusual, "since when" and pattern questions by their programs
-        // (advanced-analytics-ask.ts). An "Ask about this App" question is the App's own (`askedAppView`).
-        if (analysisAnswers && !askedAppView && !routeAskWhyToBreakdown(parsed.request) && !routeAskSeriesQuestion(parsed.request)) routeAskPatternQuestion(parsed.request);
+        // (advanced-analytics-ask.ts). In the App's "Ask AI" panel a question about one tile, a tile question and a
+        // question about what the page shows are the App's own (`askedAppView`); other typed questions with the
+        // whole page in focus reach the same programs as Ask (wave 4, layer B).
+        const appWorkspace = parsed.request.workspaceContext ?? {};
+        const appOwnQuestion = Boolean(askedAppView) && (
+          typeof appWorkspace.tileId === 'string' || typeof appWorkspace.blockId === 'string' || appWorkspace.tileQuestion !== undefined
+          || asksAboutAppView(parsed.request.question)
+        );
+        if (analysisAnswers && !appOwnQuestion && !routeAskWhyToBreakdown(parsed.request) && !routeAskSeriesQuestion(parsed.request)) routeAskPatternQuestion(parsed.request);
         if (idempotencyKey) await agentRunStore.claimRequest(idempotencyKey, runId, requestFingerprint);
         // This is host-selected rollout state, never user ingress. In
         // particular, it lets `AgentRunEngine` route explicit Research through
@@ -23949,6 +24011,40 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
           loaded.dashboard = { ...loaded.dashboard, layout: { ...loaded.dashboard.layout, items: [...loaded.dashboard.layout.items, probe] } };
           probeBody.tileId = probe.i;
         }
+        // The App's "Ask AI" panel (wave 4, layer B): "Why did it change?" (the driver probe above, marked), "Is this
+        // unusual?" (the tile alone, with its "unusual" check) or "What's next?" (a forecast probe of the tile). Each
+        // joins this run like the driver probe, as this reader with this page's filters, and never changes the App.
+        // What it finds is kept for the panel's question (`appTileQuestionByRun`).
+        let tileQuestion: AppTileQuestionRequest | null = null;
+        if (!mcpRequest && runSurface === 'apps' && body && typeof body === 'object' && (body as Record<string, unknown>).tileQuestion !== undefined) {
+          const probeBody = body as Record<string, unknown>;
+          tileQuestion = readAppTileQuestion(probeBody.tileQuestion);
+          if (!tileQuestion) throw new DashboardRunRequestError('tileQuestion must name a tile and one of why, unusual or next.');
+          if (tileQuestion.kind !== 'why' && !analysisAnswers) throw new DashboardRunRequestError('This question is not available here.');
+          if (probeBody.exploreProbe !== undefined || probeBody.fullRun || probeBody.visibleTileIds || probeBody.affectedTileIds || probeBody.datasetDrills) {
+            throw new DashboardRunRequestError('A tile question runs on its own; it cannot be combined with other scheduling bounds.');
+          }
+          if (tileQuestion.kind === 'why') {
+            const driverProbe = probeBody.driverProbe as { fromTileId?: unknown } | undefined;
+            if (!driverProbe || driverProbe.fromTileId !== tileQuestion.fromTileId) throw new DashboardRunRequestError('"Why did it change?" runs the driver probe of the same tile.');
+          } else {
+            if (probeBody.driverProbe !== undefined) throw new DashboardRunRequestError('A tile question runs on its own; it cannot be combined with other scheduling bounds.');
+            const problem = appTileQuestionProblem(loaded.dashboard.layout.items.find((item) => item.i === tileQuestion!.fromTileId), tileQuestion.kind);
+            if (problem) throw new DashboardRunRequestError(problem);
+            if (tileQuestion.kind === 'next') {
+              let probe: DashboardGridItem;
+              try {
+                probe = appTileNextProbeItem(loaded.dashboard, tileQuestion.fromTileId, tileQuestion.horizon);
+              } catch (error) {
+                throw new DashboardRunRequestError(error instanceof AppTileQuestionError ? error.message : String(error));
+              }
+              loaded.dashboard = { ...loaded.dashboard, layout: { ...loaded.dashboard.layout, items: [...loaded.dashboard.layout.items, probe] } };
+              probeBody.tileId = probe.i;
+            } else {
+              probeBody.tileId = tileQuestion.fromTileId;
+            }
+          }
+        }
         // Local drafts can outlive parser upgrades or be restored from an
         // earlier SQLite state. Do not let a v3 field Dataset query bypass the
         // document parser simply because it came from local draft storage.
@@ -24431,7 +24527,9 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
         // "not available here".
         const forecastExpansion = expandDashboardForecastItems({
           items: driverExpansion.executionItems,
-          enabled: advancedAnalytics,
+          // The panel's "What's next?" runs its one forecast probe under the shared gate (both versions); forecast tiles
+          // on the page stay behind the Snowflake switch (a tile question runs nothing else).
+          enabled: advancedAnalytics || tileQuestion?.kind === 'next',
           descriptorFor: (item) => (item.sourceId ? datasetSourceById.get(item.sourceId)?.capabilities.dataset : undefined),
           sourceErrorFor: (item) => datasetSetupError ?? (item.sourceId ? datasetSourceErrors.get(item.sourceId) : undefined),
         });
@@ -26508,8 +26606,12 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
         attachUnusualChecks({
           tiles,
           items: executionItems,
-          enabled: advancedAnalytics,
-          requested: readExpectedRangeRequests((body as Record<string, unknown> | undefined)?.expectedRangeChecks),
+          // The panel's "Is this unusual?" checks its one tile under the shared gate; the marker and the monitor
+          // condition stay behind the Snowflake switch.
+          enabled: advancedAnalytics || tileQuestion?.kind === 'unusual',
+          requested: tileQuestion?.kind === 'unusual'
+            ? [{ tileId: tileQuestion.fromTileId, level: UNUSUAL_MARKER_DEFAULT_LEVEL }]
+            : readExpectedRangeRequests((body as Record<string, unknown> | undefined)?.expectedRangeChecks),
           additiveFor: (item, measure) => measureAddsUp(item.sourceId ? datasetSourceById.get(item.sourceId)?.capabilities.dataset : undefined, measure),
         });
         // What each block tile's source declares as a measure (its metric
@@ -27008,6 +27110,24 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
           expiresAt: Date.now() + 15 * 60_000,
         };
         if (!staleRun && !partialRun) dashboardRunEvidence.set(runId, runEvidence);
+        if (!staleRun && tileQuestion) {
+          const source = loaded.dashboard.layout.items.find((item) => item.i === tileQuestion!.fromTileId);
+          const probeId = tileQuestion.kind === 'why' ? `${tileQuestion.fromTileId}::why` : tileQuestion.kind === 'next' ? `${tileQuestion.fromTileId}::next` : tileQuestion.fromTileId;
+          const probeTile = settledTiles.find((tile) => tile.tileId === probeId);
+          const shownTile = (tilesWithFilters.find((tile) => tile.tileId === probeId) ?? probeTile) as ReaderTrustTile | undefined;
+          // "What's next?" reads the trust of the data under the forecast (the folded series keeps its Dataset
+          // evidence); the answer itself is never Certified (app-tile-question.ts lowers it).
+          const dataTile = tileQuestion.kind === 'next' && shownTile ? { ...shownTile, tileType: undefined, forecast: undefined } as ReaderTrustTile : shownTile;
+          const trust = source ? readerTileTrust(source as ReaderTrustItem, dataTile) : null;
+          appTileQuestionByRun.set(runId, appTileQuestionEvidence({
+            appId,
+            dashboardId,
+            question: tileQuestion,
+            source,
+            tiles: settledTiles as Parameters<typeof appTileQuestionEvidence>[0]['tiles'],
+            trust: trust ? { state: trust.state, label: trust.label, ...(trust.detail ? { detail: trust.detail } : {}) } as AppTileQuestionEvidence['trust'] : null,
+          }));
+        }
         const editionScope = storyEditionScope(loaded.dashboard, dashboardVariables, [...datasetCrossFilters, ...Array.from(datasetDrills.values()), ...viewerFilters]);
         // A complete run of a published story page is an edition: readers can
         // see what changed since the last one. Recording never fails a run.
