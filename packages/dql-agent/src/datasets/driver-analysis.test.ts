@@ -94,6 +94,43 @@ describe('driver analysis (RFC 0008 step 7)', () => {
     expect(analysis.summary).toBe('Revenue fell by 30. The largest move was EU (region): −30, 100% of the change.');
   });
 
+  it('rounds the summary sentence like the panel, not the raw floating-point difference', () => {
+    const planned = planDriverQueries({ ...definition, dimensions: ['region'] }, descriptor);
+    if (planned.status !== 'ready') throw new Error('plan');
+    // DuckDB double columns: the totals' difference is 4059.370000000001.
+    const row = (member: string, current: number, prior: number) => ({ member, value__current_period: current, value__comparison_period: prior });
+    const analysis = foldDriverAnalysis({
+      definition,
+      plan: planned.plan,
+      totalRows: [{ value__current_period: 9185.86, value__comparison_period: 13245.230000000001 }],
+      dimensionResults: [{ field: 'region', rows: [row('UK', 3000.12, 4408.81), row('US', 3100.5, 4497.7), row('CA', 3085.24, 4338.720000000001)] }],
+    });
+    // The exact decimals stay on the headline and the members.
+    expect(analysis.headline.delta).toBe('-4059.370000000001');
+    expect(analysis.dimensions[0]!.members[0]).toMatchObject({ label: 'UK', delta: '-1408.69' });
+    expect(analysis.summary).toBe('Revenue fell by 4,059. The largest move was UK (region): −1,409, 35% of the change.');
+  });
+
+  it('keeps small changes readable in the summary sentence', () => {
+    const planned = planDriverQueries({ ...definition, dimensions: ['region'] }, descriptor);
+    if (planned.status !== 'ready') throw new Error('plan');
+    const row = (member: string, current: number, prior: number) => ({ member, value__current_period: current, value__comparison_period: prior });
+    const small = foldDriverAnalysis({
+      definition,
+      plan: planned.plan,
+      totalRows: [{ value__current_period: 12.456, value__comparison_period: 10 }],
+      dimensionResults: [{ field: 'region', rows: [row('US', 12.456, 10)] }],
+    });
+    expect(small.summary).toBe('Revenue rose by 2.46. The largest move was US (region): +2.46, 100% of the change.');
+    const tiny = foldDriverAnalysis({
+      definition,
+      plan: planned.plan,
+      totalRows: [{ value__current_period: 0.4, value__comparison_period: 0.4012 }],
+      dimensionResults: [{ field: 'region', rows: [row('US', 0.4, 0.4012)] }],
+    });
+    expect(tiny.summary).toBe('Revenue fell by 0.0012. The largest move was US (region): −0.0012, 100% of the change.');
+  });
+
   it('folds a long tail into Other and reports a failed dimension without inventing numbers', () => {
     const planned = planDriverQueries({ ...definition, dimensions: ['region', 'channel'] }, descriptor);
     if (planned.status !== 'ready') throw new Error('plan');
