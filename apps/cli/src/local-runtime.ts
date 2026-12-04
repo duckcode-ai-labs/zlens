@@ -87,7 +87,8 @@ import { connectionsLocked, deploymentLockRefusal, modelProviderRefusedReason, N
 import { ZLENS_FAVICON_SVG } from './brand-page.js';
 import { SNOWFLAKE_USER_HEADER, sameOriginAsHost, snowflakeIngressFromEnv, snowflakeIngressRefusal, snowflakeIngressRefusalPage, snowflakeSignedInUser, withSnowflakeUser, type SnowflakeIngress } from './snowflake-ingress.js';
 import { keepSseStreamAlive } from './sse-keep-alive.js';
-import { LONG_REQUEST_PATH, answerLongRequest, handleLongRequestPoll, longRequestsRunning } from './long-request.js';
+import { LONG_REQUEST_PATH, answerLongRequest, handleLongRequestPoll, longRequestSignal, longRequestsRunning } from './long-request.js';
+import { ANALYSIS_CELL_FIELDS_PATH, ANALYSIS_CELL_RUN_PATH, describeAnalysisSource, runAnalysisCell, type AnalysisCellDeps } from './notebook-analysis-cells.js';
 import { chosenViews as chosenSemanticViews, importSemanticViews as importSnowflakeSemanticViews, listSemanticViews as listSnowflakeSemanticViews } from './snowflake-semantic-views.js';
 import { IdleSuspender, SnowflakeAppSettings, chooseDatabase, countsAsUse, idleSuspendFromEnv, snowflakeAppSettingsFromEnv, snowflakeAppSetupPage, stoppingEventFrame, tellPagesOnStopSignal, type SnowflakeAppQuery, type SnowflakeAppSettingsOptions, type ZLensStoppingNotice } from './snowflake-app-settings.js';
 import { SnowflakeAppBackups } from './snowflake-app-backups.js';
@@ -123,6 +124,7 @@ import {
   normalizeSQLPlaceholders,
 } from "@zlens/connectors";
 import {
+  ANALYSIS_CELL_ROW_LIMIT,
   buildExecutionPlan,
   createWelcomeNotebook,
   deserializeNotebook,
@@ -930,8 +932,9 @@ import { modelingRelationshipEdges } from './ask-pipeline-host/join-relationship
 import { createInvestigationExecutor } from './research/investigation-executor.js';
 import { advancedAnalyticsEnabled } from './advanced-analytics.js';
 import { powerBiWholeReportEnabled } from './bi-import/powerbi-whole-report.js';
-import { notInThisDataResult, routeAskSeriesQuestion, routeAskWhyToBreakdown, withAnalysisFollowUps } from './advanced-analytics-ask.js';
+import { notInThisDataResult, routeAskPatternQuestion, routeAskSeriesQuestion, routeAskWhyToBreakdown, withAnalysisFollowUps } from './advanced-analytics-ask.js';
 import { appendForecastLedger, readForecastLedger } from './forecast-ledger-store.js';
+import { handleWhatChangedRoute } from './what-changed/check.js';
 import { approveForecastRecipe, certifyRecipe, readForecastRecipe, readRecipe, signFinding, signedFindingFor } from './analysis-certification.js';
 import type { AnalyticalIntentV1 } from '@zlens/agent';
 import {
@@ -19417,7 +19420,7 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
         if (askedAppView) appViewByAgentRun.set(runId, askedAppView);
         // Advanced analytics (the app for Snowflake only): "why did it change" in Ask is answered by the breakdown,
         // inline, with Research's time budget (advanced-analytics-ask.ts).
-        if (advancedAnalytics && !askedAppView && !routeAskWhyToBreakdown(parsed.request)) routeAskSeriesQuestion(parsed.request);
+        if (advancedAnalytics && !askedAppView && !routeAskWhyToBreakdown(parsed.request) && !routeAskSeriesQuestion(parsed.request)) routeAskPatternQuestion(parsed.request);
         if (idempotencyKey) await agentRunStore.claimRequest(idempotencyKey, runId, requestFingerprint);
         // This is host-selected rollout state, never user ingress. In
         // particular, it lets `AgentRunEngine` route explicit Research through
@@ -20600,6 +20603,29 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
         res.end(serializeJSON({ error: error instanceof Error ? error.message : String(error) }));
       }
       return;
+    }
+
+    // Advanced analytics (D8, the ZLens app for Snowflake only): "What changed since your last visit" on the home page.
+    // With the switch off these paths do not exist. Each watched number is read once, without AI (what-changed/).
+    if (advancedAnalytics && path.startsWith('/api/what-changed')) {
+      if (currentPrincipal()?.source === 'link') {
+        res.writeHead(403, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(serializeJSON({ error: 'A page link opens one App only.' }));
+        return;
+      }
+      const whatChangedRowLimit = 5_000;
+      const handled = await handleWhatChangedRoute(req, res, path, {
+        projectRoot,
+        personKey: () => ownFilesKey() ?? NOBODY_FILES,
+        baselineOwner: () => (hostHooks ? homePersonKey(currentPrincipal()) : undefined),
+        mayOpenApp: mayOpenAppForHome,
+        manifest: () => buildManifest({ projectRoot }),
+        semanticLayer: () => semanticLayer,
+        ledger: () => readForecastLedger(projectRoot),
+        runCertifiedQuery: (name) => executeCertifiedBlockByNameForAgent(name, { rowLimit: whatChangedRowLimit }, true),
+        runSemanticSource: (source, name) => executeDqlArtifactSourceForAgent(source, { name, reviewRequired: false }, { rowLimit: whatChangedRowLimit }),
+      });
+      if (handled) return;
     }
 
     // HH-16: what the host adds to this person's Home (e.g. their open requests).
@@ -34538,6 +34564,72 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
         res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
         res.end(serializeJSON({ error: error instanceof Error ? error.message : String(error) }));
       }
+      return;
+    }
+
+    // Advanced analytics (the app for Snowflake only): the notebook's breakdown and forecast cells. With the
+    // switch off neither route exists, so a standard install answers them as unknown paths.
+    if (advancedAnalytics && req.method === 'POST' && (path === ANALYSIS_CELL_FIELDS_PATH || path === ANALYSIS_CELL_RUN_PATH)) {
+      await answerLongRequest(req, res as unknown as ServerResponse, async () => {
+        try {
+          const body = (await readJSON(req).catch(() => ({}))) as Record<string, unknown>;
+          const cellConnection = await resolveExecutionConnection(body);
+          const runtimeApp = loadRuntimeApp(projectRoot, activePersonaAppId());
+          assertAppAccess({ app: runtimeApp, domain: runtimeApp?.domain, level: 'execute' });
+          const deps: AnalysisCellDeps = {
+            driver: cellConnection.driver,
+            semanticLayer: () => semanticLayer,
+            tableMapping: () => resolveSemanticTableMapping(executor, cellConnection, semanticLayer, projectRoot),
+            // The same compile as a SQL or DQL cell's run: a saved query reference, its parameters, @metric() references.
+            compileCell: async (input) => {
+              const resolved = resolveNotebookBlockReferenceCell({ id: 'analysis-source', type: input.type, source: input.content, title: input.name }, projectRoot);
+              if (resolved.blockName && resolved.blockPath) {
+                const refusal = await restrictedBlockRefusal({ name: resolved.blockName, filePath: resolved.blockPath, ...(resolved.domain ? { domain: resolved.domain } : {}) });
+                if (refusal) return { refused: refusal.error };
+              }
+              if (resolved.domain) assertAppAccess({ app: runtimeApp, domain: resolved.domain, level: 'execute' });
+              const executable = resolved.cell;
+              if (executable.type === 'dql' && /\btype\s*=\s*"semantic"/i.test(executable.source)) {
+                return { refused: `${resolved.blockName ?? input.name} is built from metrics. Choose its metric as the source instead.` };
+              }
+              const invocation = executable.type === 'dql'
+                ? prepareBlockInvocation({ source: executable.source, parameters: {}, surface: 'notebook' })
+                : null;
+              if (invocation?.errors.length) return { refused: invocation.errors.join(' ') };
+              if (invocation?.unresolvedParameters.length) {
+                return { refused: `${resolved.blockName ?? input.name} needs ${invocation.unresolvedParameters.join(', ')}, so it cannot be a source here.` };
+              }
+              const tableMapping = needsSemanticTableMapping(executable)
+                ? await resolveSemanticTableMapping(executor, cellConnection, semanticLayer, projectRoot)
+                : undefined;
+              const plan = buildExecutionPlan(executable, { semanticLayer, driver: cellConnection.driver, tableMapping, parameters: invocation?.values });
+              if (!plan?.sql?.trim()) return { refused: `${input.name} has no query to read.` };
+              const block = resolved.blockName ? buildManifest({ projectRoot }).blocks[resolved.blockName] : undefined;
+              return { sql: plan.sql, ...(block ? { block: { name: block.name, ...(block.status ? { status: block.status } : {}), ...(block.tags ? { tags: block.tags } : {}) } } : {}) };
+            },
+            runStatement: async (sql) => {
+              const execution = await analyticalExecutionService.execute({
+                sql,
+                subject: 'Notebook analysis cell',
+                connection: cellConnection,
+                enforceReadOnly: true,
+                resultRows: ANALYSIS_CELL_ROW_LIMIT + 1,
+                signal: longRequestSignal(),
+              });
+              return {
+                executedSql: execution.preparation.executedSql,
+                columns: execution.result.columns,
+                rows: execution.result.rows as Array<Record<string, unknown>>,
+                rowCount: execution.result.rowCount ?? execution.result.rows.length,
+              };
+            },
+          };
+          return path === ANALYSIS_CELL_RUN_PATH ? await runAnalysisCell(deps, body) : await describeAnalysisSource(deps, body);
+        } catch (error) {
+          if (error instanceof DQLAccessDeniedError) return { status: 403, body: { ok: false, code: 'PERMISSION_DENIED', error: 'You may not run this here.' } };
+          return { status: 500, body: { ok: false, error: plainFailureMessage(logUnderReference('Notebook analysis cell', error), 'ZLens could not run this cell.') } };
+        }
+      }, { serialize: serializeJSON });
       return;
     }
 

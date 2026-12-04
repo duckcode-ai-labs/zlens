@@ -14,6 +14,7 @@
  *   reads it and nothing runs.
  * - An answered number with a time field offers the follow-ups "Why did it
  *   change?", "Is this unusual?" and "What's next?".
+ * - A pattern question ("what goes with churn?") runs as the pattern scan (wave 3, `routeAskPatternQuestion`).
  * - A forecast, "is this unusual" or "since when" question in Ask (Phase 2)
  *   runs as the series programs over the metric's own history, in the same
  *   thread, with Research's time budget (`routeAskSeriesQuestion`). With the
@@ -21,6 +22,7 @@
  */
 import {
   classifyAnalysisQuestion,
+  classifyPatternQuestion,
   classifySeriesQuestion,
   notInThisDataText,
   type AgentRouteExecutorResult,
@@ -28,6 +30,7 @@ import {
   type AgentRunRequest,
   type AnalysisQuestionV1,
   type PipelineReceipt,
+  type PatternQuestionV1,
   type SeriesQuestionV1,
 } from '@zlens/agent';
 
@@ -92,6 +95,23 @@ export function routeAskSeriesQuestion(request: AgentRunRequest): SeriesQuestion
   if (classified.kind === 'none') return undefined;
   request.requestedMode = 'research';
   request.workspaceContext = { ...(request.workspaceContext ?? {}), askAnalysis: { kind: classified.kind, ...(classified.matched ? { matched: classified.matched } : {}) } };
+  return classified;
+}
+
+/**
+ * Route a pattern question in Ask ("what goes with churn", "which customers cancel more often") to the pattern scan
+ * (wave 3): the request becomes a Research request before its time budget is set, and records it. A cause or a "what
+ * if" stays Not in this data, a "why" stays the breakdown, and a forecast or a prediction about the future is not a
+ * pattern. Returns the classification it acted on, or undefined when nothing changed.
+ */
+export function routeAskPatternQuestion(request: AgentRunRequest): PatternQuestionV1 | undefined {
+  if (!isOrdinaryAsk(request)) return undefined;
+  const question = request.clarificationSourceQuestion ?? request.question;
+  if (classifyAnalysisQuestion(question).kind !== 'none' || classifySeriesQuestion(question).kind !== 'none') return undefined;
+  const classified = classifyPatternQuestion(question);
+  if (classified.kind !== 'pattern') return undefined;
+  request.requestedMode = 'research';
+  request.workspaceContext = { ...(request.workspaceContext ?? {}), askAnalysis: { kind: 'pattern', ...(classified.matched ? { matched: classified.matched } : {}) } };
   return classified;
 }
 

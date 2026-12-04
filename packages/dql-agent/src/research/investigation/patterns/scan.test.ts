@@ -112,6 +112,17 @@ describe('planted effects', () => {
     expectHonestWording(result);
   });
 
+  it('says plainly when no segment was large enough to test, never "after correcting for the 0 segments"', async () => {
+    const data = syntheticData({ rows: 240, seed: 21, dimensions: [NOISE_A], rate: 0.2 });
+    const result = await scan(data);
+    expect(result.status).toBe('nothing_stands_out');
+    if (result.status !== 'nothing_stands_out') return;
+    expect(result.scanned.tested).toBe(0);
+    expect(result.text).toMatch(/^Nothing stands out: no segment of customers by signup weekday had enough customers to test \(a segment and everyone else each need at least 100 customers and 10 with churn\)\. Overall, /);
+    expect(result.text).not.toMatch(/0 segments/);
+    expectHonestWording(result);
+  });
+
   it('never tests a segment below 100 rows, and never reports one below 10 events, however different its rate', async () => {
     const TIER = { ref: ref('tier'), members: ['standard', 'gold', 'platinum'], weights: [0.965, 0.03, 0.005] };
     const data = syntheticData({

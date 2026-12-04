@@ -1201,5 +1201,12 @@ export function makeCell(type: Cell['type'], content = ''): Cell {
   if (type === 'chat') {
     base.chatConfig = { history: [] };
   }
+  // Advanced analytics (the app for Snowflake only): the person picks the source, the measure and the fields.
+  if (type === 'breakdown') {
+    base.analysisConfig = { version: 1, grain: 'month', period: 'latest', comparison: 'previous_period' };
+  }
+  if (type === 'forecast') {
+    base.analysisConfig = { version: 1, grain: 'month', horizon: 3, level: 0.8 };
+  }
   return base;
 }

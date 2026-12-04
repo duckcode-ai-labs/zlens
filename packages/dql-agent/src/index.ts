@@ -312,6 +312,24 @@ export {
   FORECAST_PERIOD_ALIAS,
   FORECAST_VALUE_ALIAS,
 } from './datasets/index.js';
+// Advanced analytics in Notebooks: the breakdown and forecast cells. The
+// runtime calls these only with the `advancedAnalytics` switch on.
+export {
+  foldBreakdownCell,
+  foldForecastCell,
+  ANALYSIS_CELL_SEGMENT_LIMIT,
+} from './notebook-cells/analysis-cells.js';
+export type {
+  BreakdownCellAnsweredV1,
+  BreakdownCellCheckV1,
+  BreakdownCellDimensionV1,
+  BreakdownCellMeasureV1,
+  BreakdownCellPeriodsV1,
+  BreakdownCellRefusedV1,
+  BreakdownCellResultV1,
+  BreakdownCellSegmentV1,
+  ForecastCellInputV1,
+} from './notebook-cells/analysis-cells.js';
 export type {
   ForecastTilePlan,
   ForecastTilePlanResult,
