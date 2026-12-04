@@ -183,13 +183,13 @@ describe('a .pbix, switch on (whole-report import)', () => {
     expect(liveConnection('not json')).toBeUndefined();
   });
 
-  it("says what is known about a visual on a measure: read from the model, or in the model a thin report connects to", () => {
+  it("drafts a visual on a measure through the model it read; a thin report's says the measure is in the model it connects to", () => {
     const withModel = readBiFile(zip([{ name: 'DataModel', data: modelBackup(salesModelSqlite()) }, ...measureVisual()]), 'sales.pbix', ON);
     const thin = readBiFile(zip([{ name: 'Connections', data: json({ Connections: [{ ConnectionType: 'pbiServiceLive', PbiModelDatabaseName: 'Sales model' }] }) }, ...measureVisual()]), 'thin.pbix', ON);
     const off = readBiFile(zip([{ name: 'DataModel', data: modelBackup(salesModelSqlite()) }, ...measureVisual()]), 'sales.pbix');
     expect(off.report!.questions[0]!.leftOut).toContain('A .pbix keeps its measures in its compressed model, which ZLens does not read yet.');
-    expect(withModel.report!.questions[0]!.leftOut).toContain('Its measures are read from the model (they become metric drafts), but ZLens does not draft a visual on a measure yet.');
-    expect(withModel.report!.questions[0]!.leftOut).not.toContain('compressed');
+    expect(withModel.report!.questions[0]!.leftOut).toBeUndefined();
+    expect(withModel.report!.questions[0]!.join).toEqual(expect.objectContaining({ base: 'TPCH revenue', joins: [] }));
     expect(thin.report!.questions[0]!.leftOut).toContain('Its measures are in the published model this report connects to, not in this file.');
     expect(thin.skipped.map((entry) => entry.kind)).toEqual(['unreadable', 'visual']);
   });

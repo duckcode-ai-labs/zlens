@@ -1,4 +1,5 @@
 import { extractPowerBiModel, readPowerBiModelJson, readPowerBiReportDefinition, readPowerBiReportLayout, readPowerBiTmdl, type PowerBiModel } from './powerbi.js';
+import { joinReportToModel } from './powerbi-join.js';
 import { liveConnection, questionWords, readPowerBiLayoutQuestions, readPowerBiReportQuestions, reportQuestionPath, thinReportReason } from './powerbi-report.js';
 import type { BiReadOptions } from './powerbi-whole-report.js';
 import type { BiReport, BiReportPage, ExtractedBiFile } from './types.js';
@@ -70,11 +71,11 @@ function readReportFolder(zip: Buffer, folder: ProjectFolder): { report: BiRepor
   const definition = folder.entries
     .filter((entry) => /^definition\/.+\.json$/i.test(relative(folder, entry)))
     .map((entry) => ({ path: relative(folder, entry), text: decodeModelText(readZipEntry(zip, entry)) }));
-  if (definition.length) return { report: readPowerBiReportQuestions(definition), pages: readPowerBiReportDefinition(definition) };
+  if (definition.length) return { report: readPowerBiReportQuestions(definition, { fields: true }), pages: readPowerBiReportDefinition(definition) };
   const legacy = folder.entries.find((entry) => /^report\.json$/i.test(relative(folder, entry)));
   if (!legacy) return undefined;
   const text = decodeModelText(readZipEntry(zip, legacy));
-  return { report: readPowerBiLayoutQuestions(text), pages: readPowerBiReportLayout(text) };
+  return { report: readPowerBiLayoutQuestions(text, { fields: true }), pages: readPowerBiReportLayout(text) };
 }
 
 /** The model folder a report's `definition.pbir` points at with `byPath` (`../Sales.SemanticModel`). */
@@ -115,6 +116,7 @@ export function readPowerBiProjectZip(zip: Buffer, displayPath: string, options:
 
   const parts: BiFilePart[] = [];
   const read = new Map<string, PowerBiModel | undefined>();
+  const extractedModels = new Map<string, ExtractedBiFile>();
   for (const folder of models) {
     const shown = `${displayPath}/${folder.name}`;
     try {
@@ -124,7 +126,9 @@ export function readPowerBiProjectZip(zip: Buffer, displayPath: string, options:
         parts.push({ displayPath: shown, extracted: { sources: [], skipped: [{ sourcePath: shown, kind: 'unreadable', reason: 'This model folder has no TMDL definition and no model.bim.', sql: folder.name }] } });
         continue;
       }
-      parts.push({ displayPath: shown, extracted: extractPowerBiModel(model, shown, options), model });
+      const extracted = extractPowerBiModel(model, shown, options);
+      extractedModels.set(folder.prefix.toLowerCase(), extracted);
+      parts.push({ displayPath: shown, extracted, model });
     } catch (error) {
       read.set(folder.prefix.toLowerCase(), undefined);
       parts.push({ displayPath: shown, extracted: { sources: [], skipped: [{ sourcePath: shown, kind: 'unreadable', reason: `ZLens could not read this model: ${error instanceof Error ? error.message : String(error)}`, sql: folder.name }] } });
@@ -154,6 +158,9 @@ export function readPowerBiProjectZip(zip: Buffer, displayPath: string, options:
       parts.push({ displayPath: shown, extracted: { sources: [], skipped } });
       continue;
     }
+    // Its visuals on measures and relationships, joined through the project's model.
+    const extractedModel = modelPrefix ? extractedModels.get(modelPrefix) : undefined;
+    if (extractedModel) joinReportToModel(part.report, extractedModel);
     for (const item of part.report.questions) {
       if (!item.leftOut) continue;
       item.leftOut = projectLeftOut(item.leftOut, { model: Boolean(model), thin: Boolean(connection) });
