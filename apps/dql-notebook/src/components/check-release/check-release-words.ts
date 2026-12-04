@@ -18,7 +18,7 @@ export const CHECK_WORDS = {
 export function toolWords(tool: CheckTool) {
   return tool === 'tableau'
     ? { tool: 'Tableau', sheet: 'worksheet', refreshTitle: 'Extract', exportHint: 'In Tableau, export each worksheet with Download → Crosstab (CSV or Excel).' }
-    : { tool: 'Power BI', sheet: 'visual', refreshTitle: 'Dataset', exportHint: 'In Power BI, export each visual with More options → Export data (Summarized data).' };
+    : { tool: 'Power BI', sheet: 'visual', refreshTitle: 'Dataset', exportHint: 'In Power BI, export each visual with More options → Export data (Summarized data, or Underlying data for a table of rows).' };
 }
 
 export function stateLabel(state: ChecklistState): string {
