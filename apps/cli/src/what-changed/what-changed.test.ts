@@ -103,6 +103,10 @@ describe('what changed since your last visit', () => {
     expect(result.stillStanding).toEqual([]);
     expect(result.text.summary).toBe('Checked 1 number you watch. Nothing stands out.');
     expect(result.text.nothing).toBe('Nothing stands out since your last visit on 2 Dec 2026.');
+    // A first visit says it once.
+    const first = buildWhatChanged({ series: [series('query:a:revenue', 'Revenue', monthly(7))], alerts: [], queries: 1, now: NOW });
+    expect(first.text.summary).toBe('Checked 1 number you watch. Nothing stands out.');
+    expect(first.text.nothing).toBeUndefined();
   });
 
   it('never compares the month still running: a low December so far is not a drop', () => {
@@ -160,7 +164,7 @@ describe('what changed since your last visit', () => {
     const short = series('query:short:revenue', 'Revenue', monthly(7).slice(-10));
     const result = buildWhatChanged({ series: [short], alerts: [], unreadable: [{ label: 'Orders by region', reason: 'The saved query splits its numbers by region.' }], queries: 2, now: NOW });
     expect(result.watched).toMatchObject({ total: 2, checked: 0 });
-    expect(result.notChecked.map((entry) => entry.label)).toEqual(['Orders by region', 'Revenue']);
+    expect(result.notChecked.map((entry) => entry.label)).toEqual(['Orders by region', 'Revenue (from query:short:revenue)']);
     expect(result.notChecked[1]!.reason).toMatch(/months/);
   });
 });

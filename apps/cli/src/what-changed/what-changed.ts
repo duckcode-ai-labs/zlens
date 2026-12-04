@@ -366,7 +366,9 @@ export function buildWhatChanged(input: BuildWhatChangedInput): WhatChangedResul
   for (const series of input.series) {
     const outcome = checkSeries(series, { now: input.now, ...(input.since ? { since: input.since } : {}) });
     if (outcome.checks.length) checkedNumbers.add(series.id);
-    if (outcome.notChecked && !outcome.checks.length) notChecked.push({ label: series.label, reason: outcome.notChecked });
+    // A saved query's measure is named with its saved query, so two "Orders" from two queries can be told apart.
+    const where = series.source.kind === 'certified_query' && series.source.name !== series.label ? ` (from ${series.source.name})` : '';
+    if (outcome.notChecked && !outcome.checks.length) notChecked.push({ label: `${series.label}${where}`, reason: outcome.notChecked });
     checks.push(...outcome.checks);
   }
 
@@ -415,12 +417,13 @@ export function buildWhatChanged(input: BuildWhatChangedInput): WhatChangedResul
     ? undefined
     : stillStanding.length
       ? `Nothing new${sinceWords}. ${numbers(stillStanding.length)} still stand${stillStanding.length === 1 ? 's' : ''} out from before.`
-      : total ? `Nothing stands out${sinceWords}.` : undefined;
+      // On a first visit the summary already says "Nothing stands out."
+      : total && input.since ? `Nothing stands out${sinceWords}.` : undefined;
   const correctionText = checks.length > 1
     ? `Corrected for the ${checks.length} checks made at once: a number stands out only when it is far enough outside its range that, on average, no more than 1 in ${Math.round(1 / WHAT_CHANGED_FALSE_ALARM_RATE)} numbers listed is a false alarm.`
     : undefined;
   const cap = input.capLeft && input.capLeft > 0
-    ? `Watching the first ${WHAT_CHANGED_MAX_WATCHED} numbers; ${numbers(input.capLeft)} more ${input.capLeft === 1 ? 'was' : 'were'} not checked.`
+    ? `Watching the first ${WHAT_CHANGED_MAX_WATCHED} numbers; ${input.capLeft} more ${input.capLeft === 1 ? 'number was' : 'numbers were'} not checked.`
     : undefined;
 
   return {

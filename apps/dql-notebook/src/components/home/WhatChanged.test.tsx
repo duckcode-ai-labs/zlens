@@ -149,9 +149,9 @@ describe('What changed since your last visit: with the switch on', () => {
   });
 
   it('says exactly that when nothing stands out, and when the cap was hit', () => {
-    const html = render({ phase: 'done', result: result({ items: [], belowCorrection: [], notChecked: [], watched: { total: 25, checked: 25, standOut: 0, cap: { limit: 25, left: 4 } }, text: { summary: 'Checked 25 numbers you watch. Nothing stands out.', nothing: 'Nothing stands out since your last visit on 1 Dec 2026.', when: 'Computed when the app opens, not while it is closed.', cap: 'Watching the first 25 numbers; 4 numbers more were not checked.' } }) });
+    const html = render({ phase: 'done', result: result({ items: [], belowCorrection: [], notChecked: [], watched: { total: 25, checked: 25, standOut: 0, cap: { limit: 25, left: 4 } }, text: { summary: 'Checked 25 numbers you watch. Nothing stands out.', nothing: 'Nothing stands out since your last visit on 1 Dec 2026.', when: 'Computed when the app opens, not while it is closed.', cap: 'Watching the first 25 numbers; 4 more numbers were not checked.' } }) });
     expect(html).toContain('Nothing stands out since your last visit on 1 Dec 2026.');
-    expect(html).toContain('Watching the first 25 numbers; 4 numbers more were not checked.');
+    expect(html).toContain('Watching the first 25 numbers; 4 more numbers were not checked.');
     expect(html).not.toContain('data-what-changed-item');
   });
 });

@@ -192,7 +192,7 @@ describe('a check', () => {
     const result = await runWhatChangedCheck(run, 'open');
     expect(run.calls).toHaveLength(WHAT_CHANGED_MAX_WATCHED);
     expect(result.watched).toMatchObject({ total: WHAT_CHANGED_MAX_WATCHED, cap: { limit: WHAT_CHANGED_MAX_WATCHED, left: 3 } });
-    expect(result.text.cap).toBe(`Watching the first ${WHAT_CHANGED_MAX_WATCHED} numbers; 3 numbers more were not checked.`);
+    expect(result.text.cap).toBe(`Watching the first ${WHAT_CHANGED_MAX_WATCHED} numbers; 3 more numbers were not checked.`);
   });
 
   it('names a saved query that did not run, without its error text', async () => {
