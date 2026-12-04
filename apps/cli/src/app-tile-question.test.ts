@@ -7,6 +7,7 @@ import {
   appTileQuestionKindOf,
   appTileQuestionProblem,
   appTileQuestionResult,
+  couldNotAnswer,
   readAppTileQuestion,
   type AppTileQuestionEvidence,
 } from './app-tile-question.js';
@@ -158,7 +159,22 @@ describe('The App panel\'s tile questions (wave 4, layer B, both versions)', () 
     expect(refused.status).toBe('refused');
     const reply = answer({ evidence: evidence('next', [{ tileId: 'revenue-by-month::next', status: 'ok', tileType: 'forecast', forecast: refused }]), tile: tileOnScreen(shown) });
     expect(reply.trustState).toBe('not_applicable');
-    expect(reply.answer).toBe((refused as { message: string }).message);
+    expect(reply.answer).toBe(couldNotAnswer('Revenue by month', (refused as { message: string }).message));
+    expect(reply.answer).toContain((refused as { message: string }).message);
+
+    // A series with no values (as a semantic Dataset returns today, see the PR) is refused in the engine's words, put
+    // after the tile's name as the panel's other refusals are.
+    const empty = foldForecastTile({ plan, rows: [], today });
+    expect(empty.status).toBe('refused');
+    const emptyReply = answer({ evidence: evidence('next', [{ tileId: 'revenue-by-month::next', status: 'ok', tileType: 'forecast', forecast: empty }]), tile: tileOnScreen(shown) });
+    expect(emptyReply.answer).toBe('“Revenue by month” could not answer this: the series has no values.');
+  });
+
+  it('keeps an engine\'s own sentence and frames a short reason with the tile\'s name', () => {
+    expect(couldNotAnswer('Revenue by month', 'The forecast could not say what its test proves, so it is not shown.'))
+      .toBe('The forecast could not say what its test proves, so it is not shown.');
+    expect(couldNotAnswer('Revenue by month', 'the series has no values')).toBe('“Revenue by month” could not answer this: the series has no values.');
+    expect(couldNotAnswer('Revenue by month', '  ')).toBe('“Revenue by month” could not answer this.');
   });
 
   it('says what went wrong when the probe did not run, and never answers from another tile', () => {

@@ -375,6 +375,17 @@ export function appTileQuestionResult(input: {
   return appTileQuestionReply(`“${evidence.tileTitle}” could not answer this.`, startedAt);
 }
 
+/**
+ * An engine's reason for not answering, framed as the panel's other refusals are. A full sentence of the engine's own
+ * stays as it is; a short reason ("the series has no values") is put after the tile's name. The engine's words are kept.
+ */
+export function couldNotAnswer(tileTitle: string, reason: string): string {
+  const text = reason.trim();
+  if (!text) return `“${tileTitle}” could not answer this.`;
+  if (/^[A-Z“"]/.test(text)) return text;
+  return `“${tileTitle}” could not answer this: ${/[.!?]$/.test(text) ? text : `${text}.`}`;
+}
+
 /** A member's share of the change as the driver panel shows it: "35%". */
 function shareText(share: string | undefined): string | null {
   const value = share === undefined ? Number.NaN : Number(share);
@@ -437,7 +448,7 @@ function whyResult(input: Parameters<typeof appTileQuestionResult>[0], driver: D
 
 function unusualResult(input: Parameters<typeof appTileQuestionResult>[0], check: UnusualTileCheckV1, trustState: 'governed' | 'review_required'): AgentRouteExecutorResult {
   const { evidence } = input;
-  if (check.status !== 'checked') return appTileQuestionReply(check.message, input.startedAt);
+  if (check.status !== 'checked') return appTileQuestionReply(couldNotAnswer(evidence.tileTitle, check.message), input.startedAt);
   const sentence = unusualCheckSentence(check);
   const matches = matchesTileCheck(evidence, input.tile, [{ period: check.target.period, value: check.target.value }]);
   const analysis = {
@@ -464,7 +475,7 @@ function unusualResult(input: Parameters<typeof appTileQuestionResult>[0], check
 function nextResult(input: Parameters<typeof appTileQuestionResult>[0], forecast: ForecastTileV1, trustState: 'governed' | 'review_required'): AgentRouteExecutorResult {
   const { evidence } = input;
   if (forecast.status === 'unavailable') return appTileQuestionReply(forecast.message, input.startedAt);
-  if (forecast.status === 'refused') return appTileQuestionReply(forecast.message, input.startedAt);
+  if (forecast.status === 'refused') return appTileQuestionReply(couldNotAnswer(evidence.tileTitle, forecast.message), input.startedAt);
   const last = forecast.history.at(-1);
   const matches = last
     ? matchesTileCheck(evidence, input.tile, [{ period: last.period, value: last.value }])
