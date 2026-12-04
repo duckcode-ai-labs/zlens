@@ -286,11 +286,12 @@ const EXPECTED_TEST_FILES = 226;
 // 3185 with the engine-honesty rules settled on 3 Dec 2026: a model wins at the forecast's own horizon, a change too
 // recent for the shift test, a wandering level, and a window corrected for its checks (series/honesty.test.ts +14,
 // series-answer.test.ts +1).
-// 3192 with patterns in Ask, wave 3 (pattern-question +2, pattern-answer +4, patterns/isolation.test.ts 4 -> 5).
-const EXPECTED_TESTS = 3192;
+// 3193 with patterns in Ask, wave 3 (pattern-question +2, pattern-answer +4, patterns/isolation.test.ts 4 -> 5,
+// patterns/scan.test.ts +1: no segment large enough to test).
+const EXPECTED_TESTS = 3193;
 // The heavy lane's share of EXPECTED_TESTS (catalog.test.ts 77 + project-state.test.ts 4), pinned so
 // a lane run on its own (CI runs the two lanes as separate steps) is audited as exactly as both together.
-// The ordinary lane's share is the difference: 3111.
+// The ordinary lane's share is the difference: 3112.
 const EXPECTED_HEAVY_TESTS = 81;
 
 const LANES = ['all', 'ordinary', 'heavy'];

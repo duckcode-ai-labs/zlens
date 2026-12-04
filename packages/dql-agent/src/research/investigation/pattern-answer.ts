@@ -172,10 +172,16 @@ export async function runPatternInvestigation(input: {
   if (!dimensions.length) return refusal('no_dimensions', `No field is known to split ${outcome.rowsLabel} into segments.`, { outcome: { label: outcome.label, rowsLabel: outcome.rowsLabel, kind: outcome.kind } });
   step('analyze', `Scanning ${dimensions.length} fields: ${dimensions.map((dimension) => dimension.label).join(', ')}`, 'done');
 
-  // 3. The scan: every reading through the pipeline, corrected for the number of segments tested.
+  // 3. The scan: every reading through the pipeline, corrected for the number of segments tested. An outcome marked
+  // by a yes-or-no field is read as the count grouped by that field too, then folded back into rows and events: a
+  // semantic layer cannot restrict one measure of two (`measure_scope_not_expressible`), but every engine groups.
   const scan = await runPatternScan(
     { outcome, dimensions, ...(baseFilters.length ? { baseFilters } : {}), ...(window ? { window } : {}) },
-    (patternReading) => runInvestigationQuery(run, { purpose: 'pattern', programId: patternReading.id, label: patternReading.label, intent: patternReading.intent, allowAiSql: lane === 'ai' }),
+    async (patternReading) => {
+      const folded = eventRef ? foldedEventIntent(patternReading.intent, eventRef) : undefined;
+      const result = await runInvestigationQuery(run, { purpose: 'pattern', programId: patternReading.id, label: patternReading.label, intent: folded ?? patternReading.intent, allowAiSql: lane === 'ai' });
+      return folded && result.status === 'answered' ? foldEventCounts(result, eventRef!, folded, vocabulary) : result;
+    },
   );
   const checks = scan.checks.filter((check) => check.status !== 'not_run').map((check) => ({ id: check.id, passed: check.status === 'passed', required: check.status === 'failed', text: capitalize(check.reason) }));
   const base = { version: 1 as const, program: 'pattern' as const, checks, outcome: { label: outcome.label, rowsLabel: outcome.rowsLabel, kind: outcome.kind }, filters: seriesFilters(baseFilters) };
@@ -202,6 +208,64 @@ export async function runPatternInvestigation(input: {
       })),
       text: scan.text,
     },
+  };
+}
+
+/**
+ * A pattern reading whose events are the rows where a yes-or-no field is true, rewritten as the rows grouped by that
+ * field too: one measure, no per-measure restriction. Undefined when the reading is not of that form.
+ */
+export function foldedEventIntent(intent: AnalyticalIntentV1, eventRef: string): AnalyticalIntentV1 | undefined {
+  const rows = intent.measures.find((measure) => measure.alias === 'rows');
+  const events = intent.measures.find((measure) => measure.alias === 'events');
+  const marks = events?.scope?.length === 1 && events.scope[0]!.ref === eventRef && events.scope[0]!.op === 'is_true';
+  if (!rows || !events || !marks || events.ref !== rows.ref) return undefined;
+  return {
+    ...intent,
+    measures: [rows],
+    groupBy: [...intent.groupBy, { ref: eventRef, role: 'categorical' }],
+    expectedShape: 'grouped',
+  };
+}
+
+/**
+ * The folded reading's result as the scan reads it: per segment, `rows` over both values and `events` where true.
+ * Columns are recognised as everywhere in Research: by the ref the pipeline recorded, then by name (a semantic engine
+ * names them after the metric and the field, not the reading's aliases).
+ */
+export function foldEventCounts(result: Extract<Awaited<ReturnType<typeof runInvestigationQuery>>, { status: 'answered' }>, eventRef: string, intent: AnalyticalIntentV1, vocabulary: VocabularyIndex): Awaited<ReturnType<typeof runInvestigationQuery>> {
+  const { rows: executed } = result;
+  const metas = executed.columnsMeta ?? [];
+  const leaf = (ref: string) => (vocabulary.get(ref)?.name ?? ref.replace(/^[a-z_]+:/i, '').split('.').pop() ?? ref).toLowerCase();
+  const byRef = (ref: string) => metas.find((meta) => meta.ref === ref)?.name
+    ?? executed.columns.find((column) => column.toLowerCase() === leaf(ref) || column.toLowerCase().endsWith(`__${leaf(ref)}`));
+  const unitRef = intent.measures[0]?.ref;
+  const eventColumn = byRef(eventRef);
+  const rowsColumn = executed.columns.find((column) => column.toLowerCase() === 'rows') ?? (unitRef ? byRef(unitRef) : undefined);
+  const segmentRefs = intent.groupBy.map((group) => group.ref).filter((ref) => ref !== eventRef);
+  const segmentColumns = segmentRefs.map(byRef);
+  if (!eventColumn || !rowsColumn || segmentColumns.some((column) => !column)) {
+    return { status: 'unanswered', id: result.id, message: `the folded reading does not show which column holds ${!eventColumn ? 'the yes-or-no field' : !rowsColumn ? 'the count' : 'each segment'} (columns: ${executed.columns.join(', ')})` };
+  }
+  const cells = new Map<string, Record<string, unknown>>();
+  for (const row of executed.rows) {
+    const key = JSON.stringify(segmentColumns.map((column) => row[column!] ?? null));
+    const cell = cells.get(key) ?? { ...Object.fromEntries(segmentColumns.map((column) => [column!, row[column!] ?? null])), rows: 0, events: 0 };
+    const count = Number(row[rowsColumn] ?? 0);
+    if (!Number.isFinite(count)) return { status: 'unanswered', id: result.id, message: 'the folded reading returned a count that is not a number' };
+    cell.rows = (cell.rows as number) + count;
+    if (isTrue(row[eventColumn])) cell.events = (cell.events as number) + count;
+    cells.set(key, cell);
+  }
+  const rows = [...cells.values()];
+  const segmentMetas = segmentColumns.map((column, index) => metas.find((meta) => meta.name === column) ?? { name: column!, kind: 'text' as const, ref: segmentRefs[index] });
+  return {
+    status: 'answered', id: result.id, aiSql: result.aiSql,
+    rows: {
+      columns: [...(segmentColumns as string[]), 'rows', 'events'], rows, rowCount: rows.length,
+      ...(executed.truncated ? { truncated: true } : {}),
+      columnsMeta: [...segmentMetas.map((meta, index) => ({ ...meta, ref: meta.ref ?? segmentRefs[index] })), { name: 'rows', kind: 'number' }, { name: 'events', kind: 'number' }],
+    } as typeof executed,
   };
 }
 

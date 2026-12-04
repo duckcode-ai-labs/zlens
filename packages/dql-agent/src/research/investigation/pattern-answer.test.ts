@@ -82,21 +82,22 @@ const churnReading = {
 
 async function scan(data: Row[], options: { tier?: string; reading?: AnalyticalIntentV1 } = {}) {
   const steps: AskStoryStepV1[] = [];
+  const sent: AnalyticalIntentV1[] = [];
   const runtime: InvestigationRuntime = {
     read: async () => ({ kind: 'reading', intent: options.reading ?? churnReading, lane: 'governed', text: '', receipt: { ...receipt(), dispatches: [{ purpose: 'intent:resolve', ms: 1 }] } as PipelineReceipt }),
-    runIntent: async (intent) => answer(intent, data, options.tier ?? 'semantic'),
+    runIntent: async (intent) => { sent.push(intent); return answer(intent, data, options.tier ?? 'semantic'); },
     vocabulary: () => vocabulary,
     remainingMs: () => 180_000,
     onStep: (step) => { steps.push(step); },
   };
   const outcome = await runPatternInvestigation({ question: 'What goes with churn?', source: { kind: 'question' }, runtime });
   if (outcome.kind !== 'pattern') throw new Error(`expected a pattern answer, got ${outcome.kind}`);
-  return { ...outcome, steps };
+  return { ...outcome, steps, sent };
 }
 
 describe('"what goes with churn", answered by the pattern scan (wave 3)', () => {
   it('finds the planted segment, says how many it tested and how many stand out, as a pattern, never a cause', async () => {
-    const { analysis, receipt: investigation } = await scan(customers(6000, 3, 0.05, 2.5));
+    const { analysis, receipt: investigation, sent } = await scan(customers(6000, 3, 0.05, 2.5));
     expect(analysis.refused).toBeUndefined();
     expect(analysis.line).toEqual({ id: 'pattern_not_cause', words: 'Pattern, not proven cause', sentence: 'This is a pattern in the data, not proof that one causes the other.' });
     expect(analysis.outcome).toMatchObject({ label: 'churned', rowsLabel: 'customers', kind: 'event' });
@@ -112,6 +113,10 @@ describe('"what goes with churn", answered by the pattern scan (wave 3)', () => 
     expect(analysis.trust).toBe('governed');
     // One AI call: the reading. Every count came through the pipeline, as readings.
     expect(investigation.budget.aiCalls).toBe(1);
+    // No reading restricts one measure of two (a semantic layer cannot): the yes-or-no field is grouped and folded.
+    expect(sent.length).toBeGreaterThan(3);
+    expect(sent.every((intent) => intent.measures.length === 1 && !intent.measures[0]!.scope?.length)).toBe(true);
+    expect(sent.every((intent) => intent.groupBy.some((group) => group.ref === CHURNED))).toBe(true);
     expect(investigation.queries.length).toBeGreaterThan(3);
   });
 
