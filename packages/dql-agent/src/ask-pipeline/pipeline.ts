@@ -184,8 +184,9 @@ export interface RunAskPipelineInput {
   stopAfter?: 'reading';
   /**
    * Advanced analytics only (the ZLens app for Snowflake, its `advancedAnalytics` switch): the question asks for a
-   * forecast, "is this unusual" or "since when" of one metric, and is read for the series programs, which measure
-   * the metric's own history and compute the rest. A forecast is then not refused as a prediction, and nothing is
+   * forecast, "is this unusual" or "since when" of one metric (read for the series programs, which measure the
+   * metric's own history and compute the rest), or which segments have a different rate of an outcome (read for the
+   * pattern scan, which chooses and counts the segments itself). A forecast is then not refused as a prediction, and nothing is
    * drafted from the question itself. Only a reading (`stopAfter: 'reading'`) carries it; without it, nothing changes.
    */
   seriesReading?: boolean;

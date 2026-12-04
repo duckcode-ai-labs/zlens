@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import type { ForecastLedgerEntryV1, SeriesAnswerV1 } from '@zlens/agent';
 import { approveForecastRecipe, forecastRecipePath, readForecastRecipe } from './analysis-certification.js';
 import { FORECAST_LEDGER_MAX_ENTRIES, FORECAST_LEDGER_PATH, appendForecastLedger, readForecastLedger } from './forecast-ledger-store.js';
-import { forecastRecipeLine, forecastRecipeStatus, seriesOutcomeResult, seriesRequestFor } from './research/investigation-executor.js';
+import { forecastRecipeLine, forecastRecipeStatus, patternOutcomeResult, patternRequestFor, seriesOutcomeResult, seriesRequestFor } from './research/investigation-executor.js';
 
 const roots: string[] = [];
 const project = () => { const root = mkdtempSync(join(tmpdir(), 'dql-forecast-in-ask-')); roots.push(root); return root; };
@@ -139,5 +139,43 @@ describe('a series answer as the run\'s result', () => {
       deps: { forecastLedger: { entries: () => { throw new Error('disk'); }, record: () => { throw new Error('disk'); } } }, now: new Date(),
     });
     expect(result.status).toBe('completed');
+  });
+});
+
+describe('the pattern scan as the run\'s result (wave 3)', () => {
+  const telemetry = { version: 1 as const, stageDurationsMs: {}, providerRoundTrips: 0, toolCalls: 0, sqlExecutions: 0, repairs: 0, egressReceipts: 0 };
+  const receipt = { version: 1, vocabularyFingerprint: 'x', dispatches: [], candidates: [], refusals: [], tiers: [], timings: {} } as never;
+  const investigation = { version: 1 as const, programs: [], queries: [], budget: { statementsCap: 20, statementsUsed: 0, aiCalls: 0 }, contextSources: [] };
+  const base = { version: 1 as const, program: 'pattern' as const, checks: [], outcome: { label: 'churned', rowsLabel: 'customers', kind: 'event' as const }, filters: '[]', findings: [] };
+
+  it('which requests it answers: the one Ask routed, or a pattern question asked in Research; never a "why" or a forecast', () => {
+    expect(patternRequestFor({ question: 'x', workspaceContext: { askAnalysis: { kind: 'pattern' } } })).toBe(true);
+    expect(patternRequestFor({ question: 'What goes with churn?' })).toBe(true);
+    expect(patternRequestFor({ question: 'Why do customers churn?' })).toBe(false);
+    expect(patternRequestFor({ question: 'What will churn be next month?' })).toBe(false);
+    expect(patternRequestFor({ question: 'What goes with churn?', workspaceContext: { askAnalysis: { kind: 'where_changed' } } })).toBe(false);
+  });
+
+  it('found: "Pattern, not proven cause" with its fixed sentence and the counts, never certified', () => {
+    const analysis = {
+      ...base, trust: 'governed' as const,
+      line: { id: 'pattern_not_cause' as const, words: 'Pattern, not proven cause', sentence: 'This is a pattern in the data, not proof that one causes the other.' },
+      scanned: { tested: 23, standOut: 1, reported: 1, dimensions: 3, falseDiscoveryRate: 0.05 },
+      findings: [{ words: 'Billing plan is monthly', ratePct: 12.8, otherRatePct: 4.6, ratio: 2.8, low: 2.3, high: 3.3, rows: 2932, events: 374, direction: 'higher', text: 'x' }],
+      text: 'Overall, 515 of 6,000 customers had churned (8.6%). Of 23 segments of customers tested by Billing plan, Channel and Region, alone and together, 1 stands out after correcting for the number tested (a 5% false discovery rate).',
+    };
+    const result = patternOutcomeResult({ runId: 'r', outcome: { kind: 'pattern', analysis, receipt: investigation }, receipt, telemetry, startedAt: 0 });
+    expect(result).toMatchObject({ status: 'completed', trustState: 'governed', resolvedRoute: 'research' });
+    expect(result.answer).toBe(`${analysis.text}\n\nThis is a pattern in the data, not proof that one causes the other.`);
+    expect(result.evaluations?.find((evaluation) => evaluation.id === 'pattern-line')?.message).toMatch(/^23 segments tested; 1 stand out after correcting for the number tested \(a 5% false discovery rate\)\.$/);
+    expect(JSON.stringify(result)).not.toMatch(/certif/i);
+  });
+
+  it('nothing stands out: Not in this data, with the scan\'s own words', () => {
+    const text = 'Nothing stands out: after correcting for the 23 segments of customers tested by Billing plan, no segment\'s churned rate is clearly different from the rate of others.';
+    const analysis = { ...base, trust: 'governed' as const, nothingStandsOut: true, refused: { reason: 'nothing_stands_out', message: text }, withheld: text, text };
+    const result = patternOutcomeResult({ runId: 'r', outcome: { kind: 'pattern', analysis, receipt: investigation }, receipt, telemetry, startedAt: 0 });
+    expect(result).toMatchObject({ status: 'blocked', trustState: 'blocked', answer: text });
+    expect(result.artifacts?.[0]).toMatchObject({ title: 'Not in this data', payload: { gap: { kind: 'not_modeled' } } });
   });
 });

@@ -9,7 +9,11 @@ import { breakdownWordingProblems } from '@zlens/core';
 import {
   ASK_NARRATION_SYSTEM_PROMPT,
   classifyAnalysisQuestion,
+  classifyPatternQuestion,
   classifySeriesQuestion,
+  patternAnswerText,
+  runPatternInvestigation,
+  type PatternInvestigationOutcome,
   forecastLedgerEntries,
   forecastTrackRecord,
   runSeriesInvestigation,
@@ -75,6 +79,17 @@ export const SERIES_READING_GUIDANCE = [
   'Name the LEVEL the question asks about (revenue, orders), never a metric that is itself a change, a growth rate or a running total.',
   'A future period ("next month", "next quarter") is not in the data: leave it out of `time.window`. A past period the question names ("was November unusual") goes in `time.window`.',
   'Put the forecasting or comparing words ("what will", "next quarter", "unusual", "since when") in `unresolved` with material=false and no options.',
+].join(' ');
+
+/**
+ * What the reader is told when a pattern question is read for the pattern scan (advanced analytics, wave 3). ZLens
+ * chooses the segments and counts them itself; the reading names only the outcome and the population.
+ */
+export const PATTERN_READING_GUIDANCE = [
+  'THIS QUESTION ASKS WHICH SEGMENTS HAVE A DIFFERENT RATE OF AN OUTCOME ("what goes with churn", "which customers cancel more often"). ZLens chooses the segments, counts them and corrects for how many it tests, so do not group by anything.',
+  'Read the outcome as one of: a rate metric whose two parts are counts (converted sessions over sessions), or a count of the rows (customers, orders) with a filter `is_true` on the yes-or-no field that marks the outcome (cancelled, churned, is drink order).',
+  'Keep the restrictions the question states and the period it names as `time.window`.',
+  'Put the comparing words ("more often", "goes with", "have in common") in `unresolved` with material=false and no options.',
 ].join(' ');
 
 /** Held back at the end of the run for the report and persistence. */
@@ -174,6 +189,18 @@ export interface ApprovedForecastRecipe {
 }
 
 const SERIES_KINDS = new Set(['forecast', 'unusual', 'since_when']);
+
+/**
+ * Whether a request asks for the pattern scan (advanced analytics only): Ask routed it there, or, asked in Research
+ * directly, its words ask what goes with an outcome. A "why", a cause, a "what if" and a series question are not.
+ */
+export function patternRequestFor(request: Pick<AgentRunRequest, 'question' | 'clarificationSourceQuestion' | 'workspaceContext'>): boolean {
+  const asked = recordOf(request.workspaceContext?.askAnalysis)?.kind;
+  if (asked === 'pattern') return true;
+  if (typeof asked === 'string') return false;
+  const question = request.clarificationSourceQuestion ?? request.question;
+  return classifyAnalysisQuestion(question).kind === 'none' && classifySeriesQuestion(question).kind === 'none' && classifyPatternQuestion(question).kind === 'pattern';
+}
 
 /**
  * The series program a request asks for (advanced analytics only): the one Ask routed it to, or, asked in Research
@@ -282,6 +309,20 @@ export function createInvestigationExecutor(deps: InvestigationExecutorDeps): Ag
       const seriesReceipt = investigationRootReceipt({ scope, reading, outcome: seriesOutcome, steps, startedAt, ...(frameIntent ? { intent: frameIntent } : {}) });
       const seriesTelemetry = investigationTelemetry(seriesReceipt, seriesOutcome, scope, startedAt);
       return seriesOutcomeResult({ runId, outcome: seriesOutcome, receipt: seriesReceipt, telemetry: seriesTelemetry, startedAt, routeReason: routeDecision?.reason, deps, now: deps.now?.() ?? new Date() });
+    }
+
+    // Advanced analytics (wave 3): "what goes with churn" is answered by the pattern scan, labelled a pattern, never
+    // a cause, corrected for the number of segments it tests.
+    if (deps.advancedAnalytics && patternRequestFor(request)) {
+      const patternOutcome = await runPatternInvestigation({
+        question: request.question,
+        source,
+        runtime: { ...runtime, read: async (question) => { reading = await scope.read(question, { guidance: PATTERN_READING_GUIDANCE, seriesReading: true }); return reading; } },
+      });
+      const frameIntent = source.kind === 'run' ? source.intent : reading?.kind === 'reading' ? reading.intent : undefined;
+      const patternReceipt = investigationRootReceipt({ scope, reading, outcome: patternOutcome, steps, startedAt, ...(frameIntent ? { intent: frameIntent } : {}) });
+      const patternTelemetry = investigationTelemetry(patternReceipt, patternOutcome, scope, startedAt);
+      return patternOutcomeResult({ runId, outcome: patternOutcome, receipt: patternReceipt, telemetry: patternTelemetry, startedAt, routeReason: routeDecision?.reason });
     }
 
     const outcome = await runInvestigation({
@@ -822,6 +863,85 @@ export function seriesOutcomeResult(input: {
       payload: { kind: 'series_analysis', text: answer, answer, analysis, result: seriesTable(analysis), reviewStatus: trustState },
     }],
     evaluations,
+    nextActions: [],
+    telemetry,
+    askPipelineReceipt: receipt,
+  };
+}
+
+/**
+ * A pattern answer as the run's result (advanced analytics, wave 3). Found: "Pattern, not proven cause" with its
+ * fixed sentence, how many segments were tested and how many stand out; its first label follows where the counts came
+ * from and is never certified. Nothing stands out after the correction, or the scan could not run: Not in this data,
+ * with the reason in plain words (proposal, section 3.2).
+ */
+export function patternOutcomeResult(input: {
+  runId: string;
+  outcome: PatternInvestigationOutcome;
+  receipt: PipelineReceipt;
+  telemetry: NonNullable<AgentRouteExecutorResult['telemetry']>;
+  startedAt: number;
+  routeReason?: string;
+}): AgentRouteExecutorResult {
+  const { runId, outcome, receipt, telemetry } = input;
+  if (outcome.kind === 'reading_ended') return { ...toExecutorResult(runId, outcome.outcome, input.startedAt), askPipelineReceipt: receipt };
+  if (outcome.kind === 'clarify') {
+    return {
+      summary: outcome.question, answer: outcome.question, status: 'needs_clarification', trustState: 'not_applicable', stopReason: 'needs_clarification',
+      resolvedRoute: 'clarify', answerRefusalCode: 'ambiguous',
+      clarificationOptions: outcome.options.map((ref) => ({ id: ref, label: ref.replace(/^[a-z_]+:/i, '').split('.').pop()!.replace(/_/g, ' '), kind: 'vocabulary' as const })),
+      artifacts: [{ id: `${runId}:clarify`, kind: 'answer', title: 'One question first', trustState: 'not_applicable', payload: { kind: 'no_answer', text: outcome.question, answer: outcome.question } }],
+      evaluations: [], nextActions: [{ id: 'clarify', label: 'Clarify question', route: 'research' }],
+      telemetry, askPipelineReceipt: receipt,
+    };
+  }
+  const { analysis } = outcome;
+  const answer = patternAnswerText(analysis);
+  if (analysis.refused) {
+    return {
+      summary: answer, answer, status: 'blocked', trustState: 'blocked', stopReason: 'blocked', resolvedRoute: 'research', answerRefusalCode: 'modeling_gap',
+      artifacts: [{
+        id: `${runId}:gap`, kind: 'answer', title: 'Not in this data', trustState: 'blocked',
+        payload: { kind: 'no_answer', text: answer, answer, gap: { kind: 'not_modeled', message: answer, nearest: [] }, analysis },
+      }],
+      evaluations: [{ id: 'pattern-refused', label: analysis.nothingStandsOut ? 'Nothing stands out' : 'What the data can show', passed: false, severity: 'info', message: answer }],
+      nextActions: [], telemetry, askPipelineReceipt: receipt,
+    };
+  }
+  const governed = analysis.trust === 'governed';
+  const trustState = governed ? 'governed' as const : 'review_required' as const;
+  const column = analysis.outcome.label.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '') || 'rate';
+  const rows = analysis.findings.map((finding) => ({ segment: finding.words, [`${column}_rate_pct`]: finding.ratePct, others_rate_pct: finding.otherRatePct, times_others: finding.ratio, range_low: finding.low, range_high: finding.high, [analysis.outcome.rowsLabel.replace(/[^a-z0-9]+/gi, '_') || 'rows']: finding.rows }));
+  const rowsColumn = analysis.outcome.rowsLabel.replace(/[^a-z0-9]+/gi, '_') || 'rows';
+  return {
+    summary: analysis.text.split(/(?<=\.)\s/)[0] ?? analysis.text,
+    answer,
+    status: governed ? 'completed' : 'needs_review',
+    trustState,
+    stopReason: governed ? 'governed_semantic_answer' : 'human_review_required',
+    resolvedRoute: 'research',
+    artifacts: [{
+      id: `${runId}:pattern`, kind: 'answer', title: `What goes with ${analysis.outcome.label}`, trustState,
+      payload: {
+        kind: 'pattern_analysis', text: answer, answer, analysis, reviewStatus: trustState,
+        result: {
+          columns: ['segment', `${column}_rate_pct`, 'others_rate_pct', 'times_others', 'range_low', 'range_high', rowsColumn],
+          rows, rowCount: rows.length,
+          columnsMeta: [
+            { name: 'segment', kind: 'text' as const }, { name: `${column}_rate_pct`, kind: 'number' as const }, { name: 'others_rate_pct', kind: 'number' as const },
+            { name: 'times_others', kind: 'number' as const }, { name: 'range_low', kind: 'number' as const }, { name: 'range_high', kind: 'number' as const }, { name: rowsColumn, kind: 'number' as const },
+          ],
+        },
+      },
+    }],
+    evaluations: [
+      { id: 'route-decision', label: 'Route decision', passed: true, severity: 'info', message: input.routeReason ?? 'Scanned the segments for a different rate.' },
+      {
+        id: 'pattern-line', label: analysis.line?.words ?? 'Pattern', passed: true, severity: 'info',
+        message: `${analysis.scanned?.tested ?? 0} segments tested; ${analysis.scanned?.standOut ?? 0} stand out after correcting for the number tested (a ${Math.round((analysis.scanned?.falseDiscoveryRate ?? 0.05) * 100)}% false discovery rate).`,
+      },
+      { id: 'pattern-counts', label: 'Counts read', passed: true, severity: governed ? 'info' : 'warning', message: governed ? 'Every count came from governed definitions.' : 'Some counts came from SQL the AI wrote.' },
+    ],
     nextActions: [],
     telemetry,
     askPipelineReceipt: receipt,

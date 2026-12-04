@@ -103,6 +103,14 @@ describe('forecast, "is this unusual" and the ledger inside Ask', () => {
     expect(existsSync(join(roots.off, 'semantic-layer', 'analysis'))).toBe(false);
   }, 120_000);
 
+  it('a pattern question: off it stays an Ask question exactly as before; on it runs as the pattern scan (wave 3)', async () => {
+    const question = 'Which orders are drink orders more often?';
+    const off = await run(base.off, { question, requestedMode: 'ask', audience: 'stakeholder' });
+    expect(off.requestedMode).toBe('ask');
+    const on = await run(base.on, { question, requestedMode: 'ask', audience: 'stakeholder' });
+    expect(on.requestedMode).toBe('research');
+  }, 120_000);
+
   it('on: an answered number offers "Is this unusual?" and "What\'s next?"; a typed forecast question runs as the forecast', async () => {
     const asked = await run(base.on, { question: 'revenue by month', requestedMode: 'ask', audience: 'stakeholder' });
     expect(ids(asked).slice(0, 3)).toEqual(['why-did-it-change', 'is-this-unusual', 'whats-next']);

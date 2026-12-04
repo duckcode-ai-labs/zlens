@@ -659,7 +659,10 @@ function scanSentence(input: {
   const reported = summary.reported;
   const found = `${overallWords} Of ${formatCount(summary.tested)} segments of ${outcome.rowsLabel} tested by ${how}, ${formatCount(reported)} ${reported === 1 ? 'stands' : 'stand'} out after correcting for the number tested (a ${fdr}% false discovery rate).`;
   const small = summary.belowFloor ? ` ${formatCount(summary.belowFloor)} smaller segments had too few ${outcome.rowsLabel} to test.` : '';
-  const nothing = `Nothing stands out: after correcting for the ${formatCount(summary.tested)} segments of ${outcome.rowsLabel} tested by ${how}, no segment's ${outcome.label} rate is clearly different from the rate of others. ${overallWords}${small}`;
+  // With no segment large enough to test, there was nothing to correct for: say that, not "0 segments tested".
+  const nothing = summary.tested === 0
+    ? `Nothing stands out: no segment of ${outcome.rowsLabel} by ${how} had enough ${outcome.rowsLabel} to test (a segment and everyone else each need at least ${PATTERN_THRESHOLDS.minRows} ${outcome.rowsLabel} and ${PATTERN_THRESHOLDS.minEvents} with ${outcome.label}). ${overallWords}${small}`
+    : `Nothing stands out: after correcting for the ${formatCount(summary.tested)} segments of ${outcome.rowsLabel} tested by ${how}, no segment's ${outcome.label} rate is clearly different from the rate of others. ${overallWords}${small}`;
   return { found, nothing };
 }
 
