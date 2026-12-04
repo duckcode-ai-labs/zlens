@@ -82,3 +82,18 @@ export function demoPbix(withModel = true): Buffer {
   ]);
 }
 
+
+/** The demo report with a model of the test's own (`DataModel`), or with a `Connections` entry and no model (a thin report). */
+export function demoPbixWith(parts: { dataModel?: Buffer; connections?: unknown }): Buffer {
+  return zip([
+    { name: 'Version', data: Buffer.from('1.32', 'utf16le') },
+    ...(parts.dataModel ? [{ name: 'DataModel', data: parts.dataModel }] : []),
+    ...(parts.connections !== undefined ? [{ name: 'Connections', data: Buffer.from(JSON.stringify(parts.connections), 'utf8') }] : []),
+    ...fixtureFiles(),
+  ]);
+}
+
+/** The demo report's own files (`Report/definition/…`), to pack another way: in a PBIP project. */
+export function demoReportFiles(): Array<{ name: string; data: Buffer }> {
+  return fixtureFiles();
+}
