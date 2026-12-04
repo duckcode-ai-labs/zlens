@@ -36,7 +36,8 @@ const driver: DriverAnalysisV1 = {
   version: 1,
   measure: { field: 'revenue', label: 'Revenue', additivity: 'additive' },
   grain: 'month',
-  periods: { current: { start: '2026-11-01', end: '2026-12-01' }, prior: { start: '2026-10-01', end: '2026-11-01' } },
+  // As the driver names periods: by their first instant.
+  periods: { current: { start: '2026-11-01T00:00:00.000Z', end: '2026-12-01T00:00:00.000Z' }, prior: { start: '2026-10-01T00:00:00.000Z', end: '2026-11-01T00:00:00.000Z' } },
   headline: { current: '250', prior: '100', delta: '150', percentDelta: '150' },
   dimensions: [{
     field: 'region',
@@ -62,7 +63,8 @@ function answer(input: { evidence: AppTileQuestionEvidence; tile?: AppViewTileV1
   });
 }
 
-const analysisOf = (result: ReturnType<typeof answer>) => (result.artifacts[0]?.payload as { analysis?: Record<string, unknown> } | undefined)?.analysis;
+const analysisOf = (result: ReturnType<typeof answer>) => (result.artifacts?.[0]?.payload as { analysis?: Record<string, unknown> } | undefined)?.analysis;
+const columnsOf = (result: ReturnType<typeof answer>) => (result.result as { columns?: string[] } | undefined)?.columns;
 
 describe('The App panel\'s tile questions (wave 4, layer B, both versions)', () => {
   it('reads a typed question with Ask\'s own words', () => {
@@ -106,8 +108,9 @@ describe('The App panel\'s tile questions (wave 4, layer B, both versions)', () 
     expect(analysisOf(result)).toMatchObject({ trust: 'certified', line: { id: 'exact_breakdown', words: ANALYSIS_LINES.exact_breakdown.words } });
     expect(result.answer).toContain('Nov 2026 compared with Oct 2026.');
     expect(result.answer).toContain(ANALYSIS_LINES.exact_breakdown.sentence);
-    expect(result.result?.columns).toEqual(['Region', 'Oct 2026', 'Nov 2026', 'Change', 'Share of change']);
-    expect(result.evaluations.map((check) => [check.id, check.passed])).toEqual([['app-tile-question', true], ['app-tile-adds_up', true], ['app-tile-matches_tile', true]]);
+    expect(columnsOf(result)).toEqual(['Region', 'Oct 2026', 'Nov 2026', 'Change', 'Share of change']);
+    expect((result.result as { rows: Array<Record<string, unknown>> }).rows[0]).toEqual({ Region: 'EU', 'Oct 2026': 60, 'Nov 2026': 200, Change: 140, 'Share of change': '93%' });
+    expect(result.evaluations?.map((check) => [check.id, check.passed])).toEqual([['app-tile-question', true], ['app-tile-adds_up', true], ['app-tile-matches_tile', true]]);
   });
 
   it('withholds the second line when the figures are not the tile\'s own', () => {
@@ -122,7 +125,7 @@ describe('The App panel\'s tile questions (wave 4, layer B, both versions)', () 
     const result = answer({ evidence: evidence('why', [{ tileId: 'revenue-by-month::why', status: 'ok', driver }]), analysisAnswers: false });
     expect(result.trustState).toBe('certified');
     expect(analysisOf(result)).toBeUndefined();
-    expect(result.artifacts[0]?.title).toBe('Why Revenue by month moved');
+    expect(result.artifacts?.[0]?.title).toBe('Why Revenue by month moved');
     const unusual = answer({ evidence: evidence('unusual', [{ tileId: 'revenue-by-month', status: 'ok' }]), analysisAnswers: false });
     expect(unusual.answer).toBe('This question is not available here.');
   });
@@ -133,7 +136,7 @@ describe('The App panel\'s tile questions (wave 4, layer B, both versions)', () 
     const result = answer({ evidence: evidence('unusual', [{ tileId: 'revenue-by-month', status: 'ok', expectedRangeChecks: [check] }]) });
     expect(result.trustState).toBe('governed');
     expect(analysisOf(result)).toMatchObject({ program: 'unusual', trust: 'governed', line: { id: 'unusual_vs_history' } });
-    expect(result.result?.columns).toEqual(['Period', 'Revenue', 'Expected', 'Low', 'High']);
+    expect(columnsOf(result)).toEqual(['Period', 'Revenue', 'Expected', 'Low', 'High']);
   });
 
   it('answers "What\'s next?" from the tile\'s history, never as Certified, and says plainly when it will not forecast', () => {
@@ -149,7 +152,7 @@ describe('The App panel\'s tile questions (wave 4, layer B, both versions)', () 
     expect(result.trustState).toBe('governed');
     expect(analysisOf(result)).toMatchObject({ program: 'forecast', trust: 'governed' });
     expect(analysisOf(result)).not.toHaveProperty('forecast');
-    expect(result.result?.columns).toEqual(['Period', 'Forecast', 'Low', 'High']);
+    expect(columnsOf(result)).toEqual(['Period', 'Forecast', 'Low', 'High']);
 
     const refused = foldForecastTile({ plan, rows: history.slice(0, 3), today });
     expect(refused.status).toBe('refused');

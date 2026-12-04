@@ -246,10 +246,14 @@ function sameFigure(left: number, right: number): boolean {
   return Math.abs(left - right) <= 1e-6 * Math.max(1, Math.abs(left), Math.abs(right));
 }
 
-/** The tile's own figure for one period, from the page run on screen. */
+/**
+ * The tile's own figure for one period, from the page run on screen. Periods are compared by their date: the driver
+ * names a period by its first instant ("2026-11-01T00:00:00.000Z"), the forecast and the check by its date.
+ */
 function tileFigureAt(tile: AppViewTileV1 | undefined, evidence: AppTileQuestionEvidence, period: string): number | undefined {
   if (!tile?.result || !evidence.timeAlias || !evidence.measureAlias) return undefined;
-  const row = tile.result.rows.find((candidate) => periodStart(candidate[evidence.timeAlias!]) === period);
+  const day = periodStart(period) ?? period;
+  const row = tile.result.rows.find((candidate) => periodStart(candidate[evidence.timeAlias!]) === day);
   const value = row ? Number(row[evidence.measureAlias]) : Number.NaN;
   return Number.isFinite(value) ? value : undefined;
 }
@@ -371,6 +375,12 @@ export function appTileQuestionResult(input: {
   return appTileQuestionReply(`“${evidence.tileTitle}” could not answer this.`, startedAt);
 }
 
+/** A member's share of the change as the driver panel shows it: "35%". */
+function shareText(share: string | undefined): string | null {
+  const value = share === undefined ? Number.NaN : Number(share);
+  return Number.isFinite(value) ? `${Math.round(value * 100)}%` : null;
+}
+
 function whyResult(input: Parameters<typeof appTileQuestionResult>[0], driver: DriverAnalysisV1, tileTrust: 'certified' | 'governed' | 'review' | 'blocked'): AgentRouteExecutorResult {
   const { evidence } = input;
   const trustState = READER_TO_RUN[tileTrust];
@@ -382,7 +392,7 @@ function whyResult(input: Parameters<typeof appTileQuestionResult>[0], driver: D
     [prior]: member.prior === undefined ? null : Number(member.prior),
     [current]: member.current === undefined ? null : Number(member.current),
     Change: member.delta === undefined ? null : Number(member.delta),
-    ...(driver.measure.additivity === 'additive' ? { 'Share of change': member.share === undefined ? null : Number(member.share) } : {}),
+    ...(driver.measure.additivity === 'additive' ? { 'Share of change': shareText(member.share) } : {}),
   }));
   const columns = top ? [top.label, prior, current, 'Change', ...(driver.measure.additivity === 'additive' ? ['Share of change'] : [])] : [];
   const head = `${driver.summary} ${current} compared with ${prior}.`;

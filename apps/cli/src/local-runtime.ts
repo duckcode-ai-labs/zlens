@@ -24045,6 +24045,9 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
             }
           }
         }
+        // Forecasts run where the Snowflake switch is on, and for the panel's one "What's next?" probe under the shared
+        // gate (both versions). Forecast tiles on a page stay behind the switch: a tile question runs nothing else.
+        const forecastsEnabled = advancedAnalytics || tileQuestion?.kind === 'next';
         // Local drafts can outlive parser upgrades or be restored from an
         // earlier SQLite state. Do not let a v3 field Dataset query bypass the
         // document parser simply because it came from local draft storage.
@@ -24433,7 +24436,7 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
             query: item.query ?? null,
             driver: item.driver ?? null,
             // Advanced analytics (switch-guarded): only pages that hold these keys hash them.
-            ...(item.forecast ? { forecast: item.forecast, advancedAnalytics } : {}),
+            ...(item.forecast ? { forecast: item.forecast, advancedAnalytics: forecastsEnabled } : {}),
             ...(item.unusual ? { unusual: item.unusual, advancedAnalytics } : {}),
             filterBindings: item.filterBindings ?? [],
             parameterBindings: item.parameterBindings ?? [],
@@ -24449,7 +24452,7 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
         // miss cannot reference a temporal-dead-zone response identifier.
         const runId = `app_run_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
         const datasetSourceIds = Array.from(new Set(itemsToRun
-          .filter((item) => Boolean((item.query || item.driver || (advancedAnalytics && item.forecast)) && item.sourceId))
+          .filter((item) => Boolean((item.query || item.driver || (forecastsEnabled && item.forecast)) && item.sourceId))
           .map((item) => item.sourceId!)));
         if (datasetSourceIds.length > 0) {
           try {
@@ -24527,9 +24530,7 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
         // "not available here".
         const forecastExpansion = expandDashboardForecastItems({
           items: driverExpansion.executionItems,
-          // The panel's "What's next?" runs its one forecast probe under the shared gate (both versions); forecast tiles
-          // on the page stay behind the Snowflake switch (a tile question runs nothing else).
-          enabled: advancedAnalytics || tileQuestion?.kind === 'next',
+          enabled: forecastsEnabled,
           descriptorFor: (item) => (item.sourceId ? datasetSourceById.get(item.sourceId)?.capabilities.dataset : undefined),
           sourceErrorFor: (item) => datasetSetupError ?? (item.sourceId ? datasetSourceErrors.get(item.sourceId) : undefined),
         });
