@@ -25,7 +25,7 @@ const statements: AnalysisCellRun['statements'] = [
 const breakdownRun: AnalysisCellRun = {
   version: 1,
   kind: 'breakdown',
-  trust: { id: 'not_certified', words: 'Not certified yet' },
+  trust: { id: 'own_sql', words: 'From your SQL' },
   source: { kind: 'cell', label: 'the cell orders_q' },
   result: {
     version: 1, kind: 'breakdown', status: 'answered',
@@ -131,7 +131,7 @@ describe('breakdown and forecast cells with the switch on (the app for Snowflake
   it('a breakdown shows both label lines, the sentences, the checks, the segments and every statement as it ran', () => {
     const html = renderToStaticMarkup(<AnalysisRunView run={breakdownRun} t={t} onCopyToCell={() => undefined} />);
     const words = text(html);
-    expect(words).toContain('Not certified yet · Exact breakdown');
+    expect(words).toContain('From your SQL · Exact breakdown');
     expect(words).toContain('By region, EMEA accounts for 120 of the fall (120%).');
     expect(words).toContain('This shows where the change is, not what caused it.');
     expect(words).toContain('SQL this ran (3 statements, in order)');
@@ -147,12 +147,12 @@ describe('breakdown and forecast cells with the switch on (the app for Snowflake
     const withheld = { ...breakdownRun, result: { ...breakdownRun.result, line: undefined, withheld: 'November 2026 and October 2026 cannot be compared exactly. November 2026 is still running (today is 20 Nov 2026).' } };
     const words = text(renderToStaticMarkup(<AnalysisRunView run={withheld} t={t} />));
     expect(words).toContain('No “Exact breakdown” line: November 2026 and October 2026 cannot be compared exactly.');
-    expect(words).not.toContain('Not certified yet · Exact breakdown');
+    expect(words).not.toContain('From your SQL · Exact breakdown');
     expect(words).not.toMatch(/because|due to|driven by/i);
   });
 
   it('a forecast shows its range in the sentence with the number, how often it held, and is never Certified', () => {
-    const run: AnalysisCellRun = { ...breakdownRun, kind: 'forecast', trust: { id: 'governed', words: 'From Metrics' }, result: forecastResult as never, statements: [statements[0]!] };
+    const run: AnalysisCellRun = { ...breakdownRun, kind: 'forecast', trust: { id: 'governed', words: 'From Metrics' }, result: forecastResult as never, statements: [statements[0]!], notes: ['A forecast has no report to check against, so its range is checked against past periods instead.'] };
     const html = renderToStaticMarkup(<AnalysisRunView run={run} t={t} />);
     const words = text(html);
     expect(words).toContain('From Metrics · Forecast, backtested');

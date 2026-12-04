@@ -16,13 +16,14 @@
  *
  * The first label says who vouches for the numbers, from the source alone:
  * From Metrics for a certified saved query or a governed metric, AI-generated
- * for SQL the AI wrote, and "Not certified yet" (the Apps word for data no one
- * certified) for a person's own SQL. A notebook cell never shows Certified: a
- * certified breakdown needs an approved recipe (Ask), and a forecast is never
- * Certified (D4). A refused result is Not in this data with its reason.
+ * for SQL the AI wrote, and "From your SQL" for a person's own SQL (none of the
+ * trust labels fits it, and a forecast never carries the word Certified). A
+ * notebook cell never shows Certified: a certified breakdown needs an approved
+ * recipe (Ask), and a forecast is never Certified (D4). A refused result is Not
+ * in this data with its reason.
  */
 import type { SemanticLayer } from '@zlens/core';
-import { NOT_CERTIFIED_YET, TRUST_LABELS, type ForecastTileAnswered, type ForecastTileRefused } from '@zlens/core';
+import { TRUST_LABELS, type ForecastTileAnswered, type ForecastTileRefused } from '@zlens/core';
 import {
   ANALYSIS_CELL_DEFAULT_LEVEL,
   ANALYSIS_CELL_MAX_DIMENSIONS,
@@ -55,12 +56,12 @@ export const ANALYSIS_CELL_RUN_PATH = '/api/notebook/analysis-cells/run';
 type Rows = Array<Record<string, unknown>>;
 
 /** Who vouches for a cell's numbers. Never Certified in a notebook cell. */
-export type AnalysisCellTrustId = 'governed' | 'ai_generated' | 'not_certified' | 'not_in_this_data';
+export type AnalysisCellTrustId = 'governed' | 'ai_generated' | 'own_sql' | 'not_in_this_data';
 
 export const ANALYSIS_CELL_TRUST_WORDS: Record<AnalysisCellTrustId, string> = {
   governed: TRUST_LABELS.governed.base,
   ai_generated: 'AI-generated',
-  not_certified: NOT_CERTIFIED_YET,
+  own_sql: 'From your SQL',
   not_in_this_data: 'Not in this data',
 };
 
@@ -200,12 +201,13 @@ async function resolveSource(
     if (!certified) return { refused: `${compiled.block.name} is not certified${compiled.block.status ? ` (it is ${compiled.block.status.replace(/_/g, ' ')})` : ''}, so it cannot be a source here. Run it in a cell and choose that cell instead.` };
   }
   const aiWritten = source.kind === 'cell' && (sourceCell?.aiWritten === true || Boolean(compiled.block?.tags?.includes('ask-generated')));
-  const trust: ResolvedSource['trust'] = certified ? 'governed' : aiWritten ? 'ai_generated' : 'not_certified';
+  const trust: ResolvedSource['trust'] = certified ? 'governed' : aiWritten ? 'ai_generated' : 'own_sql';
   return {
     baseSql: compiled.sql,
     trust,
     label: source.kind === 'saved_query' || compiled.block
-      ? `the ${certified ? 'certified ' : ''}saved query ${compiled.block!.name}`
+      // The label above says who vouches; the source line names the source only (a forecast never carries the word Certified).
+      ? `the saved query ${compiled.block!.name}`
       : `the cell ${cellInput.name}`,
     ref: quoted,
   };
@@ -325,7 +327,7 @@ export async function runAnalysisCell(deps: AnalysisCellDeps, body: Record<strin
       ...(measure.kind === 'rate' ? { unit: { kind: 'percent' as const } } : {}),
       today,
     });
-    notes.push('A forecast is never Certified: it has no report to check against. Its range is checked against past periods instead.');
+    notes.push('A forecast has no report to check against, so its range is checked against past periods instead.');
     const trust = result.status === 'refused' ? 'not_in_this_data' as const : resolved.trust;
     const run: AnalysisCellRunV1 = { version: 1, kind, trust: { id: trust, words: ANALYSIS_CELL_TRUST_WORDS[trust] }, source: sourceView, result, statements, notes, ranAt: today.toISOString() };
     return { status: 200, body: { ok: true, run } };

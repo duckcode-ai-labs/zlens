@@ -108,7 +108,7 @@ describe('breakdown and forecast cells on a real DuckDB (switch on)', () => {
     });
     expect(answer.status, answer.text).toBe(200);
     const run = answer.body.run;
-    expect(run.trust.words).toBe('Not certified yet');
+    expect(run.trust).toEqual({ id: 'own_sql', words: 'From your SQL' });
     expect(run.result.status).toBe('answered');
     expect(run.result.line?.id, JSON.stringify(run.result.checks)).toBe('exact_breakdown');
     expect(run.result.dimensions.map((dimension: { addsUp: boolean }) => dimension.addsUp)).toEqual([true, true]);
@@ -171,8 +171,8 @@ describe('breakdown and forecast cells on a real DuckDB (switch on)', () => {
       expect(run.result.status, JSON.stringify(run.result.checks)).toBe('answered');
       expect(['forecast_backtested', 'baseline_forecast']).toContain(run.result.line.id);
       expect(run.result.points).toHaveLength(body.config.horizon);
-      expect(JSON.stringify(run.result)).not.toMatch(/certified/i);
-      expect(run.trust.words).not.toBe('Certified');
+      // A forecast never carries the word Certified: not in its label, its result or its notes.
+      expect(JSON.stringify({ trust: run.trust, result: run.result, notes: run.notes })).not.toMatch(/certified/i);
     }
   });
 });

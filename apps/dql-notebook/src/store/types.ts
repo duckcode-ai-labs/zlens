@@ -216,7 +216,7 @@ export interface AnalysisCellStatement {
 export interface AnalysisCellRun {
   version: 1;
   kind: 'breakdown' | 'forecast';
-  trust: { id: 'governed' | 'ai_generated' | 'not_certified' | 'not_in_this_data'; words: string };
+  trust: { id: 'governed' | 'ai_generated' | 'own_sql' | 'not_in_this_data'; words: string };
   source: { kind: AnalysisCellSource['kind']; label: string };
   /** A breakdown result, or a forecast as the forecast tile's view (`@zlens/core/apps/forecast-tile`). */
   result: Record<string, unknown> & { status: string };

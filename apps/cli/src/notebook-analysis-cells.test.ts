@@ -69,12 +69,12 @@ const breakdownConfig = (source: Record<string, unknown>) => ({
 const sourceCell = { name: 'orders_q', type: 'sql', content: 'SELECT order_date, region, amount FROM orders' };
 
 describe('who vouches for a cell\'s numbers (never Certified in a notebook cell)', () => {
-  it('a person\'s own SQL cell: "Not certified yet", and the statements run in order, exactly as executed', async () => {
+  it('a person\'s own SQL cell: "From your SQL", and the statements run in order, exactly as executed', async () => {
     const deps = fakeDeps();
     const answer = await runAnalysisCell(deps, { kind: 'breakdown', sourceCell, config: breakdownConfig({ kind: 'cell', cellName: 'orders_q' }) });
     expect(answer.status).toBe(200);
     const run = (answer.body as { run: any }).run;
-    expect(run.trust).toEqual({ id: 'not_certified', words: 'Not certified yet' });
+    expect(run.trust).toEqual({ id: 'own_sql', words: 'From your SQL' });
     expect(run.source).toEqual({ kind: 'cell', label: 'the cell orders_q' });
     expect(run.statements.map((statement: { id: string }) => statement.id)).toEqual(['coverage', 'totals', 'segments-1']);
     expect(run.statements.map((statement: { sql: string }) => statement.sql)).toEqual(deps.ran);
@@ -94,7 +94,7 @@ describe('who vouches for a cell\'s numbers (never Certified in a notebook cell)
     const answer = await runAnalysisCell(fakeDeps(), { kind: 'breakdown', config: breakdownConfig({ kind: 'saved_query', name: 'Revenue by day' }) });
     const run = (answer.body as { run: any }).run;
     expect(run.trust).toEqual({ id: 'governed', words: 'From Metrics' });
-    expect(run.source.label).toBe('the certified saved query Revenue by day');
+    expect(run.source.label).toBe('the saved query Revenue by day');
     expect(run.notes.join(' ')).toContain('A breakdown in a notebook is not Certified');
   });
 
@@ -119,7 +119,8 @@ describe('who vouches for a cell\'s numbers (never Certified in a notebook cell)
     expect(run.result.status).toBe('refused');
     expect(run.trust).toEqual({ id: 'not_in_this_data', words: 'Not in this data' });
     expect(run.statements.map((statement: { id: string }) => statement.id)).toEqual(['series']);
-    expect(run.notes.join(' ')).toContain('A forecast is never Certified');
+    expect(run.notes.join(' ')).toBe('A forecast has no report to check against, so its range is checked against past periods instead.');
+    expect(JSON.stringify(run)).not.toMatch(/certified/i);
   });
 });
 
@@ -150,7 +151,7 @@ describe('a cell that cannot run says why', () => {
     const answer = await describeAnalysisSource(fakeDeps(), { source: { kind: 'cell', cellName: 'orders_q' }, sourceCell });
     expect(answer.body).toMatchObject({
       ok: true,
-      trust: { words: 'Not certified yet' },
+      trust: { words: 'From your SQL' },
       fields: [{ name: 'order_date', kind: 'time' }, { name: 'region', kind: 'text' }, { name: 'amount', kind: 'number' }],
     });
   });
@@ -236,7 +237,7 @@ describe('with the switch on (the app for Snowflake), a cell runs through start 
       answer = { status: response.status, body: await response.json() };
     }
     expect(answer.status).toBe(200);
-    expect(answer.body.run.trust.words).toBe('Not certified yet');
+    expect(answer.body.run.trust.words).toBe('From your SQL');
     expect(answer.body.run.statements.map((statement: { id: string }) => statement.id)).toEqual(['coverage', 'totals', 'segments-1']);
     // Each statement as the connector received it.
     for (const statement of answer.body.run.statements) expect(on.ran).toContain(statement.sql);

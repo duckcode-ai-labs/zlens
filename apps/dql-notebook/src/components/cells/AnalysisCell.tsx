@@ -127,7 +127,8 @@ function AnalysisCellBody({ cell, cells, index, onUpdate, kind, t }: AnalysisCel
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [fieldsKey]);
 
-  const update = (patch: Partial<AnalysisCellConfig>) => onUpdate({ analysisConfig: { ...config, ...patch, version: 1 } });
+  // A result belongs to the settings it ran with: a change clears it, so nothing on screen answers other settings.
+  const update = (patch: Partial<AnalysisCellConfig>) => onUpdate({ analysisConfig: { ...config, ...patch, version: 1 }, analysisRun: undefined });
   const problems = analysisCellProblems(kind, config);
   const ready = fields.state === 'ready' ? fields : undefined;
   const timeFields = ready?.fields.filter((field) => field.kind === 'time') ?? [];
@@ -170,15 +171,10 @@ function AnalysisCellBody({ cell, cells, index, onUpdate, kind, t }: AnalysisCel
   const measureKind = config.measure?.kind ?? '';
   const setMeasure = (measure: AnalysisCellMeasure | undefined) => update({ measure });
 
+  // The notebook's own cell frame already shows the type and the name; this card adds only its two actions.
   return (
-    <CellChrome
-      typeLabel={ANALYSIS_CELL_TITLES[kind]}
-      typeColor={ACCENT}
-      idleBorder={cell.status === 'error' ? t.error : t.cellBorder}
-      background={t.cellBg}
-      headerBackground={`${t.tableHeaderBg}80`}
-      title={cell.name ? <span style={{ fontSize: 12, fontFamily: t.fontMono, color: t.textSecondary }}>{cell.name}</span> : undefined}
-      actions={(
+    <div style={{ background: t.cellBg, border: `1px solid ${cell.status === 'error' ? t.error : t.cellBorder}`, borderRadius: 6, overflow: 'hidden' }}>
+      <div style={{ display: 'flex', justifyContent: 'flex-end', padding: '6px 10px 0' }}>
         <span style={{ display: 'flex', gap: 6 }}>
           <button type="button" style={button} onClick={() => setSettingsOpen((open) => !open)} aria-expanded={settingsOpen}>
             {settingsOpen ? 'Hide settings' : 'Settings'}
@@ -194,8 +190,7 @@ function AnalysisCellBody({ cell, cells, index, onUpdate, kind, t }: AnalysisCel
             {running ? 'Running…' : run ? 'Run again' : 'Run'}
           </button>
         </span>
-      )}
-    >
+      </div>
       <div data-testid={`analysis-cell-${kind}`} style={{ padding: '10px 14px', display: 'flex', flexDirection: 'column', gap: 10, fontFamily: t.font, color: t.textPrimary }}>
         {settingsOpen ? (
           <div data-testid="analysis-cell-settings" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
@@ -236,7 +231,7 @@ function AnalysisCellBody({ cell, cells, index, onUpdate, kind, t }: AnalysisCel
                     style={input}
                     onChange={(event) => {
                       const next = event.target.value;
-                      const firstNumber = numberFields[0]?.name;
+                      const firstNumber = preferredMeasureColumn(numberFields);
                       if (next === 'count') setMeasure({ kind: 'count' });
                       else if (next === 'sum' && firstNumber) setMeasure({ kind: 'sum', column: firstNumber });
                       else if (next === 'rate' && firstNumber) setMeasure({ kind: 'rate', numerator: firstNumber, denominator: numberFields[1]?.name ?? firstNumber });
@@ -373,8 +368,13 @@ function AnalysisCellBody({ cell, cells, index, onUpdate, kind, t }: AnalysisCel
         {run ? <AnalysisRunView run={run} t={t} onCopyToCell={addSqlCell} /> : null}
         {!run && !error && !settingsOpen ? <p style={{ margin: 0, fontSize: 12, color: t.textMuted }}>Run the cell to see the result.</p> : null}
       </div>
-    </CellChrome>
+    </div>
   );
+}
+
+/** The first number column that is not a key (`order_id`, `id`), else the first. */
+function preferredMeasureColumn(fields: Field[]): string | undefined {
+  return (fields.find((field) => !/(^|_)(id|key)$/i.test(field.name)) ?? fields[0])?.name;
 }
 
 /** The result with both label lines, then "SQL this ran". */
@@ -421,9 +421,10 @@ function BreakdownView({ result, t }: { result: Record<string, any>; t: Theme })
   const periods = result.periods as { current: { label: string }; comparison: { label: string } };
   return (
     <>
+      {/* Without the line, why comes first, before any figure. */}
+      {result.withheld ? <p data-testid="analysis-cell-withheld" style={{ margin: 0, fontSize: 12, color: t.warning }}>No “Exact breakdown” line: {result.withheld}</p> : null}
       {(result.summary as string[]).map((sentence) => <p key={sentence} style={{ margin: 0, fontSize: 13 }}>{sentence}</p>)}
       {result.line ? <p style={{ margin: 0, fontSize: 12, color: t.textSecondary }}>{result.line.sentence}</p> : null}
-      {result.withheld ? <p data-testid="analysis-cell-withheld" style={{ margin: 0, fontSize: 12, color: t.warning }}>No “Exact breakdown” line: {result.withheld}</p> : null}
       <details>
         <summary style={{ fontSize: 12, color: t.textSecondary, cursor: 'pointer' }}>Checks</summary>
         <ChecksList checks={result.checks} t={t} />
