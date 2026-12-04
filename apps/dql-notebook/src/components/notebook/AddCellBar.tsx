@@ -1,6 +1,7 @@
 import type { Theme } from "../../themes/notebook-theme";
 import React, { useState, useRef, useEffect } from "react";
-import { Upload } from "lucide-react";
+import { SplitSquareVertical, TrendingUp, Upload } from "lucide-react";
+import { useAdvancedAnalytics } from "../agent/advanced-analytics-mode";
 import { useNotebook, makeCell } from "../../store/NotebookStore";
 import { themes } from "../../themes/notebook-theme";
 import type { Cell, CellType } from "../../store/types";
@@ -77,8 +78,33 @@ const CORE_PALETTE: PaletteEntry[] = [
   },
 ];
 
+/**
+ * Advanced analytics (the ZLens app for Snowflake only): a breakdown cell and a
+ * forecast cell. Offered only when the server's switch is on.
+ */
+const ANALYSIS_PALETTE: PaletteEntry[] = [
+  {
+    type: "breakdown",
+    label: "Breakdown",
+    Icon: SplitSquareVertical,
+    color: "#0f9d8a",
+  },
+  {
+    type: "forecast",
+    label: "Forecast",
+    Icon: TrendingUp,
+    color: "#0f9d8a",
+  },
+];
+
+/** The cells the bar offers: the analysis cells only with the server's `advancedAnalytics` switch on. */
+export function addCellPalette(advancedAnalytics: boolean): PaletteEntry[] {
+  return advancedAnalytics ? [...CORE_PALETTE, ...ANALYSIS_PALETTE] : CORE_PALETTE;
+}
+
 export function AddCellBar({ afterId }: AddCellBarProps) {
   const { state, dispatch } = useNotebook();
+  const palette = addCellPalette(useAdvancedAnalytics());
   const t = themes[state.themeMode];
   const [hovered, setHovered] = useState(false);
   const [popoverOpen, setPopoverOpen] = useState(false);
@@ -226,7 +252,7 @@ export function AddCellBar({ afterId }: AddCellBarProps) {
               paddingBottom: 1,
             }}
           >
-            {CORE_PALETTE.map((entry) => (
+            {palette.map((entry) => (
               <PaletteTile
                 key={entry.type}
                 entry={entry}

@@ -14,7 +14,10 @@ export type NotebookCellType =
   | "map"
   | "writeback"
   | "python"
-  | "chat";
+  | "chat"
+  /** Advanced analytics (the ZLens app for Snowflake only): see analysis-cells.ts. */
+  | "breakdown"
+  | "forecast";
 
 export interface NotebookMetadata extends ProductDomainContext {
   title: string;

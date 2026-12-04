@@ -43,7 +43,10 @@ export type CellType =
   | 'map'
   | 'writeback'
   | 'python'
-  | 'chat';
+  | 'chat'
+  // Advanced analytics (the ZLens app for Snowflake only): a breakdown cell and a forecast cell.
+  | 'breakdown'
+  | 'forecast';
 
 export type CellStatus = 'idle' | 'running' | 'success' | 'error';
 
@@ -167,6 +170,59 @@ export interface ChatCellConfig {
   thread?: unknown[];
   /** Server-side conversation thread id, so reloads resume the same thread. */
   threadId?: string;
+}
+
+export type AnalysisCellSource =
+  | { kind: 'cell'; cellName: string }
+  | { kind: 'saved_query'; name: string }
+  | { kind: 'metric'; name: string };
+
+export type AnalysisCellMeasure =
+  | { kind: 'sum'; column: string }
+  | { kind: 'count' }
+  | { kind: 'rate'; numerator: string; denominator: string };
+
+/** The stored settings of a breakdown or forecast cell (`@zlens/notebook` analysis-cells, `AnalysisCellConfigV1`). */
+export interface AnalysisCellConfig {
+  version: 1;
+  source?: AnalysisCellSource;
+  measure?: AnalysisCellMeasure;
+  timeField?: string;
+  grain?: 'day' | 'week' | 'month' | 'quarter' | 'year';
+  /** `latest` or a day inside the period to explain (`YYYY-MM-DD`). */
+  period?: string;
+  comparison?: 'previous_period' | 'year_earlier';
+  dimensions?: string[];
+  horizon?: number;
+  level?: number;
+}
+
+/** One statement a breakdown or forecast cell ran, exactly as executed, with its rows. */
+export interface AnalysisCellStatement {
+  id: string;
+  purpose: 'coverage' | 'totals' | 'segments' | 'series';
+  title: string;
+  dimension?: string;
+  sql: string;
+  columns: string[];
+  rows: Array<Record<string, unknown>>;
+  rowCount: number;
+  cut: boolean;
+  durationMs: number;
+  error?: string;
+}
+
+/** The server's answer for a breakdown or forecast cell (`apps/cli` notebook-analysis-cells, `AnalysisCellRunV1`). */
+export interface AnalysisCellRun {
+  version: 1;
+  kind: 'breakdown' | 'forecast';
+  trust: { id: 'governed' | 'ai_generated' | 'own_sql' | 'not_in_this_data'; words: string };
+  source: { kind: AnalysisCellSource['kind']; label: string };
+  /** A breakdown result, or a forecast as the forecast tile's view (`@zlens/core/apps/forecast-tile`). */
+  result: Record<string, unknown> & { status: string };
+  statements: AnalysisCellStatement[];
+  notes: string[];
+  ranAt: string;
 }
 
 export type ParamType = 'text' | 'select' | 'date' | 'number';
@@ -795,6 +851,10 @@ export interface Cell {
   singleValueConfig?: SingleValueCellConfig; // Single-value cell
   tableConfig?: TableCellConfig; // Table cell
   chatConfig?: ChatCellConfig; // Chat cell (v1.2 Track C)
+  /** Breakdown and forecast cells: what they read and how (saved with the notebook). */
+  analysisConfig?: AnalysisCellConfig;
+  /** Breakdown and forecast cells: the latest run, this session only (never saved; run the cell again after a reload). */
+  analysisRun?: AnalysisCellRun;
   upstream?: string; // Dataframe handle this cell consumes
   blockBinding?: BlockBinding; // Present when cell references a .dql block file
   dqlParameterValues?: Record<string, unknown>; // Ephemeral values for an inline DQL cell
