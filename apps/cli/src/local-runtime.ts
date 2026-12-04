@@ -930,7 +930,7 @@ import { createAskPipelineHost, type AskSemanticCompileContext } from './ask-pip
 import { withWaitingDraftRules } from './ask-pipeline-host/draft-rules.js';
 import { modelingRelationshipEdges } from './ask-pipeline-host/join-relationships.js';
 import { createInvestigationExecutor } from './research/investigation-executor.js';
-import { advancedAnalyticsEnabled } from './advanced-analytics.js';
+import { advancedAnalyticsEnabled, analysisAnswersEnabled } from './advanced-analytics.js';
 import { notInThisDataResult, routeAskPatternQuestion, routeAskSeriesQuestion, routeAskWhyToBreakdown, withAnalysisFollowUps } from './advanced-analytics-ask.js';
 import { appendForecastLedger, readForecastLedger } from './forecast-ledger-store.js';
 import { handleWhatChangedRoute } from './what-changed/check.js';
@@ -1353,8 +1353,9 @@ export interface LocalServerOptions {
   /** Tests: how the app's settings are read (defaults to the project's connection). */
   snowflakeAppQuery?: SnowflakeAppQuery;
   /**
-   * Tests: the `advancedAnalytics` switch either way (advanced-analytics.ts). Without it the switch is on only with
-   * the app for Snowflake settings, or with ZLENS_ADVANCED_ANALYTICS_TEST.
+   * Tests: the `advancedAnalytics` switch and the new answers' gate, both either way (advanced-analytics.ts). Without
+   * it the switch is on only with the app for Snowflake settings, or with ZLENS_ADVANCED_ANALYTICS_TEST; the new
+   * answers in Ask and Research are on unless ZLENS_ADVANCED_ANALYTICS_TEST=0.
    */
   advancedAnalytics?: boolean;
   /**
@@ -5648,8 +5649,12 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
     return (await executor.executeQuery(sql, [], {}, connection)).rows as Array<Record<string, unknown>>;
   });
   const snowflakeApp = snowflakeAppOptions ? new SnowflakeAppSettings(snowflakeAppOptions, snowflakeAppQuery) : undefined;
-  // Advanced analytics (the second label line, "why" in Ask, certified breakdowns): the app for Snowflake only.
+  // Advanced analytics that stays in the app for Snowflake only: forecast tiles and the "unusual" marker on Apps, the
+  // expected-range monitor condition, notebook breakdown and forecast cells, the home page's "What changed" list.
   const advancedAnalytics = advancedAnalyticsEnabled({ snowflakeAppSettingsOn: Boolean(snowflakeApp), override: opts.advancedAnalytics });
+  // The new answers in Ask and Research (why it changed, unusual, forecast, since when, patterns, with the second label
+  // line), recipe approval and signing, and the forecast ledger: both versions (owner, 4 Dec 2026; contract wave 4 D).
+  const analysisAnswers = analysisAnswersEnabled({ override: opts.advancedAnalytics });
   // Point the project's connection at the database the app was granted (written to dql.config.json, as Settings does).
   let snowflakeAppDatabase: string | undefined;
   const useSnowflakeAppDatabase = async (database: string): Promise<void> => {
@@ -7967,8 +7972,8 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
   const askPipelineHost = createAskPipelineHost({
     projectRoot,
     executor,
-    // Advanced analytics (the app for Snowflake only): a declined prediction names the metric forecast instead.
-    ...(advancedAnalytics ? { advancedAnalytics: true } : {}),
+    // The new answers (both versions): a declined prediction names the metric forecast instead.
+    ...(analysisAnswers ? { advancedAnalytics: true } : {}),
     // HH-13: only the certified blocks and metrics this person may use reach Ask.
     ...(hostHooks?.sourceAccess ? {
       admitSources: {
@@ -9546,9 +9551,10 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
   const investigationExecutor = createInvestigationExecutor({
     host: askPipelineHost,
     loadRun: async (runId) => agentRunStore.get(runId),
-    advancedAnalytics,
-    // Advanced analytics: approved breakdown recipes and signed findings, from the project's own files.
-    ...(advancedAnalytics ? {
+    // The new answers (both versions): the second label line, the series and pattern programs.
+    advancedAnalytics: analysisAnswers,
+    // Approved breakdown recipes and signed findings, from the project's own files.
+    ...(analysisAnswers ? {
       analysisRecords: {
         recipeFor: (metricRef: string) => {
           const record = readRecipe(projectRoot, metricRef);
@@ -9581,7 +9587,8 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
           };
         },
       },
-      // Phase 2: every forecast given is kept on the app's own volume, and a later answer scores it.
+      // Phase 2: every forecast given is kept in the project's local folder (in the app for Snowflake, on the app's own
+      // volume), and a later answer scores it.
       forecastLedger: {
         entries: () => readForecastLedger(projectRoot),
         record: (entries) => appendForecastLedger(projectRoot, entries),
@@ -9620,9 +9627,9 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
       researchKnowledge.delete(context.runId);
     }
   };
-  // Advanced analytics (the app for Snowflake only): a question about a cause or a price-change "what if" is Not in
-  // this data, and an answered number with a time field offers "Why did it change?" (advanced-analytics-ask.ts).
-  const askAnswerExecutor: AgentRouteExecutor = advancedAnalytics
+  // The new answers (both versions): a question about a cause or a price-change "what if" is Not in this data, and an
+  // answered number with a time field offers the three follow-ups (advanced-analytics-ask.ts).
+  const askAnswerExecutor: AgentRouteExecutor = analysisAnswers
     ? async (context) => notInThisDataResult(context.runId, context.request) ?? withAnalysisFollowUps(await answerRunExecutor(context), context.request)
     : answerRunExecutor;
   const agentRunExecutors: AgentRunExecutors = {
@@ -16654,6 +16661,7 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
         ...(hostManaged ? { hostManaged: true } : {}),
         ...(snowflakeAppManaged ? { snowflakeAppManaged: true, setupStage: warehouseSetupStage(warehouseSetup) } : {}),
         ...(advancedAnalytics ? { advancedAnalytics: true } : {}),
+        ...(analysisAnswers ? { analysisAnswers: true } : {}),
       }));
       return;
     }
@@ -19408,9 +19416,10 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
         // "Ask about this App": the page run the person is looking at, read from this server's own evidence of it.
         const askedAppView = resolveAskedAppView(parsed.request);
         if (askedAppView) appViewByAgentRun.set(runId, askedAppView);
-        // Advanced analytics (the app for Snowflake only): "why did it change" in Ask is answered by the breakdown,
-        // inline, with Research's time budget (advanced-analytics-ask.ts).
-        if (advancedAnalytics && !askedAppView && !routeAskWhyToBreakdown(parsed.request) && !routeAskSeriesQuestion(parsed.request)) routeAskPatternQuestion(parsed.request);
+        // The new answers (both versions): "why did it change" in Ask is answered by the breakdown, inline, with
+        // Research's time budget; forecast, unusual, "since when" and pattern questions by their programs
+        // (advanced-analytics-ask.ts). An "Ask about this App" question is the App's own (`askedAppView`).
+        if (analysisAnswers && !askedAppView && !routeAskWhyToBreakdown(parsed.request) && !routeAskSeriesQuestion(parsed.request)) routeAskPatternQuestion(parsed.request);
         if (idempotencyKey) await agentRunStore.claimRequest(idempotencyKey, runId, requestFingerprint);
         // This is host-selected rollout state, never user ingress. In
         // particular, it lets `AgentRunEngine` route explicit Research through
@@ -21105,9 +21114,9 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
     // ── Certify a term: the only way a term becomes certified. It checks the
     //    term (owner, definition, metrics that exist), then writes its status
     //    and a receipt beside its file, like Certify for a saved query. ────
-    // Advanced analytics Phase 2 (the app for Snowflake only): a person approves a forecast recipe (metric, grain,
+    // Advanced analytics Phase 2 (the new answers, both versions): a person approves a forecast recipe (metric, grain,
     // horizon, method, range) from a forecast this server stored. It never makes the forecast Certified.
-    if (advancedAnalytics && req.method === 'POST' && path === '/api/analysis/forecast-recipes/approve') {
+    if (analysisAnswers && req.method === 'POST' && path === '/api/analysis/forecast-recipes/approve') {
       const json = (status: number, body: unknown) => {
         res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
         res.end(serializeJSON(body));
@@ -21146,9 +21155,9 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
       return;
     }
 
-    // Advanced analytics (the app for Snowflake only): a person approves a breakdown recipe, or signs one finding, from
-    // an answer this server stored. The client sends the run and the person's own words, never figures.
-    if (advancedAnalytics && req.method === 'POST' && (path === '/api/analysis/recipes/certify' || path === '/api/analysis/findings/sign')) {
+    // Advanced analytics (the new answers, both versions): a person approves a breakdown recipe, or signs one finding,
+    // from an answer this server stored. The client sends the run and the person's own words, never figures.
+    if (analysisAnswers && req.method === 'POST' && (path === '/api/analysis/recipes/certify' || path === '/api/analysis/findings/sign')) {
       const json = (status: number, body: unknown) => {
         res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
         res.end(serializeJSON(body));

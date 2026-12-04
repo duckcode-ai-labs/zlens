@@ -457,7 +457,10 @@ the question string again.
    revenue, "revenue including tax" the order total. A question that asks why
    or what to do (why, drivers, invest, recommend, should, forecast) ends as
    an `unsupported` gap that names the operation, the answerable reading and
-   Research as the next step; a breakdown noun after by/per/across that
+   Research as the next step (with the new answers on, Ask's server sends a
+   "why did it change" or a metric forecast to Research's breakdown or
+   forecast before this point, and a declined prediction names the metric
+   forecast instead of Research); a breakdown noun after by/per/across that
    nothing accounts for ends as a `not_modeled` gap; neither executes.
    Coverage of unused question words is a failed, non-repairing check. A
    grouping or filter dimension with a governed description (or the dbt

@@ -5,8 +5,8 @@
  * have in common?". The answer is the pattern scan, labelled "Pattern, not
  * proven cause".
  *
- * Only the ZLens app for Snowflake reads this (the host's `advancedAnalytics`
- * switch). A question about a cause ("does the monthly plan cause churn?") or a
+ * Only a host with the new answers on reads this (the host's `advancedAnalytics`
+ * option; ZLens sets it in both versions unless a test turns it off). A question about a cause ("does the monthly plan cause churn?") or a
  * "what if" is decided first and stays Not in this data; a "why" question stays
  * the breakdown; a prediction about the future ("who will cancel next
  * quarter?") keeps the refusal it always had. Words decide, never a model.

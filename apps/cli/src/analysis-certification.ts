@@ -7,8 +7,8 @@ import { dump as dumpYaml, load as loadYaml } from 'js-yaml';
 import { buildCertificationReceipt, type CertificationReceipt } from './certification-receipt.js';
 
 /**
- * CERTIFY THE RECIPE, SIGN THE FINDING (advanced analytics Phase 1, decision D3). The ZLens app for Snowflake
- * only: nothing calls this unless the server's `advancedAnalytics` switch is on.
+ * CERTIFY THE RECIPE, SIGN THE FINDING (advanced analytics Phase 1, decision D3). Both versions: nothing calls this
+ * unless the server's gate for the new answers is on (`analysisAnswersEnabled`, on unless a test turns it off).
  *
  * - A **breakdown recipe** is what a named person approves: the metric, the dimensions to break it down by, and
  *   what it is compared with. It is a small file with the same certification receipt a saved query keeps (who,
