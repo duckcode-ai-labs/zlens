@@ -560,7 +560,7 @@ function Readiness({ t }: { t: Theme }): JSX.Element {
           ) : null}
           {report.rowRules.length ? (
             <Notice t={t} tone="warning">
-              {plural(report.rowRules.length, 'calculation')} filter by who is viewing ({report.rowRules.map((rule) => rule.name).join(', ')}). They are row rules, not metrics: a match proves the numbers for the person who exported, not for everyone.
+              {plural(report.rowRules.length, 'calculation')} {report.rowRules.length === 1 ? 'filters' : 'filter'} by who is viewing ({report.rowRules.map((rule) => rule.name).join(', ')}). {report.rowRules.length === 1 ? 'It is a row rule' : 'They are row rules'}, not {report.rowRules.length === 1 ? 'a metric' : 'metrics'}: a match proves the numbers for the person who exported, not for everyone.
             </Notice>
           ) : null}
           {report.notRead.length ? <Notice t={t} tone="warning">Not read: {report.notRead.map((item) => `${item.file} (${item.reason})`).join(' · ')}</Notice> : null}
