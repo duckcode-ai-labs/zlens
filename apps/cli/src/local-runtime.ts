@@ -929,6 +929,7 @@ import { withWaitingDraftRules } from './ask-pipeline-host/draft-rules.js';
 import { modelingRelationshipEdges } from './ask-pipeline-host/join-relationships.js';
 import { createInvestigationExecutor } from './research/investigation-executor.js';
 import { advancedAnalyticsEnabled } from './advanced-analytics.js';
+import { powerBiWholeReportEnabled } from './bi-import/powerbi-whole-report.js';
 import { notInThisDataResult, routeAskSeriesQuestion, routeAskWhyToBreakdown, withAnalysisFollowUps } from './advanced-analytics-ask.js';
 import { appendForecastLedger, readForecastLedger } from './forecast-ledger-store.js';
 import { approveForecastRecipe, certifyRecipe, readForecastRecipe, readRecipe, signFinding, signedFindingFor } from './analysis-certification.js';
@@ -1354,6 +1355,11 @@ export interface LocalServerOptions {
    * the app for Snowflake settings, or with ZLENS_ADVANCED_ANALYTICS_TEST.
    */
   advancedAnalytics?: boolean;
+  /**
+   * Tests: the `powerBiWholeReport` switch either way (bi-import/powerbi-whole-report.ts). Without it the switch is on
+   * only with the app for Snowflake settings, or with ZLENS_POWERBI_WHOLE_REPORT_TEST.
+   */
+  powerBiWholeReport?: boolean;
   /**
    * Check Ask's Snowflake Cortex setup once at start (one tiny Cortex call; settings/ask-readiness.ts). Defaults to
    * on inside Snowflake (the ZLens app); elsewhere the first page that shows Ask asks for it.
@@ -5647,6 +5653,8 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
   const snowflakeApp = snowflakeAppOptions ? new SnowflakeAppSettings(snowflakeAppOptions, snowflakeAppQuery) : undefined;
   // Advanced analytics (the second label line, "why" in Ask, certified breakdowns): the app for Snowflake only.
   const advancedAnalytics = advancedAnalyticsEnabled({ snowflakeAppSettingsOn: Boolean(snowflakeApp), override: opts.advancedAnalytics });
+  // The whole-report Power BI import (a .pbix's own model, PBIP zips, thin reports): the app for Snowflake only.
+  const powerBiWholeReport = powerBiWholeReportEnabled({ snowflakeAppSettingsOn: Boolean(snowflakeApp), override: opts.powerBiWholeReport });
   // Point the project's connection at the database the app was granted (written to dql.config.json, as Settings does).
   let snowflakeAppDatabase: string | undefined;
   const useSnowflakeAppDatabase = async (database: string): Promise<void> => {
@@ -13889,6 +13897,7 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
     return createDqlGenerationSessionForProject(projectRoot, {
       ...(reportTables ? { reportTables } : {}),
       ...(reportPicks ? { reportPicks } : {}),
+      ...(powerBiWholeReport ? { powerBiWholeReport: true } : {}),
       inputPath: typeof body.path === 'string' ? body.path : '',
       ...hostedImportFiles(),
       inputMode: body.inputMode === 'paste' || body.inputMode === 'upload' || body.inputMode === 'path' ? body.inputMode : undefined,
@@ -30556,6 +30565,7 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
           tags: Array.isArray(body.tags) ? body.tags.map(String) : undefined,
           ...(reportPicksOf(body) ? { reportPicks: reportPicksOf(body)! } : {}),
           ...(reportTables ? { reportTables } : {}),
+          ...(powerBiWholeReport ? { powerBiWholeReport: true } : {}),
         });
         const candidates = session.candidates.map(validateImportCandidate);
         const validatedSession = { ...session, candidates };
@@ -46387,6 +46397,8 @@ export interface CreateDqlGenerationSessionForProjectOptions {
   reportPicks?: Record<string, string>;
   /** The tables a report's visuals are matched against, when ZLens's catalog has none. */
   reportTables?: CreateBlockStudioImportOptions['reportTables'];
+  /** The whole-report Power BI import (the `powerBiWholeReport` switch, ZLens app for Snowflake only). */
+  powerBiWholeReport?: boolean;
 }
 
 export interface CreateDqlArtifactGenerationSessionForProjectOptions {
@@ -46522,6 +46534,7 @@ export async function createDqlGenerationSessionForProject(
     tags: options.tags,
     ...(options.reportPicks ? { reportPicks: options.reportPicks } : {}),
     ...(options.reportTables ? { reportTables: options.reportTables } : {}),
+    ...(options.powerBiWholeReport ? { powerBiWholeReport: true } : {}),
   });
 
   const persistence = options.persistence ?? 'draft-files';

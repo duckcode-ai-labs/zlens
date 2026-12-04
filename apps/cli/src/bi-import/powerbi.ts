@@ -1,12 +1,17 @@
 import { humanizeObjectName } from '../sql-import-script.js';
 import { readPowerQuery, readPowerQueryParameter, readPowerQueryTable, type PowerQueryParameter } from './power-query.js';
 import type { BiCalculation } from './calculations.js';
+import type { BiReadOptions } from './powerbi-whole-report.js';
 import {
   listNames,
   sqlSourceContent,
   type BiCalculationModel,
   type BiDataType,
   type BiInventory,
+  type BiModelCalculationGroup,
+  type BiModelHierarchy,
+  type BiModelRelationship,
+  type BiModelRole,
   type BiModelTable,
   type BiReportPage,
   type ExtractedBiFile,
@@ -21,7 +26,7 @@ import { decodeModelText, readZipFile } from './zip.js';
  * measures are listed as left out.
  */
 
-interface PowerBiModel {
+export interface PowerBiModel {
   tables: Array<{
     name: string;
     partitions: Array<{ name: string; mode?: string; type: string; expression: string }>;
@@ -34,12 +39,17 @@ interface PowerBiModel {
   expressions: Array<{ name: string; expression: string }>;
   /** The model's storage mode, for a partition that does not name its own. */
   defaultMode?: string;
+  /** Read from every model format; used only by the whole-report import. */
+  relationships?: BiModelRelationship[];
+  roles?: BiModelRole[];
+  hierarchies?: BiModelHierarchy[];
+  calculationGroups?: BiModelCalculationGroup[];
 }
 
-export function extractPowerBiTemplate(zip: Buffer, displayPath: string): ExtractedBiFile {
+export function extractPowerBiTemplate(zip: Buffer, displayPath: string, options: BiReadOptions = {}): ExtractedBiFile {
   const schema = readZipFile(zip, (name) => name === 'DataModelSchema');
   if (!schema) throw new Error(`${displayPath} has no DataModelSchema; save it again as a Power BI template (.pbit).`);
-  const extracted = extractPowerBiModelJson(decodeModelText(schema.data), displayPath);
+  const extracted = extractPowerBiModelJson(decodeModelText(schema.data), displayPath, options);
   if (extracted.inventory) {
     try {
       const layout = readZipFile(zip, (name) => name === 'Report/Layout');
@@ -110,8 +120,13 @@ export function readPowerBiReportDefinition(files: Array<{ path: string; text: s
   return [...pages.entries()].sort((a, b) => rank(a[0]) - rank(b[0])).map(([, page]) => page);
 }
 
-export function extractPowerBiModelJson(text: string, displayPath: string): ExtractedBiFile {
-  const json = JSON.parse(text) as { model?: { tables?: any[]; expressions?: any[]; defaultMode?: string } };
+export function extractPowerBiModelJson(text: string, displayPath: string, options: BiReadOptions = {}): ExtractedBiFile {
+  return extractFromModel(readPowerBiModelJson(text), displayPath, options);
+}
+
+/** A model as JSON (a template's DataModelSchema, a project's model.bim). */
+export function readPowerBiModelJson(text: string): PowerBiModel {
+  const json = JSON.parse(text) as { model?: { tables?: any[]; expressions?: any[]; defaultMode?: string; relationships?: any[]; roles?: any[] } };
   const joined = (value: unknown) => (Array.isArray(value) ? value.join('\n') : typeof value === 'string' ? value : '');
   const model: PowerBiModel = {
     tables: (json.model?.tables ?? []).map((table: any) => ({
@@ -137,22 +152,79 @@ export function extractPowerBiModelJson(text: string, displayPath: string): Extr
     expressions: (json.model?.expressions ?? []).map((expression: any) => ({ name: String(expression.name ?? ''), expression: joined(expression.expression) })),
     ...(json.model?.defaultMode ? { defaultMode: json.model.defaultMode } : {}),
   };
-  return extractFromModel(model, displayPath);
+  const relationships = (json.model?.relationships ?? []).flatMap((relationship: any): BiModelRelationship[] => {
+    if (!relationship?.fromTable || !relationship?.fromColumn || !relationship?.toTable || !relationship?.toColumn) return [];
+    return [{
+      fromTable: String(relationship.fromTable),
+      fromColumn: String(relationship.fromColumn),
+      toTable: String(relationship.toTable),
+      toColumn: String(relationship.toColumn),
+      active: relationship.isActive !== false,
+      fromCardinality: relationship.fromCardinality === 'one' ? 'one' : 'many',
+      toCardinality: relationship.toCardinality === 'many' ? 'many' : 'one',
+      crossFilter: crossFilterOf(relationship.crossFilteringBehavior),
+    }];
+  });
+  const roles = (json.model?.roles ?? []).map((role: any): BiModelRole => ({
+    name: String(role?.name ?? ''),
+    filters: (role?.tablePermissions ?? [])
+      .filter((permission: any) => joined(permission?.filterExpression).trim())
+      .map((permission: any) => ({ table: String(permission.name ?? ''), expression: joined(permission.filterExpression).trim() })),
+  }));
+  const hierarchies = (json.model?.tables ?? []).flatMap((table: any) => (table.hierarchies ?? []).map((hierarchy: any): BiModelHierarchy => ({
+    table: String(table.name ?? ''),
+    name: String(hierarchy?.name ?? ''),
+    levels: [...(hierarchy?.levels ?? [])]
+      .sort((a: any, b: any) => Number(a?.ordinal ?? 0) - Number(b?.ordinal ?? 0))
+      .map((level: any) => ({ name: String(level?.name ?? ''), column: String(level?.column ?? '') })),
+  })));
+  const calculationGroups = (json.model?.tables ?? []).filter((table: any) => table.calculationGroup).map((table: any): BiModelCalculationGroup => ({
+    table: String(table.name ?? ''),
+    items: (table.calculationGroup.calculationItems ?? []).map((item: any) => ({ name: String(item?.name ?? ''), expression: joined(item?.expression) })),
+  }));
+  return {
+    ...model,
+    ...(relationships.length ? { relationships } : {}),
+    ...(roles.length ? { roles } : {}),
+    ...(hierarchies.length ? { hierarchies } : {}),
+    ...(calculationGroups.length ? { calculationGroups } : {}),
+  };
+}
+
+function crossFilterOf(value: unknown): BiModelRelationship['crossFilter'] {
+  const text = String(value ?? '').toLowerCase();
+  if (text === 'bothdirections') return 'both';
+  if (text === 'automatic') return 'automatic';
+  return 'single';
 }
 
 /** A PBIP TMDL folder: `files` are its .tmdl files (tables/*.tmdl, expressions.tmdl), paths relative to `definition/`. */
-export function extractPowerBiTmdl(files: Array<{ path: string; text: string }>, displayPath: string): ExtractedBiFile {
+export function extractPowerBiTmdl(files: Array<{ path: string; text: string }>, displayPath: string, options: BiReadOptions = {}): ExtractedBiFile {
+  return extractFromModel(readPowerBiTmdl(files), displayPath, options);
+}
+
+/** A model's TMDL files read together. */
+export function readPowerBiTmdl(files: Array<{ path: string; text: string }>): PowerBiModel {
   const model: PowerBiModel = { tables: [], expressions: [] };
   for (const file of files) {
     const parsed = parseTmdl(file.text);
     model.tables.push(...parsed.tables);
     model.expressions.push(...parsed.expressions);
     if (parsed.defaultMode) model.defaultMode = parsed.defaultMode;
+    for (const key of ['relationships', 'roles', 'hierarchies', 'calculationGroups'] as const) {
+      const found = parsed[key] as unknown[] | undefined;
+      if (found?.length) (model[key] as unknown[] | undefined) = [...((model[key] as unknown[] | undefined) ?? []), ...found];
+    }
   }
-  return extractFromModel(model, displayPath);
+  return model;
 }
 
-function extractFromModel(model: PowerBiModel, displayPath: string): ExtractedBiFile {
+/** A model read any way (template, model.bim, TMDL, a .pbix's own model) as the import's queries, calculations and tables. */
+export function extractPowerBiModel(model: PowerBiModel, displayPath: string, options: BiReadOptions = {}): ExtractedBiFile {
+  return extractFromModel(model, displayPath, options);
+}
+
+function extractFromModel(model: PowerBiModel, displayPath: string, options: BiReadOptions = {}): ExtractedBiFile {
   const fileName = displayPath.replace(/\/definition$/, '').split('/').pop() ?? displayPath;
   const parameters = new Map<string, PowerQueryParameter>();
   const shared = new Map<string, string>();
@@ -167,6 +239,13 @@ function extractFromModel(model: PowerBiModel, displayPath: string): ExtractedBi
   }
   const inventory: BiInventory = { tool: 'powerbi', dataSources: [], calculations: [], tablesWithoutSql: 0, pages: [] };
   const calculationModel: BiCalculationModel = { tool: 'powerbi', name: fileName, sourcePath: displayPath, tables: [], fields: [], filters: [], unreadableFilters: [] };
+  // Only the whole-report import (Snowflake app) carries the model's joins, roles, hierarchies and calculation groups.
+  if (options.powerBiWholeReport) {
+    if (model.relationships?.length) calculationModel.relationships = model.relationships;
+    if (model.roles?.length) calculationModel.roles = model.roles;
+    if (model.hierarchies?.length) calculationModel.hierarchies = model.hierarchies;
+    if (model.calculationGroups?.length) calculationModel.calculationGroups = model.calculationGroups;
+  }
   const result: ExtractedBiFile = { sources: [], skipped: [], inventory, models: [calculationModel] };
   const connectors = new Map<string, BiInventory['dataSources'][number]>();
   const tableLoads: string[] = [];
@@ -293,10 +372,14 @@ function powerBiDataType(dataType: string | undefined): BiDataType {
  * `source =` (inline or the indented lines under it, or a ``` block), its
  * `measure`s, and `expression`s (parameters and shared queries).
  */
-export function parseTmdl(text: string): Pick<PowerBiModel, 'tables' | 'expressions' | 'defaultMode'> {
+export function parseTmdl(text: string): Pick<PowerBiModel, 'tables' | 'expressions' | 'defaultMode' | 'relationships' | 'roles' | 'hierarchies' | 'calculationGroups'> {
   const lines = text.replace(/\r\n?/g, '\n').split('\n');
   const tables: PowerBiModel['tables'] = [];
   const expressions: PowerBiModel['expressions'] = [];
+  const relationships: BiModelRelationship[] = [];
+  const roles: BiModelRole[] = [];
+  const hierarchies: BiModelHierarchy[] = [];
+  const calculationGroups: BiModelCalculationGroup[] = [];
   let defaultMode: string | undefined;
   let table: PowerBiModel['tables'][number] | null = null;
   const indentOf = (line: string) => /^[\t ]*/.exec(line)![0].replace(/ {4}/g, '\t').length;
@@ -329,11 +412,110 @@ export function parseTmdl(text: string): Pick<PowerBiModel, 'tables' | 'expressi
     return { lines: block, next: at };
   };
 
+  /** `'Sales Order'.'Order Date'` or `Sales.Amount`: the table and column a relationship names. */
+  const columnRef = (raw: string | undefined) => {
+    const match = /^('(?:[^']|'')+'|[^.']+)\.('(?:[^']|'')+'|[^']+)$/.exec((raw ?? '').trim());
+    return match ? { table: objectName(match[1]!), column: objectName(match[2]!) } : null;
+  };
+  /** The lines under a top-level object (`relationship`, `role`): every deeper or blank line. */
+  const blockEnd = (start: number, indent: number) => {
+    let at = start;
+    while (at < lines.length && (!lines[at].trim() || indentOf(lines[at]) > indent)) at += 1;
+    return at;
+  };
+
   for (let index = 0; index < lines.length; index += 1) {
     const line = lines[index];
     const trimmed = line.trim();
     const modeMatch = !table ? /^\s+defaultMode:\s*(\w+)/.exec(line) : null;
     if (modeMatch) defaultMode = modeMatch[1];
+    const relationshipMatch = /^relationship\s+\S/.exec(line);
+    if (relationshipMatch) {
+      table = null;
+      const end = blockEnd(index + 1, 0);
+      const found: Record<string, string> = {};
+      for (let at = index + 1; at < end; at += 1) {
+        const property = /^\s+(fromColumn|toColumn|isActive|crossFilteringBehavior|fromCardinality|toCardinality)\s*:\s*(.+)$/.exec(lines[at]);
+        if (property && indentOf(lines[at]) === 1) found[property[1]!] = property[2]!.trim();
+      }
+      const from = columnRef(found.fromColumn);
+      const to = columnRef(found.toColumn);
+      if (from && to) {
+        relationships.push({
+          fromTable: from.table,
+          fromColumn: from.column,
+          toTable: to.table,
+          toColumn: to.column,
+          active: found.isActive?.toLowerCase() !== 'false',
+          fromCardinality: found.fromCardinality?.toLowerCase() === 'one' ? 'one' : 'many',
+          toCardinality: found.toCardinality?.toLowerCase() === 'many' ? 'many' : 'one',
+          crossFilter: crossFilterOf(found.crossFilteringBehavior),
+        });
+      }
+      index = end - 1;
+      continue;
+    }
+    const roleMatch = /^role\s+(.+)$/.exec(line);
+    if (roleMatch) {
+      table = null;
+      const role: BiModelRole = { name: objectName(roleMatch[1]!), filters: [] };
+      const end = blockEnd(index + 1, 0);
+      let at = index + 1;
+      while (at < end) {
+        const permission = /^\s+tablePermission\s+('(?:[^']|'')+'|[^\s=]+)\s*=(.*)$/.exec(lines[at]);
+        if (permission && indentOf(lines[at]) === 1) {
+          const { value, next } = valueAt(at, permission[2]!);
+          role.filters.push({ table: objectName(permission[1]!), expression: stripProperties(value) });
+          at = Math.max(next, at + 1);
+          continue;
+        }
+        at += 1;
+      }
+      roles.push(role);
+      index = end - 1;
+      continue;
+    }
+    const hierarchyMatch = table ? /^\s+hierarchy\s+(.+)$/.exec(line) : null;
+    if (hierarchyMatch && table) {
+      const own = indentOf(line);
+      const hierarchy: BiModelHierarchy = { table: table.name, name: objectName(hierarchyMatch[1]!), levels: [] };
+      const end = blockEnd(index + 1, own);
+      let level: BiModelHierarchy['levels'][number] | null = null;
+      for (let at = index + 1; at < end; at += 1) {
+        const levelMatch = /^\s+level\s+(.+)$/.exec(lines[at]);
+        const columnProperty = /^\s+column\s*:\s*(.+)$/.exec(lines[at]);
+        if (levelMatch && indentOf(lines[at]) === own + 1) {
+          level = { name: objectName(levelMatch[1]!), column: '' };
+          hierarchy.levels.push(level);
+        } else if (columnProperty && level && indentOf(lines[at]) === own + 2) {
+          level.column = objectName(columnProperty[1]!);
+        }
+      }
+      hierarchies.push(hierarchy);
+      index = end - 1;
+      continue;
+    }
+    if (table && /^\s+calculationGroup\s*$/.test(line)) {
+      const own = indentOf(line);
+      const group: BiModelCalculationGroup = { table: table.name, items: [] };
+      const end = blockEnd(index + 1, own);
+      let at = index + 1;
+      while (at < end) {
+        const item = /^\s+calculationItem\s+('(?:[^']|'')+'|[^\s=]+)\s*=(.*)$/.exec(lines[at]);
+        if (item && indentOf(lines[at]) === own + 1) {
+          const { value, next } = valueAt(at, item[2]!);
+          const kept = value.split('\n');
+          const cut = kept.findIndex((part, position) => position > 0 && /^\s*(?:formatStringDefinition|ordinal|description)\b/.test(part));
+          group.items.push({ name: objectName(item[1]!), expression: stripProperties((cut > 0 ? kept.slice(0, cut) : kept).join('\n')) });
+          at = Math.min(end, Math.max(next, at + 1));
+          continue;
+        }
+        at += 1;
+      }
+      calculationGroups.push(group);
+      index = end - 1;
+      continue;
+    }
     const tableMatch = /^table\s+(.+)$/.exec(line);
     if (tableMatch) {
       table = { name: objectName(tableMatch[1]), partitions: [], measures: [], columns: [], dataColumns: [] };
@@ -402,7 +584,15 @@ export function parseTmdl(text: string): Pick<PowerBiModel, 'tables' | 'expressi
     }
     if (trimmed.startsWith('calculationGroup')) continue;
   }
-  return { tables, expressions, ...(defaultMode ? { defaultMode } : {}) };
+  return {
+    tables,
+    expressions,
+    ...(defaultMode ? { defaultMode } : {}),
+    ...(relationships.length ? { relationships } : {}),
+    ...(roles.length ? { roles } : {}),
+    ...(hierarchies.length ? { hierarchies } : {}),
+    ...(calculationGroups.length ? { calculationGroups } : {}),
+  };
 }
 
 /** A TMDL value's own lines end where the object's properties (`lineageTag: …`, `annotation …`) start. */

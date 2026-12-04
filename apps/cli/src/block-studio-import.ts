@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { basename, dirname, extname, join, relative, resolve, sep } from 'node:path';
 import { buildManifest, extractTablesFromSql, readWarehouseCatalog } from '@zlens/core';
-import { biSourceKind, isBiImportFile, readBiFile, readTmdlFolder, unreadableBiFile, type ExtractedBiFile } from './bi-import/index.js';
+import { biSourceKind, isBiImportFile, readBiFile, readBiFileParts, readTmdlFolder, unreadableBiFile, type BiReadOptions, type ExtractedBiFile } from './bi-import/index.js';
 import { classifyCalculations, type BiCalculation } from './bi-import/calculations.js';
 import { reportDomainEvidence, reportDraftSources, type ReportDatabaseTable, type ReportDraftRecord, type ReportPageRecord, type ReportTableMatch } from './bi-import/report-drafts.js';
 import { fittingProjectDomain, NO_PROJECT_DOMAINS, withSavedQueryDomains, type ProjectDomains } from './bi-import/report-domain.js';
@@ -274,6 +274,8 @@ export interface CreateBlockStudioImportOptions {
   reportPicks?: Record<string, string>;
   /** The tables a report's visuals are matched against. Without them, the tables ZLens has read (its catalog). */
   reportTables?: { tables: ReportDatabaseTable[]; driver: string };
+  /** The whole-report Power BI import (`powerBiWholeReport` switch, ZLens app for Snowflake only). Off: as the standard version reads. */
+  powerBiWholeReport?: boolean;
 }
 
 interface SqlStatementCandidate {
@@ -1855,7 +1857,7 @@ function scoreSqlCandidate(sql: string, lineage: BlockStudioImportLineage): numb
   return Math.max(0.35, Math.min(0.92, Number(score.toFixed(2))));
 }
 
-function walkImportFiles(root: string): string[] {
+function walkImportFiles(root: string, biOptions: BiReadOptions = {}): string[] {
   const files: string[] = [];
   const stack = [root];
   while (stack.length > 0) {
@@ -1865,7 +1867,7 @@ function walkImportFiles(root: string): string[] {
       if (entry.name === 'node_modules' || entry.name === '.git' || entry.name === '.dql' || entry.name === '.pbi') continue;
       const full = join(dir, entry.name);
       if (entry.isDirectory()) stack.push(full);
-      else if (entry.isFile() && (extname(entry.name).toLowerCase() === '.sql' || isBiImportFile(entry.name))) files.push(full);
+      else if (entry.isFile() && (extname(entry.name).toLowerCase() === '.sql' || isBiImportFile(entry.name, biOptions))) files.push(full);
     }
   }
   return files.sort();
@@ -1923,28 +1925,45 @@ function collectSqlSources(projectRoot: string, options: CreateBlockStudioImport
       add(unreadableBiFile(displayName, error));
     }
   };
+  // The whole-report Power BI import is on only when the caller says so (the ZLens app for Snowflake).
+  const biOptions: BiReadOptions = options.powerBiWholeReport ? { powerBiWholeReport: true } : {};
+  /** A BI file, read as its parts (a .zip of Power BI projects has several). */
+  const readFile = (displayName: string, bytes: () => Buffer) => {
+    if (!(biOptions.powerBiWholeReport && /\.zip$/i.test(displayName))) {
+      readSafely(displayName, () => readBiFile(bytes(), displayName, biOptions));
+      return;
+    }
+    let parts: ReturnType<typeof readBiFileParts>;
+    try {
+      parts = readBiFileParts(bytes(), displayName, biOptions);
+    } catch (error) {
+      add(unreadableBiFile(displayName, error));
+      return;
+    }
+    for (const part of parts) readSafely(part.displayPath, () => part.extracted);
+  };
 
   if (options.sources?.length) {
     const tmdl: Array<{ absolutePath: string; displayPath: string; text: string }> = [];
     options.sources.forEach((source, index) => {
-      const path = sanitizeSourcePath(source.path || `pasted-${index + 1}.sql`);
+      const path = sanitizeSourcePath(source.path || `pasted-${index + 1}.sql`, biOptions);
       const bytes = Buffer.from(source.content ?? '', source.encoding === 'base64' ? 'base64' : 'utf8');
       if (/\.tmdl$/i.test(path)) {
         tmdl.push({ absolutePath: '', displayPath: path, text: bytes.toString('utf8') });
-      } else if (isBiImportFile(path)) {
-        readSafely(path, () => readBiFile(bytes, path));
+      } else if (isBiImportFile(path, biOptions)) {
+        readFile(path, () => bytes);
       } else if ((source.content ?? '').trim()) {
         sources.push({ path, content: source.content });
       }
     });
     // Uploaded .tmdl files are one Power BI model's tables and expressions.
-    if (tmdl.length) readSafely('uploaded TMDL files', () => readBiFile(Buffer.from(tmdl.map((file) => file.text).join('\n\n')), 'uploaded.tmdl'));
+    if (tmdl.length) readSafely('uploaded TMDL files', () => readBiFile(Buffer.from(tmdl.map((file) => file.text).join('\n\n')), 'uploaded.tmdl', biOptions));
     if (sources.length === 0 && skipped.length === 0) throw new Error('No SQL content was provided.');
     const kinds = new Set(sources.map((source) => source.sourceKind ?? 'raw-sql'));
-    const uploadedKind = options.sources.length === 1 ? biSourceKind(options.sources[0].path ?? '') : null;
+    const uploadedKind = options.sources.length === 1 ? biSourceKind(options.sources[0].path ?? '') ?? (biOptions.powerBiWholeReport && /\.zip$/i.test(options.sources[0].path ?? '') ? 'powerbi-project' : null) : null;
     return {
       sourceKind: uploadedKind ?? (kinds.size === 1 && !kinds.has('raw-sql') ? [...kinds][0] as BlockStudioImportSourceKind : sources.length > 1 ? 'raw-sql-folder' : 'raw-sql-file'),
-      inputPath: options.inputMode === 'paste' ? 'pasted SQL' : uploadedFilesWords(options.sources.map((source, index) => sanitizeSourcePath(source.path || `pasted-${index + 1}.sql`))),
+      inputPath: options.inputMode === 'paste' ? 'pasted SQL' : uploadedFilesWords(options.sources.map((source, index) => sanitizeSourcePath(source.path || `pasted-${index + 1}.sql`, biOptions))),
       sources,
       skipped,
       calculations,
@@ -1954,9 +1973,9 @@ function collectSqlSources(projectRoot: string, options: CreateBlockStudioImport
   let inputPath = resolveInputPath(projectRoot, options.inputPath ?? '');
   // A Power BI project file points at its model folder beside it.
   if (/\.pbip$/i.test(inputPath) && existsSync(inputPath.replace(/\.pbip$/i, '.SemanticModel'))) inputPath = inputPath.replace(/\.pbip$/i, '.SemanticModel');
-  const sourceKind = resolveSourceKind(inputPath, options.sourceKind);
+  const sourceKind = biOptions.powerBiWholeReport && /\.zip$/i.test(inputPath) && !options.sourceKind ? 'powerbi-project' : resolveSourceKind(inputPath, options.sourceKind);
   const stats = statSync(inputPath);
-  const files = (stats.isDirectory() ? walkImportFiles(inputPath) : [inputPath]).filter((file) => !options.fileAllowed || options.fileAllowed(file));
+  const files = (stats.isDirectory() ? walkImportFiles(inputPath, biOptions) : [inputPath]).filter((file) => !options.fileAllowed || options.fileAllowed(file));
   const tmdlFolders = new Map<string, string[]>();
   for (const file of files) {
     const shown = displayPath(projectRoot, file);
@@ -1966,16 +1985,18 @@ function collectSqlSources(projectRoot: string, options: CreateBlockStudioImport
       const folder = tmdlDefinitionFolder(file);
       tmdlFolders.set(folder, [...(tmdlFolders.get(folder) ?? []), file]);
     } else {
-      readSafely(shown, () => readBiFile(readFileSync(file), shown));
+      readFile(shown, () => readFileSync(file));
     }
   }
   for (const [folder, folderFiles] of tmdlFolders) {
     // Tables and shared expressions (parameters) make up the model's queries.
     const expressions = join(folder, 'expressions.tmdl');
+    // The whole-report import also reads the model's relationships and roles.
     const modelFiles = Array.from(new Set([...folderFiles, ...(existsSync(expressions) && (!options.fileAllowed || options.fileAllowed(expressions)) ? [expressions] : [])]))
-      .filter((file) => file.includes(`${sep}tables${sep}`) || /^(?:expressions|model)\.tmdl$/i.test(basename(file)) || folderFiles.length === 1);
+      .filter((file) => file.includes(`${sep}tables${sep}`) || /^(?:expressions|model)\.tmdl$/i.test(basename(file)) || folderFiles.length === 1
+        || (Boolean(biOptions.powerBiWholeReport) && (file.includes(`${sep}roles${sep}`) || /^relationships\.tmdl$/i.test(basename(file)))));
     if (modelFiles.length === 0) continue;
-    readSafely(displayPath(projectRoot, folder), () => readTmdlFolder(modelFiles.map((file) => ({ absolutePath: file, displayPath: displayPath(projectRoot, file) })), displayPath(projectRoot, folder)));
+    readSafely(displayPath(projectRoot, folder), () => readTmdlFolder(modelFiles.map((file) => ({ absolutePath: file, displayPath: displayPath(projectRoot, file) })), displayPath(projectRoot, folder), biOptions));
   }
   if (sources.length === 0 && skipped.length === 0) throw new Error('No SQL, Tableau or Power BI files found to import.');
   return {
@@ -2020,9 +2041,9 @@ export function tmdlDefinitionFolder(file: string): string {
   return basename(dirname(file)).toLowerCase() === 'tables' ? dirname(dirname(file)) : dirname(file);
 }
 
-function sanitizeSourcePath(path: string): string {
+function sanitizeSourcePath(path: string, biOptions: BiReadOptions = {}): string {
   const clean = path.replaceAll('\\', '/').replace(/^\/+/, '').trim();
-  return clean.endsWith('.sql') || isBiImportFile(clean) ? clean : `${clean || 'pasted'}.sql`;
+  return clean.endsWith('.sql') || isBiImportFile(clean, biOptions) ? clean : `${clean || 'pasted'}.sql`;
 }
 
 function resolveInputPath(projectRoot: string, inputPath: string): string {
