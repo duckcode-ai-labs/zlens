@@ -875,7 +875,7 @@ import { existingDomainFor, type ProjectDomains } from './bi-import/report-domai
 import { buildReportPageApp, reportPageSavedQuery, reuseImportCandidate } from './migrate-page-app.js';
 import { comparisonLayer, compareOptionProblem, ComparisonStopped, ExportRefused, MAX_EXPORT_ROWS, queryFingerprint, runComparison } from './report-match/run.js';
 import { readExportAside } from './report-match/read-export-aside.js';
-import { moveMatchRecords, readComparisonDetail, readMatchRecords, receiptMatchWords, writeComparisonDetail, writeMatchRecords } from './report-match/record.js';
+import { moveMatchRecords, readComparisonDetail, readMatchRecords, receiptMatchWords, writeComparisonDetail, writeMatchRecords, type MatchRecord } from './report-match/record.js';
 import { catalogWithDrafts, queryChanged, queryMatchFor, queryReportLines, receiptCorrection, receiptLines, UNREADABLE_RECORD, type ReceiptCorrection } from './report-match/status.js';
 import {
   MetricDraftApprovalError,
@@ -929,6 +929,8 @@ import { withWaitingDraftRules } from './ask-pipeline-host/draft-rules.js';
 import { modelingRelationshipEdges } from './ask-pipeline-host/join-relationships.js';
 import { createInvestigationExecutor } from './research/investigation-executor.js';
 import { advancedAnalyticsEnabled } from './advanced-analytics.js';
+import { routeCheckRelease } from './check-release/routes.js';
+import { checkReleaseEnabled } from './check-release/switch.js';
 import { notInThisDataResult, routeAskSeriesQuestion, routeAskWhyToBreakdown, withAnalysisFollowUps } from './advanced-analytics-ask.js';
 import { appendForecastLedger, readForecastLedger } from './forecast-ledger-store.js';
 import { approveForecastRecipe, certifyRecipe, readForecastRecipe, readRecipe, signFinding, signedFindingFor } from './analysis-certification.js';
@@ -1354,6 +1356,11 @@ export interface LocalServerOptions {
    * the app for Snowflake settings, or with ZLENS_ADVANCED_ANALYTICS_TEST.
    */
   advancedAnalytics?: boolean;
+  /**
+   * Tests: the `checkRelease` switch either way (check-release/switch.ts). Without it the switch is on only with the
+   * app for Snowflake settings, or with ZLENS_CHECK_RELEASE_TEST.
+   */
+  checkRelease?: boolean;
   /**
    * Check Ask's Snowflake Cortex setup once at start (one tiny Cortex call; settings/ask-readiness.ts). Defaults to
    * on inside Snowflake (the ZLens app); elsewhere the first page that shows Ask asks for it.
@@ -5647,6 +5654,9 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
   const snowflakeApp = snowflakeAppOptions ? new SnowflakeAppSettings(snowflakeAppOptions, snowflakeAppQuery) : undefined;
   // Advanced analytics (the second label line, "why" in Ask, certified breakdowns): the app for Snowflake only.
   const advancedAnalytics = advancedAnalyticsEnabled({ snowflakeAppSettingsOn: Boolean(snowflakeApp), override: opts.advancedAnalytics });
+  // The check release (a moved report's tiles checked against its exports, certified, opened as a page): the app for
+  // Snowflake only. Without it /api/check-release answers as any unknown path does.
+  const checkRelease = checkReleaseEnabled({ snowflakeAppSettingsOn: Boolean(snowflakeApp), override: opts.checkRelease });
   // Point the project's connection at the database the app was granted (written to dql.config.json, as Settings does).
   let snowflakeAppDatabase: string | undefined;
   const useSnowflakeAppDatabase = async (database: string): Promise<void> => {
@@ -14138,6 +14148,12 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
    * does a comparison of exactly this SQL under any name.
    */
   const reportMatchLines = async (source: string, blockPath?: string): Promise<{ checks: string[]; warnings: string[] }> => {
+    const { checks, warnings } = await reportMatchInEffect(source, blockPath);
+    return { checks, warnings };
+  };
+
+  /** The comparison in effect for a saved query, with the receipt lines it gives (`reportMatchLines`). */
+  const reportMatchInEffect = async (source: string, blockPath?: string): Promise<{ checks: string[]; warnings: string[]; record?: MatchRecord }> => {
     const queryRecords = join(projectRoot, 'semantic-layer', 'report-matches', 'query');
     // No saved query was ever compared: nothing to say, and no need to run the query again.
     if (!existsSync(queryRecords) || !readdirSync(queryRecords).some((entry) => entry.endsWith('.yaml'))) return { checks: [], warnings: [] };
@@ -14154,9 +14170,9 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
     const record = queryMatchFor(projectRoot, [name, formerName], preview ? queryFingerprint(preview.sql, preview.variables) : undefined);
     if (!record) return { checks: [], warnings: [] };
     if (record === 'unreadable') return { checks: [], warnings: [UNREADABLE_RECORD] };
-    if (!preview || !active) return receiptLines(record, undefined);
+    if (!preview || !active) return { ...receiptLines(record, undefined), record };
     const sameConnection = record.connection.driver === active.driver && (record.connection.database ?? '') === (active.database ?? '');
-    return receiptLines(record, queryChanged(record, preview.sql, preview.variables), sameConnection);
+    return { ...receiptLines(record, queryChanged(record, preview.sql, preview.variables), sameConnection), record };
   };
 
   /** A saved query's file, by its project path: its name and domain as the file declares them. */
@@ -14171,6 +14187,180 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
     } catch {
       return undefined;
     }
+  };
+
+  /**
+   * Writes a certified saved query, exactly as checked: a draft moves to its published place with its receipt,
+   * a saved one changes status in place (refused when the file on disk is not what was checked). Certify, and a
+   * check release's Certify all that match, both write through this.
+   */
+  const writeCertifiedBlockStudioSource = (
+    source: string,
+    certifiedSource: string,
+    blockPath: string,
+    receipt: CertificationReceipt,
+    result: Awaited<ReturnType<typeof certifyBlockStudioSource>>,
+  ): ReturnType<typeof openBlockStudioDocument> => {
+    const normalizedBlockPath = normalize(blockPath).replace(/^\/+/, '');
+    const parsed = parseBlockSourceMetadata(certifiedSource);
+    if (isDraftBlockPath(normalizedBlockPath)) {
+      const publishedSource = withoutAskOriginReuseTag(certifiedSource);
+      const published = parseBlockSourceMetadata(publishedSource);
+      const savedPath = saveBlockStudioArtifacts(projectRoot, {
+        currentPath: normalizedBlockPath,
+        source: publishedSource,
+        name: published.name,
+        domain: published.domain,
+        description: published.description,
+        owner: published.owner,
+        tags: published.tags,
+        certification: receipt,
+      });
+      if (result.preview) writeBlockStudioRunSummary(projectRoot, savedPath, publishedSource, result.preview.result);
+      return openBlockStudioDocument(projectRoot, savedPath, semanticLayer);
+    }
+    // Certify exactly what was evaluated: flipping the status of a file
+    // whose content differs from the checked source would certify
+    // something no rule looked at.
+    const onDisk = existsSync(join(projectRoot, normalizedBlockPath)) ? readFileSync(join(projectRoot, normalizedBlockPath), 'utf-8') : '';
+    if (setBlockStudioStatusInSource(onDisk, 'draft').trim() !== setBlockStudioStatusInSource(source, 'draft').trim()) {
+      throw Object.assign(new Error('The saved query differs from the version that was checked. Save it, then certify again.'), { code: 'SOURCE_CHANGED' });
+    }
+    setBlockStudioStatus(projectRoot, normalizedBlockPath, 'certified', receipt);
+    if (result.preview) writeBlockStudioRunSummary(projectRoot, normalizedBlockPath, certifiedSource, result.preview.result);
+    return openBlockStudioDocument(projectRoot, normalizedBlockPath, semanticLayer);
+  };
+
+  /**
+   * Auto-capture (OSS local learning loop): certifying a block teaches the agent to prefer it. A scoped,
+   * advisory project memory: deterministic, best-effort, and it never blocks certification.
+   */
+  const learnFromCertifiedBlock = async (certifiedSource: string): Promise<void> => {
+    try {
+      const learned = parseBlockSourceMetadata(certifiedSource);
+      if (learned.name) {
+        const learnedOutputs = Array.isArray(learned.outputs)
+          ? learned.outputs.filter((o): o is string => typeof o === 'string')
+          : [];
+        const memory = openMemoryStore();
+        try {
+          await memory.upsert({
+            id: `mem_certify_${learned.name}`,
+            scope: 'project',
+            title: `Certified block: ${learned.name}`,
+            content: `Prefer the certified block "${learned.name}" for ${learned.description?.trim() || `questions in the ${learned.domain ?? 'analytics'} domain`}.${learned.grain ? ` Grain: ${learned.grain}.` : ''}${learnedOutputs.length ? ` Outputs: ${learnedOutputs.slice(0, 8).join(', ')}.` : ''} It is the trusted source — reuse it instead of generating new SQL.`,
+            tags: [learned.domain, learned.name, ...learnedOutputs.slice(0, 4)].filter((x): x is string => Boolean(x)),
+            source: 'certify',
+            confidence: 0.95,
+            importance: 0.85,
+            enabled: true,
+          });
+        } finally {
+          await memory.close?.();
+        }
+      }
+    } catch {
+      /* best-effort: learning capture must never block certification */
+    }
+  };
+
+  /**
+   * A check release's tile certified (Certify all that match): the same rules, receipt and files as Certify, with
+   * the certificate line as an extra check. Its caller has already required a match in effect.
+   */
+  const certifyCheckedTile = async (blockPath: string, extraChecks: string[]): Promise<{ ok: true; path: string } | { ok: false; error: string; blockers?: string[] }> => {
+    const block = savedBlockAt(blockPath);
+    if (!block) return { ok: false, error: 'Its saved query is no longer in the project.' };
+    const source = readBlockSource(projectRoot, block.filePath);
+    const enterprise = hostIdentity ? hostHooks?.enterpriseCertification === true : false;
+    const result = await certifyBlockStudioSource(source, block.filePath, { enterprise });
+    const blockers = Array.from(new Set(result.checklist.blockers));
+    if (!result.certification.certified || blockers.length > 0) {
+      if (result.preview) writeBlockStudioRunSummary(projectRoot, block.filePath, source, result.preview.result);
+      return { ok: false, error: blockers[0] ?? result.certification.errors[0]?.message ?? 'It did not pass the certification rules.', blockers };
+    }
+    const certifiedSource = setBlockStudioStatusInSource(source, 'certified');
+    const receipt = await explicitCertificationReceipt({ source: certifiedSource, via: 'sql-import', enterprise, verdict: result, extraChecks, blockPath: block.filePath });
+    const written = writeCertifiedBlockStudioSource(source, certifiedSource, block.filePath, receipt, result);
+    await learnFromCertifiedBlock(certifiedSource);
+    return { ok: true, path: written?.path ?? block.filePath };
+  };
+
+  /**
+   * One export compared with ZLens's own result, as the compare route does it: the person's metrics and tables,
+   * read-only SQL, row rules noted. A check release compares each of its exports through this too.
+   */
+  const compareReportExport = async (request: Parameters<typeof runComparison>[0], queryPath?: string): Promise<Awaited<ReturnType<typeof runComparison>>> => {
+    const active = requireActiveConnection();
+    const known = catalogWithDrafts(projectRoot, { metrics: semanticLayer?.listMetrics() ?? [], dimensions: semanticLayer?.listDimensions() ?? [], cubes: semanticLayer?.listCubes() ?? [] });
+    // HH-13: a metric the host keeps from this person is no column of their comparison.
+    const catalog = { ...known, metrics: (await admitPlanContext([], known.metrics)).metrics as MetricDefinition[] };
+    let readerDependent = false;
+    let tables: Awaited<ReturnType<typeof listWarehouseTables>>['tables'] = [];
+    try {
+      const list = async (sql: string, purpose: 'data' | 'metadata' = 'metadata') => (await executor.executePositional(sql, [], active, { maxRows: 50_000, maxBytes: 32 * 1024 * 1024, batchSize: 5_000, deadlineMs: 60_000, purpose })).rows as Array<Record<string, unknown>>;
+      tables = (await listWarehouseTables({ projectRoot, driver: active.driver, run: list })).tables;
+    } catch {
+      // Without a table list, a key needs a dimension.
+    }
+    const name = sqlNamer(active.driver);
+    const bare = (relation: string) => relation.replace(/["`\[\]]/g, '').toLowerCase();
+    const tableMapping = await resolveSemanticTableMapping(executor, active, comparisonLayer(catalog), projectRoot);
+    const compared = await runComparison(request, {
+      catalog: {
+        ...catalog,
+        columnsOf: (table) => {
+          const found = tables.find((candidate) => [candidate.schema, candidate.name].filter(Boolean).join('.').toLowerCase() === bare(table) || candidate.name.toLowerCase() === bare(table));
+          return found?.columns.map((column) => ({ name: column.name, sql: name(column.name) }));
+        },
+      },
+      tableMapping,
+      readFile: readExportAside,
+      driver: active.driver,
+      connection: { driver: active.driver, ...(active.database ? { database: active.database } : {}) },
+      worksheet: (worksheet) => findImportedWorksheet(projectRoot, worksheet),
+      run: async (sql, saved) => {
+        const refused = readOnlySqlValidationError(sql, 'A report comparison', active.driver);
+        if (refused) throw new Error(refused);
+        // With a host, the figures may be this person's own.
+        readerDependent ||= await hostFiguresDependOnReader(currentHostHooks() ?? hostHooks, relationsOf(sql, active.driver));
+        const execution = await analyticalExecutionService.execute({
+          sql,
+          subject: 'Report comparison',
+          connection: active,
+          // One row more than a file holds says the result is too large to compare.
+          rowLimit: MAX_EXPORT_ROWS + 1,
+          rowCeiling: MAX_EXPORT_ROWS + 1,
+          resultRows: MAX_EXPORT_ROWS + 1,
+          ...(saved?.sqlParams ? { sqlParams: saved.sqlParams as NonNullable<Parameters<typeof analyticalExecutionService.execute>[0]['sqlParams']> } : {}),
+          ...(saved?.variables ? { variables: saved.variables } : {}),
+        });
+        return { rows: execution.result.rows as Array<Record<string, unknown>>, truncated: Boolean(execution.result.truncated) || execution.result.rows.length > MAX_EXPORT_ROWS };
+      },
+      savedQuery: async (queryName, parameters) => {
+        const wanted = queryName.trim().toLowerCase();
+        const atPath = queryPath ? savedBlockAt(queryPath) : undefined;
+        const block = atPath && atPath.name.toLowerCase() === wanted
+          ? atPath
+          : Object.values(projectSnapshot().manifest.blocks ?? {}).find((candidate) => candidate.name.toLowerCase() === wanted);
+        if (!block?.filePath) return undefined;
+        // HH-13: a saved query compared by name is its Dataset, as when it is run by name.
+        const refusal = await restrictedBlockRefusal({ name: block.name, filePath: block.filePath, ...(block.domain ? { domain: block.domain } : {}) });
+        if (refusal) throw new ComparisonStopped(refusal.error);
+        const blockSource = readBlockSource(projectRoot, block.filePath);
+        const preview = await runBlockStudioPreviewSource(blockSource, active, parameters);
+        // A query drafted from a Power BI visual, its SQL as drafted: the visual's filters are stated.
+        const drafted = findImportedReportDraft(projectRoot, blockQueryText(blockSource) ?? '');
+        return {
+          name: block.name,
+          sql: preview.sql,
+          ...(preview.sqlParams ? { sqlParams: preview.sqlParams } : {}),
+          variables: preview.variables,
+          ...(drafted ? { visual: { report: drafted.report, visual: drafted.visual, filters: drafted.filters } } : {}),
+        };
+      },
+    });
+    return readerDependent ? { ...compared, readerDependent } : compared;
   };
 
   /**
@@ -16651,6 +16841,7 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
         ...(hostManaged ? { hostManaged: true } : {}),
         ...(snowflakeAppManaged ? { snowflakeAppManaged: true, setupStage: warehouseSetupStage(warehouseSetup) } : {}),
         ...(advancedAnalytics ? { advancedAnalytics: true } : {}),
+        ...(checkRelease ? { checkRelease: true } : {}),
       }));
       return;
     }
@@ -19844,6 +20035,45 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
       return;
     }
 
+    // The check release (the app for Snowflake only, check-release/switch.ts): a moved report's tiles compared
+    // with its exports, the matches certified, the page built. Without the switch these paths fall through to the
+    // answer any unknown path gets (route-actions: dataset.author, dataset.certify, app.author).
+    if (checkRelease && (path === '/api/check-release' || path.startsWith('/api/check-release/'))) {
+      const answer = await routeCheckRelease({ method: req.method ?? 'GET', path, body: () => readJSON(req, 70 * 1024 * 1024) }, {
+        projectRoot,
+        person: () => {
+          const owner = currentRecordOwner();
+          return owner === null ? null : comparisonPerson(owner);
+        },
+        savedQueryAt: savedBlockAt,
+        readSource: (blockPath) => {
+          const block = savedBlockAt(blockPath);
+          if (!block) return undefined;
+          try {
+            return readBlockSource(projectRoot, block.filePath);
+          } catch {
+            return undefined;
+          }
+        },
+        compare: (request, queryPath) => compareReportExport(request, queryPath),
+        // A check records each comparison, as comparing does on a person's own computer: certifying reads the record.
+        record: (outcome) => (outcome.readerDependent
+          ? { refused: ROW_RULES_NARROWED }
+          : { recorded: writeMatchRecords(projectRoot, outcome, { comparedBy: hostActor() ?? localPersonIdentity(projectRoot) ?? 'local', via: 'screen' }) }),
+        matchInEffect: (source, blockPath) => reportMatchInEffect(source, blockPath),
+        certify: certifyCheckedTile,
+        refresh: () => {
+          scheduleProjectRefresh('check-release-certify');
+        },
+        pageBuilt: () => refreshLocalMetadataCatalog(projectRoot),
+      });
+      if (answer) {
+        res.writeHead(answer.status, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(serializeJSON(answer.body));
+        return;
+      }
+    }
+
     // Comparing an old report's export with ZLens's own table. Comparing reads
     // the database as this person and writes nothing the project keeps;
     // recording is its own step (route-actions: query.run, dataset.author).
@@ -19865,22 +20095,7 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
           reply(422, { error: problem, code: 'COMPARISON_STOPPED' });
           return;
         }
-        const active = requireActiveConnection();
-        const known = catalogWithDrafts(projectRoot, { metrics: semanticLayer?.listMetrics() ?? [], dimensions: semanticLayer?.listDimensions() ?? [], cubes: semanticLayer?.listCubes() ?? [] });
-        // HH-13: a metric the host keeps from this person is no column of their comparison.
-        const catalog = { ...known, metrics: (await admitPlanContext([], known.metrics)).metrics as MetricDefinition[] };
-        let readerDependent = false;
-        let tables: Awaited<ReturnType<typeof listWarehouseTables>>['tables'] = [];
-        try {
-          const list = async (sql: string, purpose: 'data' | 'metadata' = 'metadata') => (await executor.executePositional(sql, [], active, { maxRows: 50_000, maxBytes: 32 * 1024 * 1024, batchSize: 5_000, deadlineMs: 60_000, purpose })).rows as Array<Record<string, unknown>>;
-          tables = (await listWarehouseTables({ projectRoot, driver: active.driver, run: list })).tables;
-        } catch {
-          // Without a table list, a key needs a dimension.
-        }
-        const name = sqlNamer(active.driver);
-        const bare = (relation: string) => relation.replace(/["`\[\]]/g, '').toLowerCase();
-        const tableMapping = await resolveSemanticTableMapping(executor, active, comparisonLayer(catalog), projectRoot);
-        const compared = await runComparison({
+        const outcome = await compareReportExport({
           ...(body.file ? { file: { name: String(body.file.name), bytes: Buffer.from(String(body.file.base64), 'base64') } } : {}),
           ...(typeof body.metric === 'string' ? { metric: body.metric } : {}),
           ...(typeof body.value === 'string' ? { value: body.value } : {}),
@@ -19896,64 +20111,10 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
           fileRows: body.fileRows === true,
           ...(typeof body.tolerance === 'string' ? { tolerance: body.tolerance } : {}),
           ...(body.dates === 'dmy' || body.dates === 'mdy' ? { dates: body.dates } : {}),
-        }, {
-          catalog: {
-            ...catalog,
-            columnsOf: (table) => {
-              const found = tables.find((candidate) => [candidate.schema, candidate.name].filter(Boolean).join('.').toLowerCase() === bare(table) || candidate.name.toLowerCase() === bare(table));
-              return found?.columns.map((column) => ({ name: column.name, sql: name(column.name) }));
-            },
-          },
-          tableMapping,
-          readFile: readExportAside,
-          driver: active.driver,
-          connection: { driver: active.driver, ...(active.database ? { database: active.database } : {}) },
-          worksheet: (worksheet) => findImportedWorksheet(projectRoot, worksheet),
-          run: async (sql, saved) => {
-            const refused = readOnlySqlValidationError(sql, 'A report comparison', active.driver);
-            if (refused) throw new Error(refused);
-            // With a host, the figures may be this person's own.
-            readerDependent ||= await hostFiguresDependOnReader(currentHostHooks() ?? hostHooks, relationsOf(sql, active.driver));
-            const execution = await analyticalExecutionService.execute({
-              sql,
-              subject: 'Report comparison',
-              connection: active,
-              // One row more than a file holds says the result is too large to compare.
-              rowLimit: MAX_EXPORT_ROWS + 1,
-              rowCeiling: MAX_EXPORT_ROWS + 1,
-              resultRows: MAX_EXPORT_ROWS + 1,
-              ...(saved?.sqlParams ? { sqlParams: saved.sqlParams as NonNullable<Parameters<typeof analyticalExecutionService.execute>[0]['sqlParams']> } : {}),
-              ...(saved?.variables ? { variables: saved.variables } : {}),
-            });
-            return { rows: execution.result.rows as Array<Record<string, unknown>>, truncated: Boolean(execution.result.truncated) || execution.result.rows.length > MAX_EXPORT_ROWS };
-          },
-          savedQuery: async (queryName, parameters) => {
-            const wanted = queryName.trim().toLowerCase();
-            const atPath = typeof body.queryPath === 'string' ? savedBlockAt(body.queryPath) : undefined;
-            const block = atPath && atPath.name.toLowerCase() === wanted
-              ? atPath
-              : Object.values(projectSnapshot().manifest.blocks ?? {}).find((candidate) => candidate.name.toLowerCase() === wanted);
-            if (!block?.filePath) return undefined;
-            // HH-13: a saved query compared by name is its Dataset, as when it is run by name.
-            const refusal = await restrictedBlockRefusal({ name: block.name, filePath: block.filePath, ...(block.domain ? { domain: block.domain } : {}) });
-            if (refusal) throw new ComparisonStopped(refusal.error);
-            const blockSource = readBlockSource(projectRoot, block.filePath);
-            const preview = await runBlockStudioPreviewSource(blockSource, active, parameters);
-            // A query drafted from a Power BI visual, its SQL as drafted: the visual's filters are stated.
-            const drafted = findImportedReportDraft(projectRoot, blockQueryText(blockSource) ?? '');
-            return {
-              name: block.name,
-              sql: preview.sql,
-              ...(preview.sqlParams ? { sqlParams: preview.sqlParams } : {}),
-              variables: preview.variables,
-              ...(drafted ? { visual: { report: drafted.report, visual: drafted.visual, filters: drafted.filters } } : {}),
-            };
-          },
-        });
-        const outcome = readerDependent ? { ...compared, readerDependent } : compared;
+        }, typeof body.queryPath === 'string' ? body.queryPath : undefined);
         writeComparisonDetail(projectRoot, comparisonPerson(owner), outcome);
         // On a person's own computer comparing records too; on a server recording is a second step.
-        reply(200, { comparison: outcome, recording: !hostedRequest() ? 'with-compare' : readerDependent ? 'refused' : 'separate' });
+        reply(200, { comparison: outcome, recording: !hostedRequest() ? 'with-compare' : outcome.readerDependent ? 'refused' : 'separate' });
       } catch (error) {
         const stopped = error instanceof ComparisonStopped || error instanceof ExportRefused;
         reply(stopped ? 422 : 500, { error: error instanceof Error ? error.message : String(error), ...(stopped ? { code: 'COMPARISON_STOPPED' } : {}) });
@@ -30060,66 +30221,12 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
         const certifiedSource = setBlockStudioStatusInSource(source, 'certified');
         const receipt = await explicitCertificationReceipt({ source: certifiedSource, via: 'block-studio', enterprise: certificationEnterprise, verdict: result, ...(blockPath ? { blockPath } : {}) });
         const certifiedPayload: ReturnType<typeof openBlockStudioDocument> | null = blockPath
-          ? await timer.time('write_certified_block', async () => {
-          const normalizedBlockPath = normalize(blockPath).replace(/^\/+/, '');
-          const parsed = parseBlockSourceMetadata(certifiedSource);
-          if (isDraftBlockPath(normalizedBlockPath)) {
-            const publishedSource = withoutAskOriginReuseTag(certifiedSource);
-            const published = parseBlockSourceMetadata(publishedSource);
-            const savedPath = saveBlockStudioArtifacts(projectRoot, {
-              currentPath: normalizedBlockPath,
-              source: publishedSource,
-              name: published.name,
-              domain: published.domain,
-              description: published.description,
-              owner: published.owner,
-              tags: published.tags,
-              certification: receipt,
-            });
-            if (result.preview) writeBlockStudioRunSummary(projectRoot, savedPath, publishedSource, result.preview.result);
-            return openBlockStudioDocument(projectRoot, savedPath, semanticLayer);
-          }
-          // Certify exactly what was evaluated: flipping the status of a file
-          // whose content differs from the checked source would certify
-          // something no rule looked at.
-          const onDisk = existsSync(join(projectRoot, normalizedBlockPath)) ? readFileSync(join(projectRoot, normalizedBlockPath), 'utf-8') : '';
-          if (setBlockStudioStatusInSource(onDisk, 'draft').trim() !== setBlockStudioStatusInSource(source, 'draft').trim()) {
-            throw Object.assign(new Error('The saved query differs from the version that was checked. Save it, then certify again.'), { code: 'SOURCE_CHANGED' });
-          }
-          setBlockStudioStatus(projectRoot, normalizedBlockPath, 'certified', receipt);
-          if (result.preview) writeBlockStudioRunSummary(projectRoot, normalizedBlockPath, certifiedSource, result.preview.result);
-          return openBlockStudioDocument(projectRoot, normalizedBlockPath, semanticLayer);
-        })
+          ? await timer.time('write_certified_block', async () => writeCertifiedBlockStudioSource(source, certifiedSource, blockPath, receipt, result))
           : null;
         // Auto-capture (OSS local learning loop): certifying a block teaches the
         // agent to prefer it. Write a scoped, advisory project memory — deterministic,
         // best-effort, and it never blocks certification.
-        await timer.time('memory_capture', async () => { try {
-          const learned = parseBlockSourceMetadata(certifiedSource);
-          if (learned.name) {
-            const learnedOutputs = Array.isArray(learned.outputs)
-              ? learned.outputs.filter((o): o is string => typeof o === 'string')
-              : [];
-            const memory = openMemoryStore();
-            try {
-              await memory.upsert({
-                id: `mem_certify_${learned.name}`,
-                scope: 'project',
-                title: `Certified block: ${learned.name}`,
-                content: `Prefer the certified block "${learned.name}" for ${learned.description?.trim() || `questions in the ${learned.domain ?? 'analytics'} domain`}.${learned.grain ? ` Grain: ${learned.grain}.` : ''}${learnedOutputs.length ? ` Outputs: ${learnedOutputs.slice(0, 8).join(', ')}.` : ''} It is the trusted source — reuse it instead of generating new SQL.`,
-                tags: [learned.domain, learned.name, ...learnedOutputs.slice(0, 4)].filter((x): x is string => Boolean(x)),
-                source: 'certify',
-                confidence: 0.95,
-                importance: 0.85,
-                enabled: true,
-              });
-            } finally {
-              await memory.close?.();
-            }
-          }
-        } catch {
-          /* best-effort: learning capture must never block certification */
-        } });
+        await timer.time('memory_capture', () => learnFromCertifiedBlock(certifiedSource));
         const refreshOperation = scheduleProjectRefresh('block-studio-certify');
         stampTiming();
         res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });

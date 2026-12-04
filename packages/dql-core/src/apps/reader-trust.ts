@@ -85,7 +85,10 @@ export interface ReaderTrustItem {
   draftAnalysis?: unknown;
   /** A forecast tile (advanced analytics): never Certified. */
   forecast?: unknown;
-  /** Where the tile came from: `report_visual` for a tile Build this page made from a Power BI visual. */
+  /**
+   * Where the tile came from: `report_visual` for a tile Build this page made from a Power BI visual,
+   * `report_check` for a tile the check release (ZLens app for Snowflake) made from a checked saved query.
+   */
   sourceEvidence?: ReadonlyArray<{ kind?: string }>;
 }
 
@@ -100,6 +103,19 @@ export const DRAFT_NOT_CHECKED_DETAIL = 'Drafted from a Power BI visual. Compare
 /** Whether a tile was made from a report visual by Build this page. */
 export function isReportVisualTile(item: Pick<ReaderTrustItem, 'sourceEvidence'>): boolean {
   return Boolean(item.sourceEvidence?.some((evidence) => evidence?.kind === 'report_visual'));
+}
+
+/**
+ * A tile the check release made (ZLens app for Snowflake, 4 Dec 2026) whose
+ * saved query is still a draft: its query has not matched the old report's
+ * export, or was not compared. It turns Certified once that query is
+ * certified, like a tile Build this page made.
+ */
+export const CHECKED_TILE_DRAFT_DETAIL = 'Its query has not matched the old report\'s export yet. Compare it with the export, then certify it.';
+
+/** Whether a tile was made by the check release. */
+export function isReportCheckTile(item: Pick<ReaderTrustItem, 'sourceEvidence'>): boolean {
+  return Boolean(item.sourceEvidence?.some((evidence) => evidence?.kind === 'report_check'));
 }
 
 /** The parts of a run tile trust depends on. */
@@ -386,6 +402,7 @@ export function readerTileTrust(item: ReaderTrustItem, tile?: ReaderTrustTile): 
   }
   // A page built from a Power BI report says what its tiles are until their queries are certified.
   if (isReportVisualTile(item) && !tile.certification?.at) return { ...trust('review', DRAFT_NOT_CHECKED_DETAIL), label: DRAFT_NOT_CHECKED };
+  if (isReportCheckTile(item) && !tile.certification?.at) return { ...trust('review', CHECKED_TILE_DRAFT_DETAIL), label: DRAFT_NOT_CHECKED };
   return trust('review', changedSinceCertifiedDetail(tile.certification?.at) ?? 'Nobody has certified this saved query yet.');
 }
 
