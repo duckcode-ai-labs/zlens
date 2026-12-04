@@ -134,7 +134,7 @@ export function checklistRow(input: ChecklistInput): ChecklistRow {
     notes.unshift(`Tableau rounds an export to the display format, so the values were compared ${howExact}.`);
   }
   if (latest.verdict === 'matches') {
-    const said = counts ? `${plural(counts.values, 'value')} in ${plural(counts.rows, 'row')} match the ${tool} export` : `It matches the ${tool} export`;
+    const said = counts ? `${plural(counts.values, 'value')} in ${plural(counts.rows, 'row')} match${counts.values === 1 ? 'es' : ''} the ${tool} export` : `It matches the ${tool} export`;
     return { ...shared, ...extra, notes, state: 'matches', why: `${said}${howExact ? `, ${howExact}` : ''}.` };
   }
   if (latest.verdict === 'differs') {

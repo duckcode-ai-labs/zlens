@@ -95,12 +95,13 @@ export const checkReleaseApi = {
   get: (id: string) => requestJson<{ run: CheckChecklist }>(`/api/check-release/runs/${encodeURIComponent(id)}`),
 
   /** Paste the tiles (one `-- name:` line each), save them as drafts, and start a check of them. */
-  async start(input: { report: string; tool: CheckTool; sql: string; domain?: string }): Promise<{ run: CheckChecklist; errors: Array<{ candidateId: string; error: string }> }> {
+  async start(input: { report: string; tool: CheckTool; sql: string; domain?: string; owner?: string }): Promise<{ run: CheckChecklist; errors: Array<{ candidateId: string; error: string }> }> {
     const session = await api.createBlockStudioImport({
       inputMode: 'paste',
       sourceKind: 'raw-sql',
       sources: [{ path: `${input.report.replace(/[^A-Za-z0-9 _-]+/g, '').trim() || 'report'}.sql`, content: input.sql }],
       ...(input.domain?.trim() ? { domain: input.domain.trim() } : {}),
+      ...(input.owner?.trim() ? { owner: input.owner.trim() } : {}),
     });
     const saved = await api.saveAllBlockStudioImportCandidates(session.id);
     if (!saved.saved.length) {

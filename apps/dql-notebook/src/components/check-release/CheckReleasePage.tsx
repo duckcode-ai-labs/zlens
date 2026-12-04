@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type CSSProperties, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { ArrowLeft, CheckCircle2, CircleDashed, FileSpreadsheet, LayoutDashboard, Plus, ShieldCheck, XCircle } from 'lucide-react';
 import {
   checkReleaseApi,
@@ -12,6 +12,7 @@ import {
   type ExportForm,
   type ReadinessReport,
 } from '../../api/check-release';
+import { api } from '../../api/client';
 import { useDispatch, useNotebookStore } from '../../store/NotebookStore';
 import { themes, type Theme } from '../../themes/notebook-theme';
 import { CHECK_WORDS, exportFileProblem, formProblems, sheetFromFileName, stateLabel, toolWords } from './check-release-words';
@@ -116,6 +117,9 @@ function Checks({ t }: { t: Theme }): JSX.Element {
   );
 }
 
+/** Certify refuses a saved query without an owner, so the tiles get one when they are brought in. */
+const OWNER_HINT = 'Who answers for these tiles: a name, email or team. Certify needs it.';
+
 const SQL_EXAMPLE = `-- name: Revenue by Region
 SELECT region, SUM(amount) AS revenue FROM orders GROUP BY region;
 
@@ -126,17 +130,27 @@ function StartCheck({ t, onStarted, onCancel }: { t: Theme; onStarted: (run: Che
   const [report, setReport] = useState('');
   const [tool, setTool] = useState<CheckTool>('tableau');
   const [domain, setDomain] = useState('');
+  const [owner, setOwner] = useState('');
+  const ownerTyped = useRef(false);
   const [sql, setSql] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notes, setNotes] = useState<string[]>([]);
+  // Certify needs an owner on each saved query: the person checking, from who is signed in, as the import does.
+  useEffect(() => {
+    let cancelled = false;
+    api.getIdentity()
+      .then((identity) => { if (!cancelled && identity?.owner && !ownerTyped.current) setOwner(identity.owner); })
+      .catch(() => { /* identity is optional: the owner is then typed */ });
+    return () => { cancelled = true; };
+  }, []);
   const statements = (sql.match(/^\s*--\s*name\s*:/gim) ?? []).length;
-  const ready = report.trim().length > 0 && statements > 0 && !busy;
+  const ready = report.trim().length > 0 && owner.trim().length > 0 && statements > 0 && !busy;
   const start = async () => {
     setBusy(true);
     setError(null);
     try {
-      const started = await checkReleaseApi.start({ report: report.trim(), tool, sql, domain });
+      const started = await checkReleaseApi.start({ report: report.trim(), tool, sql, domain, owner: owner.trim() });
       setNotes(started.errors.map((item) => item.error));
       onStarted(started.run);
     } catch (failure) {
@@ -152,7 +166,7 @@ function StartCheck({ t, onStarted, onCancel }: { t: Theme; onStarted: (run: Che
         Paste the SQL of each tile on the new Snowflake dashboard, with a <code>-- name:</code> line above each statement. Name each tile as its
         worksheet or visual is named in the old report: that is how its export finds it. Each statement becomes a saved query draft.
       </p>
-      <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 2fr) minmax(0, 1fr) minmax(0, 1fr)', gap: 12 }}>
+      <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 2fr) minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1fr)', gap: 12 }}>
         <Field t={t} label="The report you are checking">
           <input value={report} onChange={(event) => setReport(event.target.value)} placeholder="Sales review" style={input(t)} aria-label="Report name" />
         </Field>
@@ -166,7 +180,11 @@ function StartCheck({ t, onStarted, onCancel }: { t: Theme; onStarted: (run: Che
         <Field t={t} label="Domain (optional)">
           <input value={domain} onChange={(event) => setDomain(event.target.value)} placeholder="sales" style={input(t)} aria-label="Domain" />
         </Field>
+        <Field t={t} label="Owner">
+          <input value={owner} onChange={(event) => { ownerTyped.current = true; setOwner(event.target.value); }} placeholder={OWNER_HINT} style={input(t)} aria-label="Owner" />
+        </Field>
       </div>
+      {report.trim() && statements > 0 && !owner.trim() ? <p style={muted(t, { margin: 0 })}>{OWNER_HINT}</p> : null}
       <Field t={t} label={`Tiles' SQL${statements ? ` · ${plural(statements, 'tile')}` : ''}`}>
         <textarea value={sql} onChange={(event) => setSql(event.target.value)} placeholder={SQL_EXAMPLE} rows={12} spellCheck={false} style={{ ...input(t), height: 'auto', padding: 10, fontFamily: t.fontMono, fontSize: 12.5, resize: 'vertical' }} aria-label="Tiles SQL" />
       </Field>
