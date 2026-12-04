@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
   ANALYSIS_CELL_ROW_LIMIT,
+  analysisBaseSql,
+  readsAnotherCell,
   analysisCellConfigProblems,
   analysisColumnRef,
   breakdownPeriods,
@@ -140,5 +142,41 @@ describe('the statements a cell runs, in the warehouse\'s own dialect', () => {
 
   it('a value can never end a quoted name or string', () => {
     expect(analysisColumnRef('a"b', 'duckdb')).toBe('"a""b"');
+  });
+});
+
+describe('a source\'s SQL is cleaned and checked in linear time (code scanning #735)', () => {
+  const linear = (run: () => unknown) => {
+    const started = performance.now();
+    run();
+    return performance.now() - started;
+  };
+
+  it('strips trailing semicolons and white space, and only those', () => {
+    expect(analysisBaseSql('  SELECT 1;  ')).toBe('SELECT 1');
+    expect(analysisBaseSql('SELECT 1 ; ;\n ;\t')).toBe('SELECT 1');
+    expect(analysisBaseSql('SELECT 1')).toBe('SELECT 1');
+    expect(analysisBaseSql("SELECT ';' AS x;")).toBe("SELECT ';' AS x");
+    expect(analysisBaseSql(';;;')).toBe('');
+    expect(analysisBaseSql('')).toBe('');
+  });
+
+  it('a long run of semicolons, or of semicolons with spaces between, is quick', () => {
+    const semicolons = ';'.repeat(200_000);
+    expect(linear(() => expect(analysisBaseSql(`SELECT 1${semicolons}`)).toBe('SELECT 1'))).toBeLessThan(1_000);
+    expect(linear(() => expect(analysisBaseSql(`SELECT 1${'; '.repeat(100_000)}`)).toBe('SELECT 1'))).toBeLessThan(1_000);
+    // Semicolons that do not end the text: nothing to strip, still quick.
+    expect(linear(() => expect(analysisBaseSql(`${semicolons}x`)).toBe(`${semicolons}x`))).toBeLessThan(1_000);
+  });
+
+  it('finds a reference to another cell, and a long run of braces is quick', () => {
+    expect(readsAnotherCell('SELECT * FROM {{orders}}')).toBe(true);
+    expect(readsAnotherCell('SELECT * FROM {{{orders}}')).toBe(true);
+    expect(readsAnotherCell('SELECT * FROM {{ {{orders}}')).toBe(true);
+    expect(readsAnotherCell('SELECT \'{{}}\' AS braces')).toBe(false);
+    expect(readsAnotherCell('SELECT \'{{a}b}}\'')).toBe(false);
+    expect(readsAnotherCell('SELECT * FROM orders')).toBe(false);
+    expect(linear(() => expect(readsAnotherCell('{'.repeat(200_000))).toBe(false))).toBeLessThan(1_000);
+    expect(linear(() => expect(readsAnotherCell('{{}'.repeat(70_000))).toBe(false))).toBeLessThan(1_000);
   });
 });

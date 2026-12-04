@@ -304,9 +304,37 @@ export function analysisColumnRef(name: string, driver?: string): AnalysisFieldR
   return getDialect(driver).quoteIdentifier(name);
 }
 
-/** The base SQL without a trailing semicolon or blank lines, so it can sit inside `WITH source AS (...)`. */
+const SEMICOLON = 59;
+/** White space as `String.prototype.trim` reads it, one character at a time. */
+const isSpace = (character: string) => character.trim() === '';
+
+/**
+ * The base SQL without trailing semicolons or white space, so it can sit
+ * inside `WITH source AS (...)`. A loop from the end of the string, never a
+ * pattern: the text is a person's SQL, and a backtracking pattern over a long
+ * run of semicolons takes polynomial time (code scanning #735).
+ */
 export function analysisBaseSql(sql: string): string {
-  return sql.trim().replace(/;+\s*$/, '').trim();
+  let end = sql.length;
+  while (end > 0 && (sql.charCodeAt(end - 1) === SEMICOLON || isSpace(sql[end - 1]!))) end -= 1;
+  return sql.slice(0, end).trim();
+}
+
+/**
+ * The SQL reads another cell by name (`{{name}}`: two braces, at least one
+ * character that is not `}`, two closing braces). One forward pass, never a
+ * backtracking pattern: an opening that fails fails for every opening before
+ * the same `}`, so the search goes on after it.
+ */
+export function readsAnotherCell(sql: string): boolean {
+  let open = sql.indexOf('{{');
+  while (open >= 0) {
+    const close = sql.indexOf('}', open + 2);
+    if (close < 0) return false;
+    if (close > open + 2 && sql[close + 1] === '}') return true;
+    open = sql.indexOf('{{', close + 1);
+  }
+  return false;
 }
 
 function withSource(baseSql: string, more: string[] = []): string {

@@ -28,6 +28,7 @@ import {
   ANALYSIS_CELL_DEFAULT_LEVEL,
   ANALYSIS_CELL_MAX_DIMENSIONS,
   ANALYSIS_CELL_ROW_LIMIT,
+  analysisBaseSql,
   analysisCellConfigProblems,
   analysisColumnRef,
   breakdownPeriods,
@@ -40,6 +41,7 @@ import {
   latestCompletePeriodStart,
   parseCalendarDay,
   readAnalysisCellConfig,
+  readsAnotherCell,
   type AnalysisCellConfigV1,
   type AnalysisCellKind,
   type AnalysisCellSourceV1,
@@ -139,7 +141,6 @@ export interface AnalysisCellRunV1 {
 const SAFE_ALIAS = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const ADDITIVE_METRIC_TYPES = new Set(['sum', 'count']);
 const humanLabel = (field: string) => field.replace(/[_.]+/g, ' ').replace(/\s+/g, ' ').trim();
-const DQL_CELL_REFERENCE = /\{\{[^}]+\}\}/;
 
 /** The page's source cell from a request body, or undefined. */
 function readSourceCell(value: unknown): AnalysisSourceCellInput | undefined {
@@ -192,7 +193,7 @@ async function resolveSource(
     ? { name: source.name, type: 'dql' as const, content: `@block(${JSON.stringify(source.name)})` }
     : sourceCell && sourceCell.name === source.cellName ? sourceCell : undefined;
   if (!cellInput) return { refused: `The cell ${source.kind === 'cell' ? source.cellName : ''} is not above this one any more. Choose the source again.` };
-  if (DQL_CELL_REFERENCE.test(cellInput.content)) return { refused: `The cell ${cellInput.name} reads another cell ({{…}}). Point this cell at a cell that runs on its own.` };
+  if (readsAnotherCell(cellInput.content)) return { refused: `The cell ${cellInput.name} reads another cell ({{…}}). Point this cell at a cell that runs on its own.` };
   const compiled = await deps.compileCell(cellInput);
   if ('refused' in compiled) return compiled;
   const certified = compiled.block?.status === 'certified';
@@ -247,7 +248,7 @@ export async function describeAnalysisSource(deps: AnalysisCellDeps, body: Recor
     ];
     return { status: 200, body: { ok: true, trust: { id: resolved.trust, words: ANALYSIS_CELL_TRUST_WORDS[resolved.trust] }, source: { kind: config.source.kind, label: resolved.label }, metric: { name: resolved.metric.name, label: resolved.metric.label, additive: resolved.metric.additive }, fields } };
   }
-  const probe = await deps.runStatement(`WITH source AS (\n${resolved.baseSql.trim().replace(/;+\s*$/, '')}\n)\nSELECT *\nFROM source\nLIMIT 50`);
+  const probe = await deps.runStatement(`WITH source AS (\n${analysisBaseSql(resolved.baseSql)}\n)\nSELECT *\nFROM source\nLIMIT 50`);
   const fields = probe.columns.map((name) => ({ name, kind: classify(probe.rows, name) }));
   return { status: 200, body: { ok: true, trust: { id: resolved.trust, words: ANALYSIS_CELL_TRUST_WORDS[resolved.trust] }, source: { kind: config.source.kind, label: resolved.label }, fields } };
 }
