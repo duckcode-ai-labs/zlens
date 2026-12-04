@@ -14,6 +14,7 @@ import { HostBanner } from './HostBanner';
 import { SnowflakeAppSetupBanner } from './SnowflakeAppSetupBanner';
 import { setSnowflakeApp, useSnowflakeApp } from '../../snowflake-app/snowflake-app-mode';
 import { setAdvancedAnalytics, setAnalysisAnswers } from '../agent/advanced-analytics-mode';
+import { setCheckRelease, useCheckRelease } from '../check-release/check-release-mode';
 import { usePageTitle } from './page-title';
 import { hostLandingView, useHostUi } from '../../host/host-ui';
 import { HostRefusalNotice, ReadOnlyStrip } from './HostReadOnly';
@@ -36,6 +37,7 @@ const SetupOnboarding = lazy(() => import('../modals/SetupOnboarding').then((mod
 const BlockStudio = lazy(() => import('../block-studio/BlockStudio').then((module) => ({ default: module.BlockStudio })));
 const BusinessArtifactView = lazy(() => import('../panels/BusinessArtifactView').then((module) => ({ default: module.BusinessArtifactView })));
 const LineageDetailView = lazy(() => import('../panels/LineageDetailView').then((module) => ({ default: module.LineageDetailView })));
+const CheckReleasePage = lazy(() => import('../check-release/CheckReleasePage').then((module) => ({ default: module.CheckReleasePage })));
 const LineageDAG = lazy(() => import('../panels/LineageDAG').then((module) => ({ default: module.LineageDAG })));
 const HelpDocsPage = lazy(() => import('../help/HelpDocsPage').then((module) => ({ default: module.HelpDocsPage })));
 const ConnectionPanel = lazy(() => import('../panels/ConnectionPanel').then((module) => ({ default: module.ConnectionPanel })));
@@ -93,6 +95,7 @@ export function AppShell() {
         if (launch.snowflakeAppManaged) setSnowflakeApp(true);
         if (launch.advancedAnalytics) setAdvancedAnalytics(true);
         if (launch.analysisAnswers) setAnalysisAnswers(true);
+        if (launch.checkRelease) setCheckRelease(true);
         if (launch.shouldOpen) dispatch({ type: 'OPEN_SETUP' });
       })
       .catch(() => {
@@ -187,6 +190,7 @@ export function AppShell() {
   }, []);
 
   const snowflakeApp = useSnowflakeApp();
+  const checkRelease = useCheckRelease();
   // Each page names itself in the browser tab ("Ask · ZLens").
   usePageTitle();
 
@@ -395,6 +399,9 @@ export function AppShell() {
             ) : state.mainView === 'history' ? (
               // V15: the app for Snowflake's History (its left bar's Govern slot); elsewhere Source control has it.
               snowflakeApp ? <HistoryPage /> : <GitPage />
+            ) : state.mainView === 'check_release' && checkRelease ? (
+              // Check a moved report: the app for Snowflake only (check-release-mode.ts).
+              <CheckReleasePage />
             ) : state.mainView === 'ask_observability' ? (
               <AskObservabilityPage />
             ) : state.mainView === 'ask_trace' && state.askTraceRunId ? (
