@@ -8,8 +8,8 @@
  * out with no segment standing out. No language model is asked anything here
  * and nothing here can raise a label.
  *
- * Only the ZLens app for Snowflake reads this (the host's `advancedAnalytics`
- * switch). The investigation itself is unchanged.
+ * Only a host with the new answers on reads this (the host's `advancedAnalytics`
+ * option). The investigation itself is unchanged.
  */
 import { ANALYSIS_LINES } from '@zlens/core';
 import { absDecimal, addDecimal, compareDecimal, multiplyDecimal, parseExactDecimal, subtractDecimal, type ExactDecimal } from '../../analytical-execution-graph.js';

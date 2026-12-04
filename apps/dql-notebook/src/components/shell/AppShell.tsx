@@ -13,7 +13,7 @@ import { Header } from './Header';
 import { HostBanner } from './HostBanner';
 import { SnowflakeAppSetupBanner } from './SnowflakeAppSetupBanner';
 import { setSnowflakeApp, useSnowflakeApp } from '../../snowflake-app/snowflake-app-mode';
-import { setAdvancedAnalytics } from '../agent/advanced-analytics-mode';
+import { setAdvancedAnalytics, setAnalysisAnswers } from '../agent/advanced-analytics-mode';
 import { setCheckRelease, useCheckRelease } from '../check-release/check-release-mode';
 import { usePageTitle } from './page-title';
 import { hostLandingView, useHostUi } from '../../host/host-ui';
@@ -94,6 +94,7 @@ export function AppShell() {
         setSetupLaunch(launch);
         if (launch.snowflakeAppManaged) setSnowflakeApp(true);
         if (launch.advancedAnalytics) setAdvancedAnalytics(true);
+        if (launch.analysisAnswers) setAnalysisAnswers(true);
         if (launch.checkRelease) setCheckRelease(true);
         if (launch.shouldOpen) dispatch({ type: 'OPEN_SETUP' });
       })

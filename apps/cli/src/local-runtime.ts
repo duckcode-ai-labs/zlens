@@ -87,7 +87,8 @@ import { connectionsLocked, deploymentLockRefusal, modelProviderRefusedReason, N
 import { ZLENS_FAVICON_SVG } from './brand-page.js';
 import { SNOWFLAKE_USER_HEADER, sameOriginAsHost, snowflakeIngressFromEnv, snowflakeIngressRefusal, snowflakeIngressRefusalPage, snowflakeSignedInUser, withSnowflakeUser, type SnowflakeIngress } from './snowflake-ingress.js';
 import { keepSseStreamAlive } from './sse-keep-alive.js';
-import { LONG_REQUEST_PATH, answerLongRequest, handleLongRequestPoll, longRequestsRunning } from './long-request.js';
+import { LONG_REQUEST_PATH, answerLongRequest, handleLongRequestPoll, longRequestSignal, longRequestsRunning } from './long-request.js';
+import { ANALYSIS_CELL_FIELDS_PATH, ANALYSIS_CELL_RUN_PATH, describeAnalysisSource, runAnalysisCell, type AnalysisCellDeps } from './notebook-analysis-cells.js';
 import { chosenViews as chosenSemanticViews, importSemanticViews as importSnowflakeSemanticViews, listSemanticViews as listSnowflakeSemanticViews } from './snowflake-semantic-views.js';
 import { IdleSuspender, SnowflakeAppSettings, chooseDatabase, countsAsUse, idleSuspendFromEnv, snowflakeAppSettingsFromEnv, snowflakeAppSetupPage, stoppingEventFrame, tellPagesOnStopSignal, type SnowflakeAppQuery, type SnowflakeAppSettingsOptions, type ZLensStoppingNotice } from './snowflake-app-settings.js';
 import { SnowflakeAppBackups } from './snowflake-app-backups.js';
@@ -123,6 +124,7 @@ import {
   normalizeSQLPlaceholders,
 } from "@zlens/connectors";
 import {
+  ANALYSIS_CELL_ROW_LIMIT,
   buildExecutionPlan,
   createWelcomeNotebook,
   deserializeNotebook,
@@ -928,11 +930,12 @@ import { createAskPipelineHost, type AskSemanticCompileContext } from './ask-pip
 import { withWaitingDraftRules } from './ask-pipeline-host/draft-rules.js';
 import { modelingRelationshipEdges } from './ask-pipeline-host/join-relationships.js';
 import { createInvestigationExecutor } from './research/investigation-executor.js';
-import { advancedAnalyticsEnabled } from './advanced-analytics.js';
+import { advancedAnalyticsEnabled, analysisAnswersEnabled } from './advanced-analytics.js';
 import { routeCheckRelease } from './check-release/routes.js';
 import { checkReleaseEnabled } from './check-release/switch.js';
 import { notInThisDataResult, routeAskPatternQuestion, routeAskSeriesQuestion, routeAskWhyToBreakdown, withAnalysisFollowUps } from './advanced-analytics-ask.js';
 import { appendForecastLedger, readForecastLedger } from './forecast-ledger-store.js';
+import { handleWhatChangedRoute } from './what-changed/check.js';
 import { approveForecastRecipe, certifyRecipe, readForecastRecipe, readRecipe, signFinding, signedFindingFor } from './analysis-certification.js';
 import type { AnalyticalIntentV1 } from '@zlens/agent';
 import {
@@ -1352,8 +1355,9 @@ export interface LocalServerOptions {
   /** Tests: how the app's settings are read (defaults to the project's connection). */
   snowflakeAppQuery?: SnowflakeAppQuery;
   /**
-   * Tests: the `advancedAnalytics` switch either way (advanced-analytics.ts). Without it the switch is on only with
-   * the app for Snowflake settings, or with ZLENS_ADVANCED_ANALYTICS_TEST.
+   * Tests: the `advancedAnalytics` switch and the new answers' gate, both either way (advanced-analytics.ts). Without
+   * it the switch is on only with the app for Snowflake settings, or with ZLENS_ADVANCED_ANALYTICS_TEST; the new
+   * answers in Ask and Research are on unless ZLENS_ADVANCED_ANALYTICS_TEST=0.
    */
   advancedAnalytics?: boolean;
   /**
@@ -5652,8 +5656,12 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
     return (await executor.executeQuery(sql, [], {}, connection)).rows as Array<Record<string, unknown>>;
   });
   const snowflakeApp = snowflakeAppOptions ? new SnowflakeAppSettings(snowflakeAppOptions, snowflakeAppQuery) : undefined;
-  // Advanced analytics (the second label line, "why" in Ask, certified breakdowns): the app for Snowflake only.
+  // Advanced analytics that stays in the app for Snowflake only: forecast tiles and the "unusual" marker on Apps, the
+  // expected-range monitor condition, notebook breakdown and forecast cells, the home page's "What changed" list.
   const advancedAnalytics = advancedAnalyticsEnabled({ snowflakeAppSettingsOn: Boolean(snowflakeApp), override: opts.advancedAnalytics });
+  // The new answers in Ask and Research (why it changed, unusual, forecast, since when, patterns, with the second label
+  // line), recipe approval and signing, and the forecast ledger: both versions (owner, 4 Dec 2026; contract wave 4 D).
+  const analysisAnswers = analysisAnswersEnabled({ override: opts.advancedAnalytics });
   // The check release (a moved report's tiles checked against its exports, certified, opened as a page): the app for
   // Snowflake only. Without it /api/check-release answers as any unknown path does.
   const checkRelease = checkReleaseEnabled({ snowflakeAppSettingsOn: Boolean(snowflakeApp), override: opts.checkRelease });
@@ -7974,8 +7982,8 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
   const askPipelineHost = createAskPipelineHost({
     projectRoot,
     executor,
-    // Advanced analytics (the app for Snowflake only): a declined prediction names the metric forecast instead.
-    ...(advancedAnalytics ? { advancedAnalytics: true } : {}),
+    // The new answers (both versions): a declined prediction names the metric forecast instead.
+    ...(analysisAnswers ? { advancedAnalytics: true } : {}),
     // HH-13: only the certified blocks and metrics this person may use reach Ask.
     ...(hostHooks?.sourceAccess ? {
       admitSources: {
@@ -9553,9 +9561,10 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
   const investigationExecutor = createInvestigationExecutor({
     host: askPipelineHost,
     loadRun: async (runId) => agentRunStore.get(runId),
-    advancedAnalytics,
-    // Advanced analytics: approved breakdown recipes and signed findings, from the project's own files.
-    ...(advancedAnalytics ? {
+    // The new answers (both versions): the second label line, the series and pattern programs.
+    advancedAnalytics: analysisAnswers,
+    // Approved breakdown recipes and signed findings, from the project's own files.
+    ...(analysisAnswers ? {
       analysisRecords: {
         recipeFor: (metricRef: string) => {
           const record = readRecipe(projectRoot, metricRef);
@@ -9588,7 +9597,8 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
           };
         },
       },
-      // Phase 2: every forecast given is kept on the app's own volume, and a later answer scores it.
+      // Phase 2: every forecast given is kept in the project's local folder (in the app for Snowflake, on the app's own
+      // volume), and a later answer scores it.
       forecastLedger: {
         entries: () => readForecastLedger(projectRoot),
         record: (entries) => appendForecastLedger(projectRoot, entries),
@@ -9627,9 +9637,9 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
       researchKnowledge.delete(context.runId);
     }
   };
-  // Advanced analytics (the app for Snowflake only): a question about a cause or a price-change "what if" is Not in
-  // this data, and an answered number with a time field offers "Why did it change?" (advanced-analytics-ask.ts).
-  const askAnswerExecutor: AgentRouteExecutor = advancedAnalytics
+  // The new answers (both versions): a question about a cause or a price-change "what if" is Not in this data, and an
+  // answered number with a time field offers the three follow-ups (advanced-analytics-ask.ts).
+  const askAnswerExecutor: AgentRouteExecutor = analysisAnswers
     ? async (context) => notInThisDataResult(context.runId, context.request) ?? withAnalysisFollowUps(await answerRunExecutor(context), context.request)
     : answerRunExecutor;
   const agentRunExecutors: AgentRunExecutors = {
@@ -16841,6 +16851,7 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
         ...(hostManaged ? { hostManaged: true } : {}),
         ...(snowflakeAppManaged ? { snowflakeAppManaged: true, setupStage: warehouseSetupStage(warehouseSetup) } : {}),
         ...(advancedAnalytics ? { advancedAnalytics: true } : {}),
+        ...(analysisAnswers ? { analysisAnswers: true } : {}),
         ...(checkRelease ? { checkRelease: true } : {}),
       }));
       return;
@@ -19596,9 +19607,10 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
         // "Ask about this App": the page run the person is looking at, read from this server's own evidence of it.
         const askedAppView = resolveAskedAppView(parsed.request);
         if (askedAppView) appViewByAgentRun.set(runId, askedAppView);
-        // Advanced analytics (the app for Snowflake only): "why did it change" in Ask is answered by the breakdown,
-        // inline, with Research's time budget (advanced-analytics-ask.ts).
-        if (advancedAnalytics && !askedAppView && !routeAskWhyToBreakdown(parsed.request) && !routeAskSeriesQuestion(parsed.request)) routeAskPatternQuestion(parsed.request);
+        // The new answers (both versions): "why did it change" in Ask is answered by the breakdown, inline, with
+        // Research's time budget; forecast, unusual, "since when" and pattern questions by their programs
+        // (advanced-analytics-ask.ts). An "Ask about this App" question is the App's own (`askedAppView`).
+        if (analysisAnswers && !askedAppView && !routeAskWhyToBreakdown(parsed.request) && !routeAskSeriesQuestion(parsed.request)) routeAskPatternQuestion(parsed.request);
         if (idempotencyKey) await agentRunStore.claimRequest(idempotencyKey, runId, requestFingerprint);
         // This is host-selected rollout state, never user ingress. In
         // particular, it lets `AgentRunEngine` route explicit Research through
@@ -20774,6 +20786,29 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
       return;
     }
 
+    // Advanced analytics (D8, the ZLens app for Snowflake only): "What changed since your last visit" on the home page.
+    // With the switch off these paths do not exist. Each watched number is read once, without AI (what-changed/).
+    if (advancedAnalytics && path.startsWith('/api/what-changed')) {
+      if (currentPrincipal()?.source === 'link') {
+        res.writeHead(403, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(serializeJSON({ error: 'A page link opens one App only.' }));
+        return;
+      }
+      const whatChangedRowLimit = 5_000;
+      const handled = await handleWhatChangedRoute(req, res, path, {
+        projectRoot,
+        personKey: () => ownFilesKey() ?? NOBODY_FILES,
+        baselineOwner: () => (hostHooks ? homePersonKey(currentPrincipal()) : undefined),
+        mayOpenApp: mayOpenAppForHome,
+        manifest: () => buildManifest({ projectRoot }),
+        semanticLayer: () => semanticLayer,
+        ledger: () => readForecastLedger(projectRoot),
+        runCertifiedQuery: (name) => executeCertifiedBlockByNameForAgent(name, { rowLimit: whatChangedRowLimit }, true),
+        runSemanticSource: (source, name) => executeDqlArtifactSourceForAgent(source, { name, reviewRequired: false }, { rowLimit: whatChangedRowLimit }),
+      });
+      if (handled) return;
+    }
+
     // HH-16: what the host adds to this person's Home (e.g. their open requests).
     if (req.method === 'GET' && path === '/api/host/home-cards') {
       const principal = currentPrincipal();
@@ -21261,9 +21296,9 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
     // ── Certify a term: the only way a term becomes certified. It checks the
     //    term (owner, definition, metrics that exist), then writes its status
     //    and a receipt beside its file, like Certify for a saved query. ────
-    // Advanced analytics Phase 2 (the app for Snowflake only): a person approves a forecast recipe (metric, grain,
+    // Advanced analytics Phase 2 (the new answers, both versions): a person approves a forecast recipe (metric, grain,
     // horizon, method, range) from a forecast this server stored. It never makes the forecast Certified.
-    if (advancedAnalytics && req.method === 'POST' && path === '/api/analysis/forecast-recipes/approve') {
+    if (analysisAnswers && req.method === 'POST' && path === '/api/analysis/forecast-recipes/approve') {
       const json = (status: number, body: unknown) => {
         res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
         res.end(serializeJSON(body));
@@ -21302,9 +21337,9 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
       return;
     }
 
-    // Advanced analytics (the app for Snowflake only): a person approves a breakdown recipe, or signs one finding, from
-    // an answer this server stored. The client sends the run and the person's own words, never figures.
-    if (advancedAnalytics && req.method === 'POST' && (path === '/api/analysis/recipes/certify' || path === '/api/analysis/findings/sign')) {
+    // Advanced analytics (the new answers, both versions): a person approves a breakdown recipe, or signs one finding,
+    // from an answer this server stored. The client sends the run and the person's own words, never figures.
+    if (analysisAnswers && req.method === 'POST' && (path === '/api/analysis/recipes/certify' || path === '/api/analysis/findings/sign')) {
       const json = (status: number, body: unknown) => {
         res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
         res.end(serializeJSON(body));
@@ -34655,6 +34690,72 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
         res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
         res.end(serializeJSON({ error: error instanceof Error ? error.message : String(error) }));
       }
+      return;
+    }
+
+    // Advanced analytics (the app for Snowflake only): the notebook's breakdown and forecast cells. With the
+    // switch off neither route exists, so a standard install answers them as unknown paths.
+    if (advancedAnalytics && req.method === 'POST' && (path === ANALYSIS_CELL_FIELDS_PATH || path === ANALYSIS_CELL_RUN_PATH)) {
+      await answerLongRequest(req, res as unknown as ServerResponse, async () => {
+        try {
+          const body = (await readJSON(req).catch(() => ({}))) as Record<string, unknown>;
+          const cellConnection = await resolveExecutionConnection(body);
+          const runtimeApp = loadRuntimeApp(projectRoot, activePersonaAppId());
+          assertAppAccess({ app: runtimeApp, domain: runtimeApp?.domain, level: 'execute' });
+          const deps: AnalysisCellDeps = {
+            driver: cellConnection.driver,
+            semanticLayer: () => semanticLayer,
+            tableMapping: () => resolveSemanticTableMapping(executor, cellConnection, semanticLayer, projectRoot),
+            // The same compile as a SQL or DQL cell's run: a saved query reference, its parameters, @metric() references.
+            compileCell: async (input) => {
+              const resolved = resolveNotebookBlockReferenceCell({ id: 'analysis-source', type: input.type, source: input.content, title: input.name }, projectRoot);
+              if (resolved.blockName && resolved.blockPath) {
+                const refusal = await restrictedBlockRefusal({ name: resolved.blockName, filePath: resolved.blockPath, ...(resolved.domain ? { domain: resolved.domain } : {}) });
+                if (refusal) return { refused: refusal.error };
+              }
+              if (resolved.domain) assertAppAccess({ app: runtimeApp, domain: resolved.domain, level: 'execute' });
+              const executable = resolved.cell;
+              if (executable.type === 'dql' && /\btype\s*=\s*"semantic"/i.test(executable.source)) {
+                return { refused: `${resolved.blockName ?? input.name} is built from metrics. Choose its metric as the source instead.` };
+              }
+              const invocation = executable.type === 'dql'
+                ? prepareBlockInvocation({ source: executable.source, parameters: {}, surface: 'notebook' })
+                : null;
+              if (invocation?.errors.length) return { refused: invocation.errors.join(' ') };
+              if (invocation?.unresolvedParameters.length) {
+                return { refused: `${resolved.blockName ?? input.name} needs ${invocation.unresolvedParameters.join(', ')}, so it cannot be a source here.` };
+              }
+              const tableMapping = needsSemanticTableMapping(executable)
+                ? await resolveSemanticTableMapping(executor, cellConnection, semanticLayer, projectRoot)
+                : undefined;
+              const plan = buildExecutionPlan(executable, { semanticLayer, driver: cellConnection.driver, tableMapping, parameters: invocation?.values });
+              if (!plan?.sql?.trim()) return { refused: `${input.name} has no query to read.` };
+              const block = resolved.blockName ? buildManifest({ projectRoot }).blocks[resolved.blockName] : undefined;
+              return { sql: plan.sql, ...(block ? { block: { name: block.name, ...(block.status ? { status: block.status } : {}), ...(block.tags ? { tags: block.tags } : {}) } } : {}) };
+            },
+            runStatement: async (sql) => {
+              const execution = await analyticalExecutionService.execute({
+                sql,
+                subject: 'Notebook analysis cell',
+                connection: cellConnection,
+                enforceReadOnly: true,
+                resultRows: ANALYSIS_CELL_ROW_LIMIT + 1,
+                signal: longRequestSignal(),
+              });
+              return {
+                executedSql: execution.preparation.executedSql,
+                columns: execution.result.columns,
+                rows: execution.result.rows as Array<Record<string, unknown>>,
+                rowCount: execution.result.rowCount ?? execution.result.rows.length,
+              };
+            },
+          };
+          return path === ANALYSIS_CELL_RUN_PATH ? await runAnalysisCell(deps, body) : await describeAnalysisSource(deps, body);
+        } catch (error) {
+          if (error instanceof DQLAccessDeniedError) return { status: 403, body: { ok: false, code: 'PERMISSION_DENIED', error: 'You may not run this here.' } };
+          return { status: 500, body: { ok: false, error: plainFailureMessage(logUnderReference('Notebook analysis cell', error), 'ZLens could not run this cell.') } };
+        }
+      }, { serialize: serializeJSON });
       return;
     }
 

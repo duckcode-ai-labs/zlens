@@ -1,7 +1,7 @@
 /**
- * "WHAT GOES WITH IT", ANSWERED (advanced analytics, wave 3). The ZLens app for
- * Snowflake only: the host calls this only with its `advancedAnalytics` switch
- * on.
+ * "WHAT GOES WITH IT", ANSWERED (advanced analytics, wave 3). The new answers:
+ * the host calls this only with its `advancedAnalytics` option on (ZLens: both
+ * versions unless a test turns it off).
  *
  * The question is read once (the one AI call), or the answer it follows starts
  * it. From that reading ZLens takes the outcome: a rate whose two parts are
@@ -28,7 +28,7 @@ import { eventOutcome, rateOutcome } from './patterns/plan.js';
 import { runPatternScan } from './patterns/run.js';
 import type { PatternOutcomeV1, PatternScanResultV1 } from './patterns/types.js';
 import { seriesFilters } from './series-answer.js';
-import type { InvestigationFrameSource, InvestigationLimits, InvestigationMetric, InvestigationReceiptV1, InvestigationRuntime } from './types.js';
+import type { InvestigationFrameSource, InvestigationLimits, InvestigationMetric, InvestigationQueryV1, InvestigationReceiptV1, InvestigationRuntime } from './types.js';
 
 /** Dimensions offered to the scan, most useful first; the scan itself keeps the first five. */
 export const PATTERN_CANDIDATE_DIMENSIONS = 8;
@@ -61,7 +61,11 @@ export interface PatternAnswerV1 {
 }
 
 export type PatternInvestigationOutcome =
-  | { kind: 'pattern'; analysis: PatternAnswerV1; scan?: PatternScanResultV1; receipt: InvestigationReceiptV1 }
+  | {
+    kind: 'pattern'; analysis: PatternAnswerV1; scan?: PatternScanResultV1; receipt: InvestigationReceiptV1;
+    /** Every query the scan ran, with its outcome: the host tells a query that did not run from data that lacks it. */
+    queries?: InvestigationQueryV1[];
+  }
   | { kind: 'reading_ended'; outcome: PipelineOutcome; receipt: InvestigationReceiptV1 }
   | { kind: 'clarify'; question: string; options: string[]; receipt: InvestigationReceiptV1 };
 
@@ -141,7 +145,7 @@ export async function runPatternInvestigation(input: {
   const metric: InvestigationMetric | undefined = planned.status === 'planned' ? planned.plan.metric
     : measure ? { ref: measure.ref, label: entryLabel(vocabulary, measure.ref, measure.alias), additivity: 'additive', ...(measure.aggregation ? { aggregation: measure.aggregation } : {}) } : undefined;
   const refusal = (reason: string, message: string, extra: Partial<PatternAnswerV1> = {}): PatternInvestigationOutcome => ({
-    kind: 'pattern', receipt,
+    kind: 'pattern', receipt, queries: run.queries,
     analysis: {
       version: 1, program: 'pattern', trust: lane === 'governed' ? 'governed' : 'ai_generated', checks: [], findings: [],
       outcome: { label: metric?.label ?? 'the outcome', rowsLabel: '', kind: 'event' }, filters: '[]',
@@ -187,18 +191,18 @@ export async function runPatternInvestigation(input: {
   const base = { version: 1 as const, program: 'pattern' as const, checks, outcome: { label: outcome.label, rowsLabel: outcome.rowsLabel, kind: outcome.kind }, filters: seriesFilters(baseFilters) };
   if (scan.status === 'refused') {
     step('report', 'The scan could not run', 'done', scan.message);
-    return { kind: 'pattern', scan, receipt, analysis: { ...base, trust: lane === 'governed' ? 'governed' : 'ai_generated', findings: [], refused: { reason: scan.reason, message: scan.message }, withheld: scan.message, text: scan.message } };
+    return { kind: 'pattern', scan, receipt, queries: run.queries, analysis: { ...base, trust: lane === 'governed' ? 'governed' : 'ai_generated', findings: [], refused: { reason: scan.reason, message: scan.message }, withheld: scan.message, text: scan.message } };
   }
   const trust: PatternAnswerV1['trust'] = scan.anyAiSql || lane === 'ai' ? 'ai_generated' : 'governed';
   const scanned = { tested: scan.scanned.tested, standOut: scan.scanned.standOut, reported: scan.scanned.reported, dimensions: scan.scanned.dimensions, falseDiscoveryRate: scan.falseDiscoveryRate };
   if (scan.status === 'nothing_stands_out') {
     step('report', `Nothing stands out among ${scan.scanned.tested} segments`, 'done');
-    return { kind: 'pattern', scan, receipt, analysis: { ...base, trust, scanned, overall: scan.overall, findings: [], nothingStandsOut: true, refused: { reason: 'nothing_stands_out', message: scan.text }, withheld: scan.text, text: scan.text } };
+    return { kind: 'pattern', scan, receipt, queries: run.queries, analysis: { ...base, trust, scanned, overall: scan.overall, findings: [], nothingStandsOut: true, refused: { reason: 'nothing_stands_out', message: scan.text }, withheld: scan.text, text: scan.text } };
   }
   const line = resolveAnalysisLine('pattern_not_cause', scan.lineSentence ?? analysisLineSentence('pattern_not_cause'));
   step('report', `${scan.findings.length} ${scan.findings.length === 1 ? 'segment stands' : 'segments stand'} out among ${scan.scanned.tested}`, 'done');
   return {
-    kind: 'pattern', scan, receipt,
+    kind: 'pattern', scan, receipt, queries: run.queries,
     analysis: {
       ...base, trust, scanned, overall: scan.overall,
       ...(line ? { line: { id: 'pattern_not_cause', words: line.words, sentence: line.sentence } } : {}),

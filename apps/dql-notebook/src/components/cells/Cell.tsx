@@ -28,6 +28,7 @@ import { ChartCell } from "./ChartCell";
 import { FilterCell } from "./FilterCell";
 import { SingleValueCell } from "./SingleValueCell";
 import { PivotCell } from "./PivotCell";
+import { AnalysisCell } from "./AnalysisCell";
 import { TableCell } from "./TableCell";
 import { ChatCell } from "./ChatCell";
 import { SnippetPicker } from "./SnippetPicker";
@@ -185,6 +186,8 @@ const TYPE_LABELS: Record<string, string> = {
   writeback: "WRITEBACK",
   python: "PYTHON",
   chat: "CHAT",
+  breakdown: "BREAKDOWN",
+  forecast: "FORECAST",
 };
 
 // v1.4 cell-type palette — ported from DQL New-UI handoff
@@ -212,6 +215,8 @@ function makeTypeColors(): Record<string, string> {
     writeback: cssVar('--cell-callout', '#ff7ac6'),
     python: cssVar('--cell-sql', '#3b8ef0'),
     chat: cssVar('--cell-chat', '#8a8f9b'),
+    breakdown: '#0f9d8a',
+    forecast: '#0f9d8a',
   };
 }
 
@@ -1618,6 +1623,14 @@ function CellComponentInner({ cell, index, onStartResearch, researchState }: Cel
     return (
       <CellToolbarWrap {...toolbarProps}>
         <ChatCell cell={cell} cells={cells} index={index} themeMode={state.themeMode} onUpdate={onCellUpdate} />
+      </CellToolbarWrap>
+    );
+  }
+  // Advanced analytics (the app for Snowflake only); with the switch off the cell shows "not available here".
+  if (cell.type === 'breakdown' || cell.type === 'forecast') {
+    return (
+      <CellToolbarWrap {...toolbarProps}>
+        <AnalysisCell cell={cell} cells={cells} index={index} themeMode={state.themeMode} onUpdate={onCellUpdate} />
       </CellToolbarWrap>
     );
   }

@@ -41,7 +41,7 @@ export function extractTableauPackagedWorkbook(zip: Buffer, displayPath: string)
 }
 
 export function extractTableauWorkbook(xml: string, displayPath: string): ExtractedBiFile {
-  const document = parseXml(xml);
+  const document = readFeatureFlags(parseXml(xml));
   const workbook = document.children.find((element) => element.name === 'workbook') ?? document;
   const fileName = displayPath.split('/').pop() ?? displayPath;
   const dataSources = child(workbook, 'datasources')?.children.filter((element) => element.name === 'datasource') ?? [];
@@ -124,6 +124,34 @@ export function extractTableauWorkbook(xml: string, displayPath: string): Extrac
     }
   }
   return result;
+}
+
+const FEATURE_FLAG = /^_\.fcp\.\w+\.(true|false)\.\.\./;
+
+/**
+ * Tableau 2020.2 to 2024 (2024.2 is the latest seen) write parts of the newer
+ * data model under a feature-flag name, `<_.fcp.ObjectModelEncapsulateLegacy.true...relation>`,
+ * next to a copy for older versions, `<_.fcp.ObjectModelEncapsulateLegacy.false...relation>`;
+ * the plain `<relation>` is then only in the object graph. 2025.1 and later
+ * write plain names. Read the file as Tableau does now: an element under a
+ * `true` flag by its plain name, and the `false` copy not at all.
+ */
+function readFeatureFlags(document: XmlElement): XmlElement {
+  const stack = [document];
+  while (stack.length) {
+    const element = stack.pop()!;
+    element.children = element.children.filter((item) => {
+      let name = item.name;
+      for (let flag = FEATURE_FLAG.exec(name); flag; flag = FEATURE_FLAG.exec(name)) {
+        if (flag[1] === 'false') return false;
+        name = name.slice(flag[0].length);
+      }
+      item.name = name;
+      stack.push(item);
+      return true;
+    });
+  }
+  return document;
 }
 
 /**

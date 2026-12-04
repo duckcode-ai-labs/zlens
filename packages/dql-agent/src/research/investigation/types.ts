@@ -158,7 +158,7 @@ export interface InvestigationReportV1 {
   /** AI wording, only with consent and only after every number was checked against the facts. */
   narration?: { text: string; verified: true };
   /**
-   * Advanced analytics only (the app for Snowflake): two members that moved hard in opposite directions while the
+   * Advanced analytics only (the host's `advancedAnalytics` option): two members that moved hard in opposite directions while the
    * total moved less than either, per dimension, strongest first.
    */
   offsetting?: Array<{
@@ -229,7 +229,7 @@ export interface InvestigationRuntime {
   /** One small AI call choosing dimensions from a ranked list; the reply is validated against the list, never trusted. */
   selectDimensions?(prompt: string): Promise<string>;
   /**
-   * The host's `advancedAnalytics` switch (the ZLens app for Snowflake only). On: the drill starts from the most
+   * The host's `advancedAnalytics` option (ZLens: the new answers, both versions). On: the drill starts from the most
    * concentrated member and looks at every measured dimension, code columns count as categories, and the report
    * names offsetting movers and Simpson's paradox. Off or absent: exactly as before.
    */

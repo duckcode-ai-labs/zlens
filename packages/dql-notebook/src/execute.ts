@@ -44,6 +44,10 @@ export function buildExecutionPlan(
   if (cell.type === 'markdown' || cell.type === 'chart') {
     return null;
   }
+  // A breakdown or forecast cell runs its own statements through the analysis-cell route, never as one plan.
+  if (cell.type === 'breakdown' || cell.type === 'forecast') {
+    return null;
+  }
 
   if (cell.type === 'sql') {
     // Resolve @metric(name) and @dim(name) references in SQL cells

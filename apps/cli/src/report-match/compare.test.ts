@@ -285,6 +285,31 @@ describe('keys that look like something else', () => {
   });
 });
 
+describe('a float written out in full', () => {
+  // Power BI's CSV export writes a double as it is held, so the same sum added up in another order differs in its
+  // last digits: 508.10999999999996 against 508.11.
+  it('matches the same sum at the float\'s own precision, and says it compared the full value', () => {
+    const result = compare('Region,Sales\nEast,747.8499999999999\nNorth,508.10999999999996\nWest,2470.4000000000005\n', [
+      { region: 'East', sales: 747.85 }, { region: 'North', sales: 508.11 }, { region: 'West', sales: 2470.4 },
+    ]);
+    expect(result.verdict).toBe('matches');
+    expect(result.numbers[0]).toMatchObject({ verdict: 'matches', precision: 'the full value' });
+  });
+
+  it('still differs on a real difference, however small the printed unit', () => {
+    const result = compare('Region,Sales\nEast,747.8499999999999\n', [{ region: 'East', sales: 747.86 }]);
+    expect(result.verdict).toBe('differs');
+    expect(compare('Region,Sales\nEast,1000000.0000000001\n', [{ region: 'East', sales: 1000000.01 }]).verdict).toBe('differs');
+  });
+
+  it('leaves a number with a format\'s few decimals as it was: half a printed unit', () => {
+    expect(compare('Region,Sales\nEast,10.50\n', [{ region: 'East', sales: 10.504 }]).verdict).toBe('matches');
+    expect(compare('Region,Sales\nEast,10.50\n', [{ region: 'East', sales: 10.51 }]).verdict).toBe('differs');
+    // Twelve digits is a format, not a float in full: no noise allowed beyond half the last digit.
+    expect(compare('Region,Sales\nEast,123456.123456\n', [{ region: 'East', sales: 123456.1234566 }]).verdict).toBe('differs');
+  });
+});
+
 describe('a value in the table of differences', () => {
   it('shows a number grouped, without a spreadsheet\'s float noise, and a printed cell as printed', () => {
     expect(shownValue('1362123458.1901999')).toBe('1,362,123,458.1902');

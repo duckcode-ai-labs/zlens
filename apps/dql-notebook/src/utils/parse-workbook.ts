@@ -10,6 +10,7 @@ import type {
   TableCellConfig,
   BlockBinding,
   ChatCellConfig,
+  AnalysisCellConfig,
   CellDqlArtifact,
   CellCorrectionProvenance,
   ExecutionTarget,
@@ -128,6 +129,7 @@ const KNOWN_CELL_FIELDS = new Set([
   "singleValueConfig",
   "tableConfig",
   "chatConfig",
+  "analysisConfig",
   "upstream",
   "blockBinding",
   "dqlParameterValues",
@@ -162,6 +164,7 @@ export interface DqlNotebookFile {
     singleValueConfig?: SingleValueCellConfig;
     tableConfig?: TableCellConfig;
     chatConfig?: ChatCellConfig;
+    analysisConfig?: AnalysisCellConfig;
     upstream?: string;
     blockBinding?: BlockBinding;
     dqlParameterValues?: Record<string, unknown>;
@@ -201,6 +204,7 @@ export function parseDqlNotebook(content: string): ParsedWorkbook {
           : {}),
         ...(c.tableConfig ? { tableConfig: c.tableConfig } : {}),
         ...(c.chatConfig ? { chatConfig: c.chatConfig } : {}),
+        ...(c.analysisConfig ? { analysisConfig: c.analysisConfig } : {}),
         ...(c.upstream ? { upstream: c.upstream } : {}),
         ...(c.blockBinding ? { blockBinding: c.blockBinding } : {}),
         ...(c.dqlParameterValues ? { dqlParameterValues: c.dqlParameterValues } : {}),
@@ -260,6 +264,7 @@ export function serializeDqlNotebook(title: string, cells: Cell[], existingMetad
       ...(c.singleValueConfig ? { singleValueConfig: c.singleValueConfig } : {}),
       ...(c.tableConfig ? { tableConfig: c.tableConfig } : {}),
       ...(c.chatConfig ? { chatConfig: c.chatConfig } : {}),
+      ...(c.analysisConfig ? { analysisConfig: c.analysisConfig } : {}),
       ...(c.upstream ? { upstream: c.upstream } : {}),
       ...(c.blockBinding ? { blockBinding: c.blockBinding } : {}),
       ...(c.dqlParameterValues ? { dqlParameterValues: c.dqlParameterValues } : {}),
