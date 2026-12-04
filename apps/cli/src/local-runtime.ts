@@ -16660,6 +16660,7 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
         ...(hostManaged ? { hostManaged: true } : {}),
         ...(snowflakeAppManaged ? { snowflakeAppManaged: true, setupStage: warehouseSetupStage(warehouseSetup) } : {}),
         ...(advancedAnalytics ? { advancedAnalytics: true } : {}),
+        ...(powerBiWholeReport ? { powerBiWholeReport: true } : {}),
       }));
       return;
     }

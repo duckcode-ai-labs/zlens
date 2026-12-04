@@ -14,6 +14,7 @@ import { HostBanner } from './HostBanner';
 import { SnowflakeAppSetupBanner } from './SnowflakeAppSetupBanner';
 import { setSnowflakeApp, useSnowflakeApp } from '../../snowflake-app/snowflake-app-mode';
 import { setAdvancedAnalytics } from '../agent/advanced-analytics-mode';
+import { setPowerBiWholeReport } from '../block-studio/powerbi-whole-report-mode';
 import { usePageTitle } from './page-title';
 import { hostLandingView, useHostUi } from '../../host/host-ui';
 import { HostRefusalNotice, ReadOnlyStrip } from './HostReadOnly';
@@ -92,6 +93,7 @@ export function AppShell() {
         setSetupLaunch(launch);
         if (launch.snowflakeAppManaged) setSnowflakeApp(true);
         if (launch.advancedAnalytics) setAdvancedAnalytics(true);
+        if (launch.powerBiWholeReport) setPowerBiWholeReport(true);
         if (launch.shouldOpen) dispatch({ type: 'OPEN_SETUP' });
       })
       .catch(() => {

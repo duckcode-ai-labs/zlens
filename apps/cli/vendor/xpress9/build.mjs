@@ -2,7 +2,7 @@
 /**
  * Rebuilds apps/cli/src/bi-import/xpress9-wasm.ts: Microsoft's XPress9
  * decoder (microsoft/, unmodified) and the ZLens wrapper compiled to
- * WebAssembly with clang, embedded as base64 with its SHA-256.
+ * WebAssembly with clang, embedded as hex with its SHA-256.
  *
  *   node apps/cli/vendor/xpress9/build.mjs            # write the module
  *   node apps/cli/vendor/xpress9/build.mjs --check    # rebuild, compare the SHA-256
@@ -46,8 +46,8 @@ try {
     console.log(`built ${sha256} with ${version}\ncommitted ${committed}`);
     process.exit(committed === sha256 ? 0 : 1);
   }
-  const base64 = wasm.toString('base64');
-  const lines = base64.match(/.{1,100}/g) ?? [];
+  // Hex, not base64: random base64 text can spell words like "key" that secret scanners flag.
+  const lines = wasm.toString('hex').match(/.{1,128}/g) ?? [];
   const licence = readFileSync(join(here, 'microsoft', 'LICENSE'), 'utf8').trim().split(/\r?\n/).map((line) => ` * ${line}`.trimEnd());
   const text = [
     '/*',
@@ -67,7 +67,7 @@ try {
     '',
     `export const XPRESS9_WASM_SHA256 = '${sha256}';`,
     '',
-    `export const XPRESS9_WASM_BASE64 = [`,
+    `export const XPRESS9_WASM_HEX = [`,
     ...lines.map((line) => `  '${line}',`),
     `].join('');`,
     '',

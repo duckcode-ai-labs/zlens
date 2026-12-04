@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { XPRESS9_WASM_BASE64, XPRESS9_WASM_SHA256 } from './xpress9-wasm.js';
+import { XPRESS9_WASM_HEX, XPRESS9_WASM_SHA256 } from './xpress9-wasm.js';
 
 /**
  * A Power BI model backup, the `DataModel` entry of a .pbix, read a range at a
@@ -160,7 +160,7 @@ let compiledDecoder: WebAssembly.Module | undefined;
 /** The decoder's WebAssembly module, compiled once and checked against its SHA-256. */
 function decoderModule(): WebAssembly.Module {
   if (compiledDecoder) return compiledDecoder;
-  const bytes = Buffer.from(XPRESS9_WASM_BASE64, 'base64');
+  const bytes = Buffer.from(XPRESS9_WASM_HEX, 'hex');
   if (createHash('sha256').update(bytes).digest('hex') !== XPRESS9_WASM_SHA256) {
     throw new DataModelError('The XPress9 decoder built into ZLens does not match its checksum.');
   }

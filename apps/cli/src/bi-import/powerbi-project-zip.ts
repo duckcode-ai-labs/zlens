@@ -87,8 +87,9 @@ function modelPathOf(pbir: string): string | undefined {
   }
 }
 
+/** `path` from the report folder its definition.pbir is in: `../Sales.SemanticModel` is the report's sibling. */
 function resolveFolder(from: string, path: string): string {
-  const parts = from.replace(/\/$/, '').split('/').slice(0, -1);
+  const parts = from.replace(/\/$/, '').split('/').filter(Boolean);
   for (const part of path.replace(/\\/g, '/').split('/')) {
     if (!part || part === '.') continue;
     if (part === '..') parts.pop();

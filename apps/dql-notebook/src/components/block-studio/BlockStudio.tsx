@@ -79,6 +79,7 @@ import { POWERBI_MIGRATION_EVENT, POWERBI_MIGRATION_WORDS, powerBiMigrationReque
 import { ReportComparePanel, verdictTone } from './ReportComparePanel';
 import { CertificationReportLines, certificationReportView, DiffersSinceCertifiedBadge, reportMatchReceipt, SavedQueryReportCheck, useQueryReportMatch } from './SavedQueryReportCheck';
 import { isSnowflakeApp, useSnowflakeApp } from '../../snowflake-app/snowflake-app-mode';
+import { importableUpload, importUploadAccept, uploadAsBase64, usePowerBiWholeReport } from './powerbi-whole-report-mode';
 import { builderQueryWords, editedSavedQueryTags, importAddSqlStep, importContextHint, importDraftWords, importEmptyMessage, importHelpLine, importSourceModes, noDomainLabel, savedQueryDomainWords, savedQueryFolderWords, savedQueryTagsShown, sourceEditorWords, sqlConvertHint, sqlPlaceholder } from '../../snowflake-app/snowflake-app-words';
 import { SQLCellEditor } from '../cells/SQLCellEditor';
 import { ChartOutput, CHART_TYPE_OPTIONS, resolveChartType } from '../output/ChartOutput';
@@ -4474,6 +4475,8 @@ export function BlockStudioImportWorkspace({
   inline?: boolean;
 }) {
   const snowflakeApp = useSnowflakeApp();
+  // A .zip of Power BI projects, only with the server's powerBiWholeReport switch (ZLens app for Snowflake).
+  const wholeReport = usePowerBiWholeReport();
   const dispatchApp = useDispatch();
   // "Migrate a Power BI report" (M8) opens Import on Upload files, ready for a .pbix.
   const [migrating, setMigrating] = useState(() => powerBiMigrationRequested({ consume: true }));
@@ -5100,9 +5103,9 @@ export function BlockStudioImportWorkspace({
     const list = Array.from(files ?? []);
     // SQL, Tableau workbooks and Power BI files; the zipped ones (.twbx, .pbit,
     // .pbix) go up base64-encoded.
-    const importable = list.filter((file) => /\.(?:sql|twb|twbx|pbit|pbix|tmdl|bim)$/i.test(file.name));
+    const importable = list.filter((file) => importableUpload(file.name, wholeReport));
     setUploadNote(importSourceUploadNote(list.map((file) => file.name)));
-    const sources = await Promise.all(importable.map(async (file) => (/\.(?:twbx|pbit|pbix)$/i.test(file.name)
+    const sources = await Promise.all(importable.map(async (file) => (uploadAsBase64(file.name, wholeReport)
       ? { path: file.name, content: bytesToBase64(new Uint8Array(await file.arrayBuffer())), encoding: 'base64' as const }
       : { path: file.name, content: await file.text() })));
     setUploadSources(sources);
@@ -5189,7 +5192,7 @@ export function BlockStudioImportWorkspace({
                 )}
                 {mode === 'upload' && (
                     <FieldLabel label="Upload SQL, Tableau or Power BI files" t={t}>
-                      <input type="file" multiple accept=".sql,.twb,.twbx,.pbit,.pbix,.tmdl,.bim,text/sql,text/plain" onChange={(event) => void handleFiles(event.target.files)} style={importInputStyle(t)} />
+                      <input type="file" multiple accept={importUploadAccept(wholeReport)} onChange={(event) => void handleFiles(event.target.files)} style={importInputStyle(t)} />
                       <span style={{ fontSize: 11, color: t.textMuted, fontFamily: t.font }}>
                         {uploadSources.length > 0 ? `${uploadSources.length} file(s) ready` : 'Choose .sql files, Tableau workbooks (.twb, .twbx) or Power BI files (.pbix, .pbit).'}
                       </span>

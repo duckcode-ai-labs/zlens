@@ -772,7 +772,9 @@ export function liveConnection(text: string): { kind: 'service' | 'analysis-serv
   if (byConnection) {
     const model = String(byConnection.pbiModelDatabaseName ?? byConnection.pbiModelVirtualServerName ?? '').trim();
     const connection = String(byConnection.connectionString ?? '');
-    const named = /initial catalog=([^;"]+)/i.exec(connection)?.[1]?.trim();
+    // `initial catalog=Sales` or, with spaces in the name, `initial catalog="Sales model"`.
+    const catalog = /initial catalog=(?:"([^"]+)"|([^;"]+))/i.exec(connection);
+    const named = (catalog?.[1] ?? catalog?.[2])?.trim();
     return { kind: /^powerbi:|pbiazure|powerbi:\/\//i.test(connection) || /semanticmodelid=/i.test(connection) || !connection ? 'service' : 'analysis-services', ...(named || model ? { model: named || model } : {}) };
   }
   const connections = Array.isArray(json?.Connections) ? json.Connections : [];

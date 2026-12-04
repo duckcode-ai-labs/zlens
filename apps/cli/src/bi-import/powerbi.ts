@@ -152,7 +152,9 @@ export function readPowerBiModelJson(text: string): PowerBiModel {
     expressions: (json.model?.expressions ?? []).map((expression: any) => ({ name: String(expression.name ?? ''), expression: joined(expression.expression) })),
     ...(json.model?.defaultMode ? { defaultMode: json.model.defaultMode } : {}),
   };
-  const relationships = (json.model?.relationships ?? []).flatMap((relationship: any): BiModelRelationship[] => {
+  // Read for the whole-report import only; a model whose parts are not lists is read as before, without them.
+  const list = (value: unknown): any[] => (Array.isArray(value) ? value : []);
+  const relationships = list(json.model?.relationships).flatMap((relationship: any): BiModelRelationship[] => {
     if (!relationship?.fromTable || !relationship?.fromColumn || !relationship?.toTable || !relationship?.toColumn) return [];
     return [{
       fromTable: String(relationship.fromTable),
@@ -165,22 +167,22 @@ export function readPowerBiModelJson(text: string): PowerBiModel {
       crossFilter: crossFilterOf(relationship.crossFilteringBehavior),
     }];
   });
-  const roles = (json.model?.roles ?? []).map((role: any): BiModelRole => ({
+  const roles = list(json.model?.roles).map((role: any): BiModelRole => ({
     name: String(role?.name ?? ''),
-    filters: (role?.tablePermissions ?? [])
+    filters: list(role?.tablePermissions)
       .filter((permission: any) => joined(permission?.filterExpression).trim())
       .map((permission: any) => ({ table: String(permission.name ?? ''), expression: joined(permission.filterExpression).trim() })),
   }));
-  const hierarchies = (json.model?.tables ?? []).flatMap((table: any) => (table.hierarchies ?? []).map((hierarchy: any): BiModelHierarchy => ({
+  const hierarchies = list(json.model?.tables).flatMap((table: any) => list(table?.hierarchies).map((hierarchy: any): BiModelHierarchy => ({
     table: String(table.name ?? ''),
     name: String(hierarchy?.name ?? ''),
-    levels: [...(hierarchy?.levels ?? [])]
+    levels: [...list(hierarchy?.levels)]
       .sort((a: any, b: any) => Number(a?.ordinal ?? 0) - Number(b?.ordinal ?? 0))
       .map((level: any) => ({ name: String(level?.name ?? ''), column: String(level?.column ?? '') })),
   })));
-  const calculationGroups = (json.model?.tables ?? []).filter((table: any) => table.calculationGroup).map((table: any): BiModelCalculationGroup => ({
+  const calculationGroups = list(json.model?.tables).filter((table: any) => table?.calculationGroup).map((table: any): BiModelCalculationGroup => ({
     table: String(table.name ?? ''),
-    items: (table.calculationGroup.calculationItems ?? []).map((item: any) => ({ name: String(item?.name ?? ''), expression: joined(item?.expression) })),
+    items: list(table.calculationGroup.calculationItems).map((item: any) => ({ name: String(item?.name ?? ''), expression: joined(item?.expression) })),
   }));
   return {
     ...model,
@@ -431,7 +433,7 @@ export function parseTmdl(text: string): Pick<PowerBiModel, 'tables' | 'expressi
     if (modeMatch) defaultMode = modeMatch[1];
     const relationshipMatch = /^relationship\s+\S/.exec(line);
     if (relationshipMatch) {
-      table = null;
+      // Its lines are read here and skipped below; the table being read stays as it was, as before.
       const end = blockEnd(index + 1, 0);
       const found: Record<string, string> = {};
       for (let at = index + 1; at < end; at += 1) {
@@ -457,7 +459,6 @@ export function parseTmdl(text: string): Pick<PowerBiModel, 'tables' | 'expressi
     }
     const roleMatch = /^role\s+(.+)$/.exec(line);
     if (roleMatch) {
-      table = null;
       const role: BiModelRole = { name: objectName(roleMatch[1]!), filters: [] };
       const end = blockEnd(index + 1, 0);
       let at = index + 1;
