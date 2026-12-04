@@ -200,7 +200,8 @@ export function AppAiPanel({
             onRunningChange={setRunning}
             onOpenApp={onOpenApp}
             appPageTarget={pageTarget}
-            offerResearchDeeper
+            // Research needs an AI provider: with none connected, no answer offers it.
+            offerResearchDeeper={canType}
             answerFirstCards
             examplePrompts={[]}
             composerPlaceholder={focus.kind === 'tile' ? `Ask about ${focus.title}…` : `Ask about ${dashboardTitle}…`}

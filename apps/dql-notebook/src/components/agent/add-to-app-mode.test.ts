@@ -40,6 +40,13 @@ describe('An answer\'s add button (the App\'s Ask AI panel, wave 4 layer A)', ()
     expect(showsResearchDeeper({ isAnswer: true, pinnable: false, hasResearchAction: false, appContext: appPanel })).toBe(false);
   });
 
+  it('offers no "Research deeper" in the App panel when no AI is connected (layer B)', () => {
+    // The panel sets `offerResearchDeeper` only with a provider. A tile's own answers carry a research action, so
+    // with none connected the card shows no button that could only fail.
+    const noProvider = { appId: 'commerce-pilot', dashboardId: 'overview' };
+    expect(showsResearchDeeper({ isAnswer: true, pinnable: true, hasResearchAction: true, appContext: noProvider })).toBe(false);
+  });
+
   it('runs the App panel\'s tile probe before an ordinary question only, and nowhere else (layer B)', () => {
     // Every other page sets no `prepareQuestion`: its questions are sent exactly as before.
     expect(preparesQuestion({ hasPrepare: false })).toBe(false);

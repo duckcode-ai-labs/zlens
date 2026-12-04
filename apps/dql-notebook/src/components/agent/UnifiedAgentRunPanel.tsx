@@ -5637,11 +5637,6 @@ export interface AskAppContext {
 }
 
 /**
- * Whether an answer card shows its own "Research deeper" button. Every page but
- * the App's "Ask AI" panel shows it only when the server offered no research
- * action; that panel shows it on every answer that can be researched.
- */
-/**
  * Whether a question goes through the host's `prepareQuestion` first (the App's "Ask AI" panel): only an ordinary
  * question on a page that set one, never a clarification, a research follow-up or a selected result. Every other
  * page sets none, so its questions are sent exactly as before.
@@ -5656,6 +5651,11 @@ export function preparesQuestion(input: {
   return input.hasPrepare && !input.selectedEvidenceId && !input.clarificationSourceQuestion && !input.researchSourceRun && !input.selectedResultBinding;
 }
 
+/**
+ * Whether an answer card shows its own "Research deeper" button. Every page but
+ * the App's "Ask AI" panel shows it only when the server offered no research
+ * action; that panel shows it on every answer that can be researched.
+ */
 export function showsResearchDeeper(input: { isAnswer: boolean; pinnable: boolean; hasResearchAction: boolean; appContext?: AskAppContext }): boolean {
   return input.isAnswer && input.pinnable && (!input.hasResearchAction || input.appContext?.offerResearchDeeper === true);
 }
