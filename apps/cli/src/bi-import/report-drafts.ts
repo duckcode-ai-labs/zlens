@@ -2,7 +2,8 @@ import { getDialect } from '@zlens/core';
 import { sqlNamer } from '../import-metric-drafts.js';
 import { sqlLogicFingerprint } from '../sql-import-script.js';
 import { conditionColumns, questionWords, reportQuestionPath } from './powerbi-report.js';
-import type { BiLiteral, BiReport, BiReportCondition, BiReportQuestion, BiReportText, BiVisualFormat, BiVisualPosition, ExtractedSqlSource, ReportDomainSource, ReportDraftMetadata } from './types.js';
+import { measureExpressions, type MeasureExpression } from './metric-drafts.js';
+import type { BiLiteral, BiReport, BiReportCondition, BiReportField, BiReportQuestion, BiReportText, BiVisualFormat, BiVisualPosition, ExtractedSqlSource, ReportDomainSource, ReportDraftMetadata } from './types.js';
 import type { ReportDomainEvidence } from './report-domain.js';
 import { andNames } from './types.js';
 
@@ -134,7 +135,7 @@ function pickFor(picks: Record<string, string>, entity: string): string | undefi
 export function matchReportTables(report: BiReport, tables: ReportDatabaseTable[] | null, picks: Record<string, string> = {}, driver?: string): ReportTableMatch[] {
   const database = databaseWords(driver);
   return report.tables.map(({ entity, columns }) => {
-    const visuals = report.questions.filter((item) => !item.leftOut && item.entity === entity).length;
+    const visuals = report.questions.filter((item) => !item.leftOut && questionEntities(item).includes(entity)).length;
     const base = { entity, columns, visuals };
     const options = (tables ?? [])
       .map((table) => ({ table, missing: missingColumns(table, columns), sameName: squash(table.name) === squash(entity) }))
@@ -275,6 +276,103 @@ export function reportQuestionSql(question: BiReportQuestion, table: ReportDatab
   return { sql: lines.join('\n'), notes: [...parts.notes] };
 }
 
+/** The Power BI tables a visual reads: its own, or (drafted through its model) its base, then each table it joins. */
+export function questionEntities(question: Pick<BiReportQuestion, 'entity' | 'join'>): string[] {
+  return question.join ? [question.join.base, ...question.join.joins.map((step) => step.to)] : [question.entity];
+}
+
+const lowerName = (text: string) => text.trim().toLowerCase();
+
+/** A model's measures as SQL on one matched base table, per base and table: a report's visuals share them. */
+type MeasureCache = Map<string, Map<string, MeasureExpression | { leftOut: string }>>;
+
+/**
+ * A visual drafted through its model (whole-report import only) as SQL: its
+ * base table, then each table it groups or filters by, LEFT JOINed by the
+ * model's active relationships in order; each measure as its metric draft's
+ * SQL on the base; filters on a table no relationship joins to the base left
+ * out, as Power BI leaves them out.
+ */
+export function reportJoinSql(
+  question: BiReportQuestion,
+  tableOf: (entity: string) => ReportDatabaseTable,
+  driver: string,
+  model: NonNullable<BiReport['model']> | undefined,
+  cache: MeasureCache = new Map(),
+): { sql: string; notes: string[] } | { leftOut: string } {
+  const join = question.join!;
+  const dialect = getDialect(driver.trim().toLowerCase());
+  const name = sqlNamer(driver);
+  const aliases = new Map(questionEntities(question).map((entity, index) => [lowerName(entity), `t${index}`]));
+  const actualName = (table: ReportDatabaseTable, column: string) => table.columns.find((candidate) => candidate.name.toLowerCase() === column.toLowerCase())?.name ?? column;
+  const columnSql = (entity: string, column: string) => `${aliases.get(lowerName(entity))}.${name(actualName(tableOf(entity), column))}`;
+  const notes = new Set<string>();
+  const base = tableOf(join.base);
+  const measures = join.columns.filter((field) => field.kind === 'measure');
+  let expressions: Map<string, MeasureExpression | { leftOut: string }> | undefined;
+  if (measures.length) {
+    if (!model) return { leftOut: "Its measures are not in the model ZLens read." };
+    const key = `${lowerName(join.base)}\u0000${base.id}`;
+    expressions = cache.get(key);
+    if (!expressions) {
+      const columns = new Map(base.columns.map((column) => [column.name.toLowerCase(), `t0.${name(column.name)}`]));
+      const found = measureExpressions(model.calculations, [model.model], {
+        resolveTable: (_source, table) => (lowerName(table.name) === lowerName(join.base) ? { sql: base.relation, columns } : { error: `It reads '${table.name}', not '${join.base}'.` }),
+        stringLiteral: (value) => dialect.quoteString(value),
+      });
+      expressions = new Map([...found.entries()].map(([calculation, expression]) => [lowerName(calculation.name), expression]));
+      cache.set(key, expressions);
+    }
+  }
+  const select = join.columns.filter((field) => field.kind === 'column').map((field) => `  ${columnSql(field.entity, field.name)} AS ${dialect.quoteIdentifier(field.label)}`);
+  for (const field of join.columns) {
+    if (field.kind === 'aggregate') {
+      select.push(`  ${AGGREGATE_SQL[field.aggregate!](columnSql(field.entity, field.name))} AS ${dialect.quoteIdentifier(field.label)}`);
+      if (field.aggregate === 'count_distinct') notes.add("Power BI's Count (Distinct) counts a blank as one more value; COUNT(DISTINCT …) does not.");
+    } else if (field.kind === 'measure') {
+      const found = expressions!.get(lowerName(field.name));
+      if (!found || 'leftOut' in found) return { leftOut: `It shows the measure ${field.name}, which ZLens does not draft on ${tableLabel(base)}: ${found && 'leftOut' in found ? found.leftOut : 'it is not in the model ZLens read.'}` };
+      select.push(`  ${found.sql} AS ${dialect.quoteIdentifier(field.label)}`);
+      for (const note of found.notes) notes.add(`The measure ${field.name}: ${note}`);
+    }
+  }
+  const unrelated = new Set(join.unrelatedFilters ?? []);
+  const where = question.filters
+    .filter((filter) => !unrelated.has(filter.words))
+    .map((filter) => conditionSql(filter.condition, { column: (column) => columnSql(filter.entity, column), string: (value) => dialect.quoteString(value), notes }));
+  const lines = ['SELECT', select.join(',\n'), `FROM ${base.relation} AS t0`];
+  for (const step of join.joins) lines.push(`LEFT JOIN ${tableOf(step.to).relation} AS ${aliases.get(lowerName(step.to))} ON ${columnSql(step.from, step.fromColumn)} = ${columnSql(step.to, step.toColumn)}`);
+  if (where.length) lines.push(`WHERE ${where.join('\n  AND ')}`);
+  const grouped = join.columns.filter((field) => field.kind === 'column');
+  if (grouped.length) lines.push(`GROUP BY ${grouped.map((field) => columnSql(field.entity, field.name)).join(', ')}`);
+  if (question.orderBy.length) lines.push(`ORDER BY ${question.orderBy.map((order) => `${dialect.quoteIdentifier(order.label)}${order.descending ? ' DESC' : ''}`).join(', ')}`);
+  return { sql: lines.join('\n'), notes: [...notes] };
+}
+
+/** What a draft through the model says about its joins, the filters Power BI does not apply, and the model's roles. */
+function joinNotes(question: BiReportQuestion, model: BiReport['model']): string[] {
+  const join = question.join!;
+  const notes: string[] = [];
+  if (measuresShown(question)) notes.push("Its measures are the model's DAX measures, written as SQL by the rules their metric drafts follow.");
+  if (join.joins.length) {
+    const steps = join.joins.map((step) => `'${step.from}'.${step.fromColumn} to '${step.to}'.${step.toColumn}`);
+    notes.push(`It joins ${andNames(steps, 6)} by the model's active ${steps.length === 1 ? 'relationship' : 'relationships'}: a draft join. ZLens has not checked that each key is unique in its table; where one repeats, the totals count its rows again.`);
+    notes.push(`A LEFT JOIN keeps the rows of '${join.base}' with no match, under an empty value, as Power BI shows them under (Blank).`);
+  }
+  if (join.unrelatedFilters?.length) {
+    const one = join.unrelatedFilters.length === 1;
+    notes.push(`${andNames(join.unrelatedFilters, 4)} ${one ? 'is' : 'are'} on a table no active relationship joins to '${join.base}': in Power BI ${one ? 'it does' : 'they do'} not narrow this visual, so the SQL leaves ${one ? 'it' : 'them'} out.`);
+  }
+  const roles = model?.model.roles ?? [];
+  if (roles.length) notes.push(`The model has ${roles.length === 1 ? 'a role' : `${roles.length} roles`} (${andNames(roles.map((role) => role.name), 4)}) that ${roles.length === 1 ? 'limits' : 'limit'} who sees which rows; ZLens does not apply ${roles.length === 1 ? 'it' : 'them'}: the draft reads every row.`);
+  return notes;
+}
+
+const measuresShown = (question: BiReportQuestion) => Boolean(question.join?.columns.some((field) => field.kind === 'measure'));
+
+/** The same field of two visuals that ask the same: its kind, table, name and aggregate. */
+const sameField = (a: BiReportField, b: BiReportField) => a.kind === b.kind && lowerName(a.entity) === lowerName(b.entity) && lowerName(a.name) === lowerName(b.name) && a.aggregate === b.aggregate;
+
 // ── Drafts ──────────────────────────────────────────────────────────────────
 
 export interface ReportDrafts {
@@ -316,17 +414,32 @@ export function reportDraftSources(input: {
   const usedPaths = new Set<string>();
   // Visuals left out are listed in report order.
   const skipped: Array<{ order: number; item: ReportDrafts['skipped'][number] }> = [];
+  const measureCache: MeasureCache = new Map();
   for (const group of sharedQuestions(report.questions.filter((question) => !question.leftOut))) {
     const primary = group.primary;
-    const match = byEntity.get(primary.entity);
-    const table = match?.table ? input.tables?.find((candidate) => candidate.id === match.table!.id) : undefined;
-    if (!match || !table) {
-      const reason = match?.status === 'left-out' ? match.reason! : `'${primary.entity}' is not matched to a table yet.${match?.reason ? ` ${match.reason}` : ''}`;
+    const leaveOut = (reason: string) => {
       for (const question of group.visuals) {
         skipped.push({ order: report.questions.indexOf(question), item: { sourcePath: reportQuestionPath(displayPath, question), kind: 'visual', reason, sql: questionWords(question) } });
         const visual = pageVisual(question);
         if (visual) visual.leftOut = reason;
       }
+    };
+    // Each table it reads must be matched: one, or (drafted through its model) its base and each table it joins.
+    const reads = questionEntities(primary).map((entity) => {
+      const found = byEntity.get(entity);
+      return { entity, match: found, table: found?.table ? input.tables?.find((candidate) => candidate.id === found.table!.id) : undefined };
+    });
+    const unmatched = reads.find((item) => !item.match || !item.table);
+    if (unmatched) {
+      leaveOut(unmatched.match?.status === 'left-out' ? unmatched.match.reason! : `'${unmatched.entity}' is not matched to a table yet.${unmatched.match?.reason ? ` ${unmatched.match.reason}` : ''}`);
+      continue;
+    }
+    const match = reads[0]!.match!;
+    const table = reads[0]!.table!;
+    const tableOf = (entity: string) => reads.find((item) => lowerName(item.entity) === lowerName(entity))!.table!;
+    const written = primary.join ? reportJoinSql(primary, tableOf, input.driver, report.model, measureCache) : reportQuestionSql(primary, table, input.driver);
+    if ('leftOut' in written) {
+      leaveOut(written.leftOut);
       continue;
     }
     // The draft is named as the visuals name it; two drafts never share a path, which is how a visual finds its draft.
@@ -338,22 +451,37 @@ export function reportDraftSources(input: {
     const label = (column: string, aggregate?: string) => (aggregate
       ? primary.values.find((field) => field.column.toLowerCase() === column.toLowerCase() && field.aggregate === aggregate)?.label
       : primary.groupBy.find((field) => field.column.toLowerCase() === column.toLowerCase())?.label);
+    // Drafted through its model: by each field's table too, and its measures among its values.
+    const joinedLabel = (field: BiReportField) => primary.join?.columns.find((candidate) => sameField(candidate, field))?.label;
     for (const question of group.visuals) {
       const visual = pageVisual(question);
       if (!visual) continue;
       visual.draft = path;
+      if (question.join) {
+        visual.groupBy = question.join.columns.filter((field) => field.kind === 'column').map((field) => joinedLabel(field) ?? field.label);
+        visual.values = question.join.columns.filter((field) => field.kind !== 'column').map((field) => joinedLabel(field) ?? field.label);
+        continue;
+      }
       visual.groupBy = question.groupBy.map((field) => label(field.column) ?? field.label);
       visual.values = question.values.map((field) => label(field.column, field.aggregate) ?? field.label);
     }
-    const { sql, notes } = reportQuestionSql(primary, table, input.driver);
-    const stated = primary.filters.map((filter) => filter.words);
+    const { sql, notes } = written;
+    // A filter Power BI does not apply to the visual (on a table no relationship joins to it) is not in its SQL.
+    const kept = primary.filters.filter((filter) => !primary.join?.unrelatedFilters?.includes(filter.words));
+    const stated = kept.map((filter) => filter.words);
     const visualsWords = andNames(group.visuals.map((question, index) => `${index ? 'the ' : ''}${question.visualType} "${question.title}"`), 6);
     const titles = andNames(group.visuals.map((question) => `"${question.title}"`), 6);
     const others = group.visuals.filter((question) => question !== primary);
+    const matchedWords = (item: (typeof reads)[number]) => `'${item.entity}' is ${item.match!.status === 'picked' ? 'the table you picked' : item.match!.how === 'name' ? 'matched by its name and columns' : 'matched by its columns'}, ${item.match!.table!.label}`;
     const header = [
       `-- name: ${group.name.replace(/[\r\n]+/g, ' ')}`,
-      `-- description: ${capitalize(questionWords(primary))}. The ${visualsWords} on page ${primary.page} of the Power BI report ${fileName}, with '${primary.entity}' read from ${match.table!.label}.`.replace(/[\r\n]+/g, ' '),
-      `-- zlens-note: From Power BI ${fileName}, page ${primary.page}, ${group.visuals.length > 1 ? 'visuals' : 'visual'} ${titles}. '${primary.entity}' is ${match.status === 'picked' ? 'the table you picked' : match.how === 'name' ? 'matched by its name and columns' : 'matched by its columns'}, ${match.table!.label}.`.replace(/[\r\n]+/g, ' '),
+      primary.join
+        ? `-- description: ${capitalize(questionWords(primary))}. The ${visualsWords} on page ${primary.page} of the Power BI report ${fileName}, with ${andNames(reads.map((item) => `'${item.entity}' read from ${item.match!.table!.label}`), 8)}.`.replace(/[\r\n]+/g, ' ')
+        : `-- description: ${capitalize(questionWords(primary))}. The ${visualsWords} on page ${primary.page} of the Power BI report ${fileName}, with '${primary.entity}' read from ${match.table!.label}.`.replace(/[\r\n]+/g, ' '),
+      primary.join
+        ? `-- zlens-note: From Power BI ${fileName}, page ${primary.page}, ${group.visuals.length > 1 ? 'visuals' : 'visual'} ${titles}. ${capitalize(reads.map(matchedWords).join('; '))}.`.replace(/[\r\n]+/g, ' ')
+        : `-- zlens-note: From Power BI ${fileName}, page ${primary.page}, ${group.visuals.length > 1 ? 'visuals' : 'visual'} ${titles}. '${primary.entity}' is ${match.status === 'picked' ? 'the table you picked' : match.how === 'name' ? 'matched by its name and columns' : 'matched by its columns'}, ${match.table!.label}.`.replace(/[\r\n]+/g, ' '),
+      ...(primary.join ? joinNotes(primary, report.model).map((note) => `-- zlens-note: ${note}`.replace(/[\r\n]+/g, ' ')) : []),
       ...(others.length ? [`-- zlens-note: ${andNames(others.map((question) => `"${question.title}"`), 6)} ${others.length === 1 ? 'asks' : 'ask'} the same as "${primary.title}", so they share this draft: one query to check and certify, ${group.visuals.length} tiles. Its columns are named as "${primary.title}" names them.`.replace(/[\r\n]+/g, ' ')] : []),
       ...(stated.length ? [`-- zlens-note: The visual's filters, kept in the SQL: ${stated.join('; ')}. Compared with the visual's export, they count as stated filters.`.replace(/[\r\n]+/g, ' ')] : []),
       ...notes.map((note) => `-- zlens-note: ${note}`),
@@ -368,7 +496,7 @@ export function reportDraftSources(input: {
       report: fileName,
       visual: primary.title,
       ...(others.length ? { visuals: group.visuals.map((question) => question.title) } : {}),
-      filters: primary.filters.map((filter) => ({ column: filter.column, words: filter.words, level: filter.level })),
+      filters: kept.map((filter) => ({ column: filter.column, words: filter.words, level: filter.level })),
     });
   }
   result.skipped.push(...skipped.sort((a, b) => a.order - b.order).map((entry) => entry.item));
@@ -380,14 +508,23 @@ export function reportDraftSources(input: {
  * table, the columns it groups by, what it adds up and its filters. Visuals
  * of one import that ask the same share one draft (Migration v1, M7).
  */
-export function reportQuestionKey(question: Pick<BiReportQuestion, 'entity' | 'groupBy' | 'values' | 'filters'>): string {
+export function reportQuestionKey(question: Pick<BiReportQuestion, 'entity' | 'groupBy' | 'values' | 'filters'> & Pick<Partial<BiReportQuestion>, 'join'>): string {
   const lower = (text: string) => text.trim().toLowerCase();
   const condition = (value: BiReportCondition) => JSON.stringify(value, (key, field) => (key === 'column' && typeof field === 'string' ? lower(field) : field));
+  const join = question.join;
   return JSON.stringify({
     entity: lower(question.entity),
     groupBy: question.groupBy.map((field) => lower(field.column)).sort(),
     values: question.values.map((field) => `${field.aggregate}:${lower(field.column)}`).sort(),
     filters: question.filters.map((filter) => condition(filter.condition)).sort(),
+    // Drafted through its model: each field by its table, its measures, and its joins.
+    ...(join ? {
+      join: {
+        columns: join.columns.map((field) => `${field.kind}:${field.aggregate ?? ''}:${lower(field.entity)}:${lower(field.name)}`).sort(),
+        joins: join.joins.map((step) => `${lower(step.from)}.${lower(step.fromColumn)}=${lower(step.to)}.${lower(step.toColumn)}`),
+        filters: question.filters.filter((filter) => !join.unrelatedFilters?.includes(filter.words)).map((filter) => `${lower(filter.entity)}:${condition(filter.condition)}`).sort(),
+      },
+    } : {}),
   });
 }
 
@@ -456,7 +593,7 @@ function reportPages(report: BiReport, fileName: string): ReportPageRecord[] {
         ...(question.position ? { position: question.position } : {}),
         ...(question.format ? { format: question.format } : {}),
         groupBy: question.groupBy.map((field) => field.label),
-        values: question.values.map((field) => field.label),
+        values: question.join ? question.join.columns.filter((field) => field.kind !== 'column').map((field) => field.label) : question.values.map((field) => field.label),
         ...(question.leftOut ? { leftOut: question.leftOut } : {}),
       })),
       texts: (report.texts ?? []).filter((text) => text.page === name),

@@ -104,6 +104,43 @@ export interface BiReportQuestion {
   position?: BiVisualPosition;
   /** How it shows its numbers, where the report says so. */
   format?: BiVisualFormat;
+  /** Whole-report import only (`powerBiWholeReport`): each field with the Power BI table it reads, and what stops it besides the model. */
+  reading?: BiReportReading;
+  /** Whole-report import only: drafted through its model's measures and relationships. */
+  join?: BiReportJoin;
+}
+
+/** A visual's field as the whole-report import reads it: a column, a column added up, or a measure, on its Power BI table. */
+export interface BiReportField {
+  kind: 'column' | 'aggregate' | 'measure';
+  entity: string;
+  /** The column (as the database names it, once the model is read) or the measure. */
+  name: string;
+  aggregate?: BiReportAggregate;
+  label: string;
+}
+
+export interface BiReportReading {
+  fields: BiReportField[];
+  /** Why it is left out whatever the model says: a median, a date hierarchy, a filter ZLens can't read. */
+  blockers: string[];
+}
+
+/**
+ * A visual drafted through its model: what it adds up is on one table (the
+ * base), and every other table it groups or filters by is reached from the
+ * base by active many-to-one relationships, one after another.
+ */
+export interface BiReportJoin {
+  base: string;
+  /** In order: each step from a table already joined to the next, by the relationship's columns (database names). */
+  joins: Array<{ from: string; fromColumn: string; to: string; toColumn: string }>;
+  /** Its columns in the visual's order. A measure's `entity` is the base. */
+  columns: BiReportField[];
+  /** The base's database columns (lower case) its measures read. */
+  measureColumns: string[];
+  /** Report and page filters on a table no relationship joins to the base: in Power BI they do not narrow it. */
+  unrelatedFilters?: string[];
 }
 
 /** Where a visual sits on its page, in the report's own units (PBIR `position`, a Layout container's box). */
@@ -142,6 +179,8 @@ export interface BiReport {
   texts?: BiReportText[];
   /** Each page by its name, with its size in the units of its visuals' positions. */
   pages?: Array<{ name: string; width?: number; height?: number }>;
+  /** Whole-report import only: the model the report reads, for its visuals' measures. */
+  model?: { calculations: BiCalculation[]; model: BiCalculationModel };
 }
 
 export interface BiWorksheet {
