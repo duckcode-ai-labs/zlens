@@ -294,11 +294,26 @@ function driverSummary(measure: string, headline: DriverAnalysisV1['headline'], 
   if (delta.coefficient === 0n) return `${measure} did not change between the two periods.`;
   const direction = delta.coefficient > 0n ? 'rose' : 'fell';
   const lead = top?.members.find((member) => member.role === 'driver' && !member.other);
-  if (!top || !lead?.delta) return `${measure} ${direction} by ${formatDecimal(absDecimal(delta))}.`;
+  if (!top || !lead?.delta) return `${measure} ${direction} by ${readableAmount(absDecimal(delta))}.`;
   const share = lead.share !== undefined ? Math.round(Math.abs(Number(lead.share)) * 100) : undefined;
   const leadDelta = parseExactDecimal(lead.delta);
-  const signed = leadDelta ? `${compareDecimal(leadDelta, parseExactDecimal('0')!) >= 0 ? '+' : '−'}${formatDecimal(absDecimal(leadDelta))}` : lead.delta;
-  return `${measure} ${direction} by ${formatDecimal(absDecimal(delta))}. The largest move was ${lead.label} (${top.label.toLowerCase()}): ${signed}${share !== undefined ? `, ${share}% of the change` : ''}.`;
+  const signed = leadDelta ? `${compareDecimal(leadDelta, parseExactDecimal('0')!) >= 0 ? '+' : '−'}${readableAmount(absDecimal(leadDelta))}` : lead.delta;
+  return `${measure} ${direction} by ${readableAmount(absDecimal(delta))}. The largest move was ${lead.label} (${top.label.toLowerCase()}): ${signed}${share !== undefined ? `, ${share}% of the change` : ''}.`;
+}
+
+/**
+ * A non-negative amount for the summary sentence, rounded the way the
+ * "Why did it move?" panel shows its own figures: thousands separators, no
+ * decimals from 100 up, at most two below. The exact decimals stay on the
+ * headline and the members. A change too small to show at two decimals
+ * keeps two significant digits rather than reading as 0.
+ */
+function readableAmount(value: ExactDecimal): string {
+  const number = Number(formatDecimal(value));
+  if (!Number.isFinite(number)) return formatDecimal(value);
+  const rounded = new Intl.NumberFormat('en-US', { maximumFractionDigits: number >= 100 ? 0 : 2 }).format(number);
+  if (number > 0 && Number(rounded.replace(/,/g, '')) === 0) return new Intl.NumberFormat('en-US', { maximumSignificantDigits: 2 }).format(number);
+  return rounded;
 }
 
 /** Synthetic tile ids the runtime uses for a driver tile's governed queries. */
