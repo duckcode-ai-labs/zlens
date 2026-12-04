@@ -26,6 +26,7 @@ export const PAGE_NAMES: Record<MainView, string> = {
   help: 'Help',
   host_page: 'ZLens',
   history: 'History',
+  check_release: 'Check a moved report',
 };
 
 /**
