@@ -22,6 +22,7 @@ import {
   type DashboardGridItem,
   type DatasetDescriptor,
   type ForecastTileV1,
+  tileQueryOutputAliases,
   type MonitorExpectedRanges,
   type TileQuery,
   type UnusualTileCheckV1,
@@ -31,6 +32,7 @@ import {
   foldForecastTile,
   forecastUnitFromColumnsMeta,
   planForecastTile,
+  FORECAST_PERIOD_ALIAS,
   FORECAST_VALUE_ALIAS,
   type ForecastTilePlan,
 } from '@zlens/agent';
@@ -104,6 +106,37 @@ export function expandDashboardForecastItems(input: {
 
 type RunTile = { tileId: string; status: string; [key: string]: any };
 
+/**
+ * The columns of a series run that hold the forecast's period and value. The series query asks for `period` and
+ * `value`, and a governed SQL Dataset run answers with them. A semantic Dataset run does not take output names from
+ * a query: it answers with its own names for the same two selections, the time field at its grain and the measure
+ * (`order_date_month`, `semantic_margin_amount`), the names every tile on that source reads and the "unusual" check
+ * reads. So the asked name is read when the run has it, else the selection's own name; nothing else is guessed.
+ */
+export function forecastSeriesColumns(plan: ForecastTilePlan, columns: readonly string[]): { period: string; value: string } {
+  const own = tileQueryOutputAliases({
+    ...plan.query,
+    dimensions: plan.query.dimensions.map(({ alias: _alias, ...dimension }) => dimension),
+    measures: plan.query.measures.map(({ alias: _alias, ...measure }) => measure),
+  });
+  const returned = (name: string | undefined) => (name === undefined ? undefined
+    : columns.find((column) => column === name) ?? columns.find((column) => column.toLowerCase() === name.toLowerCase()));
+  return {
+    period: returned(FORECAST_PERIOD_ALIAS) ?? returned(own.find((output) => output.kind === 'dimension')?.alias) ?? FORECAST_PERIOD_ALIAS,
+    value: returned(FORECAST_VALUE_ALIAS) ?? returned(own.find((output) => output.kind === 'measure')?.alias) ?? FORECAST_VALUE_ALIAS,
+  };
+}
+
+function resultColumnNames(result: { columns?: unknown; rows?: unknown }): string[] {
+  if (Array.isArray(result.columns) && result.columns.length) {
+    return result.columns.map((column) => (column && typeof column === 'object' && typeof (column as { name?: unknown }).name === 'string'
+      ? (column as { name: string }).name
+      : String(column)));
+  }
+  const first = Array.isArray(result.rows) ? result.rows[0] : undefined;
+  return first && typeof first === 'object' ? Object.keys(first) : [];
+}
+
 /** Fold each series tile result back into one forecast tile. */
 export function foldDashboardForecastTiles(tiles: RunTile[], runs: Map<string, DashboardForecastRun>, today: Date = new Date()): void {
   for (const [tileId, run] of runs) {
@@ -128,8 +161,12 @@ export function foldDashboardForecastTiles(tiles: RunTile[], runs: Map<string, D
       });
       continue;
     }
-    const unit = forecastUnitFromColumnsMeta(series.result.columnsMeta, FORECAST_VALUE_ALIAS);
-    const rows = series.result.rows ?? [];
+    const read = forecastSeriesColumns(run.plan, resultColumnNames(series.result));
+    const unit = forecastUnitFromColumnsMeta(series.result.columnsMeta, read.value);
+    const ran: Array<Record<string, unknown>> = series.result.rows ?? [];
+    const rows = read.period === FORECAST_PERIOD_ALIAS && read.value === FORECAST_VALUE_ALIAS
+      ? ran
+      : ran.map((row) => ({ [FORECAST_PERIOD_ALIAS]: row[read.period], [FORECAST_VALUE_ALIAS]: row[read.value] }));
     const totalRows = Number(series.result.rowCount);
     const forecast = foldForecastTile({
       plan: run.plan,

@@ -89,6 +89,38 @@ describe('forecast tiles in the page run (advanced analytics in Apps)', () => {
     expect(tile.forecastEvidence).toMatchObject({ rowCount: 36 });
   });
 
+  it('reads a semantic Dataset run, which answers with its own output names, not the asked period and value', () => {
+    // A semantic run ignores the output names a query asks for: the series comes back under the names every
+    // tile on that source reads (the time field and grain, the measure), so the forecast read no values.
+    const semantic = { ...descriptor, kind: 'semantic', execution: { route: 'semantic', adapterId: 'native' } } as unknown as DatasetDescriptor;
+    const expanded = expandDashboardForecastItems({ items: [forecastItem], enabled: true, descriptorFor: () => semantic, sourceErrorFor: () => undefined });
+    const seriesId = forecastSeriesTileId('trend-forecast');
+    const rows = seriesRows(36, 'order_date_month', 'revenue');
+    const tiles: any[] = [{
+      tileId: seriesId, status: 'ok', dataset: { trust: 'certified' },
+      result: { columns: ['order_date_month', 'revenue'], rows, rowCount: 36, columnsMeta: [{ name: 'revenue', kind: 'currency', unit: 'USD', ref: 'measure:o.revenue' }] },
+    }];
+    foldDashboardForecastTiles(tiles, expanded.runs, today);
+    expect(tiles).toHaveLength(1);
+    expect(tiles[0]).toMatchObject({ tileId: 'trend-forecast', status: 'ok', forecast: { status: 'answered', unit: { kind: 'currency', currency: 'USD' } } });
+    expect(tiles[0].forecast.history).toHaveLength(36);
+    expect(tiles[0].forecast.history[35].value).toBe(rows[0]!.revenue);
+  });
+
+  it('reads the asked names first, and no other column, so a result holding neither still reads no values', () => {
+    const expanded = expandDashboardForecastItems({ items: [forecastItem], enabled: true, descriptorFor: () => descriptor, sourceErrorFor: () => undefined });
+    const seriesId = forecastSeriesTileId('trend-forecast');
+    // Both names present: the asked ones win.
+    const both = seriesRows().map((row, index) => ({ ...row, order_date_month: '1999-01-01', revenue: index }));
+    const asked: any[] = [{ tileId: seriesId, status: 'ok', result: { columns: ['period', 'value', 'order_date_month', 'revenue'], rows: both, rowCount: 36 } }];
+    foldDashboardForecastTiles(asked, expanded.runs, today);
+    expect(asked[0].forecast.history[35].value).toBe(seriesRows()[0]!.value);
+    // Some other names: nothing is guessed.
+    const other: any[] = [{ tileId: seriesId, status: 'ok', result: { columns: ['month_start', 'amount'], rows: seriesRows(36, 'month_start', 'amount'), rowCount: 36 } }];
+    foldDashboardForecastTiles(other, expanded.runs, today);
+    expect(other[0].forecast).toMatchObject({ status: 'refused', history: [] });
+  });
+
   it('a tile the Dataset contract does not allow, or whose history did not run, says why', () => {
     const blocked = expandDashboardForecastItems({ items: [{ ...forecastItem, forecast: { ...forecastItem.forecast!, grain: 'quarter' } }], enabled: true, descriptorFor: () => descriptor, sourceErrorFor: () => undefined });
     const tiles: any[] = [];
