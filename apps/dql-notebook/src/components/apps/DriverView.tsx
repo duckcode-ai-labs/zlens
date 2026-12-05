@@ -1,10 +1,8 @@
-import { useEffect, useId, useRef } from 'react';
-import { X } from 'lucide-react';
-import type { DashboardDriverAnalysisV1, DashboardDriverDefinitionV1 } from '../../api/client';
+import type { DashboardDriverAnalysisV1 } from '../../api/client';
 import { driverPeriodLabel, formatDriverNumber, formatDriverShare } from './driver-probe';
 
 /**
- * "Why did it move?" (RFC 0008 step 7): a change split member by member for
+ * A driver analysis (RFC 0008 step 7): a change split member by member for
  * each dimension. Increases are blue ▲ and decreases orange ▼ (never red
  * and green), bars are scaled per dimension, and the shares come straight
  * from the governed comparison results.
@@ -83,65 +81,6 @@ export function DriverView({ analysis, compact = false, onMember }: {
   );
 }
 
-/** The reader's "Why did it move?" dialog for one tile. */
-export function DriverPanel({
-  title,
-  definition,
-  state,
-  onComparison,
-  onClose,
-  footer,
-}: {
-  title: string;
-  definition: DashboardDriverDefinitionV1;
-  state: { status: 'loading' } | { status: 'ready'; analysis: DashboardDriverAnalysisV1 } | { status: 'error'; message: string };
-  onComparison: (comparison: DashboardDriverDefinitionV1['comparison']) => void;
-  onClose: () => void;
-  footer?: JSX.Element | null;
-}): JSX.Element {
-  const headingId = useId();
-  const closeRef = useRef<HTMLButtonElement>(null);
-  useEffect(() => {
-    closeRef.current?.focus();
-    const onKey = (event: KeyboardEvent) => { if (event.key === 'Escape') onClose(); };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [onClose]);
-  return (
-    <div className="dql-driver-overlay" role="presentation" onClick={(event) => { if (event.target === event.currentTarget) onClose(); }}>
-      <style>{DRIVER_STYLES}</style>
-      <div className="dql-driver-dialog" role="dialog" aria-modal="true" aria-labelledby={headingId}>
-        <header>
-          <div>
-            <h2 id={headingId}>Why did {title} move?</h2>
-            <p>{driverPeriodLabel(definition.anchor, definition.grain)} compared with{' '}
-              <select aria-label="Compare with" value={definition.comparison} onChange={(event) => onComparison(event.target.value as DashboardDriverDefinitionV1['comparison'])}>
-                <option value="previous_period">the {definition.grain} before</option>
-                <option value="previous_year">the same {definition.grain} last year</option>
-              </select>
-            </p>
-          </div>
-          <button ref={closeRef} type="button" className="dql-driver-close" aria-label="Close" onClick={onClose}><X size={15} /></button>
-        </header>
-        {state.status === 'loading' ? (
-          <div className="dql-driver-loading" role="status" aria-busy="true">
-            <span className="visually-hidden">Running comparisons…</span>
-            <i /><i /><i /><i />
-          </div>
-        ) : state.status === 'error' ? (
-          <p className="dql-driver-error" role="alert">{state.message}</p>
-        ) : (
-          <DriverView analysis={state.analysis} />
-        )}
-        <footer>
-          {footer}
-          <small>Every number here comes from comparisons on this tile’s data, with the page’s filters. No AI was used.</small>
-        </footer>
-      </div>
-    </div>
-  );
-}
-
 const DRIVER_STYLES = `
 button.dql-driver-member { padding: 0; border: 0; background: none; color: var(--dql-app-accent, var(--accent)); font: inherit; text-align: left; cursor: pointer; text-decoration: underline; text-decoration-color: color-mix(in srgb, currentColor 35%, transparent); text-underline-offset: 3px; }
 button.dql-driver-member:hover, button.dql-driver-member:focus-visible { text-decoration-color: currentColor; outline: none; }
@@ -175,22 +114,5 @@ button.dql-driver-member:hover, button.dql-driver-member:focus-visible { text-de
 .dql-driver-delta, .dql-driver-share { text-align: right; white-space: nowrap; }
 .dql-driver-share { color: var(--drv-muted); font-size: 12px; }
 .dql-driver-note { margin: 0; color: var(--drv-muted); font-size: 12px; }
-.dql-driver-overlay { position: fixed; inset: 0; z-index: 80; display: grid; place-items: center; padding: 24px 16px; background: color-mix(in srgb, #0b0d12 45%, transparent); }
-.dql-driver-dialog { width: min(640px, 100%); max-height: calc(100vh - 48px); overflow: auto; display: grid; gap: 14px; padding: 18px; border: 1px solid var(--dql-app-line-2, var(--border-default)); border-radius: 12px; background: var(--dql-app-surface, var(--bg-2)); color: var(--dql-app-ink, var(--text-primary)); box-shadow: 0 24px 64px rgba(0, 0, 0, 0.28); }
-.dql-driver-dialog > header { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
-.dql-driver-dialog h2 { margin: 0; font-size: 16px; font-weight: 600; }
-.dql-driver-dialog header p { margin: 4px 0 0; color: var(--dql-app-muted, var(--text-secondary)); font-size: 13px; }
-.dql-driver-dialog select { font: inherit; color: inherit; background: transparent; border: 1px solid var(--dql-app-line-2, var(--border-default)); border-radius: 8px; padding: 2px 6px; }
-.dql-driver-close { width: 28px; height: 28px; display: grid; place-items: center; border: 0; border-radius: 8px; background: transparent; color: var(--dql-app-muted, var(--text-secondary)); cursor: pointer; }
-.dql-driver-close:hover { background: var(--dql-app-control, var(--bg-0)); }
-.dql-driver-close:focus-visible, .dql-driver-dialog select:focus-visible { outline: 2px solid var(--dql-app-accent, var(--accent)); outline-offset: 2px; }
-.dql-driver-dialog > footer { display: grid; gap: 8px; padding-top: 10px; border-top: 1px solid var(--dql-app-line, var(--border-subtle)); }
-.dql-driver-dialog > footer small { color: var(--dql-app-muted, var(--text-secondary)); font-size: 12px; }
-.dql-driver-loading { display: grid; gap: 8px; }
-.dql-driver-loading i { display: block; height: 14px; border-radius: 4px; background: var(--dql-app-control, var(--bg-0)); animation: dql-driver-pulse 1.4s ease-in-out infinite; }
-.dql-driver-loading i:first-child { width: 70%; height: 18px; }
-.dql-driver-error { margin: 0; color: var(--status-error); }
-@keyframes dql-driver-pulse { 50% { opacity: .45; } }
-@media (prefers-reduced-motion: reduce) { .dql-driver-loading i { animation: none; } }
 .visually-hidden { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
 `;

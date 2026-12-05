@@ -6,6 +6,35 @@ import { appFilterMemoryPersonToken, type AppFilterMemoryPerson } from './app-fi
  * Plain functions, so the page and its tests read the same rules.
  */
 
+/**
+ * A tile's own questions (wave 4, layer B), answered from the tile's definition with no AI: "Why did it change?"
+ * (the driver analysis), "Is this unusual?" and "What's next?" (only with the new answers on).
+ */
+export type AppTileQuestionKind = 'why' | 'unusual' | 'next';
+
+/** The words of each tile question: its starter button and the question the thread shows (the server's words too). */
+export const APP_TILE_QUESTION_WORDS: Readonly<Record<AppTileQuestionKind, string>> = {
+  why: 'Why did it change?',
+  unusual: 'Is this unusual?',
+  next: "What's next?",
+};
+
+/**
+ * What "Why did it change?" compares the latest complete period with: the period before (the default), or the same
+ * period a year earlier. The "Why did it move?" dialog offered both; the panel offers the other one as a follow-up.
+ */
+export type AppTileWhyComparison = 'previous_period' | 'previous_year';
+
+/** One tile question as the panel asks it: a forecast may name periods ahead, a why may compare with last year. */
+export interface AppTileQuestionAsked {
+  kind: AppTileQuestionKind;
+  horizon?: number;
+  comparison?: 'previous_year';
+}
+
+/** Runs one tile question's probe as this reader (the page hands it over); the probe run's id, or null. */
+export type AppTileQuestionRunner = (tileId: string, kind: AppTileQuestionKind, horizon?: number, comparison?: 'previous_year') => Promise<string | null>;
+
 /** What the panel's questions are about. */
 export type AppAiFocus =
   | { kind: 'page' }
@@ -17,6 +46,8 @@ export type AppAiFocus =
       blockId?: string;
       /** What the tile is built from. */
       source: 'block' | 'dataset' | 'semantic' | 'other';
+      /** The tile questions its definition can answer (a Dataset tile with a date and a measure). */
+      questions?: AppTileQuestionKind[];
     };
 
 /** A starter question in the panel. */
@@ -27,15 +58,21 @@ export interface AppAiStarter {
   question?: string;
   /** "How was this computed?" opens the tile's own record of how it was computed: no AI. */
   action?: 'how_computed';
+  /** A tile question: answered from the tile's own probe run, with no AI. */
+  tileQuestion?: AppTileQuestionKind;
 }
 
 /**
  * The starters for the panel's focus. Without an AI provider only the ones
- * that need none are offered.
+ * that need none are offered. "Is this unusual?" and "What's next?" read the
+ * shared gate for the new answers (`useAnalysisAnswers()`); "Why did it
+ * change?" is today's driver analysis and is offered either way.
  */
-export function appAiStarters(focus: AppAiFocus, aiConnected: boolean): AppAiStarter[] {
+export function appAiStarters(focus: AppAiFocus, aiConnected: boolean, analysisAnswers = false): AppAiStarter[] {
   if (focus.kind === 'tile') {
+    const questions = appTileQuestionsOffered(focus, analysisAnswers);
     return [
+      ...questions.map((kind) => ({ id: `tile-${kind}`, label: APP_TILE_QUESTION_WORDS[kind], question: APP_TILE_QUESTION_WORDS[kind], tileQuestion: kind })),
       ...(aiConnected ? [{ id: 'tile-show', label: 'What does this show?', question: 'What does this tile show?' }] : []),
       { id: 'tile-how', label: 'How was this computed?', action: 'how_computed' as const },
     ];
@@ -45,6 +82,93 @@ export function appAiStarters(focus: AppAiFocus, aiConnected: boolean): AppAiSta
     { id: 'page-summary', label: 'Summarise this page', question: 'Summarise this page.' },
     { id: 'page-stands-out', label: 'What stands out?', question: 'What stands out on this page?' },
   ];
+}
+
+/** The tile questions offered on a tile: "Why did it change?" always, the other two with the new answers on. */
+export function appTileQuestionsOffered(focus: AppAiFocus, analysisAnswers: boolean): AppTileQuestionKind[] {
+  if (focus.kind !== 'tile') return [];
+  return (['why', 'unusual', 'next'] as const).filter((kind) => focus.questions?.includes(kind) && (kind === 'why' || analysisAnswers));
+}
+
+/** The tag a "Why did it change?" with a comparison hands to the panel's `prepareQuestion` (a follow-up's). */
+export function appTileWhyTag(comparison: AppTileWhyComparison): string {
+  return `why:${comparison}`;
+}
+
+/** The tile question a starter's or follow-up's tag names, or null for none. */
+function taggedTileQuestion(tag: string | undefined): AppTileQuestionAsked | null {
+  if (tag === 'why' || tag === 'unusual' || tag === 'next') return { kind: tag };
+  if (tag === appTileWhyTag('previous_year')) return { kind: 'why', comparison: 'previous_year' };
+  if (tag === appTileWhyTag('previous_period')) return { kind: 'why' };
+  return null;
+}
+
+/**
+ * The tile question a question is, as the panel sends it: a starter or follow-up names its own; a typed one is read
+ * by the server with Ask's words (`classify`), a why that names last year included. Null when it is not one, or when
+ * the new answers are off for it.
+ */
+export async function appTileQuestionFor(input: {
+  focus: AppAiFocus;
+  tag?: string;
+  text: string;
+  analysisAnswers: boolean;
+  classify: (text: string) => Promise<AppTileQuestionAsked | null>;
+}): Promise<AppTileQuestionAsked | null> {
+  if (input.focus.kind !== 'tile') return null;
+  const asked = taggedTileQuestion(input.tag) ?? await input.classify(input.text).catch(() => null);
+  if (!asked) return null;
+  return asked.kind === 'why' || input.analysisAnswers ? asked : null;
+}
+
+/**
+ * What one tile question adds to its run's context: the kind, the probe run's id when the tile's probe ran, and a
+ * why's comparison with last year. Without a run id the server says, from the page file, why this tile cannot answer.
+ */
+export function appTileQuestionContext(kind: AppTileQuestionKind, probeRunId?: string, comparison?: 'previous_year'): Record<string, unknown> {
+  return { tileQuestion: { kind, ...(probeRunId ? { runId: probeRunId } : {}), ...(kind === 'why' && comparison ? { comparison } : {}) } };
+}
+
+/** A follow-up question the panel offers on one answer. */
+export interface AppTileFollowUp {
+  id: string;
+  label: string;
+  question: string;
+  tag: string;
+}
+
+const PERIOD_WORDS: Readonly<Record<string, string>> = { day: 'day', week: 'week', month: 'month', quarter: 'quarter' };
+
+/**
+ * The follow-up on a "Why did it change?" answer: the other comparison, worded for the tile's grain ("Compare with
+ * the same month last year", or back to "Compare with the month before"). None at a yearly grain, where the period
+ * before is the same period last year.
+ */
+export function appTileWhyFollowUp(input: { comparison: AppTileWhyComparison; grain?: string }): AppTileFollowUp | null {
+  const period = input.grain ? PERIOD_WORDS[input.grain] : undefined;
+  if (!period) return null;
+  const other: AppTileWhyComparison = input.comparison === 'previous_year' ? 'previous_period' : 'previous_year';
+  const label = other === 'previous_year' ? `Compare with the same ${period} last year` : `Compare with the ${period} before`;
+  return { id: `tile-why-${other}`, label, question: label, tag: appTileWhyTag(other) };
+}
+
+/**
+ * The panel's follow-ups on one answer: on a "Why did it change?" answer about the tile in focus, the other
+ * comparison. An answer about another tile gets none, since a follow-up asks about the tile in focus.
+ */
+export function appTileAnswerFollowUps(run: { artifacts?: Array<{ payload?: unknown }> }, focus: AppAiFocus): AppTileFollowUp[] {
+  if (focus.kind !== 'tile' || !focus.questions?.includes('why')) return [];
+  for (const artifact of run.artifacts ?? []) {
+    const payload = artifact.payload && typeof artifact.payload === 'object' ? artifact.payload as Record<string, unknown> : undefined;
+    const asked = payload?.appTileQuestion && typeof payload.appTileQuestion === 'object' ? payload.appTileQuestion as Record<string, unknown> : undefined;
+    if (!asked || asked.kind !== 'why' || asked.tileId !== focus.tileId) continue;
+    const followUp = appTileWhyFollowUp({
+      comparison: asked.comparison === 'previous_year' ? 'previous_year' : 'previous_period',
+      ...(typeof asked.grain === 'string' ? { grain: asked.grain } : {}),
+    });
+    return followUp ? [followUp] : [];
+  }
+  return [];
 }
 
 /** The panel's focus line. */

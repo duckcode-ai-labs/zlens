@@ -62,6 +62,17 @@ describe('viewer tokens', () => {
     expect(allowed('POST', '/api/agent-runs')).toBe(false);
     expect(allowed('POST', '/api/apps/claims/ask')).toBe(false);
   });
+
+  it('let a link read its own App\'s "Why did it change?" answer and ask nothing typed (wave 4, layer B)', () => {
+    const allowed = (method: string, path: string) => viewerDecision('claims', routeAction(method, path), method, path).allow;
+    expect(routeAction('POST', '/api/apps/claims/dashboards/overview/tile-answer').action).toBe('app.view');
+    expect(routeAction('POST', '/api/apps/claims/tile-question-kind').action).toBe('app.view');
+    expect(allowed('POST', '/api/apps/claims/dashboards/overview/tile-answer')).toBe(true);
+    expect(allowed('POST', '/api/apps/finance/dashboards/overview/tile-answer')).toBe(false);
+    // A typed question is Ask's, and a link has no Ask.
+    expect(allowed('POST', '/api/agent-runs')).toBe(false);
+    expect(allowed('POST', '/api/agent-runs?stream=1')).toBe(false);
+  });
 });
 
 describe('a server shared on the network', () => {
@@ -121,6 +132,27 @@ describe('a server shared on the network', () => {
       expect(refused.status, `${method} ${path}`).toBe(403);
       expect(await refused.json()).toMatchObject({ code: 'PERMISSION_DENIED' });
     }
+
+    // A link's own panel asks only "Why did it change?": no typed question, and no other tile question on a page run.
+    writeFileSync(join(projectRoot, 'apps', 'claims', 'dashboards', 'overview.dqld'), JSON.stringify({
+      version: 1, id: 'overview', metadata: { title: 'Overview' }, layout: { kind: 'grid', cols: 12, rowHeight: 40, items: [] },
+    }));
+    const post = (path: string, payload: unknown) => fetch(`${base}${path}`, { method: 'POST', headers: { ...as(viewer), 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
+    const typed = await post('/api/agent-runs', { question: 'Why did revenue fall?', workspaceContext: { surface: 'apps', appId: 'claims', dashboardId: 'overview' } });
+    expect(typed.status).toBe(403);
+    expect(await typed.json()).toMatchObject({ code: 'PERMISSION_DENIED' });
+    const unusual = await post('/api/apps/claims/dashboards/overview/run', { variables: {}, tileQuestion: { kind: 'unusual', fromTileId: 'revenue' } });
+    expect(unusual.status).toBe(400);
+    expect(JSON.stringify(await unusual.json())).toMatch(/A shared link can ask only “Why did it change\?”/);
+    const why = await post('/api/apps/claims/dashboards/overview/tile-answer', { tileId: 'revenue' });
+    expect(why.status).toBe(200);
+    expect(await why.json()).toMatchObject({ answer: { route: 'conversation', trustState: 'not_applicable' } });
+    // A malformed address gets fixed words, never the decoder's error.
+    const malformed = await fetch(`${base}/api/apps/%E0%A4%A/dashboards/overview/tile-answer`, { method: 'POST', headers: { ...as(SERVER_TOKEN), 'Content-Type': 'application/json' }, body: JSON.stringify({ tileId: 'revenue' }) });
+    expect(malformed.status).toBe(400);
+    const malformedText = await malformed.text();
+    expect(JSON.parse(malformedText)).toEqual({ error: 'This App page address is not valid.' });
+    expect(malformedText).not.toMatch(/URI|malformed/i);
 
     const [prefix, body, sig] = viewer.split('.');
     const altered = await fetch(`${base}/api/identity`, { headers: as(`${prefix}.${body}x.${sig}`) });

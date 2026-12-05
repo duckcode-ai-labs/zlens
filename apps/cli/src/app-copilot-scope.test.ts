@@ -3,8 +3,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
+import type { AgentRunRequest } from '@zlens/agent';
 import type { DashboardFilter } from '@zlens/core';
-import { appViewClause, describeFilterValue, scopeAppCopilotRequest } from './app-copilot-scope.js';
+import { appViewClause, appViewFiltersKeepOrdinaryAsk, describeFilterValue, routeAnalysisQuestionInView, scopeAppCopilotRequest } from './app-copilot-scope.js';
 
 const FIXTURE = fileURLToPath(new URL('../test/fixtures/app-datasets-pilot', import.meta.url));
 const roots: string[] = [];
@@ -82,5 +83,59 @@ describe('App copilot scope (RFC 0008 step 3b)', () => {
     expect(describeFilterValue(filter('number_range'), { min: 10, max: 20 })).toBe('from 10 to 20');
     expect(describeFilterValue(filter('select'), '')).toBeUndefined();
     expect(appViewClause({ filters: [] })).toBeUndefined();
+  });
+});
+
+describe('App panel: a whole-page question with a filter on screen keeps the checked path (wave 4, layer B)', () => {
+  /** A typed question from the App's "Ask AI" panel, scoped on the server as the run route does. */
+  const asked = (question: string, filters: Record<string, unknown>, focus: Record<string, unknown> = {}) => {
+    const request = {
+      question, audience: 'stakeholder', requestedMode: 'ask',
+      workspaceContext: { surface: 'apps', appId: 'commerce-pilot', dashboardId: 'overview', dashboardFilters: filters, ...focus } as Record<string, unknown>,
+    } as AgentRunRequest;
+    scopeAppCopilotRequest(project(), request, known);
+    return request;
+  };
+  const programs = [
+    ['Why did revenue fall last month?', 'where_changed'],
+    ['What will revenue be next month?', 'forecast'],
+    ['Is this unusual?', 'unusual'],
+    ['Since when has revenue been lower?', 'since_when'],
+    ['What goes with churn?', 'pattern'],
+  ] as const;
+
+  it('stays ordinary Ask, with the clause, for the breakdown, the series programs and the pattern scan', () => {
+    for (const [question] of programs) {
+      const request = asked(question, { region: ['EU'] });
+      expect(appViewFiltersKeepOrdinaryAsk(request), question).toBe(true);
+      expect(routeAnalysisQuestionInView(request, false), question).toBeUndefined();
+      expect(request.requestedMode, question).toBe('ask');
+      expect(request.workspaceContext?.askAnalysis, question).toBeUndefined();
+      expect(request.question, question).toBe(`${question}\n\nAnswer for this app's current view only: Region is EU.`);
+    }
+  });
+
+  it('routes as on the Ask page when no filter is set on screen', () => {
+    for (const [question, kind] of programs) {
+      const request = asked(question, { region: [] });
+      expect(appViewFiltersKeepOrdinaryAsk(request), question).toBe(false);
+      expect(routeAnalysisQuestionInView(request, false), question).toBe(kind);
+      expect(request.requestedMode, question).toBe('research');
+      expect(request.workspaceContext, question).toMatchObject({ surface: 'apps', domain: 'commerce', askAnalysis: { kind } });
+      expect(request.question, question).toBe(question);
+    }
+  });
+
+  it('leaves a tile in focus, the App\'s own questions and other surfaces as they were', () => {
+    // A tile in focus: its questions run the tile's probe, which applies the page's filters.
+    expect(appViewFiltersKeepOrdinaryAsk(asked('Why did revenue fall?', { region: ['EU'] }, { tileId: 'order-lines-dataset-kpi' }))).toBe(false);
+    // An App's own question is never routed, filter or not.
+    const own = asked('Why did revenue fall last month?', {});
+    expect(routeAnalysisQuestionInView(own, true)).toBeUndefined();
+    expect(own.requestedMode).toBe('ask');
+    // The Ask page is unchanged.
+    const ask = { question: 'Why did revenue fall last month?', audience: 'stakeholder', requestedMode: 'ask', workspaceContext: { surface: 'ask' } } as AgentRunRequest;
+    expect(appViewFiltersKeepOrdinaryAsk(ask)).toBe(false);
+    expect(routeAnalysisQuestionInView(ask, false)).toBe('where_changed');
   });
 });

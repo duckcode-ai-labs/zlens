@@ -282,7 +282,21 @@ interface UnifiedAgentRunPanelProps {
   onThreadIdChange?: (id: string) => void;
   /** 'stakeholder' (consumption-only) hides authoring modes + adds the certify handoff. */
   audience?: AgentRunAudience;
-  autoRun?: { text: string; mode?: AgentRunRequestedMode; nonce: number };
+  /** A question to ask now. `tag` is handed to `prepareQuestion` (the App panel's starters name their tile question). */
+  autoRun?: { text: string; mode?: AgentRunRequestedMode; nonce: number; tag?: string };
+  /**
+   * Runs after a question is shown in the thread and before it is sent; what it returns is added to that one run's
+   * workspace context (the App's "Ask AI" panel runs a tile's probe here). Unset: as on every other page.
+   */
+  prepareQuestion?: (question: { text: string; tag?: string }) => Promise<Record<string, unknown> | undefined>;
+  /** Shown in place of the typed box (the App's "Ask AI" panel with no AI connected). Unset: the typed box. */
+  composerReplacement?: React.ReactNode;
+  /**
+   * The host's own follow-up questions on one answer, shown with the server's (the App's "Ask AI" panel: a tile's
+   * "Why did it change?" against the same period last year). A click asks `question`, handing `tag` to
+   * `prepareQuestion`. Unset: as on every other page.
+   */
+  answerFollowUps?: (run: AgentRun) => AgentAnswerFollowUp[];
   onInsertSql?: (sql: string, title?: string, meta?: SqlNotebookDraftMeta) => void;
   /**
    * DQL-first insertion: the whole governed artifact (compiled SQL body + DQL
@@ -405,6 +419,9 @@ export function UnifiedAgentRunPanel({
   onOpenApp,
   appPageTarget,
   offerResearchDeeper,
+  prepareQuestion,
+  composerReplacement,
+  answerFollowUps,
   onRunningChange,
   answerFirstCards = false,
   insertDqlActionLabel,
@@ -855,6 +872,7 @@ export function UnifiedAgentRunPanel({
     clarificationSourceQuestion?: string,
     researchSourceRun?: AgentRun,
     selectedResultBinding?: AgentSelectedResultBinding,
+    questionTag?: string,
   ) => {
     const text = (textOverride ?? input).trim();
     if (!text || running) return;
@@ -925,6 +943,11 @@ export function UnifiedAgentRunPanel({
           // Conversation store unavailable — proceed without a threadId.
         }
       }
+      // A host's own step for this question (the App panel's tile probe). Only for an ordinary question, not a
+      // clarification, a research follow-up or a selected result.
+      const preparedContext = prepareQuestion && preparesQuestion({ hasPrepare: true, selectedEvidenceId, clarificationSourceQuestion, researchSourceRun, selectedResultBinding })
+        ? await prepareQuestion({ text, ...(questionTag ? { tag: questionTag } : {}) })
+        : undefined;
       const priorAuthoringRun = (activeMode === 'modeling' || activeMode === 'skill')
         ? [...presentedItems].reverse().find((item): item is Extract<ThreadItem, { kind: 'run' }> => item.kind === 'run' && item.run.artifacts.some((artifact) => artifact.kind === (activeMode === 'modeling' ? 'modeling_change_proposal' : 'skill_change_proposal')))?.run
         : undefined;
@@ -949,6 +972,7 @@ export function UnifiedAgentRunPanel({
           ...(workspaceContext ?? {}),
           ...(notebookPath ? { notebookPath } : {}),
           ...(researchSourceRun ? { researchSource: researchSourceFromRun(researchSourceRun) } : {}),
+          ...(preparedContext ?? {}),
           ...(priorAuthoringRun && priorAuthoringArtifact ? {
             sourceRunId: priorAuthoringRun.id,
             sourceArtifactId: priorAuthoringArtifact.id,
@@ -1094,8 +1118,8 @@ export function UnifiedAgentRunPanel({
     if (!autoRun?.text || running) return;
     if (lastAutoRunNonceRef.current === autoRun.nonce) return;
     lastAutoRunNonceRef.current = autoRun.nonce;
-    void submit(autoRun.text, autoRun.mode ?? initialMode);
-  }, [autoRun?.nonce, autoRun?.text, autoRun?.mode, initialMode, running]);
+    void submit(autoRun.text, autoRun.mode ?? initialMode, undefined, undefined, undefined, undefined, autoRun.tag);
+  }, [autoRun?.nonce, autoRun?.text, autoRun?.mode, autoRun?.tag, initialMode, running]);
 
   useEffect(() => () => {
     // Route changes only detach this view. The server-owned run and its fetch
@@ -1200,7 +1224,7 @@ export function UnifiedAgentRunPanel({
       void submit(run.question, 'research', undefined, undefined, run);
       return;
     }
-    // Advanced analytics (the app for Snowflake only): a follow-up about this answer, in this thread, from the answer.
+    // The new answers (both versions): a follow-up about this answer, in this thread, from the answer.
     const analysisFollowUp = Object.prototype.hasOwnProperty.call(ANALYSIS_FOLLOW_UP_QUESTIONS, action.id) ? ANALYSIS_FOLLOW_UP_QUESTIONS[action.id] : undefined;
     if (analysisFollowUp) {
       void submit(analysisFollowUp.question, analysisFollowUp.mode, undefined, undefined, run);
@@ -1214,6 +1238,14 @@ export function UnifiedAgentRunPanel({
     pendingModeRef.current = routeToMode(action.route);
     setInput(nextPromptFor(run, action.route));
     requestAnimationFrame(() => inputRef.current?.focus());
+  };
+
+  // The host's own follow-ups on one answer (`answerFollowUps`); none where the host sets none.
+  const hostFollowUpProps = (run: AgentRun): Pick<AskRunCardProps, 'hostFollowUps' | 'onHostFollowUp'> => {
+    const followUps = hostAnswerFollowUps(answerFollowUps, run);
+    return followUps.length
+      ? { hostFollowUps: followUps, onHostFollowUp: (followUp) => void submit(followUp.question, 'ask', undefined, undefined, undefined, undefined, followUp.tag) }
+      : {};
   };
 
   // ── Ask redesign helpers ──────────────────────────────────────────────────
@@ -1384,6 +1416,7 @@ export function UnifiedAgentRunPanel({
                   onNextAction={(action) => handleNextAction(item.run, action)}
                   onRepairedRun={adoptRepairedRun}
                   savedDraftPath={savedDrafts[item.run.id]}
+                  {...hostFollowUpProps(item.run)}
                 />
               ))}
 
@@ -1557,6 +1590,7 @@ export function UnifiedAgentRunPanel({
             onNextAction={(action) => handleNextAction(item.run, action)}
             onRepairedRun={adoptRepairedRun}
             savedDraftPath={savedDrafts[item.run.id]}
+            {...hostFollowUpProps(item.run)}
           />
         ) : (
           <RunCard
@@ -1585,6 +1619,9 @@ export function UnifiedAgentRunPanel({
       {askRefusal ? null : <AskReadinessStrip t={t} style={{ margin: '0 16px 8px' }} />}
       {error ? <div style={{ margin: '0 16px 8px', color: t.error, fontSize: 12 }}>{error}</div> : null}
 
+      {composerReplacement ? (
+        <div style={{ padding: '10px 16px 14px', borderTop: `1px solid ${t.headerBorder}` }}>{composerReplacement}</div>
+      ) : (
       <div style={{ padding: '10px 16px 14px', borderTop: `1px solid ${t.headerBorder}`, display: 'grid', gap: 8 }}>
         <div style={{ display: 'flex', gap: 8, alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap' }}>
           <div style={{ fontSize: 11, color: t.textMuted, flex: 1, minWidth: 180, display: 'flex', alignItems: 'center', gap: 6 }}>
@@ -1631,6 +1668,7 @@ export function UnifiedAgentRunPanel({
           {running ? <button type="button" className="dql-hover" onClick={handleStop} style={{ ...sendButtonStyle(t, true), background: t.btnBg, borderColor: t.error, color: t.error }} title="Stop the active agent run"><Square size={13} fill="currentColor" /><span>Stop</span></button> : null}
         </div>
       </div>
+      )}
     </div>
   );
 }
@@ -3229,6 +3267,23 @@ interface AskRunCardProps {
   onRepairedRun: (sourceRunId: string, repairedRun: AgentRun) => void;
   /** Where this answer was saved from here, if it was: the answer then says "Saved as a draft. Review it". */
   savedDraftPath?: string;
+  /** The host's own follow-up questions on this answer (`answerFollowUps`), shown with the server's. */
+  hostFollowUps?: AgentAnswerFollowUp[];
+  onHostFollowUp?: (followUp: AgentAnswerFollowUp) => void;
+}
+
+/** The host's own follow-ups on one answer: none on every page that sets no `answerFollowUps`. */
+export function hostAnswerFollowUps(answerFollowUps: ((run: AgentRun) => AgentAnswerFollowUp[]) | undefined, run: AgentRun): AgentAnswerFollowUp[] {
+  return answerFollowUps?.(run) ?? [];
+}
+
+/** A follow-up question a host offers on one answer (`answerFollowUps`). */
+export interface AgentAnswerFollowUp {
+  id: string;
+  label: string;
+  question: string;
+  /** Handed to the host's `prepareQuestion` with the question. */
+  tag?: string;
 }
 
 /**
@@ -3358,6 +3413,8 @@ function AskRunCard(props: AskRunCardProps) {
   onNextAction,
   onRepairedRun,
   savedDraftPath,
+  hostFollowUps: offeredHostFollowUps,
+  onHostFollowUp,
   } = props;
   const { dispatch } = useNotebook();
   const hostUiState = useHostUi();
@@ -3404,10 +3461,11 @@ function AskRunCard(props: AskRunCardProps) {
   // in it (`modeling.mode in dql.config.json`) is an admin's word (V11 tester).
   const acceptedAnswer = acceptedAskAnswer(run);
   const presentationAnswer = blocked && acceptedAnswer ? withoutConfigHints(acceptedAnswer) : acceptedAnswer;
-  // What the answer proves (the app for Snowflake only): the server's second label line.
+  // What the answer proves (the new answers, both versions): the server's second label line.
   const analysis = cancelled || blocked ? undefined : runAnalysisOf(run);
-  // The follow-ups the server offers on an answered number (the app for Snowflake only).
+  // The follow-ups the server offers on an answered number (the new answers, both versions).
   const analysisFollowUps = cancelled || blocked ? [] : analysisFollowUpsOf(run);
+  const hostFollowUps = cancelled || blocked || !onHostFollowUp ? [] : offeredHostFollowUps ?? [];
   const outcomeLabel = cancelled
     ? 'Stopped by user'
     : blocked
@@ -3425,7 +3483,7 @@ function AskRunCard(props: AskRunCardProps) {
   const captureWarning = askRunCaptureWarning(run);
   const evidence = evidenceFromRun(run);
   // A certified breakdown's figures come from the investigation's own queries, not one saved query: its reasons name
-  // the certified source (the app for Snowflake only), so no "from" line here.
+  // the certified source (the new answers, both versions), so no "from" line here.
   const certifiedSource = certified && !analysis ? certifiedBlockSourceFromRun(run) : undefined;
   // A host kept this answer's figures from this person until someone checks it (RFC 0010 HH-14).
   const figuresWithheld = (run as { figuresWithheld?: boolean }).figuresWithheld === true;
@@ -3607,16 +3665,19 @@ function AskRunCard(props: AskRunCardProps) {
       {/* Saved from here with Save as saved query: a draft, reviewed and certified in Saved queries. */}
       {savedDraftPath ? <SavedDraftNotice path={savedDraftPath} t={t} onOpenBlock={onOpenBlock} /> : null}
 
-      {/* Advanced analytics Phase 2 (the app for Snowflake only): a forecast's recipe, which a person may approve. */}
+      {/* Advanced analytics Phase 2 (the new answers, both versions): a forecast's recipe, which a person may approve. */}
       {analysis?.program === 'forecast' && analysis.forecast ? (
         <ForecastRecipeActions analysis={analysis} runId={run.id} metricLabel={forecastMetricLabel(run)} t={t} />
       ) : null}
 
-      {/* Advanced analytics (the app for Snowflake only): the questions this number invites, offered by the server. */}
-      {analysisFollowUps.length ? (
+      {/* The new answers (both versions): the questions this number invites, offered by the server. */}
+      {analysisFollowUps.length || hostFollowUps.length ? (
         <div role="group" aria-label="Follow-up questions" data-testid="ask-analysis-follow-ups" style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
           {analysisFollowUps.map((action) => (
             <button key={action.id} type="button" className="dql-hover dql-lift" onClick={() => onNextAction(action)} style={suggestionChipStyle(t)}>{action.label}</button>
+          ))}
+          {hostFollowUps.map((followUp) => (
+            <button key={`host:${followUp.id}`} type="button" className="dql-hover dql-lift" onClick={() => onHostFollowUp?.(followUp)} style={suggestionChipStyle(t)}>{followUp.label}</button>
           ))}
         </div>
       ) : null}
@@ -5613,6 +5674,21 @@ export interface AskAppContext {
    * holds a research action (the App's "Ask AI" panel). Unset elsewhere.
    */
   offerResearchDeeper?: boolean;
+}
+
+/**
+ * Whether a question goes through the host's `prepareQuestion` first (the App's "Ask AI" panel): only an ordinary
+ * question on a page that set one, never a clarification, a research follow-up or a selected result. Every other
+ * page sets none, so its questions are sent exactly as before.
+ */
+export function preparesQuestion(input: {
+  hasPrepare: boolean;
+  selectedEvidenceId?: string;
+  clarificationSourceQuestion?: string;
+  researchSourceRun?: unknown;
+  selectedResultBinding?: unknown;
+}): boolean {
+  return input.hasPrepare && !input.selectedEvidenceId && !input.clarificationSourceQuestion && !input.researchSourceRun && !input.selectedResultBinding;
 }
 
 /**

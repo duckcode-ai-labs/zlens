@@ -3,7 +3,8 @@
  *
  * The server decides the second label line from the method's own checks and
  * puts it on the answer (`payload.analysis`); the page never decides or
- * raises one. Only the ZLens app for Snowflake sends it, so a laptop's
+ * raises one. Both versions send it since 4 Dec 2026, through the gate for
+ * the new answers (`analysisAnswersEnabled`); with that gate off for a test,
  * answers have none and render exactly as before.
  *
  * The words come from the canonical vocabulary: a line whose id is not one of
@@ -155,7 +156,7 @@ function seriesFieldsOf(analysis: Rec): Pick<AnalysisView, 'program' | 'trackRec
   };
 }
 
-/** The analysis an answer payload carries, or undefined (every answer outside the app for Snowflake). */
+/** The analysis an answer payload carries, or undefined (an answer without one, or with the new answers off). */
 export function analysisOf(payload: unknown): AnalysisView | undefined {
   const analysis = rec(rec(payload)?.analysis);
   if (!analysis || analysis.version !== 1) return undefined;
