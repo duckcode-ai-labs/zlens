@@ -3,10 +3,12 @@ import type * as UnifiedAgentRunPanelModule from './UnifiedAgentRunPanel';
 
 let addToAppMode: typeof UnifiedAgentRunPanelModule.addToAppMode;
 let showsResearchDeeper: typeof UnifiedAgentRunPanelModule.showsResearchDeeper;
+let preparesQuestion: typeof UnifiedAgentRunPanelModule.preparesQuestion;
+let hostAnswerFollowUps: typeof UnifiedAgentRunPanelModule.hostAnswerFollowUps;
 
 beforeAll(async () => {
   vi.stubGlobal('window', { location: { origin: 'http://localhost' } });
-  ({ addToAppMode, showsResearchDeeper } = await import('./UnifiedAgentRunPanel'));
+  ({ addToAppMode, showsResearchDeeper, preparesQuestion, hostAnswerFollowUps } = await import('./UnifiedAgentRunPanel'));
 });
 
 describe('An answer\'s add button (the App\'s Ask AI panel, wave 4 layer A)', () => {
@@ -37,5 +39,32 @@ describe('An answer\'s add button (the App\'s Ask AI panel, wave 4 layer A)', ()
     // Never on something that is not an answer.
     expect(showsResearchDeeper({ isAnswer: false, pinnable: true, hasResearchAction: false, appContext: appPanel })).toBe(false);
     expect(showsResearchDeeper({ isAnswer: true, pinnable: false, hasResearchAction: false, appContext: appPanel })).toBe(false);
+  });
+
+  it('offers no "Research deeper" in the App panel when no AI is connected (layer B)', () => {
+    // The panel sets `offerResearchDeeper` only with a provider. A tile's own answers carry a research action, so
+    // with none connected the card shows no button that could only fail.
+    const noProvider = { appId: 'commerce-pilot', dashboardId: 'overview' };
+    expect(showsResearchDeeper({ isAnswer: true, pinnable: true, hasResearchAction: true, appContext: noProvider })).toBe(false);
+  });
+
+  it('runs the App panel\'s tile probe before an ordinary question only, and nowhere else (layer B)', () => {
+    // Every other page sets no `prepareQuestion`: its questions are sent exactly as before.
+    expect(preparesQuestion({ hasPrepare: false })).toBe(false);
+    // The App's "Ask AI" panel: an ordinary question (a starter or a typed one).
+    expect(preparesQuestion({ hasPrepare: true })).toBe(true);
+    // Never a clarification, a research follow-up or a selected result.
+    expect(preparesQuestion({ hasPrepare: true, clarificationSourceQuestion: 'Why did it change?', selectedEvidenceId: 'e1' })).toBe(false);
+    expect(preparesQuestion({ hasPrepare: true, researchSourceRun: { id: 'run-1' } })).toBe(false);
+    expect(preparesQuestion({ hasPrepare: true, selectedResultBinding: { runId: 'run-1' } })).toBe(false);
+  });
+
+  it('shows a host\'s own follow-ups only where the host sets them (layer B review)', () => {
+    const run = { id: 'run-1', artifacts: [] } as unknown as Parameters<typeof hostAnswerFollowUps>[1];
+    // Ask, the notebook, Block Studio and the shell rail set no `answerFollowUps`: their answers show none of these.
+    expect(hostAnswerFollowUps(undefined, run)).toEqual([]);
+    // The App's "Ask AI" panel: a "Why did it change?" answer's other comparison.
+    const lastYear = { id: 'tile-why-previous_year', label: 'Compare with the same month last year', question: 'Compare with the same month last year', tag: 'why:previous_year' };
+    expect(hostAnswerFollowUps(() => [lastYear], run)).toEqual([lastYear]);
   });
 });

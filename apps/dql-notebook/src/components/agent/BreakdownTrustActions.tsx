@@ -1,10 +1,11 @@
 /**
- * APPROVE THE RECIPE, SIGN THE FINDING (advanced analytics, the ZLens app for Snowflake only).
+ * APPROVE THE RECIPE, SIGN THE FINDING (advanced analytics; the new answers, both versions since 4 Dec 2026).
  *
  * Under a breakdown answer: whether it is Certified and why not, the breakdown recipe and who approved it, and the
  * finding a person signed with their reason. Two actions, each one click to open and one to confirm. The server
  * decides everything shown here and records who did what; the reason is the person's own words, shown as written.
- * Only answers that carry an analysis (`payload.analysis`) show this, so a laptop never does.
+ * Only answers that carry an analysis (`payload.analysis`) show this: none do when the gate for the new answers
+ * (`analysisAnswersEnabled`) is off for a test.
  */
 import { useState } from 'react';
 import type React from 'react';

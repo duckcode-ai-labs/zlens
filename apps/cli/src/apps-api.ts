@@ -5,6 +5,7 @@
  */
 
 import { closeSync, constants as fsConstants, cpSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readdirSync, readlinkSync, renameSync, rmSync, statSync, writeFileSync, type Dirent, type Stats } from 'node:fs';
+import { appTileQuestionKindOf } from './app-tile-question.js';
 import type { AppDraftLineageInput } from './app-draft-lineage.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { join, dirname, relative, basename, sep } from 'node:path';
@@ -1440,6 +1441,20 @@ export async function handleAppsApi(ctx: Ctx): Promise<boolean> {
       sendJson(res, 200, result);
     } catch (err) {
       sendJson(res, 500, { ok: false, error: (err as Error).message });
+    }
+    return true;
+  }
+
+  // The App's "Ask AI" panel (wave 4, layer B): is a question typed while a tile is in focus one of the tile's own
+  // questions? Read by Ask's words; the panel then runs the tile's probe as this reader. No data is read here.
+  m = path.match(/^\/api\/apps\/([^/]+)\/tile-question-kind$/);
+  if (m && req.method === 'POST') {
+    try {
+      const body = await readJson<{ question?: unknown }>(req);
+      const question = typeof body?.question === 'string' ? body.question.slice(0, 2000) : '';
+      sendJson(res, 200, { question: appTileQuestionKindOf(question) });
+    } catch (err) {
+      sendJson(res, 400, { error: (err as Error).message });
     }
     return true;
   }

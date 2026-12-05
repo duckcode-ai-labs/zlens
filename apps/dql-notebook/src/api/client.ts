@@ -3383,6 +3383,11 @@ export interface DashboardRunOptions {
   /** A drill view of one Dataset tile by any approved field, or its rows; runs bounded and changes nothing (RFC 0009 step 6a). */
   exploreProbe?: { fromTileId: string; query: TileQuery };
   /**
+   * The App's "Ask AI" panel: one tile question ("Why did it change?" with `driverProbe`, "Is this unusual?",
+   * "What's next?"), run as this reader with this page's filters; the run's id is then asked about. Changes nothing.
+   */
+  tileQuestion?: { kind: 'why' | 'unusual' | 'next'; fromTileId: string; horizon?: number; comparison?: 'previous_year' };
+  /**
    * A viewer's own "Filter by…" choices: session-only, never saved to the
    * page. The server re-proves each named tile can take the column.
    */
@@ -9538,8 +9543,32 @@ export const api = {
     // so the viewer shows why a page did not run, not a generic failure.
     return request<DashboardRunResponse>(
       `/api/apps/${encodeURIComponent(appId)}/dashboards/${encodeURIComponent(dashboardId)}/run`,
-      { method: 'POST', body: JSON.stringify({ variables: variables ?? {}, ...(crossFilters?.length ? { crossFilters } : {}), ...(options?.runScope ? { runScope: options.runScope } : {}), ...(options?.runSequence !== undefined ? { runSequence: options.runSequence } : {}), ...(options?.refresh ? { refresh: true } : {}), ...(options?.fullRun ? { fullRun: true } : {}), ...(options?.tileId ? { tileId: options.tileId } : {}), ...(options?.visibleTileIds !== undefined ? { visibleTileIds: options.visibleTileIds } : {}), ...(options?.affectedTileIds !== undefined ? { affectedTileIds: options.affectedTileIds } : {}), ...(options?.datasetDrills?.length ? { datasetDrills: options.datasetDrills } : {}), ...(options?.driverProbe ? { driverProbe: options.driverProbe } : {}), ...(options?.exploreProbe ? { exploreProbe: options.exploreProbe } : {}), ...(options?.viewerFilters?.length ? { viewerFilters: options.viewerFilters } : {}) }) },
+      { method: 'POST', body: JSON.stringify({ variables: variables ?? {}, ...(crossFilters?.length ? { crossFilters } : {}), ...(options?.runScope ? { runScope: options.runScope } : {}), ...(options?.runSequence !== undefined ? { runSequence: options.runSequence } : {}), ...(options?.refresh ? { refresh: true } : {}), ...(options?.fullRun ? { fullRun: true } : {}), ...(options?.tileId ? { tileId: options.tileId } : {}), ...(options?.visibleTileIds !== undefined ? { visibleTileIds: options.visibleTileIds } : {}), ...(options?.affectedTileIds !== undefined ? { affectedTileIds: options.affectedTileIds } : {}), ...(options?.datasetDrills?.length ? { datasetDrills: options.datasetDrills } : {}), ...(options?.driverProbe ? { driverProbe: options.driverProbe } : {}), ...(options?.exploreProbe ? { exploreProbe: options.exploreProbe } : {}), ...(options?.tileQuestion ? { tileQuestion: options.tileQuestion } : {}), ...(options?.viewerFilters?.length ? { viewerFilters: options.viewerFilters } : {}) }) },
     );
+  },
+
+  /**
+   * Which tile question a question typed in the App's "Ask AI" panel is, by Ask's own words; null for any other
+   * question. Reads no data.
+   */
+  async appTileQuestionKind(appId: string, question: string): Promise<{ kind: 'why' | 'unusual' | 'next'; horizon?: number; comparison?: 'previous_year' } | null> {
+    const response = await request<{ question: { kind: 'why' | 'unusual' | 'next'; horizon?: number; comparison?: 'previous_year' } | null }>(
+      `/api/apps/${encodeURIComponent(appId)}/tile-question-kind`,
+      { method: 'POST', body: JSON.stringify({ question }) },
+    );
+    return response.question ?? null;
+  },
+
+  /**
+   * A read-only link's "Why did it change?" (the link has no Ask): the answer to the tile's driver probe run, read
+   * from this reader's own runs, as the App panel would show it.
+   */
+  async appTileAnswer(appId: string, dashboardId: string, input: { tileId: string; pageRunId?: string; probeRunId?: string; comparison?: 'previous_year' }): Promise<AgentRun> {
+    const response = await request<{ answer: AgentRun }>(
+      `/api/apps/${encodeURIComponent(appId)}/dashboards/${encodeURIComponent(dashboardId)}/tile-answer`,
+      { method: 'POST', body: JSON.stringify(input) },
+    );
+    return response.answer;
   },
 
   async runAppBuildPreview(
