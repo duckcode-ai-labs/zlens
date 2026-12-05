@@ -95,16 +95,17 @@ describe('A question asked from one App tile (the Ask AI panel, wave 4 layer A)'
     if (!('context' in focused)) return;
     expect(focused.context.tiles.map((entry) => entry.tileId)).toEqual(['revenue-by-month']);
     expect(focused.context.relations).toEqual(['main.order_lines']);
-    // Read without a model: only the asked tile's figure, never the page's first tile.
+    // Read without a model: only the asked tile's figure, never the page's first tile. Values read as the tiles show
+    // them (#465): 9186 is "$9,186.00", 440658.7 is "$440,658.70".
     const read = appViewPageRead(focused.context, 'Read directly from this page.');
     expect(read.answer).toContain('“Revenue by month” shows 1 row');
-    expect(read.answer).toContain('9186');
-    expect(read.answer).not.toContain('440658');
+    expect(read.answer).toContain('$9,186.00');
+    expect(read.answer).not.toContain('440,658');
     const result = appViewExecutorResult('run-1', focused.context, read, Date.now());
     expect(result.trustState).toBe('certified');
     expect(result.answer).toContain('“Revenue by month” reads Dataset Order lines');
     // The page focus keeps every tile, as "Ask about this App" did.
-    expect(appViewPageRead(context, 'Read directly from this page.').answer).toContain('440658');
+    expect(appViewPageRead(context, 'Read directly from this page.').answer).toContain('$440,658.70');
   });
 
   it('says plainly when the asked tile has no results, rather than answering from the rest of the page', () => {
