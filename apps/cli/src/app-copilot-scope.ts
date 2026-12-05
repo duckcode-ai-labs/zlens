@@ -6,6 +6,7 @@ import {
   loadDashboardDocument,
   type DashboardFilter,
 } from '@zlens/core';
+import { resolveAppTileScope, type AppTileScopeV1 } from './app-tile-scope.js';
 
 /**
  * What an App's copilot question is scoped to. Resolved on the server from
@@ -20,6 +21,8 @@ export interface AppCopilotScope {
   pageTitle?: string;
   /** Filters with a value the reader currently sees, in page order. */
   filters: Array<{ id: string; label: string; value: string }>;
+  /** The tile the question was asked from, read from the page file (the App's "Ask AI" panel). */
+  tile?: AppTileScopeV1;
   /** The question as the reader typed it, before the view clause. */
   originalQuestion: string;
 }
@@ -68,11 +71,13 @@ export function scopeAppCopilotRequest(
     return value ? [{ id: filter.id, label: filter.label?.trim() || humanize(filter.id), value }] : [];
   });
 
+  const tile = resolveAppTileScope(page, workspace.tileId);
   const scope: AppCopilotScope = {
     appId,
     ...(domain ? { domain } : {}),
     ...(page ? { pageId: page.id, pageTitle: page.metadata.title } : {}),
     filters,
+    ...(tile ? { tile } : {}),
     originalQuestion: request.question,
   };
   if (domain && !text(workspace.domain)) workspace.domain = domain;

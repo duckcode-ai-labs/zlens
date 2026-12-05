@@ -378,6 +378,7 @@ import { listBlockTemplates } from './block-templates.js';
 import { captureReviewRequiredDraft } from './review-draft-capture.js';
 import { scopeAppCopilotRequest } from './app-copilot-scope.js';
 import { answerFromAppView, appViewExecutorResult, asksAboutAppView, buildAppViewTiles, type AppViewContextV1, type AppViewTileV1 } from './app-view-answer.js';
+import { focusAppViewOnTile } from './app-tile-scope.js';
 import { appAskScopeKey, appAskThreadDecision } from './app-ask-scope.js';
 import { rethrowIfCancelled } from './llm/cancellation.js';
 import { fetchLatestPublishedDqlVersion, resolveDqlRuntimeVersionStatus } from './version-status.js';
@@ -8310,19 +8311,22 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
       return { appId, unavailable: 'the page run it was asked from is no longer available to Ask (a page keeps its results for Ask for 15 minutes, for the person who ran it)' };
     }
     const relations = evidence.appView.tiles.map((tile) => evidence.tileRelations?.[tile.tileId]);
-    return {
-      context: {
-        version: 1,
-        appId,
-        appName: evidence.appView.appName,
-        dashboardId: evidence.dashboardId,
-        dashboardTitle: evidence.appView.dashboardTitle,
-        runId: pageRunId,
-        filters: (evidence.pageFilters ?? []).map((filter) => ({ label: filter.label, value: filter.value })),
-        tiles: evidence.appView.tiles,
-        relations: relations.every((entry): entry is string[] => Array.isArray(entry)) ? [...new Set(relations.flat())] : null,
-      },
+    const context: AppViewContextV1 = {
+      version: 1,
+      appId,
+      appName: evidence.appView.appName,
+      dashboardId: evidence.dashboardId,
+      dashboardTitle: evidence.appView.dashboardTitle,
+      runId: pageRunId,
+      filters: (evidence.pageFilters ?? []).map((filter) => ({ label: filter.label, value: filter.value })),
+      tiles: evidence.appView.tiles,
+      relations: relations.every((entry): entry is string[] => Array.isArray(entry)) ? [...new Set(relations.flat())] : null,
     };
+    // Asked from one tile (the App's "Ask AI" panel, focus "This tile"): answered from that tile only.
+    const focusedTileId = typeof workspace.tileId === 'string' ? workspace.tileId.trim() : '';
+    if (!focusedTileId) return { context };
+    const focused = focusAppViewOnTile(context, focusedTileId, evidence.tileRelations);
+    return 'unavailable' in focused ? { appId, unavailable: focused.unavailable } : focused;
   };
   /** Answer a question about the App page from the results it shows, or undefined to ask the ordinary way. */
   const answerFromAskedAppView = async (runId: string, request: AgentRunRequest, onStep?: (step: AskStoryStepV1) => void): Promise<AgentRouteExecutorResult | undefined> => {

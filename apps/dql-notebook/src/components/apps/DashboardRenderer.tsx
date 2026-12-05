@@ -42,7 +42,8 @@ export { computeTileInsight };
 import { flowGridLayout, moveGridItem, settleGridLayout } from '@zlens/core/apps/grid-layout';
 import { READER_TRUST_LABELS, readerTileFreshness, readerTileReceipt, readerTileTrust, readerTrustCounts } from './reader-trust';
 import { pageShowsSummary } from './reader-page-structure';
-import { formatBusinessLabel } from './app-text';
+import { formatBusinessLabel, tidyTitle } from './app-text';
+import { APP_TILE_OPEN_EVIDENCE_EVENT, type AppAiTileFocus } from './app-ai-focus';
 import { appTrustSummary, type AppTrustSummary, type ReaderTrustItem, type ReaderTrustTile } from '@zlens/core/apps/reader-trust';
 import { dashboardTileFilterChoice, isDashboardNarrativeTile } from '@zlens/core/apps/filter-reach';
 import { plainDescription, ReaderTrustBadge, TrustLensBar } from './ReaderTrust';
@@ -218,8 +219,9 @@ export function DashboardRenderer({
   onDashboardChanged,
   selectedBlockId,
   onBlockFocus,
-  onAskBlock,
-  onAskChart,
+  onAskTile,
+  onAskTileQuestion,
+  focusedTileId,
   onSettledRunProvider,
   onOpenLineageNode,
   copilotOpen,
@@ -242,9 +244,12 @@ export function DashboardRenderer({
   onDashboardChanged?: (dashboard: DashboardDocumentResponse['dashboard']) => void;
   selectedBlockId?: string | null;
   onBlockFocus?: (blockId: string) => void;
-  onAskBlock?: (blockId: string, question: string) => void;
-  /** A Dataset chart question carries only the server-issued settled run id. */
-  onAskChart?: (input: { tileId: string; runId: string; question: string }) => void;
+  /** A tile's "Ask" button: open the App's "Ask AI" panel focused on that tile. */
+  onAskTile?: (focus: AppAiTileFocus) => void;
+  /** A question about one tile (a chart mark's "Ask AI"): asked in the "Ask AI" panel, focused on that tile. */
+  onAskTileQuestion?: (focus: AppAiTileFocus, question: string) => void;
+  /** The tile the "Ask AI" panel is focused on, outlined on the page. */
+  focusedTileId?: string | null;
   /**
    * Hands the parent a way to get a whole-page run before asking: after a
    * filter change re-ran only the linked tiles (round 3), Ask needs the
@@ -558,10 +563,9 @@ export function DashboardRenderer({
           editable={editableCanvas}
           narrow={narrowGrid}
           cols={cols}
-          selected={Boolean(getDashboardItemBlockId(item) && getDashboardItemBlockId(item) === selectedBlockId)}
+          selected={focusedTileId !== undefined && !editableCanvas ? item.i === focusedTileId : Boolean(getDashboardItemBlockId(item) && getDashboardItemBlockId(item) === selectedBlockId)}
           onFocusBlock={onBlockFocus}
-          onAskBlock={onAskBlock}
-          onAskChart={askChart}
+          onAskTile={editableCanvas ? undefined : onAskTile}
           runId={run?.runId}
           reader={readerContext}
           onExplainChange={editable ? undefined : explainChange}
@@ -744,11 +748,6 @@ export function DashboardRenderer({
     return runLatest(inputs.runVariables, inputs.effectiveCrossFilters, inputs.effectiveHierarchyDrills, { keepVisible: true });
   }, [runLatest]);
   useEffect(() => { onSettledRunProvider?.(ensureSettledRun); }, [ensureSettledRun, onSettledRunProvider]);
-  // A chart question reads the chart's settled result: after a partial re-run, the whole page runs first.
-  const askChart = onAskChart ? (input: { tileId: string; runId: string; question: string }) => {
-    if (!latestSettledRunRef.current?.partial) { onAskChart(input); return; }
-    void ensureSettledRun().then((full) => { if (full?.runId) onAskChart({ ...input, runId: full.runId }); });
-  } : undefined;
 
   // What the last automatic run read, so a reader's filter change can re-run
   // only the tiles linked to the filters that changed (round 3), as App Studio does.
@@ -1159,7 +1158,12 @@ export function DashboardRenderer({
     drillDown: (item, candidate, row) => applyDatasetHierarchyDrill(item, candidate, row),
     hasDetailsPage: (tileId) => Boolean(dashboard.interactions?.navigate?.some((candidate) => candidate.fromTile === tileId)),
     openDetailsPage: (tileId) => void navigateFromDatasetTile(tileId),
-    ...(askChart && run?.runId ? { ask: (item: DashboardLayoutItem, question: string) => askChart({ tileId: item.i, runId: run.runId, question }) } : {}),
+    ...(onAskTileQuestion ? {
+      ask: (item: DashboardLayoutItem, question: string) => {
+        const focus = appAiTileFocus(item, tileResults.get(item.i));
+        if (focus) onAskTileQuestion(focus, question);
+      },
+    } : {}),
     ...(dashboard.interactions?.detail?.columns?.length ? { authoredColumns: dashboard.interactions.detail.columns } : {}),
     label: formatGenUiLabel,
   });
@@ -1533,10 +1537,9 @@ export function DashboardRenderer({
                       editable={false}
                       narrow={narrowGrid}
                       cols={cols}
-                      selected={Boolean(getDashboardItemBlockId(item) && getDashboardItemBlockId(item) === selectedBlockId)}
+                      selected={focusedTileId !== undefined ? item.i === focusedTileId : Boolean(getDashboardItemBlockId(item) && getDashboardItemBlockId(item) === selectedBlockId)}
                       onFocusBlock={onBlockFocus}
-                      onAskBlock={onAskBlock}
-                      onAskChart={askChart}
+                      onAskTile={onAskTile}
                       runId={run?.runId}
                       reader={readerContext}
                       onExplainChange={editable ? undefined : explainChange}
@@ -1741,8 +1744,7 @@ function DashboardTile({
   cols,
   selected,
   onFocusBlock,
-  onAskBlock,
-  onAskChart,
+  onAskTile,
   runId,
   onMove,
   onDragMove,
@@ -1781,8 +1783,8 @@ function DashboardTile({
   cols: number;
   selected?: boolean;
   onFocusBlock?: (blockId: string) => void;
-  onAskBlock?: (blockId: string, question: string) => void;
-  onAskChart?: (input: { tileId: string; runId: string; question: string }) => void;
+  /** Reader: the tile's "Ask" button opens the App's "Ask AI" panel on this tile. */
+  onAskTile?: (focus: AppAiTileFocus) => void;
   runId?: string;
   onMove: (point: { clientX: number; clientY: number }) => void;
   onDragMove?: (point: { clientX: number; clientY: number }) => void;
@@ -1819,8 +1821,8 @@ function DashboardTile({
   const readerFreshness = readerTrust && reader ? readerTileFreshness(tile, reader.ranAtByTile[item.i], reader.nowMs) : null;
   const readerReceipt = readerTrust && reader ? readerTileReceipt(item, tile, reader.run, reader.ranAtByTile[item.i]) : [];
   const readerDescription = !editable && item.description ? plainDescription(item.description) : '';
-  const canAskChart = canAskDatasetChart(tile, editable, runId, Boolean(onAskChart));
-  const canAsk = canAskChart || Boolean(!editable && blockId && onAskBlock);
+  // Every tile that shows data has an "Ask" button for readers, whatever it is built from.
+  const askFocus = !editable && onAskTile ? appAiTileFocus(item, tile) : null;
   const blockRef = blockId
     ? `block:${blockId}`
     : item.query
@@ -1917,22 +1919,24 @@ function DashboardTile({
   const viewerVizChoices = !editable && tile?.result && generatedVizOptions.length > 1 ? generatedVizOptions : [];
   const canInspect = Boolean(tile && tile.tileType !== 'text' && (tile.artifact || tile.result || tile.citation || tile.repair));
   const kpiOpensReceipt = Boolean(readerTrust && tile?.status === 'ok' && activeChart === 'kpi');
-  // Readers reach Ask, evidence, notebook, and CSV from one ⋯ menu per tile.
-  const showAskHint = Boolean(editable && canAsk && (hovered || selected));
+  // Readers reach evidence, notebook, and CSV from one ⋯ menu per tile; "Ask" sits beside it, always shown.
   const [tileMenuOpen, setTileMenuOpen] = useState(false);
-  const askAboutTile = () => {
-    if (canAskChart && runId) {
-      onAskChart?.({ tileId: item.i, runId, question: 'What does this chart show?' });
-      return;
-    }
-    if (blockId) onFocusBlock?.(blockId);
-    if (blockId) onAskBlock?.(blockId, defaultTileCopilotQuestion(item.title ?? blockId));
-  };
   const openEvidence = (tab: 'how' | 'dql' | 'sql') => {
     setInspectorTab(tab);
     setInspectorOpen(true);
     setTileMenuOpen(false);
   };
+  // "How was this computed?" in the "Ask AI" panel opens this tile's own record of it.
+  useEffect(() => {
+    if (editable) return;
+    const open = (event: Event) => {
+      if ((event as CustomEvent<string>).detail !== item.i) return;
+      setInspectorTab('how');
+      setInspectorOpen(true);
+    };
+    window.addEventListener(APP_TILE_OPEN_EVIDENCE_EVENT, open);
+    return () => window.removeEventListener(APP_TILE_OPEN_EVIDENCE_EVENT, open);
+  }, [editable, item.i]);
   const tileResult = tile?.status === 'ok' ? tile.result : undefined;
   const canOpenNotebook = Boolean(onOpenNotebook && tile && tile.artifact?.sourceKind !== 'dataset_query');
   const switchGeneratedViz = (chart: ChartType) => {
@@ -2022,7 +2026,7 @@ function DashboardTile({
             : '1px solid var(--dql-app-line, var(--border-color, rgba(0,0,0,0.08)))',
         borderRadius: 8,
         padding: isCompactMetric ? 12 : 14,
-        paddingBottom: showAskHint ? (isCompactMetric ? 42 : 46) : (isCompactMetric ? 12 : 14),
+        paddingBottom: isCompactMetric ? 12 : 14,
         display: 'flex',
         flexDirection: 'column',
         gap: isCompactMetric ? 4 : isGeneratedUi ? 10 : 6,
@@ -2035,26 +2039,21 @@ function DashboardTile({
         transition: dragOffset ? undefined : 'box-shadow 120ms ease, transform 120ms ease',
       }}
     >
-      {showAskHint ? (
-        <button
-          type="button"
-          style={askHintStyle}
-          onClick={(event) => {
-            event.stopPropagation();
-            if (canAskChart && runId) {
-              onAskChart?.({ tileId: item.i, runId, question: 'What does this chart show?' });
-              return;
-            }
-            if (blockId) onFocusBlock?.(blockId);
-            if (blockId) onAskBlock?.(blockId, defaultTileCopilotQuestion(item.title ?? blockId));
-          }}
-          title={canAskChart ? 'Ask about this current chart' : 'Open app Copilot for this tile'}
-        >
-          <Sparkles size={11} strokeWidth={2} /> {canAskChart ? 'Ask about chart' : 'Ask AI'}
-        </button>
-      ) : null}
-      {!editable && (canInspect || canAsk || tileResult || viewerVizChoices.length || onExplainChange) ? (
-        <div className="dql-tile-menu-anchor" style={{ opacity: hovered || tileMenuOpen ? 1 : 0 }} onClick={(event) => event.stopPropagation()}>
+      {!editable && (askFocus || canInspect || tileResult || viewerVizChoices.length || onExplainChange) ? (
+        <div className="dql-tile-menu-anchor" onClick={(event) => event.stopPropagation()}>
+          {askFocus ? (
+            <button
+              type="button"
+              className="dql-tile-ask"
+              aria-label={`Ask about ${askFocus.title}`}
+              title={`Ask about ${askFocus.title}`}
+              onClick={() => { setTileMenuOpen(false); onAskTile?.(askFocus); }}
+            >
+              <Sparkles size={12} strokeWidth={2} aria-hidden="true" /> Ask
+            </button>
+          ) : null}
+          {canInspect || tileResult || viewerVizChoices.length || onExplainChange ? (
+          <span className="dql-tile-menu-more" style={{ opacity: hovered || tileMenuOpen ? 1 : 0 }}>
           <button type="button" className="dql-tile-menu-button" aria-label={`Actions for ${item.title ?? 'tile'}`} aria-haspopup="menu" aria-expanded={tileMenuOpen} onClick={() => setTileMenuOpen((open) => !open)} onFocus={() => setHovered(true)}>
             <MoreHorizontal size={15} />
           </button>
@@ -2063,12 +2062,13 @@ function DashboardTile({
               {canInspect ? <button type="button" role="menuitem" onClick={() => openEvidence('how')}><ShieldCheck size={14} /> How this was computed</button> : null}
               {canInspect && (item.query || blockId) ? <button type="button" role="menuitem" onClick={() => openEvidence('dql')}><Code2 size={14} /> View DQL</button> : null}
               {onExplainChange && tile && driverProbeFor(item, tile) ? <button type="button" role="menuitem" onClick={() => { setTileMenuOpen(false); onExplainChange(item, tile); }}><Activity size={14} /> Why did it move?</button> : null}
-              {canAsk ? <button type="button" role="menuitem" onClick={() => { setTileMenuOpen(false); askAboutTile(); }}><Sparkles size={14} /> {canAskChart ? 'Ask about this chart' : 'Ask AI about this'}</button> : null}
               {canOpenNotebook && tile ? <button type="button" role="menuitem" onClick={() => { setTileMenuOpen(false); onOpenNotebook?.(tile); }}><FileText size={14} /> Open in notebook</button> : null}
               {viewerVizChoices.length ? <><hr /><small className="dql-tile-menu-label">Show as</small>{viewerVizChoices.map((option) => <button key={option.value} type="button" role="menuitemradio" aria-checked={activeChart === option.value} className={activeChart === option.value ? 'on' : ''} onClick={() => { setTileMenuOpen(false); switchGeneratedViz(option.value); }}>{option.label}</button>)}</> : null}
               {onExport && tileResult ? <><hr />{(['csv', 'json', 'xlsx'] as const).map((format) => <button key={format} type="button" role="menuitem" onClick={() => { setTileMenuOpen(false); setExportNote(null); void onExport(format).catch((cause: unknown) => setExportNote(cause instanceof Error ? cause.message : String(cause))); }}><Download size={14} /> Download {EXPORT_LABELS[format]}</button>)}</> : null}
               {!onExport && !hosted && tileResult ? <><hr /><button type="button" role="menuitem" onClick={() => { setTileMenuOpen(false); downloadResultCsv(item.title ?? item.i, tileResult); }}><Download size={14} /> Download CSV</button></> : null}
             </div>
+          ) : null}
+          </span>
           ) : null}
         </div>
       ) : null}
@@ -2332,14 +2332,18 @@ function downloadResultCsv(title: string, result: { columns: string[]; rows: Arr
   window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-/** Dataset questions are enabled only for a current, settled runtime result. */
-export function canAskDatasetChart(
-  tile: DashboardRunTile | undefined,
-  editable: boolean,
-  runId: string | undefined,
-  hasHandler: boolean,
-): boolean {
-  return Boolean(!editable && hasHandler && runId && tile?.tileType === 'dataset' && tile.status === 'ok');
+/** The "Ask AI" panel's focus for a tile's "Ask" button, or null for a tile that shows no data (text). */
+export function appAiTileFocus(item: DashboardLayoutItem, tile: DashboardRunTile | undefined): AppAiTileFocus | null {
+  if (item.text || tile?.tileType === 'text') return null;
+  const blockId = getDashboardItemBlockId(item);
+  const source: AppAiTileFocus['source'] = item.query ? 'dataset' : item.semantic ? 'semantic' : blockId ? 'block' : 'other';
+  return {
+    kind: 'tile',
+    tileId: item.i,
+    title: tidyTitle(item.title) || formatBusinessLabel(blockId ?? item.i),
+    ...(source === 'block' && blockId ? { blockId } : {}),
+    source,
+  };
 }
 
 /** Data-driven one-line insight under a tile (the leader), computed from results. */
@@ -2734,29 +2738,6 @@ const reviewAppendixGridStyle: CSSProperties = {
   color: 'var(--dql-app-text-muted, var(--text-secondary, #64748b))',
 };
 
-const askHintStyle: CSSProperties = {
-  position: 'absolute',
-  bottom: 10,
-  right: 10,
-  zIndex: 5,
-  display: 'inline-flex',
-  alignItems: 'center',
-  gap: 4,
-  padding: '3px 8px',
-  borderRadius: 999,
-  fontSize: 11,
-  fontWeight: 600,
-  color: 'var(--dql-app-accent, var(--accent, #4f46e5))',
-  background: 'var(--dql-app-accent-soft, rgba(79,70,229,0.12))',
-  border: '1px solid var(--dql-app-accent, rgba(79,70,229,0.4))',
-  cursor: 'pointer',
-  lineHeight: 1.2,
-  fontFamily: 'inherit',
-};
-
-function defaultTileCopilotQuestion(title: string): string {
-  return `/ask Explain ${title} for a stakeholder. Start with the business meaning, current result, active filters, caveats, and recommended next action.`;
-}
 
 /**
  * A field-based tile in a project that has not turned the feature on. The

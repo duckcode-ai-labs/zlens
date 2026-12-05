@@ -65,23 +65,20 @@ describe('Dashboard KPI display contract (UI-004)', () => {
 });
 
 describe('App dashboard interaction contract', () => {
-  it('APP-066 enables Ask about chart only for a settled published Dataset run', async () => {
-    const { canAskDatasetChart } = await dashboardHelpers();
-    const tile = {
-      tileId: 'revenue',
-      status: 'ok',
-      tileType: 'dataset',
-      result: { columns: ['revenue'], rows: [{ revenue: 60 }], rowCount: 1, executionTime: 1 },
-      dataset: {
-        sourceId: 'source.orders', sourceRevision: 'sha256:source', contractFingerprint: 'sha256:contract',
-        queryFingerprint: 'sha256:query', filterFingerprint: 'sha256:filter', executionFingerprint: 'sha256:execution',
-      },
-    } as any;
-    expect(canAskDatasetChart(tile, false, 'app_run_current', true)).toBe(true);
-    expect(canAskDatasetChart(tile, true, 'app_run_current', true)).toBe(false);
-    expect(canAskDatasetChart(tile, false, undefined, true)).toBe(false);
-    expect(canAskDatasetChart({ ...tile, status: 'error' }, false, 'app_run_current', true)).toBe(false);
-    expect(canAskDatasetChart({ ...tile, tileType: 'block' }, false, 'app_run_current', true)).toBe(false);
+  it('gives every tile that shows data an "Ask" for the App\'s Ask AI panel, whatever it is built from', async () => {
+    const { appAiTileFocus } = await dashboardHelpers();
+    const base = { x: 0, y: 0, w: 6, h: 4, viz: { type: 'bar' } };
+    const dataset = { ...base, i: 'revenue-by-month', title: 'Revenue by month', sourceId: 'app:block:commerce:a1', query: { dimensions: [{ field: 'order_date', timeGrain: 'month' }], measures: [{ measure: 'revenue' }] } } as any;
+    const semantic = { ...base, i: 'revenue-semantic', title: 'Revenue (Metrics)', semantic: { id: 'revenue' } } as any;
+    const block = { ...base, i: 'monthly-revenue', title: 'Monthly revenue', block: { blockId: 'monthly_revenue_block' } } as any;
+    const text = { ...base, i: 'note', title: 'Note', text: { markdown: 'Read me' }, viz: { type: 'text' } } as any;
+    expect(appAiTileFocus(dataset, undefined)).toEqual({ kind: 'tile', tileId: 'revenue-by-month', title: 'Revenue by month', source: 'dataset' });
+    expect(appAiTileFocus(semantic, undefined)).toEqual({ kind: 'tile', tileId: 'revenue-semantic', title: 'Revenue (Metrics)', source: 'semantic' });
+    // A saved query tile names its block, so the question also carries it.
+    expect(appAiTileFocus(block, undefined)).toEqual({ kind: 'tile', tileId: 'monthly-revenue', title: 'Monthly revenue', blockId: 'monthly_revenue_block', source: 'block' });
+    // A text tile shows no data: no Ask.
+    expect(appAiTileFocus(text, undefined)).toBeNull();
+    expect(appAiTileFocus({ ...dataset, i: 'x' }, { tileId: 'x', tileType: 'text', status: 'ok' } as any)).toBeNull();
   });
 
   it('makes a published Dataset mark choose explicitly between its declared filter and hierarchy drill', async () => {

@@ -534,7 +534,7 @@ export function ResearchPanel({
                 <p>{pendingAnalysisTitle ? `ZLens is opening a scoped memo for "${pendingAnalysisTitle}".` : 'ZLens is using the Copilot context, active filters, certified saved query evidence, and any available preview proof to create the main-canvas memo.'}</p>
               </div>
             ) : (
-              <EmptyPanel title="Start analysis from Copilot." detail="Ask a follow-up, add context, then review the analysis here." />
+              <EmptyPanel title="No saved analysis for this App yet." detail="To look deeper into a question, use “Research this deeper” on an answer in Ask AI." />
             )}
           </>
         )}

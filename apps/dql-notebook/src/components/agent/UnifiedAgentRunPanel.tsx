@@ -312,6 +312,15 @@ interface UnifiedAgentRunPanelProps {
   onOpenResearch?: (id: string, notebookPath?: string, sourceAskRunId?: string) => void;
   /** Navigate into an app/dashboard (used by the "Added to app" success link). */
   onOpenApp?: (appId: string, dashboardId?: string, draftId?: string) => void;
+  /**
+   * The App page this panel sits on (the App's "Ask AI" panel). An object: an
+   * answer's add button adds it straight to this page's App Studio draft, under
+   * `afterTileId` when given, instead of opening the App picker. `null`: no add
+   * button (a reader of the App). Unset: the App picker, as on every other page.
+   */
+  appPageTarget?: AppPageAddTarget | null;
+  /** Offer "Research deeper" on every answer (the App's "Ask AI" panel). Unset: as on every other page. */
+  offerResearchDeeper?: boolean;
   /** Reports whether a run is in flight, so a host can avoid unmounting mid-run. */
   onRunningChange?: (running: boolean) => void;
   /** Use Ask's answer-first narrative/result card inside a compact authoring panel. */
@@ -394,6 +403,8 @@ export function UnifiedAgentRunPanel({
   onOpenBlock,
   onOpenResearch,
   onOpenApp,
+  appPageTarget,
+  offerResearchDeeper,
   onRunningChange,
   answerFirstCards = false,
   insertDqlActionLabel,
@@ -1095,10 +1106,13 @@ export function UnifiedAgentRunPanel({
 
   // Pre-selected app target when the panel is opened inside an app (the global
   // rail); on the Ask home there is none and the picker lists/creates apps.
-  const appContext = {
+  const appContext: AskAppContext = {
     appId: typeof workspaceContext?.appId === 'string' ? workspaceContext.appId : undefined,
     dashboardId: typeof workspaceContext?.dashboardId === 'string' ? workspaceContext.dashboardId : undefined,
     dashboardTitle: typeof workspaceContext?.dashboardTitle === 'string' ? workspaceContext.dashboardTitle : undefined,
+    ...(appPageTarget ? { pageTarget: appPageTarget } : {}),
+    ...(appPageTarget === null ? { addHidden: true } : {}),
+    ...(offerResearchDeeper ? { offerResearchDeeper: true } : {}),
   };
 
   const handleNextAction = (run: AgentRun, action: AgentRun['nextActions'][number]) => {
@@ -2508,7 +2522,7 @@ function RunCard({
   t: Theme;
   themeMode: ThemeMode;
   savedDraftPath?: string;
-  appContext?: { appId?: string; dashboardId?: string; dashboardTitle?: string };
+  appContext?: AskAppContext;
   onOpenApp?: (appId: string, dashboardId?: string, draftId?: string) => void;
   onInsertSql?: (sql: string, title?: string, meta?: SqlNotebookDraftMeta) => void;
   onInsertDql?: (payload: InsertDqlPayload) => void;
@@ -3199,7 +3213,7 @@ interface AskRunCardProps {
   t: Theme;
   themeMode: ThemeMode;
   threadId?: string;
-  appContext?: { appId?: string; dashboardId?: string; dashboardTitle?: string };
+  appContext?: AskAppContext;
   selectedArtifactId?: string;
   onOpenArtifact?: (artifactId: string, tab: AskInspectorTab) => void;
   onOpenApp?: (appId: string, dashboardId?: string, draftId?: string) => void;
@@ -3434,7 +3448,7 @@ function AskRunCard(props: AskRunCardProps) {
   const mayAuthorBlocks = hostAllows(hostUiState, 'dataset.author');
   const isAnswer = run.route === 'certified_answer' || run.route === 'semantic_answer' || run.route === 'generated_answer';
   const hasResearchAction = run.nextActions.some((a) => a.route === 'research');
-  const showResearchDeeper = isAnswer && pinnable && !hasResearchAction;
+  const showResearchDeeper = showsResearchDeeper({ isAnswer, pinnable, hasResearchAction, appContext });
   const sourceArtifact = answerDqlArtifactFromRun(run);
   // A certified answer already IS a certified saved query: nothing to save or certify (claims check, V12).
   const canSaveBlock = !certified && mayAuthorBlocks && pinnable && !sourceArtifact?.sourcePath && Boolean(sourceArtifact?.source ?? answerSqlFromRun(run));
@@ -5241,7 +5255,7 @@ function AskInspector({
   artifact: AgentRunArtifact;
   tab: AskInspectorTab;
   t: Theme;
-  appContext?: { appId?: string; dashboardId?: string; dashboardTitle?: string };
+  appContext?: AskAppContext;
   onOpenApp?: (appId: string, dashboardId?: string, draftId?: string) => void;
   onChangeTab: (tab: AskInspectorTab) => void;
   onClose: () => void;
@@ -5576,6 +5590,50 @@ export function appPinDestinationLabel(appName: string, dashboardTitle?: string)
   return dashboardTitle?.trim() ? `${appName} › ${dashboardTitle.trim()}` : appName;
 }
 
+/** Where the App's "Ask AI" panel adds an answer: this page of this App (see `appPageTarget`). */
+export interface AppPageAddTarget {
+  /** The button's words, e.g. "Add to this page". */
+  label: string;
+  /** The App's name, as the confirmation names it. */
+  appName: string;
+  /** The tile the answer was asked from: the new tile goes under it. */
+  afterTileId?: string;
+}
+
+/** The App an answer may be added to, when the panel is opened inside one. */
+export interface AskAppContext {
+  appId?: string;
+  dashboardId?: string;
+  dashboardTitle?: string;
+  pageTarget?: AppPageAddTarget;
+  /** No add button at all (a reader of the App's "Ask AI" panel). */
+  addHidden?: boolean;
+  /**
+   * Offer "Research deeper" on every answer, even one whose server list already
+   * holds a research action (the App's "Ask AI" panel). Unset elsewhere.
+   */
+  offerResearchDeeper?: boolean;
+}
+
+/**
+ * Whether an answer card shows its own "Research deeper" button. Every page but
+ * the App's "Ask AI" panel shows it only when the server offered no research
+ * action; that panel shows it on every answer that can be researched.
+ */
+export function showsResearchDeeper(input: { isAnswer: boolean; pinnable: boolean; hasResearchAction: boolean; appContext?: AskAppContext }): boolean {
+  return input.isAnswer && input.pinnable && (!input.hasResearchAction || input.appContext?.offerResearchDeeper === true);
+}
+
+/**
+ * How an answer's add button behaves: the App picker (every page but the App's
+ * "Ask AI" panel), straight to this page (an author in that panel), or no
+ * button (a reader in that panel).
+ */
+export function addToAppMode(appContext: AskAppContext | undefined): 'picker' | 'this_page' | 'hidden' {
+  if (appContext?.addHidden) return 'hidden';
+  return appContext?.pageTarget && appContext.appId ? 'this_page' : 'picker';
+}
+
 export interface AskAppDestination {
   id: string;
   kind: 'draft' | 'project';
@@ -5621,7 +5679,8 @@ export function askAppDestinations(apps: AppSummary[], drafts: AppStudioBuildDra
  */
 /** Adding an answer to an App is authoring it; under a host, only for people who may (HH-9). */
 function AddToAppButton(props: Parameters<typeof AddToAppMenu>[0]) {
-  return hostAllows(useHostUi(), 'app.author') ? <AddToAppMenu {...props} /> : null;
+  const allowed = hostAllows(useHostUi(), 'app.author');
+  return allowed && addToAppMode(props.appContext) !== 'hidden' ? <AddToAppMenu {...props} /> : null;
 }
 
 function AddToAppMenu({
@@ -5632,7 +5691,7 @@ function AddToAppMenu({
 }: {
   run: AgentRun;
   t: Theme;
-  appContext?: { appId?: string; dashboardId?: string; dashboardTitle?: string };
+  appContext?: AskAppContext;
   onOpenApp?: (appId: string, dashboardId?: string, draftId?: string) => void;
 }) {
   const [open, setOpen] = useState(false);
@@ -5712,6 +5771,9 @@ function AddToAppMenu({
         visualization: runChartConfig(run)?.chart,
         runId: run.id,
         ...(live ? { mode: 'live' as const } : {}),
+        ...(appContext?.pageTarget?.afterTileId && draft.baseApp?.appId === appContext.appId && requestedPageId === appContext.dashboardId
+          ? { afterTileId: appContext.pageTarget.afterTileId }
+          : {}),
       });
     } catch (e) {
       // With a host, an answer whose figures depend on who looks is added as a live tile, never as its text.
@@ -5775,6 +5837,23 @@ function AddToAppMenu({
     } finally {
       setBusy(false);
     }
+  };
+
+  /** The App's "Ask AI" panel: straight to this page's App Studio draft, no picker. */
+  const addToThisPage = async () => {
+    const target = appContext?.pageTarget;
+    if (busy || !target || !appContext?.appId) return;
+    setOpen(false);
+    setLiveInstead(null);
+    setTileName(defaultAppName(run.question));
+    await addToExisting({
+      id: `project:${appContext.appId}`,
+      kind: 'project',
+      appId: appContext.appId,
+      name: target.appName,
+      ...(appContext.dashboardId ? { pageId: appContext.dashboardId } : {}),
+      ...(appContext.dashboardTitle ? { pageTitle: appContext.dashboardTitle } : {}),
+    });
   };
 
   const createAndAdd = async () => {
@@ -5865,10 +5944,22 @@ function AddToAppMenu({
           ) : null}
         </div>
       ) : null}
-      <button type="button" className="dql-hover dql-lift" onClick={openPicker} style={done ? smallButtonStyle(t) : heroAddButtonStyle(t)}>
-        <LayoutDashboard size={13} />
-        {done ? 'Add to another' : 'Add to app'}
-      </button>
+      {addToAppMode(appContext) === 'this_page' && appContext?.pageTarget ? (
+        done ? null : (
+          <button type="button" className="dql-hover dql-lift" disabled={busy} onClick={() => void addToThisPage()} style={heroAddButtonStyle(t)}>
+            {busy ? <Loader2 size={13} style={{ animation: 'dql-agent-run-spin 0.8s linear infinite' }} /> : <LayoutDashboard size={13} />}
+            {appContext.pageTarget.label}
+          </button>
+        )
+      ) : (
+        <button type="button" className="dql-hover dql-lift" onClick={openPicker} style={done ? smallButtonStyle(t) : heroAddButtonStyle(t)}>
+          <LayoutDashboard size={13} />
+          {done ? 'Add to another' : 'Add to app'}
+        </button>
+      )}
+      {appContext?.pageTarget && error && !open ? (
+        <span role="alert" style={{ fontSize: 11, color: t.error, lineHeight: 1.4 }}>{error}</span>
+      ) : null}
       {open ? (
         <>
           <div onClick={closePicker} style={{ position: 'fixed', inset: 0, zIndex: 40 }} />
