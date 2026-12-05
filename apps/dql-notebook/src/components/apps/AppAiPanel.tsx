@@ -101,6 +101,14 @@ export function AppAiPanel({
   const agentThread = usePersistedAgentThreadId(`app:${appId}:${dashboardId}`);
   const [running, setRunning] = useState(false);
   const [autoRun, setAutoRun] = useState<{ text: string; mode: 'ask'; nonce: number; tag?: string } | undefined>(undefined);
+  // "New AI chat" starts an empty thread on screen too, as in the notebook and Block Studio panels; the question
+  // last asked from a starter is not asked again in it.
+  const [chatEpoch, setChatEpoch] = useState(0);
+  const newChat = useCallback(() => {
+    agentThread.resetThreadId();
+    setAutoRun(undefined);
+    setChatEpoch((value) => value + 1);
+  }, [agentThread.resetThreadId]);
   useEffect(() => {
     // A tile question needs no AI; any other question does.
     if (seed?.text && (canType || seed.tileQuestion)) setAutoRun({ text: seed.text, mode: 'ask', nonce: seed.nonce, ...(seed.tileQuestion ? { tag: seed.tileQuestion } : {}) });
@@ -162,7 +170,7 @@ export function AppAiPanel({
       heightResizable
       minResizeHeight={520}
       onClose={onClose}
-      {...(canType ? { onNewChat: agentThread.resetThreadId } : {})}
+      {...(canType ? { onNewChat: newChat } : {})}
       running={running}
       ariaLabel="Ask AI"
       className="dql-app-explain-panel dql-app-assistant-panel"
@@ -189,7 +197,7 @@ export function AppAiPanel({
       {canType || starters.some((starter) => starter.tileQuestion) ? (
         <Suspense fallback={<div style={{ padding: 16, fontSize: 12, color: t.textSecondary }}>Loading Ask AI…</div>}>
           <UnifiedAgentRunPanel
-            key={`${appId}:${dashboardId}`}
+            key={`${appId}:${dashboardId}:${chatEpoch}`}
             themeMode={themeMode}
             title="Ask AI"
             scopeHint={focus.kind === 'tile' ? 'Answers are scoped to this tile, this page and the filters on screen.' : 'Answers are scoped to this page and the filters on screen.'}
