@@ -117,7 +117,7 @@ describe('The App\'s Ask AI panel (wave 4 layer A, both versions)', () => {
     const base = { appId: 'commerce-pilot', appName: 'Commerce pilot', dashboardId: 'overview', dashboardTitle: 'Overview', variables: { region: ['EU'] }, pageRunId: 'app_run_1' };
     expect(appAiWorkspaceContext({ ...base, focus: tile })).toEqual({
       surface: 'apps', appId: 'commerce-pilot', appName: 'Commerce pilot', dashboardId: 'overview', dashboardTitle: 'Overview',
-      dashboardFilters: { region: ['EU'] }, dashboardRunId: 'app_run_1', tileId: 'revenue-by-month',
+      dashboardFilters: { region: ['EU'] }, dashboardRunId: 'app_run_1', appView: 'reader', tileId: 'revenue-by-month',
     });
     expect(appAiWorkspaceContext({ ...base, focus: blockTile })).toMatchObject({ tileId: 'monthly-revenue', blockId: 'monthly_revenue_block' });
     const pageContext = appAiWorkspaceContext({ ...base, focus: page });
@@ -125,6 +125,13 @@ describe('The App\'s Ask AI panel (wave 4 layer A, both versions)', () => {
     expect(pageContext).not.toHaveProperty('blockId');
     // Before the page has run there is no run id to send.
     expect(appAiWorkspaceContext({ ...base, pageRunId: undefined, focus: page })).not.toHaveProperty('dashboardRunId');
+  });
+
+  it('says which view the page question comes from: the reader view, unless the page is open in Build (A2)', () => {
+    const base = { appId: 'commerce-pilot', dashboardId: 'overview', dashboardTitle: 'Overview', variables: {}, pageRunId: 'app_run_1', focus: page };
+    expect(appAiWorkspaceContext(base)).toMatchObject({ appView: 'reader' });
+    expect(appAiWorkspaceContext({ ...base, view: 'reader' })).toMatchObject({ appView: 'reader' });
+    expect(appAiWorkspaceContext({ ...base, view: 'editing' })).toMatchObject({ appView: 'editing' });
   });
 
   it('is closed until the person opens it, then remembers their choice per App and per person', () => {

@@ -156,6 +156,13 @@ export function isRankColumnName(column: string): boolean {
   return nonMeasureColumnRole(column) === 'ordinal';
 }
 
+/** Whether a column's values are numbers (or number strings), from its first eight values that are set. */
+export function isNumericResultColumn(column: string, rows: ReadonlyArray<Record<string, unknown>>): boolean {
+  const sample = rows.slice(0, 8).map((row) => row[column]).filter((value) => value !== null && value !== undefined && value !== '');
+  if (sample.length === 0) return false;
+  return sample.every((value) => typeof value === 'number' || (typeof value === 'string' && value.trim() !== '' && Number.isFinite(Number(value))));
+}
+
 function contractRole(meta: ResultColumnContract | undefined): 'measure' | 'dimension' | undefined {
   if (!meta) return undefined;
   const ref = typeof meta.ref === 'string' ? meta.ref : '';

@@ -2559,6 +2559,7 @@ function AppWorkspaceSurface({
               {...(dashboardDoc.dashboard.metadata.description ? { dashboardDescription: dashboardDoc.dashboard.metadata.description } : {})}
               variables={variables}
               {...(currentPageRunId ? { pageRunId: currentPageRunId } : {})}
+              editing={isEditable}
               focus={aiFocus}
               onFocusPage={() => setAiFocus({ kind: 'page' })}
               seed={askSeed}

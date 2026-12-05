@@ -1612,7 +1612,7 @@ export function DashboardRenderer({
               title="Dashboard AI"
               scopeHint="Scoped to this App dashboard first"
               audience="stakeholder"
-              workspaceContext={{ surface: 'apps', appId, dashboardId: dashboard.id, dashboardTitle: dashboard.metadata.title, dashboardFilters: runVariables, dashboardContext: chatContext, ...(run && !run.partial ? { dashboardRunId: run.runId } : {}) }}
+              workspaceContext={{ surface: 'apps', appId, dashboardId: dashboard.id, dashboardTitle: dashboard.metadata.title, dashboardFilters: runVariables, dashboardContext: chatContext, ...(run && !run.partial ? { dashboardRunId: run.runId } : {}), appView: editable ? 'editing' : 'reader' }}
               initialMode="auto"
               threadId={agentThread.threadId}
               onThreadIdChange={agentThread.onThreadIdChange}

@@ -4,7 +4,8 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { kpiRowsAreAverages, mergeDashboardTileChartConfig, normalizeDashboardChartType, summarizeDashboardKpiResult } from './dashboard-chart-config';
 import { autoLayoutDashboardItems } from './dashboard-layout';
 import { formatDashboardValue } from './dashboard-format';
-import { isRepeatedResultStakeholderTile, prepareStakeholderItems, prepareStoryItems, stakeholderHiddenCounts, stakeholderHiddenNote } from './dashboard-presentation';
+import { isRepeatedResultStakeholderTile, isStakeholderHiddenReviewTile, prepareStakeholderItems, prepareStoryItems, stakeholderHiddenCounts, stakeholderHiddenNote } from './dashboard-presentation';
+import { readerHiddenTiles } from '@zlens/core/apps/reader-view';
 import { CHART_TYPE_OPTIONS } from '../output/ChartOutput';
 
 async function dashboardHelpers() {
@@ -596,6 +597,25 @@ describe('A reader sees a chart of the same numbers from the same data once', ()
     const total = rows(['total'], [{ total: 1234.5 }]);
     const kpiResults = new Map<string, unknown>([['spend', fieldTile(total, 'certified', 'app:block:orders:customers')], ['orders', fieldTile(total, 'certified', 'app:block:orders:customers')]]);
     expect(prepareStakeholderItems(kpis as never, kpiResults as never, 12).map((item) => item.i)).toEqual(['spend', 'orders']);
+  });
+
+  // A2: the server's page answer reads only what the reader sees, by the same rule (`readerHiddenTiles` in core).
+  it('hides, for the server, exactly the tiles this page hides from a reader, and says why', () => {
+    const pin = { i: 'pin', x: 6, y: 9, w: 6, h: 3, aiPin: { id: 'pin_1' }, title: 'Wins per game (AI)', viz: { type: 'table' } };
+    const draft = { i: 'draft', x: 0, y: 12, w: 12, h: 2, text: { markdown: 'Draft ready for review.' }, title: 'Generated section', viz: { type: 'text' }, display: { component: 'NarrativePanel', trustState: 'review_required' } };
+    const page = [...items, pin, draft];
+    const pageResults = new Map<string, unknown>([...results, ['pin', { status: 'ok', tileType: 'aiPin', result: rows(['team', 'wins_per_game'], [{ team: 'A', wins_per_game: 0.9 }, { team: 'B', wins_per_game: 0.8 }]), aiPin: { certification: 'ai_generated', reviewStatus: 'needs_review' } }]]);
+    const base = page.filter((item) => !isStakeholderHiddenReviewTile(item as never));
+    const shown = new Set(prepareStakeholderItems(base as never, pageResults as never, 12).map((item) => item.i));
+    const hidden = readerHiddenTiles({ layout: { items: page } } as never, pageResults as never);
+    expect(Array.from(hidden.keys())).toEqual(page.map((item) => item.i).filter((id) => !shown.has(id)));
+    expect(Object.fromEntries(hidden)).toEqual({ ppg: 'repeat', pin: 'not_certified', draft: 'not_certified' });
+    // A page told in story sections shows every tile but a repeat; a canvas page places every tile itself.
+    const storyShown = new Set(prepareStoryItems(page as never, pageResults as never).map((item) => item.i));
+    const sections = readerHiddenTiles({ layout: { items: page }, sections: [{ id: 'insight' }] } as never, pageResults as never);
+    expect(Array.from(sections.keys())).toEqual(page.map((item) => item.i).filter((id) => !storyShown.has(id)));
+    expect(readerHiddenTiles({ layout: { items: page }, narrative: { presentation: 'canvas' }, canvas: {} } as never, pageResults as never).size).toBe(0);
+    expect(Array.from(readerHiddenTiles({ layout: { items: page }, narrative: { presentation: 'story' } } as never, pageResults as never).keys())).toEqual(Array.from(hidden.keys()));
   });
 });
 
