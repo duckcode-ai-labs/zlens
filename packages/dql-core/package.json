@@ -123,6 +123,10 @@
       "types": "./dist/apps/reader-trust.d.ts",
       "import": "./dist/apps/reader-trust.js"
     },
+    "./apps/reader-view": {
+      "types": "./dist/apps/reader-view.d.ts",
+      "import": "./dist/apps/reader-view.js"
+    },
     "./apps/filter-dates": {
       "types": "./dist/apps/filter-dates.d.ts",
       "import": "./dist/apps/filter-dates.js"

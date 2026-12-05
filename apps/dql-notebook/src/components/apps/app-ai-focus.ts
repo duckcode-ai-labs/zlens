@@ -179,10 +179,16 @@ export function appAiFocusLine(focus: AppAiFocus, pageTitle: string): { lead: st
 /** What a typed question says without an AI provider (owner-approved design, 4 Dec 2026). */
 export const APP_AI_NEEDS_PROVIDER = 'Typed questions need an AI provider. Connect one in Settings → AI.';
 
+/** Which view of the page a question is asked from: what a reader sees, or every tile while editing. */
+export type AppAiPageView = 'reader' | 'editing';
+
 /**
- * The App and page the question is asked from, and the tile when one is in
- * focus. The server reads everything else (the tile's definition, results,
- * source and trust) from the App's files and its own record of the page run.
+ * The App and page the question is asked from, the view it is asked from, and
+ * the tile when one is in focus. The server reads everything else (the tile's
+ * definition, results, source and trust) from the App's files and its own
+ * record of the page run. A question about the whole page reads only the tiles
+ * that view shows; the server takes "editing" only from someone who may edit
+ * this App (fix 3 part A2).
  */
 export function appAiWorkspaceContext(input: {
   appId: string;
@@ -194,6 +200,8 @@ export function appAiWorkspaceContext(input: {
   dashboardDescription?: string;
   variables: Record<string, unknown>;
   pageRunId?: string;
+  /** The view the page is shown in: `editing` in Build, else `reader`. */
+  view?: AppAiPageView;
   focus: AppAiFocus;
 }): Record<string, unknown> {
   return {
@@ -207,6 +215,7 @@ export function appAiWorkspaceContext(input: {
     ...(input.dashboardDescription ? { dashboardDescription: input.dashboardDescription } : {}),
     dashboardFilters: input.variables,
     ...(input.pageRunId ? { dashboardRunId: input.pageRunId } : {}),
+    appView: input.view === 'editing' ? 'editing' : 'reader',
     ...(input.focus.kind === 'tile' ? { tileId: input.focus.tileId } : {}),
     ...(input.focus.kind === 'tile' && input.focus.blockId ? { blockId: input.focus.blockId } : {}),
   };

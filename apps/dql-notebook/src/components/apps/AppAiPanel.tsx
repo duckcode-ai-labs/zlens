@@ -52,6 +52,7 @@ export function AppAiPanel({
   dashboardDescription,
   variables,
   pageRunId,
+  editing = false,
   focus,
   onFocusPage,
   seed,
@@ -76,6 +77,8 @@ export function AppAiPanel({
   variables: Record<string, unknown>;
   /** The whole run of this page on screen, when there is one. */
   pageRunId?: string;
+  /** The page is open in Build: a question about the whole page reads every tile, not only the reader's. */
+  editing?: boolean;
   focus: AppAiFocus;
   /** The focus line's ✕: ask about the whole page. */
   onFocusPage: () => void;
@@ -117,7 +120,8 @@ export function AppAiPanel({
   const line = appAiFocusLine(focus, dashboardTitle);
   const workspaceContext = useMemo(() => appAiWorkspaceContext({
     appId, appName, appDomain, appDescription, dashboardId, dashboardTitle, dashboardDescription, variables, pageRunId, focus,
-  }), [appDescription, appDomain, appId, appName, dashboardDescription, dashboardId, dashboardTitle, focus, pageRunId, variables]);
+    view: editing ? 'editing' : 'reader',
+  }), [appDescription, appDomain, appId, appName, dashboardDescription, dashboardId, dashboardTitle, editing, focus, pageRunId, variables]);
   const selectedObject: AgentRunSelectedObject = focus.kind === 'tile' && focus.blockId
     ? { kind: 'block', id: focus.blockId, title: focus.title }
     : { kind: 'dashboard', id: dashboardId, title: dashboardTitle };

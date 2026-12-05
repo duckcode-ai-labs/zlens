@@ -379,6 +379,7 @@ import { listBlockTemplates } from './block-templates.js';
 import { captureReviewRequiredDraft } from './review-draft-capture.js';
 import { routeAnalysisQuestionInView, scopeAppCopilotRequest } from './app-copilot-scope.js';
 import { answerFromAppView, appViewExecutorResult, asksAboutAppView, buildAppViewTiles, type AppViewContextV1, type AppViewTileV1 } from './app-view-answer.js';
+import { appPageViewFor, readerAppView, readerHiddenTileIds, type AppPageView } from './app-view-reader.js';
 import { focusAppViewOnTile } from './app-tile-scope.js';
 import {
   AppTileQuestionError,
@@ -5773,7 +5774,13 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
      * What "Ask about this App" may read of this run: each data tile's source, reader trust label and the rows it
      * shows (bounded). Run-local memory only, found again by the person who ran it, like chartContexts.
      */
-    appView?: { appName: string; dashboardTitle: string; tiles: AppViewTileV1[] };
+    appView?: {
+      appName: string;
+      dashboardTitle: string;
+      tiles: AppViewTileV1[];
+      /** The tiles the reader view of this run hides (folded repeats, not certified yet): a reader's page question leaves them out (A2). */
+      readerHiddenTileIds?: string[];
+    };
     appId: string;
     dashboardId: string;
     snapshotId: string;
@@ -8315,8 +8322,26 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
    */
   type AskedAppView = { context: AppViewContextV1 } | { unavailable: string; appId: string };
   const appViewByAgentRun = new Map<string, AskedAppView>();
-  const resolveAskedAppView = (request: AgentRunRequest): AskedAppView | undefined => askedAppViewFor(request.workspaceContext);
-  const askedAppViewFor = (workspace: Record<string, unknown> | undefined): AskedAppView | undefined => {
+  /**
+   * Whether the person asking may edit this App, so a page question from Build reads every tile (A2): never a
+   * read-only link; with a host, its own `app.author` rule; without one, the person at this server, who can open Build.
+   */
+  const mayEditApp = async (appId: string): Promise<boolean> => {
+    if (!appId) return false;
+    const principal = currentPrincipal();
+    if (principal?.source === 'link') return false;
+    if (!hostHooks) return true;
+    if (!principal) return !hostHooks.authorize;
+    return (await authorizeHostRequest(hostHooks, principal, { action: 'app.author', resource: { type: 'app', id: appId } })).allow;
+  };
+  const resolveAskedAppView = async (request: AgentRunRequest): Promise<AskedAppView | undefined> => {
+    const workspace = request.workspaceContext;
+    const appId = typeof workspace?.appId === 'string' ? workspace.appId.trim() : '';
+    const view = await appPageViewFor({ claimed: workspace?.appView, principal: currentPrincipal(), mayEdit: () => mayEditApp(appId) });
+    return askedAppViewFor(workspace, view);
+  };
+  /** The page as `view` shows it: a reader's question about the whole page leaves out the tiles the reader view hides. */
+  const askedAppViewFor = (workspace: Record<string, unknown> | undefined, view: AppPageView = 'reader'): AskedAppView | undefined => {
     if (!workspace || workspace.surface !== 'apps') return undefined;
     const appId = typeof workspace.appId === 'string' ? workspace.appId.trim() : '';
     if (!appId) return undefined;
@@ -8341,7 +8366,7 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
     };
     // Asked from one tile (the App's "Ask AI" panel, focus "This tile"): answered from that tile only.
     const focusedTileId = typeof workspace.tileId === 'string' ? workspace.tileId.trim() : '';
-    if (!focusedTileId) return { context };
+    if (!focusedTileId) return { context: view === 'editing' ? context : readerAppView(context, evidence.appView.readerHiddenTileIds, evidence.tileRelations) };
     const focused = focusAppViewOnTile(context, focusedTileId, evidence.tileRelations);
     return 'unavailable' in focused ? { appId, unavailable: focused.unavailable } : focused;
   };
@@ -19679,7 +19704,7 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
         const runId = randomUUID();
         parsed.request.runId = runId;
         // "Ask about this App": the page run the person is looking at, read from this server's own evidence of it.
-        const askedAppView = resolveAskedAppView(parsed.request);
+        const askedAppView = await resolveAskedAppView(parsed.request);
         if (askedAppView) appViewByAgentRun.set(runId, askedAppView);
         // The new answers (both versions): "why did it change" in Ask is answered by the breakdown, inline, with
         // Research's time budget; forecast, unusual, "since when" and pattern questions by their programs
@@ -27331,6 +27356,10 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
             tiles: buildAppViewTiles(
               loaded.dashboard.layout.items as unknown as Parameters<typeof buildAppViewTiles>[0],
               tilesWithFilters as unknown as Parameters<typeof buildAppViewTiles>[1],
+            ),
+            readerHiddenTileIds: readerHiddenTileIds(
+              loaded.dashboard as unknown as Parameters<typeof readerHiddenTileIds>[0],
+              tilesWithFilters as unknown as Parameters<typeof readerHiddenTileIds>[1],
             ),
           },
           expiresAt: Date.now() + 15 * 60_000,

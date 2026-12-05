@@ -1,5 +1,6 @@
 import type { QueryResult } from '../../store/types';
 import { formatDisplayValue, type DisplayColumnMeta } from '@zlens/core/apps/value-format';
+import { isNumericResultColumn } from '@zlens/core/apps/result-measures';
 
 /**
  * Value formatting and column heuristics shared by the dashboard renderer and
@@ -32,10 +33,9 @@ export function formatGenUiLabel(value: string): string {
     .replace(/\b\w/g, (char) => char.toUpperCase());
 }
 
+/** One rule with the reader view and the server (`isNumericResultColumn`). */
 export function isNumericColumn(column: string, rows: QueryResult['rows']): boolean {
-  const sample = rows.slice(0, 8).map((row) => row[column]).filter((value) => value !== null && value !== undefined && value !== '');
-  if (sample.length === 0) return false;
-  return sample.every((value) => typeof value === 'number' || (typeof value === 'string' && value.trim() !== '' && Number.isFinite(Number(value))));
+  return isNumericResultColumn(column, rows);
 }
 
 export function escapeRegExp(value: string): string {
