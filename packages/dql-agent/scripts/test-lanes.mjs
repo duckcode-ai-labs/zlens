@@ -291,7 +291,8 @@ const EXPECTED_TEST_FILES = 227;
 // patterns/scan.test.ts +1: no segment large enough to test).
 // 3202 with the notebook's breakdown and forecast cells, the app for Snowflake only (notebook-cells/analysis-cells.test.ts, +9).
 // 3204 with the "Why did it move?" summary sentence rounded like the panel's figures (datasets/driver-analysis.test.ts +2).
-const EXPECTED_TESTS = 3204;
+// 3206 with a field defined on two models reported once in a breakdown (research/investigation/driver-stage.test.ts +2).
+const EXPECTED_TESTS = 3206;
 // The heavy lane's share of EXPECTED_TESTS (catalog.test.ts 77 + project-state.test.ts 4), pinned so
 // a lane run on its own (CI runs the two lanes as separate steps) is audited as exactly as both together.
 // The ordinary lane's share is the difference: 3123.
