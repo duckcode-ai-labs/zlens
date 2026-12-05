@@ -39,12 +39,23 @@ export const APP_TILE_QUESTION_WORDS: Readonly<Record<AppTileQuestionKind, strin
   next: "What's next?",
 };
 
+/**
+ * What "Why did it change?" compares the latest complete period with: the period before (the default), or the same
+ * period a year earlier. The "Why did it move?" dialog offered both; the panel offers the other one as a follow-up.
+ */
+export type AppTileWhyComparison = 'previous_period' | 'previous_year';
+
 export interface AppTileQuestionRequest {
   kind: AppTileQuestionKind;
   fromTileId: string;
   /** "What's next?": periods ahead, at the tile's own grain (1 unless the typed question named more). */
   horizon?: number;
+  /** "Why did it change?" against the same period a year earlier; absent for the period before. */
+  comparison?: 'previous_year';
 }
+
+/** A question read as one of the tile's own: its kind, and what a forecast or a why asks for beyond it. */
+export type AppTileQuestionAsked = Pick<AppTileQuestionRequest, 'kind' | 'horizon' | 'comparison'>;
 
 const readHorizon = (value: unknown): number | undefined => (
   typeof value === 'number' && Number.isInteger(value) && value >= 1 && value <= FORECAST_TILE_MAX_HORIZON ? value : undefined
@@ -57,17 +68,26 @@ export function readAppTileQuestion(raw: unknown): AppTileQuestionRequest | null
   const kind = typeof record.kind === 'string' && (APP_TILE_QUESTION_KINDS as readonly string[]).includes(record.kind) ? record.kind as AppTileQuestionKind : undefined;
   const fromTileId = typeof record.fromTileId === 'string' ? record.fromTileId.trim() : '';
   if (record.horizon !== undefined && (kind !== 'next' || readHorizon(record.horizon) === undefined)) return null;
+  if (record.comparison !== undefined && (kind !== 'why' || (record.comparison !== 'previous_period' && record.comparison !== 'previous_year'))) return null;
   const horizon = kind === 'next' ? readHorizon(record.horizon) : undefined;
-  return kind && fromTileId ? { kind, fromTileId, ...(horizon && horizon > 1 ? { horizon } : {}) } : null;
+  const comparison = kind === 'why' && record.comparison === 'previous_year' ? 'previous_year' as const : undefined;
+  return kind && fromTileId ? { kind, fromTileId, ...(horizon && horizon > 1 ? { horizon } : {}), ...(comparison ? { comparison } : {}) } : null;
 }
+
+/**
+ * Ask's own words for a comparison with last year (`previousYearRequested` in dql-agent's `analytical-frame.ts`,
+ * which keeps them inline): a typed "why did revenue fall vs last year?" compares with the same period a year earlier.
+ */
+const PREVIOUS_YEAR_WORDS = /\b(last year|previous year|year over year|yoy)\b/i;
 
 /**
  * Which tile question a typed question is, by Ask's own words (`classifyAnalysisQuestion`, `classifySeriesQuestion`),
  * so the panel and Ask never disagree about what "why" or "forecast" means. "Since when" and pattern questions are
- * not tile questions: they go to Ask as typed. A forecast keeps the number of periods it names, at the tile's grain.
+ * not tile questions: they go to Ask as typed. A forecast keeps the number of periods it names, at the tile's grain;
+ * a why that names last year compares with the same period a year earlier.
  */
-export function appTileQuestionKindOf(question: string): { kind: AppTileQuestionKind; horizon?: number } | null {
-  if (classifyAnalysisQuestion(question).kind === 'where_changed') return { kind: 'why' };
+export function appTileQuestionKindOf(question: string): AppTileQuestionAsked | null {
+  if (classifyAnalysisQuestion(question).kind === 'where_changed') return { kind: 'why', ...(PREVIOUS_YEAR_WORDS.test(question) ? { comparison: 'previous_year' as const } : {}) };
   const series = classifySeriesQuestion(question);
   if (series.kind === 'unusual') return { kind: 'unusual' };
   if (series.kind === 'forecast') {
@@ -119,15 +139,39 @@ function tileSeriesShape(item: DashboardGridItem | undefined): TileSeriesShape |
 const humanField = (field: string) => field.replace(/_/g, ' ');
 
 /**
+ * A Dataset built on a semantic model: its source id is `app:semantic:…`, as the manifest builder reads it
+ * (`manifestDatasetSourceKind`). Its operations come from the semantic metric's capabilities (filter, group, trend,
+ * rank), never period comparison, so the driver analysis cannot run on it.
+ */
+export function isSemanticDatasetTile(item: Pick<DashboardGridItem, 'sourceId'> | undefined): boolean {
+  return typeof item?.sourceId === 'string' && item.sourceId.startsWith('app:semantic:');
+}
+
+/**
  * Why this tile cannot answer the question, in plain words, or undefined when it can. The engines give their own
  * reasons for what only the rows can show (too little history, a gap); this covers what the tile's definition shows.
  */
 export function appTileQuestionProblem(item: DashboardGridItem | undefined, kind: AppTileQuestionKind): string | undefined {
   const shape = tileSeriesShape(item);
   if (typeof shape === 'string') return shape;
+  const sourceProblem = appTileSourceProblem(item, kind);
+  if (sourceProblem) return sourceProblem;
   if (kind !== 'why' && shape.others.length) {
     return `This tile splits the line by ${shape.others.map(humanField).join(' and ')}, so there is no single series to ${kind === 'next' ? 'forecast' : 'check'}.`;
   }
+  return undefined;
+}
+
+/**
+ * What the tile's source cannot do, whatever the tile's shape. A semantic model's Dataset offers no period comparison,
+ * so "Why did it change?" cannot run on it (the driver analysis refused it in the old dialog too).
+ */
+export function appTileSourceProblem(item: Pick<DashboardGridItem, 'sourceId'> | undefined, kind: AppTileQuestionKind): string | undefined {
+  if (!isSemanticDatasetTile(item)) return undefined;
+  if (kind === 'why') return 'This tile is built on a semantic model, which does not offer period comparisons, so ZLens cannot split its change by period.';
+  // "What's next?" returns here (and as a starter in the panel, `appTileQuestionsFor`) once a semantic Dataset run
+  // honours the output names a query asks for: today it returns its own column names, so the forecast reads no values.
+  if (kind === 'next') return 'This tile is built on a semantic model, and ZLens cannot forecast one yet.';
   return undefined;
 }
 
@@ -164,6 +208,8 @@ export interface AppTileQuestionEvidence {
   dashboardId: string;
   fromTileId: string;
   kind: AppTileQuestionKind;
+  /** "Why did it change?" against the same period a year earlier; absent for the period before. */
+  comparison?: 'previous_year';
   tileTitle: string;
   /** The tile's own trust, as the reader sees it on the page. */
   trust: { state: 'certified' | 'governed' | 'review' | 'blocked'; label: string; detail?: string } | null;
@@ -198,6 +244,7 @@ export function appTileQuestionEvidence(input: {
     dashboardId: input.dashboardId,
     fromTileId: question.fromTileId,
     kind: question.kind,
+    ...(question.kind === 'why' && question.comparison ? { comparison: question.comparison } : {}),
     tileTitle: input.source?.title ?? question.fromTileId,
     trust: input.trust,
     ...(typeof shape === 'string' ? {} : { timeAlias: shape.timeAlias, measureAlias: shape.measureAlias, grain: shape.grain }),
@@ -322,7 +369,12 @@ function answerResult(input: {
       text: input.text,
       answer: input.text,
       sources: [evidence.tileTitle],
-      appTileQuestion: { kind: evidence.kind, tileId: evidence.fromTileId, tileTitle: evidence.tileTitle, pageRunId: input.pageRunId, probeRunId: input.probeRunId },
+      appTileQuestion: {
+        kind: evidence.kind, tileId: evidence.fromTileId, tileTitle: evidence.tileTitle, pageRunId: input.pageRunId, probeRunId: input.probeRunId,
+        // The panel offers the other comparison as a follow-up, worded for the tile's grain.
+        ...(evidence.kind === 'why' ? { comparison: evidence.comparison ?? 'previous_period' } : {}),
+        ...(evidence.grain ? { grain: evidence.grain } : {}),
+      },
       ...(shownResult ? { result: shownResult } : {}),
       ...(input.analysis ? { analysis: input.analysis } : {}),
     },
@@ -340,6 +392,23 @@ function answerResult(input: {
     evaluations: input.evaluations,
     nextActions: [{ id: 'research-gap', label: 'Research deeper', route: 'research' }],
     telemetry: telemetryFrom(input.startedAt),
+  };
+}
+
+/**
+ * "Why did it change?" for a read-only link, which has no Ask: the answer as the link's own panel shows it, with the
+ * panel's words, label, second line, checks and table. A run's actions (Research deeper) are not sent.
+ */
+export function appTileLinkAnswer(result: AgentRouteExecutorResult): Record<string, unknown> {
+  return {
+    version: 1,
+    route: result.resolvedRoute,
+    status: result.status,
+    trustState: result.trustState,
+    summary: result.summary,
+    ...(result.answer ? { answer: result.answer } : {}),
+    artifacts: result.artifacts,
+    evaluations: result.evaluations,
   };
 }
 

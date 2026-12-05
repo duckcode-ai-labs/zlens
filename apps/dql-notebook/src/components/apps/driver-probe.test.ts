@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { appTileQuestionsFor, driverPeriodLabel, driverProbeFor, explainablePeriod, filtersForNewDriverTile, formatDriverNumber, formatDriverShare } from './driver-probe';
+import { appTileQuestionsFor, driverPeriodLabel, isSemanticDatasetTile, driverProbeFor, explainablePeriod, filtersForNewDriverTile, formatDriverNumber, formatDriverShare } from './driver-probe';
 
 const trend = {
   i: 'trend', x: 0, y: 0, w: 6, h: 4, sourceId: 'ds', viz: { type: 'line' },
@@ -36,6 +36,16 @@ describe('"Why did it move?" probe (RFC 0008 step 7)', () => {
     expect(appTileQuestionsFor(split, tile(rows.map((row) => ({ ...row, region: 'EU' }))))).toEqual(['why']);
     expect(appTileQuestionsFor(trend, tile([]))).toEqual([]);
     expect(appTileQuestionsFor({ ...(trend as object), sourceId: undefined } as never, tile(rows))).toEqual([]);
+  });
+
+  it('offers a semantic model\'s Dataset tile only "Is this unusual?": no starter that can only fail (layer B review)', () => {
+    const rows = [{ order_date_month: '2026-07-01' }, { order_date_month: '2026-08-01' }];
+    const semantic = { ...(trend as object), sourceId: 'app:semantic:commerce:74ff4456be9ecc206456' } as never;
+    expect(isSemanticDatasetTile(semantic)).toBe(true);
+    expect(isSemanticDatasetTile(trend)).toBe(false);
+    expect(appTileQuestionsFor(semantic, tile(rows))).toEqual(['unusual']);
+    const split = { ...(semantic as object), query: { dimensions: [{ field: 'order_date', timeGrain: 'month' }, { field: 'region' }], measures: [{ measure: 'revenue' }] } } as never;
+    expect(appTileQuestionsFor(split, tile(rows.map((row) => ({ ...row, region: 'EU' }))))).toEqual([]);
   });
 
   it('labels periods and numbers for readers', () => {

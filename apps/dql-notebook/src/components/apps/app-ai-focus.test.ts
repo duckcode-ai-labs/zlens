@@ -6,8 +6,10 @@ import {
   appAiPanelMemoryKey,
   appAiStarters,
   appAiWorkspaceContext,
+  appTileAnswerFollowUps,
   appTileQuestionContext,
   appTileQuestionFor,
+  appTileWhyFollowUp,
   readAppAiPanelOpen,
   writeAppAiPanelOpen,
   type AppAiFocus,
@@ -77,6 +79,33 @@ describe('The App\'s Ask AI panel (wave 4 layer A, both versions)', () => {
     expect(appTileQuestionContext('why', 'app_run_2')).toEqual({ tileQuestion: { kind: 'why', runId: 'app_run_2' } });
     // No probe run (the tile cannot run it): the server says why from the page file.
     expect(appTileQuestionContext('next')).toEqual({ tileQuestion: { kind: 'next' } });
+  });
+
+  it('keeps the dialog\'s "same month last year" as one follow-up on a why answer, worded for the tile\'s grain (layer B review)', async () => {
+    const never = () => Promise.reject(new Error('not asked'));
+    // The follow-up's tag names the comparison; a typed why that names last year is read by the server.
+    expect(await appTileQuestionFor({ focus: trendTile, tag: 'why:previous_year', text: 'Compare with the same month last year', analysisAnswers: false, classify: never })).toEqual({ kind: 'why', comparison: 'previous_year' });
+    expect(await appTileQuestionFor({ focus: trendTile, tag: 'why:previous_period', text: 'Compare with the month before', analysisAnswers: false, classify: never })).toEqual({ kind: 'why' });
+    const classify = async () => ({ kind: 'why' as const, comparison: 'previous_year' as const });
+    expect(await appTileQuestionFor({ focus: trendTile, text: 'why did revenue fall vs last year?', analysisAnswers: true, classify })).toEqual({ kind: 'why', comparison: 'previous_year' });
+    expect(appTileQuestionContext('why', 'app_run_3', 'previous_year')).toEqual({ tileQuestion: { kind: 'why', runId: 'app_run_3', comparison: 'previous_year' } });
+    expect(appTileQuestionContext('unusual', 'app_run_4', 'previous_year')).toEqual({ tileQuestion: { kind: 'unusual', runId: 'app_run_4' } });
+
+    expect(appTileWhyFollowUp({ comparison: 'previous_period', grain: 'month' })).toEqual({ id: 'tile-why-previous_year', label: 'Compare with the same month last year', question: 'Compare with the same month last year', tag: 'why:previous_year' });
+    expect(appTileWhyFollowUp({ comparison: 'previous_year', grain: 'month' })?.label).toBe('Compare with the month before');
+    expect(appTileWhyFollowUp({ comparison: 'previous_period', grain: 'quarter' })?.label).toBe('Compare with the same quarter last year');
+    expect(appTileWhyFollowUp({ comparison: 'previous_period', grain: 'week' })?.label).toBe('Compare with the same week last year');
+    // A yearly tile: the year before is the same year last year, so there is nothing else to offer.
+    expect(appTileWhyFollowUp({ comparison: 'previous_period', grain: 'year' })).toBeNull();
+
+    const whyAnswer = (tileId: string, comparison?: string) => ({ artifacts: [{ payload: { appTileQuestion: { kind: 'why', tileId, grain: 'month', ...(comparison ? { comparison } : {}) } } }] });
+    expect(appTileAnswerFollowUps(whyAnswer('revenue-by-month', 'previous_period'), trendTile).map((followUp) => followUp.label)).toEqual(['Compare with the same month last year']);
+    expect(appTileAnswerFollowUps(whyAnswer('revenue-by-month', 'previous_year'), trendTile).map((followUp) => followUp.label)).toEqual(['Compare with the month before']);
+    // Another tile's answer, a tile with no why, the page, and an answer that is not a why: none.
+    expect(appTileAnswerFollowUps(whyAnswer('revenue-by-region'), trendTile)).toEqual([]);
+    expect(appTileAnswerFollowUps(whyAnswer('revenue-by-month'), { ...trendTile, questions: ['unusual'] } as AppAiFocus)).toEqual([]);
+    expect(appTileAnswerFollowUps(whyAnswer('revenue-by-month'), page)).toEqual([]);
+    expect(appTileAnswerFollowUps({ artifacts: [{ payload: { appTileQuestion: { kind: 'unusual', tileId: 'revenue-by-month', grain: 'month' } } }] }, trendTile)).toEqual([]);
   });
 
   it('names what the questions are about', () => {

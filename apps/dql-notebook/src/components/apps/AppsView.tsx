@@ -69,6 +69,7 @@ import { appHeaderTitle, cleanStakeholderCopy, formatBusinessLabel, tidyTitle } 
 import { AiPinsPanel, DraftsPanel, EmptyPanel, NotebookListPanel, PanelCard, SettingsPanel, StatusSeal } from './AppSidePanels';
 import { FollowPageButton } from './FollowPageButton';
 import { AskAboutApp } from './AskAboutApp';
+import { AppLinkWhyPanel } from './AppLinkWhyPanel';
 import { AppAiPanel } from './AppAiPanel';
 import { APP_TILE_OPEN_EVIDENCE_EVENT, APP_TILE_QUESTION_WORDS, appAiPanelMemoryKey, readAppAiPanelOpen, writeAppAiPanelOpen, type AppAiFocus, type AppAiTileFocus, type AppTileQuestionKind, type AppTileQuestionRunner } from './app-ai-focus';
 import { useAnalysisAnswers } from '../agent/advanced-analytics-mode';
@@ -1966,11 +1967,14 @@ function AppWorkspaceSurface({
     onExplainChange(true);
     setAskSeed({ text: APP_TILE_QUESTION_WORDS.why, nonce: Date.now(), tileQuestion: 'why' });
   }, [onExplainChange]);
+  // A read-only link's "⋯ → Why did it change?": the link's own small panel (a link has no Ask), as the dialog was.
+  const [linkWhy, setLinkWhy] = useState<{ focus: AppAiTileFocus; request: number } | null>(null);
+  const handleLinkTileWhy = useCallback((focus: AppAiTileFocus) => setLinkWhy({ focus, request: Date.now() }), []);
   // The page hands over the way to run a tile question's probe as this reader (DashboardRenderer).
   const tileQuestionRunnerRef = useRef<AppTileQuestionRunner | null>(null);
   const registerTileQuestionRunner = useCallback((runner: AppTileQuestionRunner) => { tileQuestionRunnerRef.current = runner; }, []);
   const runTileQuestion = useCallback<AppTileQuestionRunner>(
-    (tileId, kind, horizon) => tileQuestionRunnerRef.current?.(tileId, kind, horizon) ?? Promise.resolve(null),
+    (tileId, kind, horizon, comparison) => tileQuestionRunnerRef.current?.(tileId, kind, horizon, comparison) ?? Promise.resolve(null),
     [],
   );
 
@@ -2020,6 +2024,7 @@ function AppWorkspaceSurface({
     setDashboardRun(null);
     setActiveInvestigation(null);
     setAiFocus({ kind: 'page' });
+    setLinkWhy(null);
   }, [workspaceAppId, dashboardDoc?.dashboard.id]);
   // One panel on an App page: the shell's own AI rail is not opened beside it.
   useEffect(() => { dispatch({ type: 'CLOSE_GLOBAL_AI' }); }, [dispatch]);
@@ -2029,6 +2034,8 @@ function AppWorkspaceSurface({
   const tileAskAvailable = appCopilotAvailable({ readOnlyLink, hasApp: Boolean(workspaceAppId && dashboardDoc), section });
   const copilotVisible = explainOpen && (copilotAvailable || (tileAskAvailable && aiFocus.kind === 'tile'));
   const appAuthor = canWriteApp && !readerOnly && !readOnlyLink;
+  // A read-only link's "Why did it change?" panel, in the same place as the App's panel.
+  const linkWhyVisible = readOnlyLink && Boolean(linkWhy && workspaceAppId && dashboardDoc) && section === 'dashboards';
   const markAction = (status: 'copied' | 'downloaded' | 'ready') => {
     setShareStatus(status);
     if (status !== 'ready') window.setTimeout(() => setShareStatus('idle'), 1800);
@@ -2315,7 +2322,7 @@ function AppWorkspaceSurface({
           </div>
         </div>
 
-        <div className={`dql-app-view-layout ${copilotVisible ? '' : 'no-explain'}`}>
+        <div className={`dql-app-view-layout ${copilotVisible || linkWhyVisible ? '' : 'no-explain'}`}>
           <div className="dql-app-main-column">
             {/* Rendered whenever this page can be filtered at all — not only when
                 it already carries a usable declared filter. Gating on that left
@@ -2476,10 +2483,10 @@ function AppWorkspaceSurface({
                   viewerFilters={viewerFilters}
                   selectedBlockId={selectedBlockId}
                   onBlockFocus={setSelectedBlockId}
-                  {...(tileAskAvailable ? { onAskTile: handleAskTile, onAskTileWhy: handleAskTileWhy } : {})}
+                  {...(tileAskAvailable ? { onAskTile: handleAskTile, onAskTileWhy: handleAskTileWhy } : readOnlyLink ? { onAskTileWhy: handleLinkTileWhy } : {})}
                   {...(copilotAvailable ? { onAskTileQuestion: handleAskTileQuestion } : {})}
                   onTileQuestionRunner={registerTileQuestionRunner}
-                  focusedTileId={copilotVisible && aiFocus.kind === 'tile' ? aiFocus.tileId : null}
+                  focusedTileId={copilotVisible && aiFocus.kind === 'tile' ? aiFocus.tileId : readOnlyLink ? linkWhy?.focus.tileId ?? null : null}
                   onSettledRunProvider={registerSettledRun}
                   onOpenLineageNode={onOpenLineageNode}
                   copilotOpen={explainOpen}
@@ -2547,6 +2554,18 @@ function AppWorkspaceSurface({
               onClose={() => onExplainChange(false)}
               onOpenApp={onOpenApp}
               onHowComputed={(tileId) => window.dispatchEvent(new CustomEvent(APP_TILE_OPEN_EVIDENCE_EVENT, { detail: tileId }))}
+            />
+          ) : linkWhyVisible && linkWhy && workspaceAppId && dashboardDoc ? (
+            <AppLinkWhyPanel
+              themeMode={themeMode}
+              appId={workspaceAppId}
+              dashboardId={dashboardDoc.dashboard.id}
+              dashboardTitle={tidyTitle(dashboardDoc.dashboard.metadata.title) || 'Page'}
+              focus={linkWhy.focus}
+              request={linkWhy.request}
+              {...(currentPageRunId ? { pageRunId: currentPageRunId } : {})}
+              runTileQuestion={runTileQuestion}
+              onClose={() => setLinkWhy(null)}
             />
           ) : null}
         </div>

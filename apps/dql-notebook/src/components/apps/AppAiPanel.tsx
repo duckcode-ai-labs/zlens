@@ -10,6 +10,7 @@ import {
   appAiFocusLine,
   appAiStarters,
   appAiWorkspaceContext,
+  appTileAnswerFollowUps,
   appTileQuestionContext,
   appTileQuestionFor,
   type AppAiFocus,
@@ -136,10 +137,12 @@ export function AppAiPanel({
     });
     if (!asked || focus.kind !== 'tile') return undefined;
     const probeRunId = focus.questions?.includes(asked.kind) && runTileQuestion
-      ? await runTileQuestion(focus.tileId, asked.kind, asked.horizon)
+      ? await runTileQuestion(focus.tileId, asked.kind, asked.horizon, asked.comparison)
       : null;
-    return appTileQuestionContext(asked.kind, probeRunId ?? undefined);
+    return appTileQuestionContext(asked.kind, probeRunId ?? undefined, asked.comparison);
   }, [analysisAnswers, appId, focus, runTileQuestion]);
+  // On a "Why did it change?" answer about the tile in focus: the dialog's other comparison, as one follow-up.
+  const answerFollowUps = useCallback((run: { artifacts?: Array<{ payload?: unknown }> }) => appTileAnswerFollowUps(run, focus), [focus]);
   const noProvider = (
     <div className="dql-app-ai-no-provider" role="note">
       <Sparkles size={13} aria-hidden="true" /> {APP_AI_NEEDS_PROVIDER}
@@ -206,6 +209,7 @@ export function AppAiPanel({
             examplePrompts={[]}
             composerPlaceholder={focus.kind === 'tile' ? `Ask about ${focus.title}…` : `Ask about ${dashboardTitle}…`}
             prepareQuestion={prepareQuestion}
+            answerFollowUps={answerFollowUps}
             {...(canType ? {} : { composerReplacement: noProvider, emptyHint: '' })}
           />
         </Suspense>

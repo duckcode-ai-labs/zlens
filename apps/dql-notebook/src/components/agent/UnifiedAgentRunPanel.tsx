@@ -291,6 +291,12 @@ interface UnifiedAgentRunPanelProps {
   prepareQuestion?: (question: { text: string; tag?: string }) => Promise<Record<string, unknown> | undefined>;
   /** Shown in place of the typed box (the App's "Ask AI" panel with no AI connected). Unset: the typed box. */
   composerReplacement?: React.ReactNode;
+  /**
+   * The host's own follow-up questions on one answer, shown with the server's (the App's "Ask AI" panel: a tile's
+   * "Why did it change?" against the same period last year). A click asks `question`, handing `tag` to
+   * `prepareQuestion`. Unset: as on every other page.
+   */
+  answerFollowUps?: (run: AgentRun) => AgentAnswerFollowUp[];
   onInsertSql?: (sql: string, title?: string, meta?: SqlNotebookDraftMeta) => void;
   /**
    * DQL-first insertion: the whole governed artifact (compiled SQL body + DQL
@@ -415,6 +421,7 @@ export function UnifiedAgentRunPanel({
   offerResearchDeeper,
   prepareQuestion,
   composerReplacement,
+  answerFollowUps,
   onRunningChange,
   answerFirstCards = false,
   insertDqlActionLabel,
@@ -1233,6 +1240,14 @@ export function UnifiedAgentRunPanel({
     requestAnimationFrame(() => inputRef.current?.focus());
   };
 
+  // The host's own follow-ups on one answer (`answerFollowUps`); none where the host sets none.
+  const hostFollowUpProps = (run: AgentRun): Pick<AskRunCardProps, 'hostFollowUps' | 'onHostFollowUp'> => {
+    const followUps = hostAnswerFollowUps(answerFollowUps, run);
+    return followUps.length
+      ? { hostFollowUps: followUps, onHostFollowUp: (followUp) => void submit(followUp.question, 'ask', undefined, undefined, undefined, undefined, followUp.tag) }
+      : {};
+  };
+
   // ── Ask redesign helpers ──────────────────────────────────────────────────
   // Open the inspector on an artifact chip. Picks a sensible starting tab.
   const openInspector = useCallback((runId: string, artifactId: string, tab: AskInspectorTab = 'trust') => {
@@ -1401,6 +1416,7 @@ export function UnifiedAgentRunPanel({
                   onNextAction={(action) => handleNextAction(item.run, action)}
                   onRepairedRun={adoptRepairedRun}
                   savedDraftPath={savedDrafts[item.run.id]}
+                  {...hostFollowUpProps(item.run)}
                 />
               ))}
 
@@ -1574,6 +1590,7 @@ export function UnifiedAgentRunPanel({
             onNextAction={(action) => handleNextAction(item.run, action)}
             onRepairedRun={adoptRepairedRun}
             savedDraftPath={savedDrafts[item.run.id]}
+            {...hostFollowUpProps(item.run)}
           />
         ) : (
           <RunCard
@@ -3250,6 +3267,23 @@ interface AskRunCardProps {
   onRepairedRun: (sourceRunId: string, repairedRun: AgentRun) => void;
   /** Where this answer was saved from here, if it was: the answer then says "Saved as a draft. Review it". */
   savedDraftPath?: string;
+  /** The host's own follow-up questions on this answer (`answerFollowUps`), shown with the server's. */
+  hostFollowUps?: AgentAnswerFollowUp[];
+  onHostFollowUp?: (followUp: AgentAnswerFollowUp) => void;
+}
+
+/** The host's own follow-ups on one answer: none on every page that sets no `answerFollowUps`. */
+export function hostAnswerFollowUps(answerFollowUps: ((run: AgentRun) => AgentAnswerFollowUp[]) | undefined, run: AgentRun): AgentAnswerFollowUp[] {
+  return answerFollowUps?.(run) ?? [];
+}
+
+/** A follow-up question a host offers on one answer (`answerFollowUps`). */
+export interface AgentAnswerFollowUp {
+  id: string;
+  label: string;
+  question: string;
+  /** Handed to the host's `prepareQuestion` with the question. */
+  tag?: string;
 }
 
 /**
@@ -3379,6 +3413,8 @@ function AskRunCard(props: AskRunCardProps) {
   onNextAction,
   onRepairedRun,
   savedDraftPath,
+  hostFollowUps: offeredHostFollowUps,
+  onHostFollowUp,
   } = props;
   const { dispatch } = useNotebook();
   const hostUiState = useHostUi();
@@ -3429,6 +3465,7 @@ function AskRunCard(props: AskRunCardProps) {
   const analysis = cancelled || blocked ? undefined : runAnalysisOf(run);
   // The follow-ups the server offers on an answered number (the new answers, both versions).
   const analysisFollowUps = cancelled || blocked ? [] : analysisFollowUpsOf(run);
+  const hostFollowUps = cancelled || blocked || !onHostFollowUp ? [] : offeredHostFollowUps ?? [];
   const outcomeLabel = cancelled
     ? 'Stopped by user'
     : blocked
@@ -3634,10 +3671,13 @@ function AskRunCard(props: AskRunCardProps) {
       ) : null}
 
       {/* The new answers (both versions): the questions this number invites, offered by the server. */}
-      {analysisFollowUps.length ? (
+      {analysisFollowUps.length || hostFollowUps.length ? (
         <div role="group" aria-label="Follow-up questions" data-testid="ask-analysis-follow-ups" style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
           {analysisFollowUps.map((action) => (
             <button key={action.id} type="button" className="dql-hover dql-lift" onClick={() => onNextAction(action)} style={suggestionChipStyle(t)}>{action.label}</button>
+          ))}
+          {hostFollowUps.map((followUp) => (
+            <button key={`host:${followUp.id}`} type="button" className="dql-hover dql-lift" onClick={() => onHostFollowUp?.(followUp)} style={suggestionChipStyle(t)}>{followUp.label}</button>
           ))}
         </div>
       ) : null}

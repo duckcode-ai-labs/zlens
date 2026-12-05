@@ -3382,7 +3382,7 @@ export interface DashboardRunOptions {
    * The App's "Ask AI" panel: one tile question ("Why did it change?" with `driverProbe`, "Is this unusual?",
    * "What's next?"), run as this reader with this page's filters; the run's id is then asked about. Changes nothing.
    */
-  tileQuestion?: { kind: 'why' | 'unusual' | 'next'; fromTileId: string; horizon?: number };
+  tileQuestion?: { kind: 'why' | 'unusual' | 'next'; fromTileId: string; horizon?: number; comparison?: 'previous_year' };
   /**
    * A viewer's own "Filter by…" choices: session-only, never saved to the
    * page. The server re-proves each named tile can take the column.
@@ -9547,12 +9547,24 @@ export const api = {
    * Which tile question a question typed in the App's "Ask AI" panel is, by Ask's own words; null for any other
    * question. Reads no data.
    */
-  async appTileQuestionKind(appId: string, question: string): Promise<{ kind: 'why' | 'unusual' | 'next'; horizon?: number } | null> {
-    const response = await request<{ question: { kind: 'why' | 'unusual' | 'next'; horizon?: number } | null }>(
+  async appTileQuestionKind(appId: string, question: string): Promise<{ kind: 'why' | 'unusual' | 'next'; horizon?: number; comparison?: 'previous_year' } | null> {
+    const response = await request<{ question: { kind: 'why' | 'unusual' | 'next'; horizon?: number; comparison?: 'previous_year' } | null }>(
       `/api/apps/${encodeURIComponent(appId)}/tile-question-kind`,
       { method: 'POST', body: JSON.stringify({ question }) },
     );
     return response.question ?? null;
+  },
+
+  /**
+   * A read-only link's "Why did it change?" (the link has no Ask): the answer to the tile's driver probe run, read
+   * from this reader's own runs, as the App panel would show it.
+   */
+  async appTileAnswer(appId: string, dashboardId: string, input: { tileId: string; pageRunId?: string; probeRunId?: string; comparison?: 'previous_year' }): Promise<AgentRun> {
+    const response = await request<{ answer: AgentRun }>(
+      `/api/apps/${encodeURIComponent(appId)}/dashboards/${encodeURIComponent(dashboardId)}/tile-answer`,
+      { method: 'POST', body: JSON.stringify(input) },
+    );
+    return response.answer;
   },
 
   async runAppBuildPreview(

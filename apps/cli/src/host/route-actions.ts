@@ -149,8 +149,10 @@ function actionFor(method: string, path: string): DqlAction {
     if (!read && /^\/api\/apps\/[^/]+\/ask$/.test(path)) return 'ask';
     // Following a page is reading it (HH-16): the person's own state, not the App's.
     if (/^\/api\/apps\/[^/]+\/follow$/.test(path)) return 'app.view';
-    // Running a page, and its story drawn from that run, are reading it.
-    if (read || /^\/api\/apps\/[^/]+\/dashboards\/[^/]+\/(run|story)$/.test(path)) return 'app.view';
+    // Running a page, and its story drawn from that run, are reading it. So are the App panel's tile questions: which
+    // one a typed question is (Ask's words, no data) and a read-only link's "Why did it change?" answer, read from the
+    // reader's own page run.
+    if (read || /^\/api\/apps\/[^/]+\/dashboards\/[^/]+\/(run|story|tile-answer)$/.test(path) || /^\/api\/apps\/[^/]+\/tile-question-kind$/.test(path)) return 'app.view';
     return 'app.author';
   }
   // Build this page writes a new App from an import's report pages (Migration v1, M1): building an App.

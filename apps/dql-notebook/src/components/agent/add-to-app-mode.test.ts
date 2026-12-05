@@ -4,10 +4,11 @@ import type * as UnifiedAgentRunPanelModule from './UnifiedAgentRunPanel';
 let addToAppMode: typeof UnifiedAgentRunPanelModule.addToAppMode;
 let showsResearchDeeper: typeof UnifiedAgentRunPanelModule.showsResearchDeeper;
 let preparesQuestion: typeof UnifiedAgentRunPanelModule.preparesQuestion;
+let hostAnswerFollowUps: typeof UnifiedAgentRunPanelModule.hostAnswerFollowUps;
 
 beforeAll(async () => {
   vi.stubGlobal('window', { location: { origin: 'http://localhost' } });
-  ({ addToAppMode, showsResearchDeeper, preparesQuestion } = await import('./UnifiedAgentRunPanel'));
+  ({ addToAppMode, showsResearchDeeper, preparesQuestion, hostAnswerFollowUps } = await import('./UnifiedAgentRunPanel'));
 });
 
 describe('An answer\'s add button (the App\'s Ask AI panel, wave 4 layer A)', () => {
@@ -56,5 +57,14 @@ describe('An answer\'s add button (the App\'s Ask AI panel, wave 4 layer A)', ()
     expect(preparesQuestion({ hasPrepare: true, clarificationSourceQuestion: 'Why did it change?', selectedEvidenceId: 'e1' })).toBe(false);
     expect(preparesQuestion({ hasPrepare: true, researchSourceRun: { id: 'run-1' } })).toBe(false);
     expect(preparesQuestion({ hasPrepare: true, selectedResultBinding: { runId: 'run-1' } })).toBe(false);
+  });
+
+  it('shows a host\'s own follow-ups only where the host sets them (layer B review)', () => {
+    const run = { id: 'run-1', artifacts: [] } as unknown as Parameters<typeof hostAnswerFollowUps>[1];
+    // Ask, the notebook, Block Studio and the shell rail set no `answerFollowUps`: their answers show none of these.
+    expect(hostAnswerFollowUps(undefined, run)).toEqual([]);
+    // The App's "Ask AI" panel: a "Why did it change?" answer's other comparison.
+    const lastYear = { id: 'tile-why-previous_year', label: 'Compare with the same month last year', question: 'Compare with the same month last year', tag: 'why:previous_year' };
+    expect(hostAnswerFollowUps(() => [lastYear], run)).toEqual([lastYear]);
   });
 });

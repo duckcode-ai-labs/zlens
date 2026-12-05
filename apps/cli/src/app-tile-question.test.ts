@@ -2,12 +2,15 @@ import { describe, expect, it } from 'vitest';
 import { checkTileUnusual, foldForecastTile, type DriverAnalysisV1, type ForecastTilePlan } from '@zlens/agent';
 import { ANALYSIS_LINES, tileQueryOutputAliases, type DashboardDocument, type DashboardGridItem, type TileQuery } from '@zlens/core';
 import {
+  appTileLinkAnswer,
   appTileNextProbeItem,
   appTileQuestionEvidence,
   appTileQuestionKindOf,
   appTileQuestionProblem,
   appTileQuestionResult,
+  appTileSourceProblem,
   couldNotAnswer,
+  isSemanticDatasetTile,
   readAppTileQuestion,
   type AppTileQuestionEvidence,
 } from './app-tile-question.js';
@@ -175,6 +178,57 @@ describe('The App panel\'s tile questions (wave 4, layer B, both versions)', () 
       .toBe('The forecast could not say what its test proves, so it is not shown.');
     expect(couldNotAnswer('Revenue by month', 'the series has no values')).toBe('“Revenue by month” could not answer this: the series has no values.');
     expect(couldNotAnswer('Revenue by month', '  ')).toBe('“Revenue by month” could not answer this.');
+  });
+
+  it('compares with the same period last year when asked, with the same labels and checks', () => {
+    // Ask's own words for last year (analytical-frame.ts); a why without them compares with the period before.
+    expect(appTileQuestionKindOf('Why did revenue fall vs last year?')).toEqual({ kind: 'why', comparison: 'previous_year' });
+    expect(appTileQuestionKindOf('Why did revenue drop year over year?')).toEqual({ kind: 'why', comparison: 'previous_year' });
+    expect(appTileQuestionKindOf('Why did revenue fall last month?')).toEqual({ kind: 'why' });
+    expect(readAppTileQuestion({ kind: 'why', fromTileId: 'revenue-by-month', comparison: 'previous_year' })).toEqual({ kind: 'why', fromTileId: 'revenue-by-month', comparison: 'previous_year' });
+    expect(readAppTileQuestion({ kind: 'why', fromTileId: 'revenue-by-month', comparison: 'previous_period' })).toEqual({ kind: 'why', fromTileId: 'revenue-by-month' });
+    expect(readAppTileQuestion({ kind: 'unusual', fromTileId: 'revenue-by-month', comparison: 'previous_year' })).toBeNull();
+    expect(readAppTileQuestion({ kind: 'why', fromTileId: 'revenue-by-month', comparison: 'last_week' })).toBeNull();
+
+    // November 2026 against November 2025: both totals are the tile's own figures on screen.
+    const nov2025 = Number(rows.find((row) => row[timeAlias] === '2025-11-01')![measureAlias]);
+    const yearAgo = {
+      ...driver,
+      periods: { current: driver.periods.current, prior: { start: '2025-11-01T00:00:00.000Z', end: '2025-12-01T00:00:00.000Z' } },
+      headline: { ...driver.headline, prior: String(nov2025) },
+    } as DriverAnalysisV1;
+    const asked = appTileQuestionEvidence({
+      appId: 'commerce-pilot', dashboardId: 'overview', question: { kind: 'why', fromTileId: 'revenue-by-month', comparison: 'previous_year' }, source: revenueByMonth,
+      tiles: [{ tileId: 'revenue-by-month::why', status: 'ok', driver: yearAgo }], trust: certified, now: today.getTime(),
+    });
+    expect(asked.comparison).toBe('previous_year');
+    const result = answer({ evidence: asked });
+    expect(result.trustState).toBe('certified');
+    expect(result.answer).toContain('Nov 2026 compared with Nov 2025.');
+    expect(analysisOf(result)).toMatchObject({ trust: 'certified', line: { id: 'exact_breakdown', words: ANALYSIS_LINES.exact_breakdown.words } });
+    const askedOf = (answered: ReturnType<typeof answer>) => (answered.artifacts?.[0]?.payload as { appTileQuestion?: Record<string, unknown> }).appTileQuestion;
+    expect(askedOf(result)).toMatchObject({ kind: 'why', tileId: 'revenue-by-month', comparison: 'previous_year', grain: 'month' });
+    // The period before is the default, and the answer says which it compared with.
+    expect(askedOf(answer({ evidence: evidence('why', [{ tileId: 'revenue-by-month::why', status: 'ok', driver }]) }))).toMatchObject({ comparison: 'previous_period', grain: 'month' });
+  });
+
+  it('offers nothing a semantic model\'s Dataset can only fail, and says why plainly', () => {
+    const semantic = { ...revenueByMonth, i: 'semantic-margin-by-month', title: 'Semantic margin by month', sourceId: 'app:semantic:commerce:74ff4456be9ecc206456' } as DashboardGridItem;
+    expect(isSemanticDatasetTile(semantic)).toBe(true);
+    expect(isSemanticDatasetTile(revenueByMonth)).toBe(false);
+    expect(appTileQuestionProblem(semantic, 'why')).toBe('This tile is built on a semantic model, which does not offer period comparisons, so ZLens cannot split its change by period.');
+    expect(appTileQuestionProblem(semantic, 'next')).toBe('This tile is built on a semantic model, and ZLens cannot forecast one yet.');
+    expect(appTileQuestionProblem(semantic, 'unusual')).toBeUndefined();
+    expect(appTileSourceProblem(revenueByMonth, 'why')).toBeUndefined();
+    expect(() => appTileNextProbeItem({ ...page, layout: { ...page.layout, items: [semantic] } } as DashboardDocument, semantic.i)).toThrow(/cannot forecast one yet/);
+  });
+
+  it('gives a read-only link the why answer itself, with no action that needs Ask', () => {
+    const result = answer({ evidence: evidence('why', [{ tileId: 'revenue-by-month::why', status: 'ok', driver }]) });
+    const link = appTileLinkAnswer(result);
+    expect(link).toMatchObject({ route: 'certified_answer', status: 'completed', trustState: 'certified', answer: result.answer, evaluations: result.evaluations });
+    expect(link).not.toHaveProperty('nextActions');
+    expect(JSON.stringify(link)).not.toContain('Research deeper');
   });
 
   it('says what went wrong when the probe did not run, and never answers from another tile', () => {

@@ -465,17 +465,18 @@ export function DashboardRenderer({
   // with the page's filters and selected marks, like "Why did it move?" did. No runScope: the probe must not
   // supersede the page's own run. "Why did it change?" explains what is on screen: this tile's drill path narrows
   // both periods. Resolves to the probe run's id, or null when the tile cannot run it (the server then says why).
-  const runTileQuestion = useCallback<AppTileQuestionRunner>(async (tileId, kind, horizon) => {
+  const runTileQuestion = useCallback<AppTileQuestionRunner>(async (tileId, kind, horizon, comparison) => {
     const item = dashboard.layout.items.find((candidate) => candidate.i === tileId);
     if (!item) return null;
     let options: DashboardRunOptions;
     if (kind === 'why') {
-      const definition = driverProbeFor(item, tileResults.get(tileId));
+      // The period before, or the same period a year earlier: the dialog's "Compare with" choice.
+      const definition = driverProbeFor(item, tileResults.get(tileId), comparison ?? 'previous_period');
       if (!definition) return null;
       const drilled = drillFilters(effectiveHierarchyDrills.find((drill) => drill.tileId === tileId)?.steps)
         .map((filter) => ({ field: filter.field, op: filter.op as 'eq' | 'in', values: (filter.values ?? []) as Array<string | number | boolean> }));
       const driver = drilled.length ? { ...definition, filters: [...(definition.filters ?? []), ...drilled] } : definition;
-      options = { driverProbe: { fromTileId: tileId, driver }, tileQuestion: { kind, fromTileId: tileId } };
+      options = { driverProbe: { fromTileId: tileId, driver }, tileQuestion: { kind, fromTileId: tileId, ...(comparison ? { comparison } : {}) } };
     } else {
       options = { tileQuestion: { kind, fromTileId: tileId, ...(horizon && horizon > 1 ? { horizon } : {}) } };
     }
@@ -2047,7 +2048,7 @@ function DashboardTile({
             <div className="dql-tile-menu" role="menu" onMouseLeave={() => setTileMenuOpen(false)}>
               {canInspect ? <button type="button" role="menuitem" onClick={() => openEvidence('how')}><ShieldCheck size={14} /> How this was computed</button> : null}
               {canInspect && (item.query || blockId) ? <button type="button" role="menuitem" onClick={() => openEvidence('dql')}><Code2 size={14} /> View DQL</button> : null}
-              {onExplainChange && tile && driverProbeFor(item, tile) ? <button type="button" role="menuitem" onClick={() => { setTileMenuOpen(false); onExplainChange(item, tile); }}><Activity size={14} /> Why did it change?</button> : null}
+              {onExplainChange && tile && appTileQuestionsFor(item, tile).includes('why') ? <button type="button" role="menuitem" onClick={() => { setTileMenuOpen(false); onExplainChange(item, tile); }}><Activity size={14} /> Why did it change?</button> : null}
               {canOpenNotebook && tile ? <button type="button" role="menuitem" onClick={() => { setTileMenuOpen(false); onOpenNotebook?.(tile); }}><FileText size={14} /> Open in notebook</button> : null}
               {viewerVizChoices.length ? <><hr /><small className="dql-tile-menu-label">Show as</small>{viewerVizChoices.map((option) => <button key={option.value} type="button" role="menuitemradio" aria-checked={activeChart === option.value} className={activeChart === option.value ? 'on' : ''} onClick={() => { setTileMenuOpen(false); switchGeneratedViz(option.value); }}>{option.label}</button>)}</> : null}
               {onExport && tileResult ? <><hr />{(['csv', 'json', 'xlsx'] as const).map((format) => <button key={format} type="button" role="menuitem" onClick={() => { setTileMenuOpen(false); setExportNote(null); void onExport(format).catch((cause: unknown) => setExportNote(cause instanceof Error ? cause.message : String(cause))); }}><Download size={14} /> Download {EXPORT_LABELS[format]}</button>)}</> : null}

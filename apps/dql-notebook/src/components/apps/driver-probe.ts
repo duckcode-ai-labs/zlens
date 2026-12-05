@@ -41,14 +41,28 @@ export function driverProbeFor(
 }
 
 /**
+ * A Dataset built on a semantic model: its source id is `app:semantic:…`, as the manifest builder reads it. Its
+ * operations come from the semantic metric's capabilities (filter, group, trend, rank), never period comparison.
+ */
+export function isSemanticDatasetTile(item: Pick<LayoutItem, 'sourceId'>): boolean {
+  return typeof item.sourceId === 'string' && item.sourceId.startsWith('app:semantic:');
+}
+
+/**
  * The tile questions a tile can answer in the App's "Ask AI" panel (wave 4, layer B): "Why did it change?" wherever
  * the driver analysis can run, and "Is this unusual?" and "What's next?" only on a single line (the tile's date and
  * no other split). The server checks the tile's definition again before anything runs.
+ *
+ * A tile on a semantic model's Dataset gets only "Is this unusual?": no starter that can only fail. "Why did it
+ * change?" needs a period comparison, which a semantic Dataset does not offer. "What's next?" returns here once the
+ * semantic run honours the output names a query asks for (today it returns its own, so the forecast reads no values).
  */
 export function appTileQuestionsFor(item: LayoutItem, tile: RunTile | undefined): Array<'why' | 'unusual' | 'next'> {
   if (!driverProbeFor(item, tile)) return [];
   const query = item.query as Parameters<typeof tileQueryOutputAliases>[0];
-  return query.dimensions.length === 1 ? ['why', 'unusual', 'next'] : ['why'];
+  const singleLine = query.dimensions.length === 1;
+  if (isSemanticDatasetTile(item)) return singleLine ? ['unusual'] : [];
+  return singleLine ? ['why', 'unusual', 'next'] : ['why'];
 }
 
 /**

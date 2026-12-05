@@ -386,6 +386,8 @@ import {
   appTileQuestionEvidence,
   appTileQuestionProblem,
   appTileQuestionReply,
+  appTileSourceProblem,
+  appTileLinkAnswer,
   appTileQuestionResult,
   readAppTileQuestion,
   type AppTileQuestionEvidence,
@@ -8295,8 +8297,8 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
    */
   type AskedAppView = { context: AppViewContextV1 } | { unavailable: string; appId: string };
   const appViewByAgentRun = new Map<string, AskedAppView>();
-  const resolveAskedAppView = (request: AgentRunRequest): AskedAppView | undefined => {
-    const workspace = request.workspaceContext;
+  const resolveAskedAppView = (request: AgentRunRequest): AskedAppView | undefined => askedAppViewFor(request.workspaceContext);
+  const askedAppViewFor = (workspace: Record<string, unknown> | undefined): AskedAppView | undefined => {
     if (!workspace || workspace.surface !== 'apps') return undefined;
     const appId = typeof workspace.appId === 'string' ? workspace.appId.trim() : '';
     if (!appId) return undefined;
@@ -8338,10 +8340,11 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
     if (!raw) return undefined;
     const startedAt = Date.now();
     const kind = raw.kind === 'why' || raw.kind === 'unusual' || raw.kind === 'next' ? raw.kind : undefined;
+    const comparison = kind === 'why' && raw.comparison === 'previous_year' ? 'previous_year' : undefined;
     const tileId = typeof workspace.tileId === 'string' ? workspace.tileId.trim() : '';
     if (!kind || !tileId) return appTileQuestionReply('This question is asked from one tile. Choose a tile’s “Ask” and ask again.', startedAt);
     if (kind !== 'why' && !analysisAnswers) return appTileQuestionReply('This question is not available here.', startedAt);
-    if ('unavailable' in asked) return appTileQuestionReply(`Ask can't see this page's current results: ${asked.unavailable}. Refresh the page, then ask again.`, startedAt);
+    if ('unavailable' in asked) return appTileQuestionReply(`This page's current results are not available: ${asked.unavailable}. Refresh the page, then ask again.`, startedAt);
     const probeRunId = typeof raw.runId === 'string' ? raw.runId.trim() : '';
     if (!probeRunId) {
       const page = loadAppDashboard(projectRoot, asked.context.appId, asked.context.dashboardId)?.dashboard;
@@ -8350,7 +8353,7 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
     }
     const evidence = appTileQuestionByRun.get(probeRunId);
     if (!evidence || evidence.expiresAt < Date.now() || evidence.appId !== asked.context.appId || evidence.dashboardId !== asked.context.dashboardId
-      || evidence.fromTileId !== tileId || evidence.kind !== kind) {
+      || evidence.fromTileId !== tileId || evidence.kind !== kind || evidence.comparison !== comparison) {
       return appTileQuestionReply('This tile’s figures for the question are no longer available. Ask again from the tile.', startedAt);
     }
     return appTileQuestionResult({
@@ -23926,6 +23929,42 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
       return;
     }
 
+    // A read-only link's "Why did it change?" (wave 4, layer B). A link has no Ask: its own panel runs the tile's
+    // driver probe as the link's page run (`tileQuestion`, why only) and reads the answer here, the same answer the
+    // App's panel gives (`answerAppTileQuestion`), from this reader's own runs only. Nothing else is asked here.
+    const tileAnswerMatch = req.method === 'POST' ? path.match(/^\/api\/apps\/([^/]+)\/dashboards\/([^/]+)\/tile-answer$/) : null;
+    if (tileAnswerMatch) {
+      const reply = (status: number, body: Record<string, unknown>) => {
+        res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(serializeJSON(body));
+      };
+      try {
+        const body = await readJSON(req).catch(() => ({})) as Record<string, unknown>;
+        const text = (value: unknown) => (typeof value === 'string' ? value.trim().slice(0, 200) : '');
+        const tileId = text(body.tileId);
+        const pageRunId = text(body.pageRunId);
+        const probeRunId = text(body.probeRunId);
+        if (!tileId) {
+          reply(400, { error: 'tileId is required.' });
+          return;
+        }
+        const workspace: Record<string, unknown> = {
+          surface: 'apps',
+          appId: decodeURIComponent(tileAnswerMatch[1]!),
+          dashboardId: decodeURIComponent(tileAnswerMatch[2]!),
+          ...(pageRunId ? { dashboardRunId: pageRunId } : {}),
+          tileId,
+          tileQuestion: { kind: 'why', ...(probeRunId ? { runId: probeRunId } : {}), ...(body.comparison === 'previous_year' ? { comparison: 'previous_year' } : {}) },
+        };
+        const asked = askedAppViewFor(workspace)!;
+        const result = answerAppTileQuestion(`tile-answer-${randomUUID()}`, asked, workspace)!;
+        reply(200, { answer: appTileLinkAnswer(result) });
+      } catch (error) {
+        reply(400, { error: error instanceof Error ? error.message : String(error) });
+      }
+      return;
+    }
+
     // A page run, or one tile of a published page run for a file (HH-17 exports:
     // `destination: 'export'`, so a host's export rules apply to what the file holds).
     const appDashExport = path.match(/^\/api\/(apps)\/([^/]+)\/dashboards\/([^/]+)\/export$/);
@@ -24021,16 +24060,25 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
           tileQuestion = readAppTileQuestion(probeBody.tileQuestion);
           if (!tileQuestion) throw new DashboardRunRequestError('tileQuestion must name a tile and one of why, unusual or next.');
           if (tileQuestion.kind !== 'why' && !analysisAnswers) throw new DashboardRunRequestError('This question is not available here.');
+          // A read-only link has no Ask: of the tile questions it gets only "Why did it change?", as it had "Why did
+          // it move?" (the link's own panel reads the answer from `tile-answer`).
+          if (currentPrincipal()?.source === 'link' && tileQuestion.kind !== 'why') throw new DashboardRunRequestError('A shared link can ask only “Why did it change?”.');
           if (probeBody.exploreProbe !== undefined || probeBody.fullRun || probeBody.visibleTileIds || probeBody.affectedTileIds || probeBody.datasetDrills) {
             throw new DashboardRunRequestError('A tile question runs on its own; it cannot be combined with other scheduling bounds.');
           }
+          // "Why did it change?" runs wherever the driver probe can (as "Why did it move?" did), except on a source that
+          // offers no period comparison; the other two need a single dated series from the tile's definition.
+          const questionTile = loaded.dashboard.layout.items.find((item) => item.i === tileQuestion!.fromTileId);
+          const problem = tileQuestion.kind === 'why' ? appTileSourceProblem(questionTile, 'why') : appTileQuestionProblem(questionTile, tileQuestion.kind);
+          if (problem) throw new DashboardRunRequestError(problem);
           if (tileQuestion.kind === 'why') {
-            const driverProbe = probeBody.driverProbe as { fromTileId?: unknown } | undefined;
+            const driverProbe = probeBody.driverProbe as { fromTileId?: unknown; driver?: { comparison?: unknown } } | undefined;
             if (!driverProbe || driverProbe.fromTileId !== tileQuestion.fromTileId) throw new DashboardRunRequestError('"Why did it change?" runs the driver probe of the same tile.');
+            if ((driverProbe.driver?.comparison ?? 'previous_period') !== (tileQuestion.comparison ?? 'previous_period')) {
+              throw new DashboardRunRequestError('"Why did it change?" compares the periods its driver probe compares.');
+            }
           } else {
             if (probeBody.driverProbe !== undefined) throw new DashboardRunRequestError('A tile question runs on its own; it cannot be combined with other scheduling bounds.');
-            const problem = appTileQuestionProblem(loaded.dashboard.layout.items.find((item) => item.i === tileQuestion!.fromTileId), tileQuestion.kind);
-            if (problem) throw new DashboardRunRequestError(problem);
             if (tileQuestion.kind === 'next') {
               let probe: DashboardGridItem;
               try {
