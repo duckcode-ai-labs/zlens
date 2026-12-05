@@ -19,6 +19,24 @@ licensed under the SIL Open Font License, Version 1.1.
 Code text uses JetBrains Mono only where the computer already has it, else the
 system's monospace face; ZLens does not ship that font.
 
+## Compiled code
+
+**Microsoft XPress9 decoder**, from
+[`microsoft/Extensible-Storage-Engine`](https://github.com/microsoft/Extensible-Storage-Engine)
+(folder `dev/ese/src/_xpress9`, repository commit
+`7030fe7407615160e54d152e4ef704eede2fdd7e`), licensed under the MIT License,
+Copyright (c) Microsoft Corporation. ZLens uses it to read the model inside a
+Power BI .pbix file.
+
+- Source: `apps/cli/vendor/xpress9/microsoft/`, the decoder's files unmodified,
+  with Microsoft's licence text in `LICENSE` beside them. The wrapper, build
+  script and compatibility header around them are ZLens's own (Apache-2.0); see
+  [`apps/cli/vendor/xpress9/README.md`](apps/cli/vendor/xpress9/README.md).
+- Built: compiled to WebAssembly and embedded in
+  `apps/cli/src/bi-import/xpress9-wasm.ts`, whose header carries the full MIT
+  licence text; the CLI package ships it in `dist/bi-import/xpress9-wasm.js`
+  with the same header. The root `NOTICE` repeats the licence.
+
 ## Packages
 
 Every npm package ZLens depends on carries its own licence in its package.
@@ -86,3 +104,9 @@ questions are about.
 **`packages/dql-mcp/src/tools/__tests__/fixtures/jaffle-shop.datalex-manifest.json`**
 were written for this repository. They reuse the jaffle-shop table and column
 names but no upstream SQL or data, and are covered by the ZLens licence.
+
+**`apps/cli/test/fixtures/xpress9`** holds XPress9 streams of our own text and
+of a test model of our own, written by Microsoft's MIT-licensed XPress9 encoder
+(same repository and commit as above) with a generator written for this
+repository (`generate/`). The encoder is not in this repository. See the
+fixture's [`README.md`](apps/cli/test/fixtures/xpress9/README.md).

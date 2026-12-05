@@ -186,6 +186,11 @@ function actionFor(method: string, path: string): DqlAction {
   // Comparing an old report's export reads as the person; writing the record in the project is authoring.
   if (!read && path === '/api/report-match/compare') return 'query.run';
   if (!read && path === '/api/report-match/record') return 'dataset.author';
+  // The check release (the app for Snowflake only): a check, its comparisons and their records are authoring; reading
+  // workbooks for the readiness report reads files only; building the page writes an App. Its certify is above.
+  if (!read && (path === '/api/check-release/runs' || /^\/api\/check-release\/runs\/[^/]+\/compare$/.test(path))) return 'dataset.author';
+  if (!read && path === '/api/check-release/readiness') return 'project.read';
+  if (!read && /^\/api\/check-release\/runs\/[^/]+\/page$/.test(path)) return 'app.author';
 
   // A published page runs its Dataset tiles and filter lists through these.
   if (!read && (path === '/api/app-datasets/run' || path === '/api/app-datasets/field-values')) return 'app.view';

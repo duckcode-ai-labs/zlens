@@ -129,6 +129,10 @@ interface Part {
   notes: string[];
   /** DAX DISTINCTCOUNT counts an empty value as one more: the column, to count empty values in the check. */
   countsBlank?: string;
+  /** DAX: columns (lower case) a CALCULATE filter sets without KEEPFILTERS, replacing a question's own filter on them. */
+  overrides?: Set<string>;
+  /** The database columns (lower case) its value reads. */
+  valueColumns?: Set<string>;
 }
 
 type Tree =
@@ -174,6 +178,48 @@ export function convertCalculationsToMetricDrafts(
   // `classified` keeps the order: each is its calculation with a kind added.
   const conversions = classified.map((calculation, index) => converter.convert(calculation, calculations[index]!));
   return { conversions, drafts: converter.drafts(), dimensions: converter.dimensions() };
+}
+
+/** A DAX measure as one SQL expression, for a report visual's draft (whole-report Power BI import). */
+export interface MeasureExpression {
+  /** The aggregate SQL over its table's columns, as `resolveTable` names them: `sum(t0."NET_REVENUE")`. */
+  sql: string;
+  /** The Power BI table it adds up. */
+  table: string;
+  /** Columns (lower case) its CALCULATE filters set, replacing a visual's own filter or grouping on them. */
+  overrides: string[];
+  /** The database columns (lower case) it reads, its filters' included. */
+  columns: string[];
+  notes: string[];
+}
+
+/**
+ * Each DAX measure of `calculations` as one SQL expression over the one table
+ * it adds up, by the rules its metric draft follows; or why not. Writes no
+ * draft. Used only by the whole-report Power BI import.
+ */
+export function measureExpressions(
+  calculations: BiCalculation[],
+  models: BiCalculationModel[],
+  options: Pick<MetricDraftOptions, 'resolveTable' | 'stringLiteral'> = {},
+): Map<BiCalculation, MeasureExpression | { leftOut: string }> {
+  const converter = new Converter(calculations, models, { domain: 'imported', importedAt: '1970-01-01T00:00:00.000Z', ...options });
+  const classified = classifyCalculations(calculations);
+  const result = new Map<BiCalculation, MeasureExpression | { leftOut: string }>();
+  calculations.forEach((calculation, index) => {
+    if (calculation.language !== 'dax' || calculation.role !== 'measure') return;
+    const kind = classified[index]!;
+    if (kind.kind === 'advanced' || kind.kind === 'row-level') {
+      result.set(calculation, { leftOut: kind.reason });
+      return;
+    }
+    try {
+      result.set(calculation, converter.expression(calculation));
+    } catch (error) {
+      result.set(calculation, { leftOut: leftOutReason(error) });
+    }
+  });
+  return result;
 }
 
 class Converter {
@@ -281,6 +327,28 @@ class Converter {
     } catch (error) {
       return { calculation, outcome: 'left-out', reason: leftOutReason(error), notes: [] };
     }
+  }
+
+  /** A measure as one SQL expression over its table (whole-report import): its parts' aggregates, combined as its draft combines them. */
+  expression(original: BiCalculation): MeasureExpression | { leftOut: string } {
+    const model = this.modelOf(original);
+    if (!model) return { leftOut: 'ZLens could not read where its fields come from.' };
+    if (model.noTables) return { leftOut: model.noTables };
+    const value = this.valueOf(original);
+    if (value instanceof LeftOut) return { leftOut: value.message };
+    if (value.k === 'row') return { leftOut: 'It is a value for each row, not an aggregate.' };
+    const parts = treeParts(value.tree);
+    const tables = Array.from(new Set(parts.map((part) => part.table.bi.name)));
+    if (tables.length !== 1) return { leftOut: tables.length ? `It adds up ${tables.join(' and ')}: more than one table.` : 'It reads no aggregate.' };
+    const notes = Array.from(new Set([...treeNotes(value.tree), ...(this.notesOf.get(original) ?? [])]));
+    if (parts.some((part) => part.countsBlank)) notes.push("Power BI's DISTINCTCOUNT counts an empty value as one more; COUNT(DISTINCT …) does not.");
+    return {
+      sql: renderTree(value.tree, (part) => aggregateSql(part)),
+      table: tables[0]!,
+      overrides: Array.from(new Set(parts.flatMap((part) => [...(part.overrides ?? [])]))),
+      columns: Array.from(new Set(parts.flatMap((part) => [...(part.valueColumns ?? []), ...part.filterColumns]))),
+      notes,
+    };
   }
 
   private modelOf(calculation: BiCalculation): BiCalculationModel | undefined {
@@ -651,6 +719,7 @@ class Converter {
       label,
       notes,
       ...(written === 'DISTINCTCOUNT' ? { countsBlank: value.sql } : {}),
+      ...(value.columns.size ? { valueColumns: value.columns } : {}),
     };
     return this.withSourceFilters(part);
   }
@@ -703,7 +772,8 @@ class Converter {
       notes.push(`In Power BI this measure ignores the report's own filter or grouping on ${overriding.join(', ')}; a metric's filter combines with the question's instead. They agree unless a question filters or groups by ${overriding.join(', ')}.`);
     }
     const filter = andAll([part.filter, ...conditions]);
-    return { k: 'measure', tree: { k: 'part', part: { ...part, from: undefined, filter, filterColumns: filtered, label: `${part.label} (${context.calculation.name})`, notes } } };
+    const overrides = new Set([...(part.overrides ?? []), ...overriding]);
+    return { k: 'measure', tree: { k: 'part', part: { ...part, from: undefined, filter, filterColumns: filtered, label: `${part.label} (${context.calculation.name})`, notes, ...(overrides.size ? { overrides } : {}) } } };
   }
 
   // ── Drafts ────────────────────────────────────────────────────────────────

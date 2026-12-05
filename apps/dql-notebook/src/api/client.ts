@@ -770,6 +770,10 @@ export interface SetupLaunchResponse {
    * and the App's AI panel: present (true) in both versions unless a test turns it off.
    */
   analysisAnswers?: boolean;
+  /** The server's `checkRelease` switch (check a moved report): present (true) only in the ZLens app for Snowflake. */
+  checkRelease?: boolean;
+  /** The server's `powerBiWholeReport` switch: present (true) only in the ZLens app for Snowflake. */
+  powerBiWholeReport?: boolean;
 }
 
 /** "Check faster" (onboarding design P7): the app's own warehouse a size up for the background checks. */
