@@ -252,8 +252,15 @@ describe('checking a moved report, with the switch on', () => {
     expect(revenuePath).not.toContain('_drafts');
     const receipt = (loadYaml(readFileSync(join(root, blockCompanionRelativePath(root, revenuePath)!), 'utf-8')) as { certification: { via: string; checks: string[] } }).certification;
     expect(receipt.via).toBe('sql-import');
-    expect(receipt.checks[0]).toBe('Matches the Tableau export of the worksheet Revenue by Region on these cells: 4 values in 4 rows (Revenue), exported 2026-12-03T10:00, as analyst.one, to the displayed precision (2 decimals). No filters were on screen. Compared 2026-12-04.');
-    expect(receipt.checks).toContain('Matches Sales review · Revenue by Region (Tableau) · every value compared (4 of 4 at 2 decimals, 2026-12-04)');
+    // Both lines date the comparison by when it ran, so the expected day comes from the comparison itself, never from
+    // the test's own clock: the certificate line writes the day of its UTC timestamp, the standard match line the day
+    // on this computer's calendar (report-match/record.ts).
+    const comparedAt = String(rows['Revenue By Region'].comparedAt);
+    expect(Number.isNaN(Date.parse(comparedAt))).toBe(false);
+    const comparedLocal = new Date(comparedAt);
+    const localDay = `${comparedLocal.getFullYear()}-${String(comparedLocal.getMonth() + 1).padStart(2, '0')}-${String(comparedLocal.getDate()).padStart(2, '0')}`;
+    expect(receipt.checks[0]).toBe(`Matches the Tableau export of the worksheet Revenue by Region on these cells: 4 values in 4 rows (Revenue), exported 2026-12-03T10:00, as analyst.one, to the displayed precision (2 decimals). No filters were on screen. Compared ${comparedAt.slice(0, 10)}.`);
+    expect(receipt.checks).toContain(`Matches Sales review · Revenue by Region (Tableau) · every value compared (4 of 4 at 2 decimals, ${localDay})`);
     expect(receipt.checks.join('\n')).not.toMatch(/equivalent|converts|migrates/i);
 
     // Certifying again changes nothing.
