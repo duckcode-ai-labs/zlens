@@ -20862,8 +20862,10 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
         res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
         res.end(serializeJSON({ apps: apps.slice(0, 24), moved, follows }));
       } catch (error) {
+        // Fixed words only: the error's own text goes to this server's log, never to the reader.
+        console.warn(`[zlens] The Home list could not be read: ${error instanceof Error ? error.message : String(error)}`);
         res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8' });
-        res.end(serializeJSON({ error: error instanceof Error ? error.message : String(error) }));
+        res.end(serializeJSON({ error: 'The Home list could not be read. Refresh the page, then try again.' }));
       }
       return;
     }
