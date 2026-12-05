@@ -4,7 +4,7 @@ import type { Server } from 'node:http';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { QueryExecutor, type ConnectionConfig } from '@zlens/connectors';
 import { startLocalServer } from '../local-runtime.js';
 import type { DqlHostHooks, DqlPageEdition, DqlPrincipal } from './request-context.js';
@@ -87,6 +87,29 @@ describe('Home without a host', () => {
     expect((await call(undefined, 'GET', '/api/home')).body.apps.map((app: { id: string }) => app.id)).toEqual(['commerce-pilot']);
     expect((await call(undefined, 'PUT', '/api/apps/commerce-pilot/audience', { groups: [] })).body.audienceGroups).toEqual([]);
     expect(JSON.parse(readFileSync(join(root, 'apps', 'commerce-pilot', 'dql.app.json'), 'utf-8'))).not.toHaveProperty('audienceGroups');
+  });
+
+  it('answers a failed read with fixed words; the error\'s own text goes only to the server log', async () => {
+    const root = project();
+    // A damaged Home file: a page the person opened, with no editions, so building "What moved" throws.
+    const homeFile = join(root, '.dql', 'local', 'private', 'home', 'local.json');
+    mkdirSync(dirname(homeFile), { recursive: true });
+    writeFileSync(homeFile, `${JSON.stringify({ version: 1, follows: [], recent: [{ appId: 'commerce-pilot', pageId: 'overview', openedAt: '2026-12-01T09:00:00.000Z' }], pages: { 'commerce-pilot/overview': {} } })}\n`);
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      const port = await startLocalServer({ rootDir: root, projectRoot: root, executor: {} as never, preferredPort: 0, captureServer: (created) => { servers.push(created); } });
+      const home = await caller(`http://127.0.0.1:${port}`)(undefined, 'GET', '/api/home');
+      expect(home.status, home.text).toBe(500);
+      expect(home.body).toEqual({ error: 'The Home list could not be read. Refresh the page, then try again.' });
+      const logged = warn.mock.calls.map((args) => args.map(String).join(' ')).find((line) => line.startsWith('[zlens] The Home list could not be read: '));
+      expect(logged).toBeDefined();
+      const errorText = logged!.slice('[zlens] The Home list could not be read: '.length);
+      expect(errorText.length).toBeGreaterThan(0);
+      expect(home.text).not.toContain(errorText);
+      expect(home.text).not.toMatch(/Cannot read|undefined|TypeError|\bat /);
+    } finally {
+      warn.mockRestore();
+    }
   });
 });
 
