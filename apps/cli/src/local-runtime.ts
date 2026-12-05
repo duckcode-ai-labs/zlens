@@ -387,7 +387,7 @@ import {
   appTileQuestionProblem,
   appTileQuestionReply,
   appTileSourceProblem,
-  appTileLinkAnswer,
+  appTileAnswerResponse,
   appTileQuestionResult,
   readAppTileQuestion,
   type AppTileQuestionEvidence,
@@ -24127,34 +24127,16 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
     // App's panel gives (`answerAppTileQuestion`), from this reader's own runs only. Nothing else is asked here.
     const tileAnswerMatch = req.method === 'POST' ? path.match(/^\/api\/apps\/([^/]+)\/dashboards\/([^/]+)\/tile-answer$/) : null;
     if (tileAnswerMatch) {
-      const reply = (status: number, body: Record<string, unknown>) => {
-        res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
-        res.end(serializeJSON(body));
-      };
-      try {
-        const body = await readJSON(req).catch(() => ({})) as Record<string, unknown>;
-        const text = (value: unknown) => (typeof value === 'string' ? value.trim().slice(0, 200) : '');
-        const tileId = text(body.tileId);
-        const pageRunId = text(body.pageRunId);
-        const probeRunId = text(body.probeRunId);
-        if (!tileId) {
-          reply(400, { error: 'tileId is required.' });
-          return;
-        }
-        const workspace: Record<string, unknown> = {
-          surface: 'apps',
-          appId: decodeURIComponent(tileAnswerMatch[1]!),
-          dashboardId: decodeURIComponent(tileAnswerMatch[2]!),
-          ...(pageRunId ? { dashboardRunId: pageRunId } : {}),
-          tileId,
-          tileQuestion: { kind: 'why', ...(probeRunId ? { runId: probeRunId } : {}), ...(body.comparison === 'previous_year' ? { comparison: 'previous_year' } : {}) },
-        };
-        const asked = askedAppViewFor(workspace)!;
-        const result = answerAppTileQuestion(`tile-answer-${randomUUID()}`, asked, workspace)!;
-        reply(200, { answer: appTileLinkAnswer(result) });
-      } catch (error) {
-        reply(400, { error: error instanceof Error ? error.message : String(error) });
-      }
+      // Fixed words for every failure (`appTileAnswerResponse`): the reader can be a read-only link, so an error's own
+      // text goes only to this server's log.
+      const body = await readJSON(req).catch(() => undefined);
+      const response = appTileAnswerResponse({ appId: tileAnswerMatch[1]!, dashboardId: tileAnswerMatch[2]!, body }, {
+        askedAppViewFor,
+        answer: (workspace, asked) => answerAppTileQuestion(`tile-answer-${randomUUID()}`, asked, workspace),
+        logError: (error) => console.warn(`[zlens] A tile answer for a shared page failed: ${error instanceof Error ? error.message : String(error)}`),
+      });
+      res.writeHead(response.status, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.end(serializeJSON(response.body));
       return;
     }
 

@@ -147,6 +147,12 @@ describe('a server shared on the network', () => {
     const why = await post('/api/apps/claims/dashboards/overview/tile-answer', { tileId: 'revenue' });
     expect(why.status).toBe(200);
     expect(await why.json()).toMatchObject({ answer: { route: 'conversation', trustState: 'not_applicable' } });
+    // A malformed address gets fixed words, never the decoder's error.
+    const malformed = await fetch(`${base}/api/apps/%E0%A4%A/dashboards/overview/tile-answer`, { method: 'POST', headers: { ...as(SERVER_TOKEN), 'Content-Type': 'application/json' }, body: JSON.stringify({ tileId: 'revenue' }) });
+    expect(malformed.status).toBe(400);
+    const malformedText = await malformed.text();
+    expect(JSON.parse(malformedText)).toEqual({ error: 'This App page address is not valid.' });
+    expect(malformedText).not.toMatch(/URI|malformed/i);
 
     const [prefix, body, sig] = viewer.split('.');
     const altered = await fetch(`${base}/api/identity`, { headers: as(`${prefix}.${body}x.${sig}`) });

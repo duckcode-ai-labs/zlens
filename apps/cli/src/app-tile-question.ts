@@ -412,6 +412,68 @@ export function appTileLinkAnswer(result: AgentRouteExecutorResult): Record<stri
   };
 }
 
+/**
+ * What the link's answer route says when it cannot answer. Fixed words only: a reader (who can be a read-only link)
+ * never gets an error's own text; that goes to the server's log.
+ */
+export const APP_TILE_ANSWER_WORDS = {
+  badAddress: 'This App page address is not valid.',
+  noTile: 'Choose a tile’s “Why did it change?” and ask again.',
+  noPage: 'This App page could not be found.',
+  noAnswer: 'This tile could not answer “Why did it change?”. Refresh the page, then try again.',
+  failed: 'This answer is not available. Refresh the page, then try again.',
+} as const;
+
+/**
+ * The read-only link's "Why did it change?" route (`POST /api/apps/:appId/dashboards/:dashboardId/tile-answer`), apart
+ * from the server so each way it can fail is answered with fixed words. `appId` and `dashboardId` are the path's
+ * segments as sent (still encoded); `askedAppViewFor` and `answer` are the server's own, as the App panel uses them.
+ * An error thrown on the way is logged with `logError` and answered with `APP_TILE_ANSWER_WORDS.failed`.
+ */
+export function appTileAnswerResponse<Asked>(
+  request: { appId: string; dashboardId: string; body: unknown },
+  deps: {
+    askedAppViewFor: (workspace: Record<string, unknown>) => Asked | undefined;
+    answer: (workspace: Record<string, unknown>, asked: Asked) => AgentRouteExecutorResult | undefined;
+    logError: (error: unknown) => void;
+  },
+): { status: number; body: Record<string, unknown> } {
+  const decoded = (segment: string): string | undefined => {
+    try {
+      return decodeURIComponent(segment).trim() || undefined;
+    } catch {
+      return undefined;
+    }
+  };
+  const appId = decoded(request.appId);
+  const dashboardId = decoded(request.dashboardId);
+  if (!appId || !dashboardId) return { status: 400, body: { error: APP_TILE_ANSWER_WORDS.badAddress } };
+  const body = request.body && typeof request.body === 'object' && !Array.isArray(request.body) ? request.body as Record<string, unknown> : {};
+  const text = (value: unknown) => (typeof value === 'string' ? value.trim().slice(0, 200) : '');
+  const tileId = text(body.tileId);
+  const pageRunId = text(body.pageRunId);
+  const probeRunId = text(body.probeRunId);
+  if (!tileId) return { status: 400, body: { error: APP_TILE_ANSWER_WORDS.noTile } };
+  const workspace: Record<string, unknown> = {
+    surface: 'apps',
+    appId,
+    dashboardId,
+    ...(pageRunId ? { dashboardRunId: pageRunId } : {}),
+    tileId,
+    tileQuestion: { kind: 'why', ...(probeRunId ? { runId: probeRunId } : {}), ...(body.comparison === 'previous_year' ? { comparison: 'previous_year' } : {}) },
+  };
+  try {
+    const asked = deps.askedAppViewFor(workspace);
+    if (asked === undefined) return { status: 404, body: { error: APP_TILE_ANSWER_WORDS.noPage } };
+    const result = deps.answer(workspace, asked);
+    if (!result) return { status: 400, body: { error: APP_TILE_ANSWER_WORDS.noAnswer } };
+    return { status: 200, body: { answer: appTileLinkAnswer(result) } };
+  } catch (error) {
+    deps.logError(error);
+    return { status: 500, body: { error: APP_TILE_ANSWER_WORDS.failed } };
+  }
+}
+
 const evaluation = (id: string, label: string, passed: boolean, message: string): AgentRunEvaluation => ({
   id, label, passed, severity: passed ? 'info' : 'warning', message,
 });

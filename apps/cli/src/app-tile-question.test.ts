@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 import { checkTileUnusual, foldForecastTile, type DriverAnalysisV1, type ForecastTilePlan } from '@zlens/agent';
 import { ANALYSIS_LINES, tileQueryOutputAliases, type DashboardDocument, type DashboardGridItem, type TileQuery } from '@zlens/core';
 import {
+  APP_TILE_ANSWER_WORDS,
+  appTileAnswerResponse,
   appTileLinkAnswer,
   appTileNextProbeItem,
   appTileQuestionEvidence,
@@ -239,5 +241,62 @@ describe('The App panel\'s tile questions (wave 4, layer B, both versions)', () 
     expect(failed.answer).toBe('“Revenue by month” could not answer this: This tile could not run with the current source and filters.');
     const other = answer({ evidence: evidence('why', [{ tileId: 'revenue-by-region::why', status: 'ok', driver }]) });
     expect(other.trustState).toBe('not_applicable');
+  });
+});
+
+describe('a read-only link\'s answer route: fixed words, never an error\'s text', () => {
+  const secret = 'SELECT secret FROM internal_table at /srv/zlens/apps/cli/src/local-runtime.ts:24132';
+  const thrown = () => Object.assign(new Error(secret), { stack: `Error: ${secret}\n    at answerAppTileQuestion (local-runtime.ts:8354:5)` });
+  const answered = { summary: 'Revenue fell.', answer: 'Revenue fell.', status: 'completed', trustState: 'certified', resolvedRoute: 'certified_answer', artifacts: [], evaluations: [] } as never;
+  const call = (request: { appId?: string; dashboardId?: string; body?: unknown }, deps: Partial<Parameters<typeof appTileAnswerResponse>[1]> = {}) => {
+    const logged: unknown[] = [];
+    const response = appTileAnswerResponse({ appId: 'commerce-pilot', dashboardId: 'overview', body: { tileId: 'revenue-by-month' }, ...request }, {
+      askedAppViewFor: () => ({ context: {} }),
+      answer: () => answered,
+      logError: (error) => { logged.push(error); },
+      ...deps,
+    });
+    return { ...response, text: JSON.stringify(response.body), logged };
+  };
+
+  it('answers a failing answer with one fixed sentence and logs the error on the server only', () => {
+    for (const deps of [{ answer: () => { throw thrown(); } }, { askedAppViewFor: () => { throw thrown(); } }]) {
+      const failed = call({}, deps);
+      expect(failed.status).toBe(500);
+      expect(failed.body).toEqual({ error: APP_TILE_ANSWER_WORDS.failed });
+      expect(failed.text).not.toContain('secret');
+      expect(failed.text).not.toContain('local-runtime');
+      expect(failed.logged).toHaveLength(1);
+      expect((failed.logged[0] as Error).message).toBe(secret);
+    }
+  });
+
+  it('answers a malformed address with a fixed 400 and runs nothing', () => {
+    let asked = 0;
+    for (const request of [{ appId: '%E0%A4%A' }, { dashboardId: '%' }, { appId: '%20' }]) {
+      const bad = call(request, { askedAppViewFor: () => { asked += 1; return { context: {} }; } });
+      expect(bad.status).toBe(400);
+      expect(bad.body).toEqual({ error: APP_TILE_ANSWER_WORDS.badAddress });
+      expect(bad.text).not.toMatch(/URI|malformed/i);
+      expect(bad.logged).toHaveLength(0);
+    }
+    expect(asked).toBe(0);
+  });
+
+  it('answers each known case in plain words, and a good request with the answer', () => {
+    expect(call({ body: {} }).body).toEqual({ error: APP_TILE_ANSWER_WORDS.noTile });
+    expect(call({ body: 'not json' }).body).toEqual({ error: APP_TILE_ANSWER_WORDS.noTile });
+    expect(call({}, { askedAppViewFor: () => undefined })).toMatchObject({ status: 404, body: { error: APP_TILE_ANSWER_WORDS.noPage } });
+    expect(call({}, { answer: () => undefined })).toMatchObject({ status: 400, body: { error: APP_TILE_ANSWER_WORDS.noAnswer } });
+    let workspace: Record<string, unknown> | undefined;
+    const ok = call({ appId: 'commerce%20pilot', body: { tileId: 'revenue-by-month', pageRunId: 'page-1', probeRunId: 'probe-1', comparison: 'previous_year' } }, {
+      answer: (sent) => { workspace = sent; return answered; },
+    });
+    expect(ok.status).toBe(200);
+    expect(ok.body).toMatchObject({ answer: { route: 'certified_answer', trustState: 'certified', answer: 'Revenue fell.' } });
+    expect(workspace).toEqual({
+      surface: 'apps', appId: 'commerce pilot', dashboardId: 'overview', dashboardRunId: 'page-1', tileId: 'revenue-by-month',
+      tileQuestion: { kind: 'why', runId: 'probe-1', comparison: 'previous_year' },
+    });
   });
 });
