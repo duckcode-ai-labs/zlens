@@ -169,8 +169,9 @@ export function appTileQuestionProblem(item: DashboardGridItem | undefined, kind
 export function appTileSourceProblem(item: Pick<DashboardGridItem, 'sourceId'> | undefined, kind: AppTileQuestionKind): string | undefined {
   if (!isSemanticDatasetTile(item)) return undefined;
   if (kind === 'why') return 'This tile is built on a semantic model, which does not offer period comparisons, so ZLens cannot split its change by period.';
-  // "What's next?" returns here (and as a starter in the panel, `appTileQuestionsFor`) once a semantic Dataset run
-  // honours the output names a query asks for: today it returns its own column names, so the forecast reads no values.
+  // "What's next?" returns here (and as a starter in the panel, `appTileQuestionsFor`) once a forecast reads a semantic
+  // run's own column names on every semantic adapter: #466 does it for the native semantic compiler, and MetricFlow and
+  // dbt Cloud are not tested yet.
   if (kind === 'next') return 'This tile is built on a semantic model, and ZLens cannot forecast one yet.';
   return undefined;
 }

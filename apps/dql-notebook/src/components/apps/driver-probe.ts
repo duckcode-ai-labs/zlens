@@ -54,8 +54,9 @@ export function isSemanticDatasetTile(item: Pick<LayoutItem, 'sourceId'>): boole
  * no other split). The server checks the tile's definition again before anything runs.
  *
  * A tile on a semantic model's Dataset gets only "Is this unusual?": no starter that can only fail. "Why did it
- * change?" needs a period comparison, which a semantic Dataset does not offer. "What's next?" returns here once the
- * semantic run honours the output names a query asks for (today it returns its own, so the forecast reads no values).
+ * change?" needs a period comparison, which a semantic Dataset does not offer. "What's next?" returns here once a
+ * forecast reads a semantic run's own column names on every semantic adapter: #466 does it for the native semantic
+ * compiler, and MetricFlow and dbt Cloud are not tested yet.
  */
 export function appTileQuestionsFor(item: LayoutItem, tile: RunTile | undefined): Array<'why' | 'unusual' | 'next'> {
   if (!driverProbeFor(item, tile)) return [];
