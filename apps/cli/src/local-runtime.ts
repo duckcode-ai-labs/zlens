@@ -377,7 +377,7 @@ import {
 import { certifyTermDeclaration, termCertificationVerdict } from './term-certification.js';
 import { listBlockTemplates } from './block-templates.js';
 import { captureReviewRequiredDraft } from './review-draft-capture.js';
-import { scopeAppCopilotRequest } from './app-copilot-scope.js';
+import { routeAnalysisQuestionInView, scopeAppCopilotRequest } from './app-copilot-scope.js';
 import { answerFromAppView, appViewExecutorResult, asksAboutAppView, buildAppViewTiles, type AppViewContextV1, type AppViewTileV1 } from './app-view-answer.js';
 import { focusAppViewOnTile } from './app-tile-scope.js';
 import {
@@ -949,7 +949,7 @@ import { advancedAnalyticsEnabled, analysisAnswersEnabled } from './advanced-ana
 import { routeCheckRelease } from './check-release/routes.js';
 import { checkReleaseEnabled } from './check-release/switch.js';
 import { powerBiWholeReportEnabled } from './bi-import/powerbi-whole-report.js';
-import { notInThisDataResult, routeAskPatternQuestion, routeAskSeriesQuestion, routeAskWhyToBreakdown, withAnalysisFollowUps } from './advanced-analytics-ask.js';
+import { notInThisDataResult, withAnalysisFollowUps } from './advanced-analytics-ask.js';
 import { appendForecastLedger, readForecastLedger } from './forecast-ledger-store.js';
 import { handleWhatChangedRoute } from './what-changed/check.js';
 import { approveForecastRecipe, certifyRecipe, readForecastRecipe, readRecipe, signFinding, signedFindingFor } from './analysis-certification.js';
@@ -19683,13 +19683,14 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
         // Research's time budget; forecast, unusual, "since when" and pattern questions by their programs
         // (advanced-analytics-ask.ts). In the App's "Ask AI" panel a question about one tile, a tile question and a
         // question about what the page shows are the App's own (`askedAppView`); other typed questions with the
-        // whole page in focus reach the same programs as Ask (wave 4, layer B).
+        // whole page in focus reach the same programs as Ask (wave 4, layer B), unless a filter is set on screen:
+        // then the question keeps the ordinary, clause-checked path (`routeAnalysisQuestionInView`).
         const appWorkspace = parsed.request.workspaceContext ?? {};
         const appOwnQuestion = Boolean(askedAppView) && (
           typeof appWorkspace.tileId === 'string' || typeof appWorkspace.blockId === 'string' || appWorkspace.tileQuestion !== undefined
           || asksAboutAppView(parsed.request.question)
         );
-        if (analysisAnswers && !appOwnQuestion && !routeAskWhyToBreakdown(parsed.request) && !routeAskSeriesQuestion(parsed.request)) routeAskPatternQuestion(parsed.request);
+        if (analysisAnswers) routeAnalysisQuestionInView(parsed.request, appOwnQuestion);
         if (idempotencyKey) await agentRunStore.claimRequest(idempotencyKey, runId, requestFingerprint);
         // This is host-selected rollout state, never user ingress. In
         // particular, it lets `AgentRunEngine` route explicit Research through

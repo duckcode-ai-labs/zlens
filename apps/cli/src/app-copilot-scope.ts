@@ -6,6 +6,8 @@ import {
   loadDashboardDocument,
   type DashboardFilter,
 } from '@zlens/core';
+import type { AgentRunRequest } from '@zlens/agent';
+import { routeAskPatternQuestion, routeAskSeriesQuestion, routeAskWhyToBreakdown } from './advanced-analytics-ask.js';
 import { resolveAppTileScope, type AppTileScopeV1 } from './app-tile-scope.js';
 
 /**
@@ -85,6 +87,34 @@ export function scopeAppCopilotRequest(
   if (clause) request.question = `${request.question.trim()}\n\n${clause}`;
   workspace.appScope = scope;
   return scope;
+}
+
+/**
+ * Whether an App question must keep Ask's ordinary path because of the filters on screen: the whole page is in focus
+ * (no tile, block or tile question) and at least one filter is set. The filters reach a question only as the view
+ * clause, and the ordinary path checks that every clause of a question was used; the breakdown, series and pattern
+ * programs run as Research, which does not. Until those programs apply the filters themselves, such a question stays
+ * ordinary, so its answer is never silently wider than the view. A tile in focus is unchanged: its own questions run
+ * the tile's probe, which applies the page's filters.
+ */
+export function appViewFiltersKeepOrdinaryAsk(request: ScopableRequest): boolean {
+  const workspace = request.workspaceContext;
+  if (!workspace || workspace.surface !== 'apps') return false;
+  if (typeof workspace.tileId === 'string' || typeof workspace.blockId === 'string' || workspace.tileQuestion !== undefined) return false;
+  const filters = (workspace.appScope as Partial<AppCopilotScope> | undefined)?.filters;
+  return Array.isArray(filters) && filters.length > 0;
+}
+
+/**
+ * The new answers' routing for one request, called with the gate on (both versions): a why question goes to the
+ * breakdown, a forecast, "is this unusual" or "since when" question to the series programs, a pattern question to the
+ * pattern scan, as on the Ask page. An App's own question (`appOwnQuestion`: about a tile, a tile question, or about
+ * what the page shows) and a whole-page App question with a filter on screen (`appViewFiltersKeepOrdinaryAsk`) stay
+ * where they are. Returns the program's kind, or undefined when the request was not changed.
+ */
+export function routeAnalysisQuestionInView(request: AgentRunRequest, appOwnQuestion: boolean): string | undefined {
+  if (appOwnQuestion || appViewFiltersKeepOrdinaryAsk(request)) return undefined;
+  return (routeAskWhyToBreakdown(request) ?? routeAskSeriesQuestion(request) ?? routeAskPatternQuestion(request))?.kind;
 }
 
 /** The sentence added to a question so Ask answers within the reader's view. */
