@@ -6,7 +6,7 @@
  * the run is cancelled, out of time or out of statements.
  */
 import type { ExactDecimal } from '../../analytical-execution-graph.js';
-import { sumDecimals } from '../../analytical-execution-graph.js';
+import { compareDecimal, sumDecimals } from '../../analytical-execution-graph.js';
 import type { AskStoryStepV1 } from '../../ask-pipeline/outcomes.js';
 import { investigationStopReason, runInvestigationQuery, type InvestigationRun } from './context.js';
 import type { ContributionRowV1, MixRateSplitV1 } from './contribution.js';
@@ -58,6 +58,28 @@ const FAN_OUT = /multiplies fact rows|would be inflated|fan-?out/i;
 
 const filterValue = (value: unknown): string | number | boolean | undefined =>
   (typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean' ? value : undefined);
+
+const sameFigure = (left: ExactDecimal | undefined, right: ExactDecimal | undefined) =>
+  (left === undefined || right === undefined ? left === right : compareDecimal(left, right) === 0);
+
+/**
+ * Two readings of one field: the same name, and a breakdown with the same members holding the same figures in both
+ * periods. A field a project defines on two models (a product's "Is drink item" on the products model and again on the
+ * order items model) splits the change in exactly the same way through either; it is one finding, reported once.
+ * Two fields that share a name but split the change differently, or that split it alike under different names, are
+ * different findings and are both kept.
+ */
+export function sameBreakdown(left: AnalysedDimensionV1, right: AnalysedDimensionV1): boolean {
+  if (left.dimension.label !== right.dimension.label) return false;
+  const one = left.outcome.table;
+  const other = right.outcome.table;
+  if (one.rows.length !== other.rows.length || !sameFigure(one.totalCurrent, other.totalCurrent) || !sameFigure(one.totalPrior, other.totalPrior)) return false;
+  const byKey = new Map(other.rows.map((row) => [row.key, row]));
+  return one.rows.every((row) => {
+    const twin = byKey.get(row.key);
+    return twin !== undefined && twin.label === row.label && sameFigure(row.current, twin.current) && sameFigure(row.prior, twin.prior);
+  });
+}
 
 export async function investigateDrivers(run: InvestigationRun, frame: InvestigationFrameV1, headline: HeadlineFigures, host: { record: RecordProgram; step: Step }): Promise<DriverFindingsV1 | undefined> {
   if (headline.current === undefined || headline.prior === undefined || headline.noData) return undefined;
@@ -177,10 +199,12 @@ export async function investigateDrivers(run: InvestigationRun, frame: Investiga
     start(candidate);
   }
   await Promise.all(running);
-  // In rank order, whatever order they finished in.
+  // In rank order, whatever order they finished in. A second reading of a field already broken down gives the same
+  // finding: the higher-ranked reading is kept, so the report says it once (and drills by it once).
   for (const candidate of order) {
     const analysed = results.get(candidate.ref);
     if (!analysed) continue;
+    if (findings.analysed.some((kept) => sameBreakdown(kept, analysed))) continue;
     findings.analysed.push(analysed);
     if (frame.metric.ratio && analysed.outcome.mixRate && !findings.mixRate) {
       findings.mixRate = { dimension: analysed.dimension, split: analysed.outcome.mixRate, queryIds: analysed.outcome.queryIds };

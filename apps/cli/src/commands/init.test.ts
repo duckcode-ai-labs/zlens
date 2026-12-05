@@ -97,6 +97,8 @@ describe('runInit', () => {
     const gitignore = readFileSync(join(projectDir, '.gitignore'), 'utf-8');
     expect(gitignore).toContain('node_modules/');
     expect(gitignore).toContain('**/.dql/cache/');
+    // The project's local state (apps, notebook state, the forecast ledger) stays out of Git from the first commit.
+    expect(gitignore.split(/\r?\n/).map((line) => line.trim())).toContain('**/.dql/local/');
     expect(gitignore.split(/\r?\n/).map((line) => line.trim())).not.toContain('.dql/');
 
     // `zlens init` seeds the editable starter skills (spec 16).
