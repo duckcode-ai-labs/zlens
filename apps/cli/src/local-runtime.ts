@@ -13890,10 +13890,12 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
   /**
    * For a .pbix, the tables its visuals are matched against when ZLens's catalog has none: the
    * connected database's, listed live. Null when there is no .pbix, no connection, or no list.
+   * With the whole-report import on, a Power BI project (PBIP) packed as a .zip is listed the same way.
    */
   const reportTablesForImport = async (body: any): Promise<CreateBlockStudioImportOptions['reportTables'] | undefined> => {
     const names = [typeof body?.path === 'string' ? body.path : '', ...(Array.isArray(body?.sources) ? body.sources.map((source: any) => String(source?.path ?? '')) : [])];
-    if (!names.some((name) => /\.pbix$/i.test(name.trim())) || !connection) return undefined;
+    const reportFile = powerBiWholeReport ? /\.(pbix|zip)$/i : /\.pbix$/i;
+    if (!names.some((name) => reportFile.test(name.trim())) || !connection) return undefined;
     const active = connection;
     try {
       const run = async (sql: string, purpose: 'data' | 'metadata' = 'metadata') => (await executor.executePositional(sql, [], active, { maxRows: 50_000, maxBytes: 32 * 1024 * 1024, batchSize: 5_000, deadlineMs: 60_000, purpose })).rows as Array<Record<string, unknown>>;
