@@ -4174,4 +4174,61 @@ describe('Forecast tiles and the "unusual" marker over a real DuckDB Dataset (ad
       rmSync(projectRoot, { recursive: true, force: true });
     }
   }, 120_000);
+
+  duckDbIt('forecasts from a native semantic Dataset, whose run answers with its own column names, and leaves the semantic tiles beside it as they ran', async () => {
+    const connectorRoot = requireConfiguredDuckDbConnectorRoot();
+    const projectRoot = mkdtempSync(join(tmpdir(), 'dql-app-datasets-semantic-forecast-'));
+    const databasePath = join(projectRoot, 'app-datasets-pilot.duckdb');
+    const connection: ConnectionConfig = { driver: 'duckdb', filepath: databasePath, moduleSearchPaths: [connectorRoot] };
+    const executor = new QueryExecutor();
+    let server: Server | undefined;
+    try {
+      cpSync(fixtureRoot, projectRoot, { recursive: true });
+      const projectConnectorRoot = join(projectRoot, '.dql', 'connectors');
+      mkdirSync(projectConnectorRoot, { recursive: true });
+      symlinkSync(join(connectorRoot, 'node_modules'), join(projectConnectorRoot, 'node_modules'), 'dir');
+      const seedPath = seedWithHistory(projectRoot);
+      execFileSync(process.execPath, [seedWarehouse, '--seed', seedPath, '--connector-root', connectorRoot, '--out', databasePath], { stdio: 'pipe' });
+      const overview = JSON.parse(readFileSync(join(projectRoot, 'apps', 'commerce-pilot', 'dashboards', 'overview.dqld'), 'utf8'));
+      const dataset = overview.datasets.find((entry: any) => String(entry.sourceId).startsWith('app:semantic:'));
+      const source = { sourceId: dataset.sourceId, sourceRevision: dataset.sourceRevision, sourceClass: 'governed_semantic' };
+      const trendQuery = { dimensions: [{ field: 'order_date', timeGrain: 'month' }], measures: [{ measure: 'semantic_margin_amount' }], orderBy: [{ alias: 'order_date_month', direction: 'asc' }] };
+      writeFileSync(join(projectRoot, 'apps', 'commerce-pilot', 'dashboards', 'semantic-forecasts.dqld'), `${JSON.stringify({
+        version: 3,
+        id: 'semantic-forecasts',
+        metadata: { title: 'Semantic forecasts', domain: 'commerce', audience: 'stakeholders', visibility: 'shared', lifecycle: 'certified' },
+        datasets: [dataset],
+        layout: { kind: 'grid', cols: 12, rowHeight: 80, items: [
+          { i: 'semantic-trend', x: 0, y: 0, w: 6, h: 5, ...source, query: trendQuery, viz: { type: 'line' }, title: 'Semantic margin by month' },
+          // A saved semantic tile that names its own outputs: the run keeps the semantic names, and so does this fix.
+          { i: 'semantic-named', x: 0, y: 5, w: 6, h: 5, ...source, query: { dimensions: [{ field: 'order_date', timeGrain: 'month', alias: 'month' }], measures: [{ measure: 'semantic_margin_amount', alias: 'margin' }] }, viz: { type: 'table' }, title: 'Margin by month (named)' },
+          { i: 'semantic-forecast', x: 6, y: 0, w: 6, h: 6, ...source, forecast: { version: 1, measure: 'semantic_margin_amount', timeField: 'order_date', grain: 'month' }, viz: { type: 'line' }, title: 'Semantic margin: forecast' },
+        ] },
+      }, null, 2)}\n`);
+      const base = `http://127.0.0.1:${await startLocalServer({
+        rootDir: projectRoot, projectRoot, executor, connection, preferredPort: 0, advancedAnalytics: true,
+        captureServer: (created) => { server = created; },
+      })}`;
+      const run = await request(base, '/api/apps/commerce-pilot/dashboards/semantic-forecasts/run', 'POST', { fullRun: true });
+      expect(run.status, run.text).toBe(200);
+      expect(run.body.tiles.map((tile: any) => tile.tileId)).toEqual(['semantic-trend', 'semantic-named', 'semantic-forecast']);
+      // The semantic tiles' result columns are the run's own names, as before this fix.
+      const trendTile = run.body.tiles.find((tile: any) => tile.tileId === 'semantic-trend');
+      expect(trendTile.status, JSON.stringify(trendTile).slice(0, 600)).toBe('ok');
+      expect(trendTile.result.columns).toEqual(['order_date_month', 'semantic_margin_amount']);
+      const named = run.body.tiles.find((tile: any) => tile.tileId === 'semantic-named');
+      expect(named.status, JSON.stringify(named).slice(0, 600)).toBe('ok');
+      expect(named.result.columns).toEqual(['order_date_month', 'semantic_margin_amount']);
+      // The forecast reads the same series: 36 complete months, the running one left out.
+      const forecast = run.body.tiles.find((tile: any) => tile.tileId === 'semantic-forecast');
+      expect(forecast, JSON.stringify(run.body.tiles).slice(0, 800)).toMatchObject({ status: 'ok', tileType: 'forecast', forecast: { status: 'answered', grain: 'month', unit: { kind: 'currency', currency: 'USD' } } });
+      expect(forecast.forecast.history).toHaveLength(36);
+      const trendRows = trendTile.result.rows.filter((row: any) => row.order_date_month < new Date(Date.UTC(new Date().getUTCFullYear(), new Date().getUTCMonth(), 1)).toISOString());
+      expect(forecast.forecast.history.map((point: any) => point.value)).toEqual(trendRows.map((row: any) => row.semantic_margin_amount));
+    } finally {
+      await new Promise<void>((done) => server ? server.close(() => done()) : done());
+      await executor.disconnect();
+      rmSync(projectRoot, { recursive: true, force: true });
+    }
+  }, 120_000);
 });

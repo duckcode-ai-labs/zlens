@@ -1,8 +1,11 @@
 import { describe, expect, it } from 'vitest';
+import { parseExactDecimal } from '../../analytical-execution-graph.js';
 import type { AnalyticalIntentV1 } from '../../ask-pipeline/intent.js';
 import type { PipelineOutcome, PipelineReceipt } from '../../ask-pipeline/outcomes.js';
 import { buildVocabularyIndex } from '../../ask-pipeline/vocabulary.js';
 import { verifyAskNarration } from '../../ask-result-narration.js';
+import type { ContributionRowV1 } from './contribution.js';
+import { sameBreakdown, type AnalysedDimensionV1 } from './driver-stage.js';
 import { runInvestigation } from './loop.js';
 import type { InvestigationLimits, InvestigationReportV1, InvestigationRuntime } from './types.js';
 
@@ -10,6 +13,8 @@ const TIME = 'dimension:orders.ordered_at';
 const REVENUE = 'metric:orders.revenue';
 const CATEGORY = 'dimension:orders.category';
 const LOCATION = 'dimension:orders.location';
+/** The same field defined again on a second model, as a dbt project can define a product's field on products and on order items. */
+const PRODUCT_CATEGORY = 'dimension:products.category';
 const EXTRA = ['channel', 'segment', 'region', 'brand', 'size'];
 
 const baseSource = {
@@ -22,7 +27,7 @@ const baseSource = {
 };
 const vocabulary = buildVocabularyIndex(baseSource);
 const wideVocabulary = buildVocabularyIndex({ ...baseSource, dimensions: [...baseSource.dimensions, ...EXTRA.map((name) => ({ name, model: 'orders', dataType: 'string' }))] });
-const FIELD: Record<string, 'category' | 'location'> = { [CATEGORY]: 'category', [LOCATION]: 'location' };
+const FIELD: Record<string, 'category' | 'location'> = { [CATEGORY]: 'category', [LOCATION]: 'location', [PRODUCT_CATEGORY]: 'category' };
 
 /**
  * Revenue by month, category and location. July and August 2024 and July 2025
@@ -214,6 +219,48 @@ describe('where the change came from', () => {
     const itemQueries = ran.filter((intent) => intent.groupBy.some((group) => group.ref.startsWith('dimension:order_items.')));
     expect(itemQueries).toHaveLength(1);
     expect(outcome.report.notInvestigated.filter((entry) => entry.reason === 'not_expressible').map((entry) => entry.dimension?.label).sort()).toEqual(['Product', 'Size']);
+  });
+
+  it('a field defined on two models is one finding: the report says it once, lists it once and drills by it once', async () => {
+    const twinVocabulary = buildVocabularyIndex({
+      ...baseSource,
+      dimensions: [...baseSource.dimensions, { name: 'category', model: 'products', label: 'Category', dataType: 'string', reachableFrom: ['orders'] }],
+    });
+    const { report, receipt: ledger } = await investigate({ vocabulary: twinVocabulary });
+    // Both readings were run and stay in the ledger: what was queried is not hidden.
+    expect(ledger.programs.filter((program) => program.kind === 'contribution').map((program) => program.dimension).sort()).toEqual([CATEGORY, LOCATION, PRODUCT_CATEGORY].sort());
+    // The finding is said once, with the same figures as with one reading.
+    const sentence = 'Category: beverage accounted for 100.0% of the change, from 300.00 to 150.00, though it was 30.0% of Revenue in July 2025.';
+    expect(report.text.split(sentence)).toHaveLength(2);
+    expect(report.drivers.map((driver) => [driver.path.map((step) => step.member.label).join(' › '), driver.verdict, driver.share, driver.delta.value])).toEqual([
+      ['beverage', 'supported', '1', '-150'],
+    ]);
+    expect(report.breakdowns?.map((entry) => [entry.dimension.label, entry.within?.member ?? null, entry.verdict])).toEqual([
+      ['Category', null, 'explains'],
+      ['Location', null, 'ruled_out'],
+      ['Location', 'beverage', 'ruled_out'],
+    ]);
+    expect(report.ruledOut.map((entry) => entry.text)).toEqual([
+      "By Location, the change was spread in line with each member's size.",
+      "By Location within Category: beverage, the change was spread in line with each member's size.",
+    ]);
+    expect(report.confidence).toEqual({ level: 'high', reasons: [] });
+    expectVerified(report);
+  });
+
+  it('only the same name with the same members and figures is one finding: a shared name that splits differently, or the same split under another name, is kept', () => {
+    const d = (text: string) => parseExactDecimal(text)!;
+    const row = (key: string, prior: string, current: string): ContributionRowV1 => ({ key, value: key, label: key, prior: d(prior), current: d(current), delta: d(String(Number(current) - Number(prior))), status: 'both', role: 'flat' });
+    const reading = (ref: string, label: string, rows: ContributionRowV1[]): AnalysedDimensionV1 => ({
+      dimension: { ref, label },
+      outcome: { status: 'measured', dimension: { ref, label }, table: { rows, totalPrior: d('1000'), totalCurrent: d('850'), change: d('-150'), additive: true, reconciles: true, offsetting: false, nullMember: false }, queryIds: [], aiSql: false },
+      verdict: { verdict: 'explains', members: [] } as never,
+    });
+    const split = [row('beverage', '300', '150'), row('food', '700', '700')];
+    expect(sameBreakdown(reading(CATEGORY, 'Category', split), reading(PRODUCT_CATEGORY, 'Category', split))).toBe(true);
+    expect(sameBreakdown(reading(CATEGORY, 'Category', split), reading(PRODUCT_CATEGORY, 'Category', [row('beverage', '300', '160'), row('food', '700', '690')]))).toBe(false);
+    expect(sameBreakdown(reading(CATEGORY, 'Category', split), reading(PRODUCT_CATEGORY, 'Product group', split))).toBe(false);
+    expect(sameBreakdown(reading(CATEGORY, 'Category', split), reading(PRODUCT_CATEGORY, 'Category', [row('drink', '300', '150'), row('food', '700', '700')]))).toBe(false);
   });
 
   it('out of statements after one breakdown, it reports what was not broken down and why, at lower confidence', async () => {

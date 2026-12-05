@@ -1,7 +1,11 @@
-import type { AgentProvider, AgentRouteExecutorResult, AgentRunArtifact, AgentRunEvaluation } from '@zlens/agent';
+import { readableColumnName, type AgentProvider, type AgentRouteExecutorResult, type AgentRunArtifact, type AgentRunEvaluation } from '@zlens/agent';
 import {
   READER_TRUST_LABELS,
+  alignedColumnMeta,
+  formatDisplayValue,
+  kpiHeroValue,
   readerTileTrust,
+  type DisplayColumnMeta,
   type ReaderTrust,
   type ReaderTrustItem,
   type ReaderTrustState,
@@ -46,11 +50,19 @@ export interface AppViewTileV1 {
   /** Filters this tile applied, and the ones it could not, by name. */
   appliedFilters?: string[];
   skippedFilters?: string[];
-  /** The rows the tile shows, in display order; absent when it has none or its figures are withheld. */
-  result?: { columns: string[]; rows: Array<Record<string, unknown>>; rowCount: number; truncated?: boolean };
+  /**
+   * The rows the tile shows, in display order; absent when it has none or its figures are withheld. The values
+   * are the run's own; `columnsMeta` is the run's units and labels for them, which the page read writes them with.
+   */
+  result?: { columns: string[]; rows: Array<Record<string, unknown>>; rowCount: number; truncated?: boolean; columnsMeta?: AppViewColumnMetaV1[] };
+  /** How the tile writes a number: a KPI shows one figure, any other tile its cells. */
+  shows?: { kpi?: true; format?: string };
   /** The host keeps these figures from this person (HH-14): the tile is named, never its values. */
   figuresWithheld?: boolean;
 }
+
+/** A column's units and the name the tile gives it (RFC 0009), from the run's `columnsMeta`. */
+export type AppViewColumnMetaV1 = DisplayColumnMeta & { name: string; label?: string };
 
 export interface AppViewContextV1 {
   version: 1;
@@ -74,12 +86,21 @@ type RunTile = ReaderTrustTile & {
   blockPath?: unknown;
   citation?: { kind?: unknown; name?: unknown; path?: unknown } | null;
   artifact?: (ReaderTrustTile['artifact'] & { name?: unknown; sourcePath?: unknown }) | null;
-  result?: { columns?: unknown[]; rows?: unknown[]; rowCount?: unknown; truncated?: unknown } | null;
+  result?: { columns?: unknown[]; rows?: unknown[]; rowCount?: unknown; truncated?: unknown; columnsMeta?: unknown[] } | null;
   filters?: { applied?: unknown[]; skipped?: unknown[] } | null;
   figuresWithheld?: unknown;
 };
 
-type LayoutItem = ReaderTrustItem & { i: string; title?: string; block?: unknown; semantic?: unknown; query?: unknown; sourceId?: unknown; text?: unknown };
+type LayoutItem = ReaderTrustItem & {
+  i: string;
+  title?: string;
+  block?: unknown;
+  semantic?: unknown;
+  query?: unknown;
+  sourceId?: unknown;
+  text?: unknown;
+  viz?: { type?: unknown; options?: Record<string, unknown> | null } | null;
+};
 
 const str = (value: unknown): string | undefined => (typeof value === 'string' && value.trim() ? value.trim() : undefined);
 
@@ -141,6 +162,10 @@ export function buildAppViewTiles(items: ReadonlyArray<LayoutItem>, runTiles: Re
       return [Object.fromEntries(columns.map((column) => [column, normalizeCell(record[column])]))];
     });
     const rowCount = typeof tile.result?.rowCount === 'number' ? tile.result.rowCount : rawRows.length;
+    const columnsMeta = shownColumnsMeta(tile.result?.columnsMeta, columns);
+    const vizType = typeof item.viz?.type === 'string' ? item.viz.type.toLowerCase().replace(/_/g, '-') : '';
+    const format = str(item.viz?.options?.format);
+    const shows = { ...(vizType === 'kpi' || vizType === 'single-value' ? { kpi: true as const } : {}), ...(format ? { format } : {}) };
     return [{
       tileId: item.i,
       title: str(item.title) ?? str(tile.title) ?? item.i,
@@ -151,8 +176,36 @@ export function buildAppViewTiles(items: ReadonlyArray<LayoutItem>, runTiles: Re
       ...(tile.filters?.skipped?.length ? { skippedFilters: filterNames(tile.filters.skipped) } : {}),
       ...(withheld ? { figuresWithheld: true } : {}),
       ...(!withheld && tile.status === 'ok' && rows.length > 0
-        ? { result: { columns, rows, rowCount, ...(tile.result?.truncated === true || rowCount > rows.length ? { truncated: true } : {}) } }
+        ? { result: { columns, rows, rowCount, ...(tile.result?.truncated === true || rowCount > rows.length ? { truncated: true } : {}), ...(columnsMeta.length ? { columnsMeta } : {}) } }
         : {}),
+      ...(Object.keys(shows).length ? { shows } : {}),
+    }];
+  });
+}
+
+const DISPLAY_KINDS = new Set<DisplayColumnMeta['kind']>(['currency', 'percent', 'number', 'count', 'duration', 'date', 'text', 'boolean']);
+
+/** The run's units and labels for the columns the page read keeps; an entry it cannot read is left out (its column reads by name). */
+function shownColumnsMeta(entries: unknown[] | undefined, columns: string[]): AppViewColumnMetaV1[] {
+  if (!Array.isArray(entries)) return [];
+  return entries.flatMap((entry) => {
+    const meta = entry && typeof entry === 'object' ? entry as Record<string, unknown> : {};
+    const name = typeof meta.name === 'string' ? meta.name : undefined;
+    const kind = meta.kind as DisplayColumnMeta['kind'];
+    if (!name || !columns.includes(name) || !DISPLAY_KINDS.has(kind)) return [];
+    const text = (value: unknown) => (typeof value === 'string' && value.trim() ? value.trim() : undefined);
+    const count = (value: unknown) => (typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= 20 ? value : undefined);
+    const units = meta.units === 'none' || meta.units === 'thousands' || meta.units === 'millions' || meta.units === 'billions' ? meta.units : undefined;
+    return [{
+      name,
+      kind,
+      ...(text(meta.unit) ? { unit: text(meta.unit)! } : {}),
+      ...(count(meta.decimals) !== undefined ? { decimals: count(meta.decimals)! } : {}),
+      ...(text(meta.grain) ? { grain: text(meta.grain)! } : {}),
+      ...(text(meta.label) ? { label: text(meta.label)! } : {}),
+      ...(meta.notation === 'compact' ? { notation: 'compact' as const } : {}),
+      ...(count(meta.fixedDecimals) !== undefined ? { fixedDecimals: count(meta.fixedDecimals)! } : {}),
+      ...(units ? { units } : {}),
     }];
   });
 }
@@ -225,8 +278,30 @@ export interface AppViewProvider {
   valuesMayReachProvider: boolean;
 }
 
-function describeRow(row: Record<string, unknown>, columns: string[]): string {
-  return columns.slice(0, 8).map((column) => `${column} ${row[column] === null || row[column] === undefined ? 'unavailable' : String(row[column])}`).join(', ');
+/**
+ * One shown row in words, each value written the way its tile shows it, with the run's units: a KPI's figure as the
+ * KPI reads it, any other tile's value as its table cell does ("$146,979.70", "Dec 2023"), never a raw float or an
+ * ISO timestamp. A column reads by the name the tile gives it, else by its name in words. The values themselves are
+ * the run's; an unavailable value stays unavailable.
+ */
+function describeRow(tile: AppViewTileV1, row: Record<string, unknown>): string {
+  const result = tile.result!;
+  return result.columns.slice(0, 8).map((column) => {
+    const meta = result.columnsMeta?.find((entry) => entry.name === column);
+    const value = row[column];
+    return `${meta?.label ?? readableColumnName(column)} ${value === null || value === undefined ? 'unavailable' : shownValue(tile, column, value, meta)}`;
+  }).join(', ');
+}
+
+function shownValue(tile: AppViewTileV1, column: string, value: unknown, meta: AppViewColumnMetaV1 | undefined): string {
+  const values = tile.result!.rows.map((row) => row[column]);
+  const format = tile.shows?.format;
+  const numeric = typeof value === 'number' || (typeof value === 'string' && value.trim() !== '' && Number.isFinite(Number(value)));
+  // The KPI card's own figure (kpi-view.ts).
+  if (tile.shows?.kpi && numeric) return kpiHeroValue(column, value, { values, ...(format ? { format } : {}), ...(meta ? { meta } : {}) });
+  // A table cell (TableOutput): one decimals rule down the column, so its numbers line up.
+  const cellMeta = alignedColumnMeta(column, values, meta) ?? meta;
+  return formatDisplayValue(column, value, values, cellMeta ? { meta: cellMeta } : {});
 }
 
 /** What the page shows, read without a model: each data tile's first rows, in display order. */
@@ -241,7 +316,7 @@ export function appViewPageRead(context: AppViewContextV1, why: string): AppView
   }
   const lines = withRows.slice(0, 4).map((tile) => {
     const result = tile.result!;
-    const first = result.rows.slice(0, 3).map((row, index) => `${index + 1}. ${describeRow(row, result.columns)}`).join('; ');
+    const first = result.rows.slice(0, 3).map((row, index) => `${index + 1}. ${describeRow(tile, row)}`).join('; ');
     return `“${tile.title}” shows ${result.rowCount} row${result.rowCount === 1 ? '' : 's'} in this order: ${first}${result.rows.length > 3 ? '; …' : ''}.`;
   });
   return { mode: 'deterministic_page_read', tiles: withRows, answer: `${why} ${lines.join(' ')}` };
