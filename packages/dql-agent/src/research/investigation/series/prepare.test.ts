@@ -35,6 +35,24 @@ describe('a series as whole, equal periods', () => {
     expect(result.ok && result.series.points.map((point) => point.label)).toEqual(['Q2 2025', 'Q3 2025', 'Q4 2025']);
   });
 
+  it('B20: a full season with no row is no data, never a season of zeros; a shorter run still counts as zero', () => {
+    // A table with December 2021 and November to December 2022 only (Snowflake re-test 1): ten months with no row.
+    const days = (from: string, to: string) => {
+      const out: Array<{ period: string; value: number }> = [];
+      for (let at = Date.parse(`${from}T00:00:00Z`); at <= Date.parse(`${to}T00:00:00Z`); at += 86_400_000) out.push({ period: new Date(at).toISOString().slice(0, 10), value: 18_000 });
+      return out;
+    };
+    const skipped = prepareSeries({ grain: 'day', gaps: 'zero', label: 'flight count', points: [...days('2021-12-01', '2021-12-31'), ...days('2022-11-01', '2022-12-22')] });
+    expect(skipped).toMatchObject({ ok: false, refusal: { reason: 'invalid_series', message: '304 days inside the series have no value (the first is 2022-01-01)' } });
+    // A week is a full season of days: 7 days with no row in a row is no data.
+    const week = prepareSeries({ grain: 'day', gaps: 'zero', points: [...days('2022-11-01', '2022-11-10'), ...days('2022-11-18', '2022-11-30')] });
+    expect(week.ok === false && week.refusal.message).toBe('7 days inside the series have no value (the first is 2022-11-11)');
+    // Six days, and two short runs: counted as zero, as before.
+    const short = prepareSeries({ grain: 'day', gaps: 'zero', points: [...days('2022-11-01', '2022-11-10'), ...days('2022-11-17', '2022-11-20'), ...days('2022-11-23', '2022-11-30')] });
+    expect(short.ok && short.series.zeroFilled).toBe(8);
+    expect(short.ok && short.checks[0]!.reason).toBe('30 days from 2022-11-01 to 2022-11-30; 8 with no rows counted as zero');
+  });
+
   it('the floors are 12 points and 2 full seasons', () => {
     expect(historyFloor(12, 1, 'year').ok).toBe(true);
     expect(historyFloor(11, 1, 'year').ok).toBe(false);

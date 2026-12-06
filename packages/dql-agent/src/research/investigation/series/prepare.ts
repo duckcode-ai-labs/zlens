@@ -2,7 +2,8 @@
  * A SERIES AS WHOLE, EQUAL PERIODS. The pipeline's rows become one value per
  * period, oldest first, each period the first day of its bucket and exactly
  * one bucket after the one before. A gap is refused, or counted as zero only
- * when the caller says the metric adds up. The floors every program shares
+ * when the caller says the metric adds up and no run of gaps lasts a full
+ * season: that long without a row is no data, not zero (B20). The floors every program shares
  * (12 points, 2 seasons) and the intermittency check live here too.
  */
 import { formatDecimal, type ExactDecimal } from '../../../analytical-execution-graph.js';
@@ -101,7 +102,9 @@ export function prepareSeries(input: SeriesInputV1): PreparedSeriesResult {
     points.push({ period: cursor, label: periodLabel(cursor, grain), value: value ?? 0 });
     cursor = periodAfter(cursor, grain, 1);
   }
-  if (gaps.length && input.gaps !== 'zero') {
+  // Periods with no row at all count as zero only for a metric that adds up, and only in runs shorter than a season: a
+  // full season with no row is no data (a table that skips ten months), never a season of zeros (B20).
+  if (gaps.length && (input.gaps !== 'zero' || longestRun(gaps, grain) >= seasonLength)) {
     return fail(`${gaps.length} ${grainWords(grain, gaps.length)} inside the series have no value (the first is ${periodLabel(gaps[0]!, grain)})`);
   }
   const checks: SeriesCheckV1[] = [{
@@ -115,6 +118,17 @@ export function prepareSeries(input: SeriesInputV1): PreparedSeriesResult {
     series: { grain, seasonLength, label, points, values: points.map((point) => point.value), zeroFilled: gaps.length },
     checks,
   };
+}
+
+/** The most periods in a row among `periods` (sorted, oldest first). */
+function longestRun(periods: readonly string[], grain: Grain): number {
+  let longest = 0;
+  let run = 0;
+  for (let index = 0; index < periods.length; index += 1) {
+    run = index > 0 && periodAfter(periods[index - 1]!, grain, 1) === periods[index] ? run + 1 : 1;
+    longest = Math.max(longest, run);
+  }
+  return longest;
 }
 
 /** The shared floors: at least 12 points and 2 full seasons. */
