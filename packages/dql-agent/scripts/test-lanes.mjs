@@ -304,7 +304,9 @@ const EXPECTED_TEST_FILES = 232;
 // 3250 with a saved query that has no date field named as one in Research's refusal (research/investigation/frame.test.ts +1).
 // 3262 with a full season of periods with no row read as no data (up to the end of the history read), and the table a
 // governed metric is defined on said when the question names another (series-answer.test.ts +10, series/prepare.test.ts +2).
-const EXPECTED_TESTS = 3262;
+// 3269 with the history ending where the data does when its freshness is not known, and a refusal that never says the
+// data holds none when rows came back (series-answer.test.ts +7).
+const EXPECTED_TESTS = 3269;
 // The heavy lane's share of EXPECTED_TESTS (catalog.test.ts 77 + project-state.test.ts 4), pinned so
 // a lane run on its own (CI runs the two lanes as separate steps) is audited as exactly as both together.
 // The ordinary lane's share is the difference: 3123.

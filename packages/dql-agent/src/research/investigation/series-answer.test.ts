@@ -598,10 +598,13 @@ describe('B20: a complete period with no row just before the end of the history 
     return new Date(Date.UTC(year!, month!, 1)).toISOString().slice(0, 10);
   };
   /** Rows from 1 Jan 2019 to 3 Dec 2022, none from `empty.from` (inclusive) to `empty.to` (exclusive). */
-  async function ask(request: Asked, empty: { from: string; to: string }) {
+  async function ask(request: Asked, empty: { from: string; to: string }, how: { freshnessFails?: boolean; ran?: AnalyticalIntentV1[] } = {}) {
     const runtime: InvestigationRuntime = {
       read: async () => ({ kind: 'reading', intent: monthly, lane: 'governed', text: '', receipt: receipt() } as PipelineOutcome),
       runIntent: async (intent, options) => {
+        // The series query is the one that does not fill periods; the freshness check's statements fail when asked.
+        if (options.fillGaps === false) how.ran?.push(intent);
+        if (how.freshnessFails && options.fillGaps !== false) throw new Error('the AI could not write SQL for this reading');
         const window = intent.time?.window;
         const time = intent.groupBy.find((group) => group.role === 'time');
         const grain = time?.grain ?? 'month';
@@ -660,9 +663,131 @@ describe('B20: a complete period with no row just before the end of the history 
     expect(analysis.checks.map((check) => check.text)).toEqual(["47 months from January 2019 to November 2022; 1 with no rows counted as zero", "46 months (3 full seasons of 12); needs at least 12 points and 2 full seasons, 24 months", "No months are zero", "No level shift stands out in the 46 months of history", "The history's typical spread is measured from 46 months", "A range built this way held for 20 of 22 earlier months"]);
   });
 
+  it('B21: with no known end (the freshness check failed), November still reads as zero before the month still filling in', async () => {
+    const ran: AnalyticalIntentV1[] = [];
+    const forecast = await ask({ kind: 'forecast', grain: 'month', horizon: 1 }, NOVEMBER, { freshnessFails: true, ran });
+    // The series read every month, no window; December, the latest returned, is left out as still filling in.
+    expect(ran.map((intent) => intent.time?.window)).toEqual([undefined]);
+    expect(forecast.text).toMatch(/^Flight count in December 2022: about /);
+    expect(forecast.history).toEqual({ from: 'January 2019', to: 'November 2022', points: 47 });
+    expect(forecast.series?.slice(-2).map((point) => [point.label, point.value])).toEqual([['October 2022', 16_115], ['November 2022', 0]]);
+    const unusual = await ask({ kind: 'unusual' }, NOVEMBER, { freshnessFails: true });
+    expect(unusual.text).toMatch(/^Flight count in November 2022 was 0/);
+    // A full season with no row before the month still filling in is no data on this path too.
+    const silent = await ask({ kind: 'forecast', grain: 'month', horizon: 1 }, { from: '2021-12-01', to: '2022-12-01' }, { freshnessFails: true });
+    expect(silent.refused?.message).toBe('12 months inside the series have no value (the first is December 2021)');
+  });
+
   it('a full season with no row at the end of the history is no data: refused with the gap sentence, never as zeros', async () => {
     const analysis = await ask({ kind: 'forecast', grain: 'month', horizon: 1 }, { from: '2021-12-01', to: '2022-12-01' });
     expect(analysis.refused?.message).toBe("12 months inside the series have no value (the first is December 2021)");
     expect(seriesAnswerText(analysis)).not.toMatch(/are zero/);
+  });
+});
+
+describe('B21: the history ends where the data does, and a refusal never says the data holds none when rows came back', () => {
+  // Snowflake re-test 1: the freshness check failed, the history was cut at today's date, and the three months of
+  // cancellations the query returned fell outside it: "The data holds no cancelled flights before 2026-12-05".
+  const flights = buildVocabularyIndex({
+    relations: [{ schema: 'AA_FLIGHTS', name: 'FLIGHTS', columns: [{ name: 'FLIGHT_DATE', dataType: 'DATE' }, { name: 'CANCELLED', dataType: 'NUMBER' }] }],
+  });
+  const CANCELLED = 'column:AA_FLIGHTS.FLIGHTS.CANCELLED';
+  const DATE = 'column:AA_FLIGHTS.FLIGHTS.FLIGHT_DATE';
+  const reading = {
+    version: 1, kind: 'analytics', reading: 'Daily cancelled flights.', measures: [{ ref: CANCELLED, aggregation: 'sum' }], groupBy: [{ ref: DATE, role: 'time', grain: 'day' }],
+    display: [], filters: [], expectedShape: 'trend', unresolved: [], provenance: {}, time: { ref: DATE, grain: 'day' },
+  } as AnalyticalIntentV1;
+  /** Cancellations per day from 1 Sep to 22 Dec 2022, a weekly pattern; asked on 5 Dec 2026. */
+  const perDay = (day: string) => {
+    const at = Date.parse(`${day}T00:00:00Z`);
+    return 400 + [40, -30, 20, 10, 50, -160, 30][new Date(at).getUTCDay()]! + Math.round(25 * Math.sin((at / 86_400_000) * 2.3));
+  };
+  async function forecast(options: { freshness: 'fails' | 'reads'; series?: (day: string, window?: { start: string; end: string }) => number | undefined }) {
+    const ran: AnalyticalIntentV1[] = [];
+    const inData = (day: string) => (day >= '2022-09-01' && day < '2022-12-23' ? perDay(day) : undefined);
+    const runtime: InvestigationRuntime = {
+      read: async () => ({ kind: 'reading', intent: reading, lane: 'ai', text: '', receipt: receipt() } as PipelineOutcome),
+      runIntent: async (intent) => {
+        ran.push(intent);
+        const window = intent.time?.window;
+        const time = intent.groupBy.find((group) => group.role === 'time');
+        const grain = time?.grain ?? 'day';
+        const series = grain === 'day' && /up to|over all periods/.test(intent.reading);
+        if (!series && options.freshness === 'fails') throw new Error('the AI could not write SQL for this reading');
+        const totals = new Map<string, number>();
+        for (let at = Date.parse('2020-01-01T00:00:00Z'); at < Date.parse('2026-12-05T00:00:00Z'); at += 86_400_000) {
+          const day = new Date(at).toISOString().slice(0, 10);
+          const value = series && options.series ? options.series(day, window) : (window && (day < window.start || day >= window.end) ? undefined : inData(day));
+          if (value === undefined) continue;
+          const key = grain === 'day' ? day : `${day.slice(0, 7)}-01`;
+          totals.set(key, (totals.get(key) ?? 0) + value);
+        }
+        // One query returns at most 500 rows, as the pipeline caps it. No row at all is an answer with no rows.
+        const all = [...totals.entries()].map(([key, value]) => ({ FLIGHT_DATE: key, VALUE: value }));
+        const rows = all.slice(0, 500);
+        return {
+          kind: 'answered', intent, text: '',
+          result: {
+            columns: ['FLIGHT_DATE', 'VALUE'], rows, rowCount: rows.length, executionTimeMs: 1, ...(all.length > 500 ? { truncated: true } : {}),
+            columnsMeta: [{ name: 'FLIGHT_DATE', kind: 'date' as const, ref: time?.ref, grain }, { name: 'VALUE', kind: 'number' as const, ref: intent.measures[0]!.ref }],
+          },
+          candidate: { tier: 'exploratory', trust: 'review_required', sql: 'SELECT 1', proof: [] } as unknown as Extract<PipelineOutcome, { kind: 'answered' }>['candidate'],
+          receipt: receipt(),
+        } as PipelineOutcome;
+      },
+      vocabulary: () => flights,
+      remainingMs: () => 180_000,
+      onStep: () => {},
+    };
+    const outcome = await runSeriesInvestigation({ question: 'Forecast daily cancelled flights for the next 7 days.', request: { kind: 'forecast', grain: 'day', horizon: 7 }, source: { kind: 'question' }, runtime, now: () => new Date('2026-12-05T12:00:00Z') });
+    if (outcome.kind !== 'series') throw new Error(outcome.kind);
+    const seriesIntent = outcome.queries.find((query) => query.id === outcome.seriesQueryId)?.intent;
+    return { ...outcome, ran, seriesIntent };
+  }
+  const notHoldsNone = (text: string) => expect(text).not.toMatch(/holds no/);
+
+  it('freshness failed: the series reads every period, leaves out the latest one, and answers; never cut at today\'s date', async () => {
+    const outcome = await forecast({ freshness: 'fails' });
+    expect(outcome.seriesIntent?.time?.window).toBeUndefined();
+    expect(outcome.analysis.refused).toBeUndefined();
+    // 22 Dec 2022 is the latest day the data holds: left out as still filling in.
+    expect(outcome.analysis.history).toMatchObject({ from: '2022-09-01', to: '2022-12-21' });
+    expect(outcome.analysis.text).toMatch(/^CANCELLED in 2022-12-22: about /);
+    notHoldsNone(seriesAnswerText(outcome.analysis));
+  });
+
+  const inWindow = (day: string, window?: { start: string; end: string }) => !window || (day >= window.start && day < window.end);
+  /** The windows of the daily series reads, in order (the freshness check reads by month). */
+  const seriesWindows = (ran: AnalyticalIntentV1[]) => ran.filter((intent) => intent.groupBy.some((group) => group.role === 'time' && group.grain === 'day')).map((intent) => intent.time?.window && { start: intent.time.window.start, end: intent.time.window.end });
+
+  it('freshness failed and every day is more than one query returns: the 400 days up to today are read, as before', async () => {
+    const outcome = await forecast({ freshness: 'fails', series: (day, window) => (inWindow(day, window) ? perDay(day) : undefined) });
+    expect(seriesWindows(outcome.ran)).toEqual([undefined, { start: '2025-10-31', end: '2026-12-05' }]);
+    expect(outcome.analysis.history).toMatchObject({ from: '2025-10-31', to: '2026-12-04' });
+    expect(outcome.analysis.text).toMatch(/^CANCELLED in 2026-12-05: about /);
+  });
+
+  it('freshness failed, the data is too long for one query and ended in 2022: says the days read hold none, never "before" today', async () => {
+    const outcome = await forecast({ freshness: 'fails', series: (day, window) => (day < '2022-12-23' && inWindow(day, window) ? perDay(day) : undefined) });
+    expect(seriesWindows(outcome.ran)).toEqual([undefined, { start: '2025-10-31', end: '2026-12-05' }]);
+    expect(outcome.analysis.refused?.message).toBe('The data holds no CANCELLED from 2025-10-31 to 2026-12-04.');
+  });
+
+  it('rows came back, all outside the history read (SQL that ignored the window): says where they are', async () => {
+    // The data runs through 22 Dec 2022, but the series query returned only January to March 2021.
+    const outcome = await forecast({ freshness: 'reads', series: (day) => (day >= '2021-01-01' && day < '2021-04-01' ? perDay('2022-10-01') : undefined) });
+    expect(outcome.analysis.refused?.message).toBe('The CANCELLED the query returned (2021-01-01 to 2021-03-31) is outside the history read here, 2021-11-18 to 2022-12-22.');
+    notHoldsNone(seriesAnswerText(outcome.analysis));
+  });
+
+  it('no row at all in the history read: says which periods, not "before" a date', async () => {
+    const outcome = await forecast({ freshness: 'reads', series: () => undefined });
+    expect(outcome.analysis.refused?.message).toBe('The data holds no CANCELLED from 2021-11-18 to 2022-12-22.');
+  });
+
+  it('rows came back, every one zero: says so', async () => {
+    const outcome = await forecast({ freshness: 'reads', series: (day, window) => (window && day >= window.start && day < window.end && day >= '2022-09-01' ? 0 : undefined) });
+    expect(outcome.analysis.refused?.message).toBe('CANCELLED is zero in every day from 2022-09-01 to 2022-12-22.');
+    notHoldsNone(seriesAnswerText(outcome.analysis));
   });
 });
