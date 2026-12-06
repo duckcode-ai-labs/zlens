@@ -12,6 +12,7 @@ import type React from 'react';
 import { api } from '../../api/client';
 import type { Theme } from '../../themes/notebook-theme';
 import { bylineDate, signedByline, type AnalysisRecipeView, type AnalysisSignedView, type AnalysisView } from './analysis-line-view';
+import { announceStoredAnswerChanged } from './stored-answer-event';
 
 const button = (t: Theme, primary = false): React.CSSProperties => ({
   fontSize: 11.5, fontWeight: 650, fontFamily: t.font, cursor: 'pointer', borderRadius: 7, padding: '4px 10px',
@@ -31,8 +32,12 @@ export function BreakdownTrustActions({ analysis, runId, metricLabel, t }: {
   metricLabel: string;
   t: Theme;
 }): JSX.Element {
-  const [recipe, setRecipe] = useState<AnalysisRecipeView | undefined>(analysis.recipe);
-  const [signed, setSigned] = useState<AnalysisSignedView | undefined>(analysis.signedFinding);
+  // What this view's own clicks returned. Until then the answer's own recipe and signature are shown, and they follow
+  // the answer: after a reload the page draws the saved chat, then refreshes the answer from the server (B3).
+  const [recipeNow, setRecipeNow] = useState<AnalysisRecipeView | undefined>();
+  const [signedNow, setSignedNow] = useState<AnalysisSignedView | undefined>();
+  const recipe = recipeNow ?? analysis.recipe;
+  const signed = signedNow ?? analysis.signedFinding;
   const [open, setOpen] = useState<'recipe' | 'sign' | null>(null);
   const [chosen, setChosen] = useState<Set<string>>(() => new Set(analysis.dimensions.map((dimension) => dimension.ref)));
   const [reason, setReason] = useState('');
@@ -48,9 +53,10 @@ export function BreakdownTrustActions({ analysis, runId, metricLabel, t }: {
     setError(null);
     try {
       const result = await api.certifyBreakdownRecipe(runId, [...chosen]);
-      setRecipe(result.recipe);
+      setRecipeNow(result.recipe);
       setApprovedNow(true);
       setOpen(null);
+      announceStoredAnswerChanged(runId);
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : String(caught));
     } finally {
@@ -63,8 +69,9 @@ export function BreakdownTrustActions({ analysis, runId, metricLabel, t }: {
     setError(null);
     try {
       const result = await api.signAnalysisFinding(runId, reason);
-      setSigned(result.signedFinding);
+      setSignedNow(result.signedFinding);
       setOpen(null);
+      announceStoredAnswerChanged(runId);
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : String(caught));
     } finally {
