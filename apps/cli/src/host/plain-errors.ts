@@ -35,6 +35,18 @@ export function logUnderReference(what: string, error: unknown): string {
   return reference;
 }
 
+/**
+ * Writes a failure's own text to this server's log, on one line, after `[zlens]` and what failed. Used where the
+ * person who sent the request reads a fixed sentence instead (a read-only link can reach the route): a failure's own
+ * text can quote a database's message, a file path or a line of code.
+ */
+export function logFailure(what: string, error: unknown): void {
+  try {
+    const text = error instanceof Error ? error.message : String(error);
+    console.warn(`[zlens] ${what}: ${text.replace(/[\r\n]+/g, ' ')}`);
+  } catch { /* the person still gets the fixed sentence */ }
+}
+
 /** The plain sentence a person reads for a failure ZLens did not expect, with a host. */
 export function plainFailureMessage(reference: string, sentence = 'ZLens could not finish this request.'): string {
   return `${sentence} Try again; if it keeps happening, ask your administrator about reference ${reference}.`;
