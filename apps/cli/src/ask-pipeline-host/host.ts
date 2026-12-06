@@ -2602,11 +2602,19 @@ export function createAskPipelineHost(deps: AskPipelineHostDeps): AskPipelineHos
         const relation = current.entries.find((item) => item.kind === 'relation' && [item.model ?? '', ...item.aliases, ...(item.physical?.binding?.aliases ?? [])].some((name) => name.toLowerCase() === tail || name.toLowerCase().endsWith(`.${tail}`)));
         return relation ? entryPhysicalRelation(relation) : undefined;
       };
+      // THE USER'S OWN QUESTION NAMES TABLES TOO (Snowflake test 1, B17 and B21). A research or series reading is
+      // drafted from the program's own words ("CANCELLED by month over all periods."), which name no table; the
+      // question the user asked ("... in Flights live ...") does. Plain Ask drafts from the user's question already.
+      const askedByUser = state.researchProgramReading ? ` ${request.question ?? ''} `.toLowerCase() : '';
+      const namesTable = (text: string) => (entry: VocabularyEntry) => entry.kind === 'relation' && [entry.name, entry.model ?? '', ...(entry.physical?.binding?.aliases ?? [])].some((name) => name && mentionsName(text, name));
+      const userNamed = askedByUser.trim()
+        ? current.entries.filter(namesTable(askedByUser)).map((entry) => entryPhysicalRelation(entry)).filter((relation): relation is string => Boolean(relation))
+        : [];
       const text = ` ${question} ${intent?.reading ?? ''} `.toLowerCase();
-      const named = current.entries
-        .filter((entry) => entry.kind === 'relation' && [entry.name, entry.model ?? '', ...(entry.physical?.binding?.aliases ?? [])].some((name) => name && mentionsName(text, name)))
+      const named = [...current.entries
+        .filter(namesTable(text))
         .map((entry) => entryPhysicalRelation(entry))
-        .filter((relation): relation is string => Boolean(relation));
+        .filter((relation): relation is string => Boolean(relation)), ...userNamed];
       const mentioned = [...`${reason ?? ''} ${previous?.error ?? ''}`.matchAll(/\b(?:column|relation|dimension|metric|measure):[A-Za-z0-9_.$"]+/g)].map((match) => match[0]);
       // A FOLLOW-UP TO AN AI-DRAFTED ANSWER starts from the tables that statement read.
       const priorDraftRelations = prior?.drafted && prior.sql
@@ -2647,13 +2655,6 @@ export function createAskPipelineHost(deps: AskPipelineHostDeps): AskPipelineHos
       // question names a table the reading's fields are on, the draft is shown only those tables, a statement that
       // reads another is refused, and a period they hold no rows for has no data. A question that names no table,
       // and every plain Ask question, chooses its tables as before.
-      const askedByUser = ` ${request.question ?? ''} `.toLowerCase();
-      const userNamed = state.researchProgramReading
-        ? current.entries
-          .filter((entry) => entry.kind === 'relation' && [entry.name, entry.model ?? '', ...(entry.physical?.binding?.aliases ?? [])].some((name) => name && mentionsName(askedByUser, name)))
-          .map((entry) => entryPhysicalRelation(entry))
-          .filter((relation): relation is string => Boolean(relation))
-        : [];
       const namedRead = readingRelations.filter((relation) => userNamed.some((named) => sameTable(named, relation, 'shared')));
       const heldTo = namedRead.length > 0 ? readingRelations : undefined;
       const isHeld = (relation: string) => !heldTo || heldTo.some((held) => sameTable(held, relation, 'shared'));
@@ -3087,8 +3088,11 @@ export function createAskPipelineHost(deps: AskPipelineHostDeps): AskPipelineHos
       // is left: the team said not to answer from its rows.
       const relationEntryOf = (relation: string) => current.entries.find((item) => item.kind === 'relation' && entryPhysicalRelation(item) !== undefined && physicalRelationIdentity(entryPhysicalRelation(item)!) === physicalRelationIdentity(relation));
       const askedText = question.toLowerCase();
+      // Named by the question, or, for a research or series reading, by the user's own question (B17, B21).
+      const questionNames = (relation: string) => askedText.includes(((tableName(relation) || relation)).replace(/["`\[\]]/g, '').toLowerCase())
+        || userNamed.some((named) => sameTable(named, relation, 'shared'));
       const deprecatedLeftOut = heldTo ? [] : relations.filter((relation) => relationEntryOf(relation)?.deprecated === true
-        && !askedText.includes(((tableName(relation) || relation)).replace(/["`\[\]]/g, '').toLowerCase()));
+        && !questionNames(relation));
       if (deprecatedLeftOut.length > 0 && deprecatedLeftOut.length < relations.length) {
         relations = relations.filter((relation) => !deprecatedLeftOut.includes(relation));
       } else deprecatedLeftOut.length = 0;
@@ -3098,7 +3102,7 @@ export function createAskPipelineHost(deps: AskPipelineHostDeps): AskPipelineHos
       // preference, not a removal: a person confirms it by deprecating.
       const preferred: string[] = [];
       relations = relations.flatMap((relation) => {
-        if (heldTo || askedText.includes(((tableName(relation) || relation)).replace(/["`\[\]]/g, '').toLowerCase())) return [relation];
+        if (heldTo || questionNames(relation)) return [relation];
         let target: string | undefined;
         let reason: string | undefined;
         for (let entry = relationEntryOf(relation), hops = 0; entry?.useInstead && hops < 3; hops += 1) {
