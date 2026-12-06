@@ -95,7 +95,7 @@ const REQUIRED_TEST_FILES = [
 // 224 with the engine-honesty rules settled on 3 Dec 2026 (research/investigation/series/honesty.test.ts, +1 file).
 // 226 with patterns in Ask, wave 3 (ask-pipeline/pattern-question.test.ts, research/investigation/pattern-answer.test.ts, +2 files).
 // 227 with the notebook's breakdown and forecast cells, advanced analytics wave 3 (notebook-cells/analysis-cells.test.ts, +1 file, +9 tests).
-const EXPECTED_TEST_FILES = 227;
+const EXPECTED_TEST_FILES = 229;
 // Keep the aggregate receipt exact. The Ask pipeline suites (intent contract,
 // vocabulary, governed defaults and host proofs, prepare tiers), the engine,
 // observability, retrieval, semantic-proof, research-ledger, conversation and
@@ -292,7 +292,7 @@ const EXPECTED_TEST_FILES = 227;
 // 3202 with the notebook's breakdown and forecast cells, the app for Snowflake only (notebook-cells/analysis-cells.test.ts, +9).
 // 3204 with the "Why did it move?" summary sentence rounded like the panel's figures (datasets/driver-analysis.test.ts +2).
 // 3206 with a field defined on two models reported once in a breakdown (research/investigation/driver-stage.test.ts +2).
-const EXPECTED_TESTS = 3206;
+const EXPECTED_TESTS = 3213;
 // The heavy lane's share of EXPECTED_TESTS (catalog.test.ts 77 + project-state.test.ts 4), pinned so
 // a lane run on its own (CI runs the two lanes as separate steps) is audited as exactly as both together.
 // The ordinary lane's share is the difference: 3123.

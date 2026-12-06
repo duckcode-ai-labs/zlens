@@ -191,12 +191,12 @@ export function InvestigationReport({ report, t, themeMode, onOpenQuery, analysi
           ))}
           {report.inconclusive.map((entry, index) => (
             <li key={`inconclusive-${index}`} style={{ fontSize: 11.5, lineHeight: 1.45, color: t.textSecondary }}>
-              <span style={{ fontWeight: 650 }}>Inconclusive · </span>{entry.dimension}: {entry.reason}
+              <span style={{ fontWeight: 650 }}>Inconclusive · </span>{entry.dimension}{entry.within ? ` within ${entry.within}` : ''}: {entry.reason}
             </li>
           ))}
           {report.notInvestigated.length ? (
             <li style={{ fontSize: 11.5, lineHeight: 1.45, color: t.textMuted }}>
-              Not broken down: {[...new Map(report.notInvestigated.map((entry) => [`${entry.dimension}:${entry.reason}`, entry])).values()].map((entry) => `${entry.dimension ?? 'a dimension'} (${NOT_INVESTIGATED_WORDS[entry.reason] ?? entry.reason})`).join(', ')}
+              Not broken down: {[...new Map(report.notInvestigated.map((entry) => [`${entry.within ?? ''}|${entry.dimension}:${entry.reason}`, entry])).values()].map((entry) => `${entry.dimension ?? 'a dimension'}${entry.within ? ` within ${entry.within}` : ''} (${NOT_INVESTIGATED_WORDS[entry.reason] ?? entry.reason})`).join(', ')}
             </li>
           ) : null}
         </ul>

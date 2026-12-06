@@ -77,8 +77,9 @@ export interface InvestigationReportView {
   trend?: { columns: string[]; rows: Rec[]; columnsMeta?: Rec[] };
   drivers: InvestigationDriverView[];
   ruledOut: Array<{ dimension: string; text: string; queryIds: string[] }>;
-  inconclusive: Array<{ dimension: string; reason: string; queryIds: string[] }>;
-  notInvestigated: Array<{ dimension?: string; reason: string }>;
+  /** `within`: a breakdown inside one member names it ("Cancellation code: A"). */
+  inconclusive: Array<{ dimension: string; reason: string; queryIds: string[]; within?: string }>;
+  notInvestigated: Array<{ dimension?: string; reason: string; within?: string }>;
   mixRate?: { mix: InvestigationFigure; rate: InvestigationFigure; queryIds: string[] };
   /** The AI's wording of the summary, only when every number in it was checked against the figures. */
   narration?: string;
@@ -203,9 +204,9 @@ export function investigationReportOf(payload: unknown): InvestigationReportView
     ruledOut: arr(report.ruledOut).map(rec).filter((entry): entry is Rec => Boolean(entry && str(entry.text)))
       .map((entry) => ({ dimension: dimensionLabel(entry) ?? 'A dimension', text: str(entry.text)!, queryIds: strings(entry.queryIds) })),
     inconclusive: arr(report.inconclusive).map(rec).filter((entry): entry is Rec => Boolean(entry))
-      .map((entry) => ({ dimension: dimensionLabel(entry) ?? 'A dimension', reason: str(entry.reason) ?? 'no clear concentration', queryIds: strings(entry.queryIds) })),
+      .map((entry) => ({ dimension: dimensionLabel(entry) ?? 'A dimension', reason: str(entry.reason) ?? 'no clear concentration', queryIds: strings(entry.queryIds), ...(str(entry.within) ? { within: str(entry.within) } : {}) })),
     notInvestigated: arr(report.notInvestigated).map(rec).filter((entry): entry is Rec => Boolean(entry))
-      .map((entry) => ({ ...(dimensionLabel(entry) ? { dimension: dimensionLabel(entry) } : {}), reason: str(entry.reason) ?? 'not_started' })),
+      .map((entry) => ({ ...(dimensionLabel(entry) ? { dimension: dimensionLabel(entry) } : {}), reason: str(entry.reason) ?? 'not_started', ...(str(entry.within) ? { within: str(entry.within) } : {}) })),
     ...(figure(rec(report.mixRate)?.mix) && figure(rec(report.mixRate)?.rate)
       ? { mixRate: { mix: figure(rec(report.mixRate)!.mix)!, rate: figure(rec(report.mixRate)!.rate)!, queryIds: strings(rec(report.mixRate)!.queryIds) } }
       : {}),

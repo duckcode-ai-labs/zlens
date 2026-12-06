@@ -31,7 +31,8 @@ export type NotInvestigatedReason = InvestigationReportV1['notInvestigated'][num
 export interface DriverFindingsV1 {
   analysed: AnalysedDimensionV1[];
   drilled: AnalysedDimensionV1[];
-  notInvestigated: Array<{ dimension: InvestigationDimensionRef; reason: NotInvestigatedReason; detail?: string; queryIds: string[] }>;
+  /** `within`: a breakdown inside one member that could not be made names that member ("Cancellation code: A"). */
+  notInvestigated: Array<{ dimension: InvestigationDimensionRef; reason: NotInvestigatedReason; detail?: string; queryIds: string[]; within?: string }>;
   excluded: ExcludedDimensionV1[];
   /** How many dimensions could have been analysed. */
   candidates: number;
@@ -58,6 +59,11 @@ const FAN_OUT = /multiplies fact rows|would be inflated|fan-?out/i;
 
 const filterValue = (value: unknown): string | number | boolean | undefined =>
   (typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean' ? value : undefined);
+
+/** A member restriction in words a reading states: "Cancellation code is 'A'" (text quoted as SQL quotes it). */
+export function memberRestriction(dimensionLabel: string, value: string | number | boolean): string {
+  return `${dimensionLabel} is ${typeof value === 'string' ? `'${value.replace(/'/g, "''")}'` : String(value)}`;
+}
 
 const sameFigure = (left: ExactDecimal | undefined, right: ExactDecimal | undefined) =>
   (left === undefined || right === undefined ? left === right : compareDecimal(left, right) === 0);
@@ -123,6 +129,7 @@ export async function investigateDrivers(run: InvestigationRun, frame: Investiga
     scoped: InvestigationFrameV1,
     totals: { current: ExactDecimal; prior: ExactDecimal },
     parent?: AnalysedDimensionV1['parent'],
+    restriction?: string,
   ): Promise<AnalysedDimensionV1 | undefined> => {
     const started = Date.now();
     const kind: InvestigationProgramKind = parent ? 'drill' : 'contribution';
@@ -130,7 +137,7 @@ export async function investigateDrivers(run: InvestigationRun, frame: Investiga
     const program = host.record(kind, id, parent ? `Broke ${parent.row.label} down by ${dimension.label}` : `Broke the change down by ${dimension.label}`);
     program.dimension = dimension.ref;
     if (parent) program.parentId = `contribution:${parent.dimension.ref}`;
-    const outcome = await measureContribution(run, scoped, dimension, { totals, allowAiSql, programId: id });
+    const outcome = await measureContribution(run, scoped, dimension, { totals, allowAiSql, programId: id, ...(restriction ? { restriction } : {}) });
     program.queryIds = outcome.queryIds;
     program.ms = Date.now() - started;
     const where = parent ? `${parent.row.label} by ${dimension.label}` : `the change by ${dimension.label}`;
@@ -138,7 +145,7 @@ export async function investigateDrivers(run: InvestigationRun, frame: Investiga
       program.outcome = outcome.status === 'stopped' ? 'not_reached' : outcome.status === 'failed' ? 'failed' : 'skipped';
       program.reason = outcome.reason;
       const reason: NotInvestigatedReason = outcome.status === 'stopped' ? outcome.reason as NotInvestigatedReason : outcome.status === 'truncated' ? 'truncated_members' : outcome.status;
-      findings.notInvestigated.push({ dimension, reason, detail: outcome.reason, queryIds: outcome.queryIds });
+      findings.notInvestigated.push({ dimension, reason, detail: outcome.reason, queryIds: outcome.queryIds, ...(parent ? { within: `${parent.dimension.label}: ${parent.row.label}` } : {}) });
       if (outcome.status !== 'stopped') host.step(parent ? 'drill' : 'analyze', `Could not break ${where} down`, 'missed', { detail: outcome.reason, ms: program.ms, programId: id });
       return undefined;
     }
@@ -222,10 +229,12 @@ export async function investigateDrivers(run: InvestigationRun, frame: Investiga
   const value = target ? filterValue(target.value) : undefined;
   if (!parent || !target || value === undefined || target.current === undefined || target.prior === undefined || investigationStopReason(run)) return findings;
   const inMember = { ...frame, baseFilters: [...frame.baseFilters, { ref: parent.dimension.ref, op: 'eq' as const, values: [value], source: 'inherited' as const }] };
+  // Every reading inside the member states the restriction, so SQL the AI writes keeps it (Snowflake test 1, B1).
+  const restriction = memberRestriction(parent.dimension.label, value);
   const measuredRefs = new Set(findings.analysed.map((item) => item.dimension.ref));
   for (const candidate of order.filter((item) => item.ref !== parent.dimension.ref && measuredRefs.has(item.ref)).slice(0, advanced ? order.length : 2)) {
     if (investigationStopReason(run)) break;
-    const drilled = await analyse({ ref: candidate.ref, label: candidate.label }, inMember, { current: target.current, prior: target.prior }, { dimension: parent.dimension, row: target });
+    const drilled = await analyse({ ref: candidate.ref, label: candidate.label }, inMember, { current: target.current, prior: target.prior }, { dimension: parent.dimension, row: target }, restriction);
     if (drilled) findings.drilled.push(drilled);
   }
 
@@ -238,9 +247,9 @@ export async function investigateDrivers(run: InvestigationRun, frame: Investiga
   program.dimension = parent.dimension.ref;
   const span = { start: yearAgoPrior.start < yearAgo.start ? yearAgoPrior.start : yearAgo.start, end: yearAgoPrior.end > yearAgo.end ? yearAgoPrior.end : yearAgo.end };
   const result = await runInvestigationQuery(run, {
-    purpose: 'seasonality', programId: 'seasonality', allowAiSql,
+    purpose: 'seasonality', programId: 'seasonality', allowAiSql, fillGaps: false,
     label: `${frame.metric.label} for ${member} in ${yearAgoPrior.label} and ${yearAgo.label}`,
-    intent: investigationIntent(inMember, { reading: `${frame.metric.label} for ${member} by ${frame.grain} from ${yearAgoPrior.label} to ${yearAgo.label}.`, window: span, groupBy: [timeBucket(inMember)], shape: 'trend' }),
+    intent: investigationIntent(inMember, { reading: `${frame.metric.label} by ${frame.grain} from ${yearAgoPrior.label} to ${yearAgo.label}, only where ${restriction}.`, window: span, groupBy: [timeBucket(inMember)], shape: 'trend' }),
   });
   program.ms = Date.now() - started;
   if (result.status === 'stopped') { program.outcome = 'not_reached'; return findings; }

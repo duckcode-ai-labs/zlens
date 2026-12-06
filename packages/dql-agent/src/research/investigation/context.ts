@@ -47,6 +47,8 @@ export async function runInvestigationQuery(run: InvestigationRun, input: {
   programId: string;
   intent: AnalyticalIntentV1;
   allowAiSql: boolean;
+  /** `false`: a period with no rows stays out of the result, so the series holds only periods with data. */
+  fillGaps?: false;
 }): Promise<InvestigationQueryResult> {
   const stopped = investigationStopReason(run);
   if (stopped) {
@@ -57,7 +59,7 @@ export async function runInvestigationQuery(run: InvestigationRun, input: {
   let outcome: PipelineOutcome;
   run.inFlight = (run.inFlight ?? 0) + 1;
   try {
-    outcome = await run.runtime.runIntent(input.intent, { allowAiSql: input.allowAiSql });
+    outcome = await run.runtime.runIntent(input.intent, { allowAiSql: input.allowAiSql, ...(input.fillGaps === false ? { fillGaps: false as const } : {}) });
   } catch (error) {
     if (run.runtime.signal?.aborted) {
       run.receipt.budget.stoppedBy ??= 'cancelled';

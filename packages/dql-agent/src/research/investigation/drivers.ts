@@ -38,9 +38,16 @@ export async function measureContribution(run: InvestigationRun, frame: Investig
   allowAiSql: boolean;
   /** The program the queries belong to (a drill files them under the drill). */
   programId?: string;
+  /**
+   * A breakdown inside one member: the restriction in words ("Cancellation code is 'A'"). Every reading states it, so
+   * SQL the AI writes from the reading keeps it (its instructions apply every restriction the question states).
+   */
+  restriction?: string;
 }): Promise<ContributionOutcome> {
   const { windows, metric, grain } = frame;
   const { current, prior } = windows;
+  /** The reading's words, with the restriction it must keep. */
+  const reading = (words: string) => `${words}${input.restriction ? `, only where ${input.restriction}` : ''}.`;
   const split: IntentGroupBy = { ref: dimension.ref, role: 'categorical' };
   const label = `${metric.label} by ${dimension.label} in ${current.label} and ${prior.label}`;
   const vocabulary = run.runtime.vocabulary();
@@ -87,7 +94,7 @@ export async function measureContribution(run: InvestigationRun, frame: Investig
     const from = Math.min(Number(prior.start), Number(current.start));
     const to = Math.max(Number(prior.end), Number(current.end));
     const stopped = await read(
-      periodValueIntent({ ...frame, periodAxis: axis }, { reading: `${metric.label} by ${dimension.label} and ${axis.name} from ${from} to ${to - 1}.`, from, to, grouped: true, groupBy: [split], shape: 'grouped' }),
+      periodValueIntent({ ...frame, periodAxis: axis }, { reading: reading(`${metric.label} by ${dimension.label} and ${axis.name} from ${from} to ${to - 1}`), from, to, grouped: true, groupBy: [split], shape: 'grouped' }),
       { time: true },
       (row, picked) => {
         const season = yearOfPeriodValue(row[picked.time!]);
@@ -98,7 +105,7 @@ export async function measureContribution(run: InvestigationRun, frame: Investig
   } else if (bucketsIn(current, grain) && bucketsIn(prior, grain)) {
     const span = { start: current.start < prior.start ? current.start : prior.start, end: current.end > prior.end ? current.end : prior.end };
     const stopped = await read(
-      investigationIntent(frame, { reading: `${metric.label} by ${dimension.label} and ${grain} from ${prior.label} to ${current.label}.`, window: span, groupBy: [split, timeBucket(frame)], shape: 'grouped' }),
+      investigationIntent(frame, { reading: reading(`${metric.label} by ${dimension.label} and ${grain} from ${prior.label} to ${current.label}`), window: span, groupBy: [split, timeBucket(frame)], shape: 'grouped' }),
       { time: true },
       (row, picked) => {
         const day = bucketDayOf(row[picked.time!]);
@@ -109,7 +116,7 @@ export async function measureContribution(run: InvestigationRun, frame: Investig
   } else {
     for (const [place, window] of [['current', current], ['prior', prior]] as const) {
       const stopped = await read(
-        investigationIntent(frame, { reading: `${metric.label} by ${dimension.label} in ${window.label}.`, window, groupBy: [split], shape: 'grouped' }),
+        investigationIntent(frame, { reading: reading(`${metric.label} by ${dimension.label} in ${window.label}`), window, groupBy: [split], shape: 'grouped' }),
         { time: false },
         () => place,
       );

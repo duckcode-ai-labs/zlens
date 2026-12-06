@@ -268,10 +268,10 @@ export function createInvestigationExecutor(deps: InvestigationExecutorDeps): Ag
     let recipeApplied = false;
     const runtime: InvestigationRuntime = {
         read: async (question) => { reading = await scope.read(question, { guidance: RESEARCH_READING_GUIDANCE }); return reading; },
-        runIntent: (intent, { allowAiSql }) => {
+        runIntent: (intent, { allowAiSql, fillGaps }) => {
           // Advanced analytics: a snapshot metric (Snowflake NON ADDITIVE BY) is never added up across those dimensions.
           const snapshot = deps.advancedAnalytics ? snapshotRefusal(scope, intent) : undefined;
-          return snapshot ? Promise.resolve(snapshot) : scope.runIntent(intent, { allowAiSql, origin: 'research_program', deadlineMs: queryDeadlineMs(remainingMs()) });
+          return snapshot ? Promise.resolve(snapshot) : scope.runIntent(intent, { allowAiSql, origin: 'research_program', ...(fillGaps === false ? { fillGaps } : {}), deadlineMs: queryDeadlineMs(remainingMs()) });
         },
         vocabulary: () => scope.vocabulary(),
         remainingMs,
