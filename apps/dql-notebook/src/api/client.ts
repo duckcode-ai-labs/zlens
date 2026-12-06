@@ -8214,9 +8214,11 @@ export const api = {
     ifAbsent?: boolean;
     /** A calculation over the columns of one table; the server checks it against that table before saving. */
     calculation?: { aggregation: string; expression: string; nodeId: string };
-  }): Promise<{ ok: boolean; path?: string; error?: string }> {
+    /** The date column of the same table that questions by period read; the server saves a time dimension for it, or uses the table's own. */
+    dateColumn?: { column: string; nodeId: string };
+  }): Promise<{ ok: boolean; path?: string; error?: string; timeDimension?: { name: string; created: boolean; path?: string } }> {
     try {
-      return await request<{ ok: boolean; path: string }>('/api/semantic-layer/metric', {
+      return await request<{ ok: boolean; path: string; timeDimension?: { name: string; created: boolean; path?: string } }>('/api/semantic-layer/metric', {
         method: 'POST',
         body: JSON.stringify(metric),
       });

@@ -327,6 +327,8 @@ import {
   readBlockVisualization,
   readBlockVisualizationSource,
   checkCalculatedMetric,
+  isDateColumn,
+  metricTimeDimension,
   UNUSUAL_MARKER_DEFAULT_LEVEL,
 } from '@zlens/core';
 import {
@@ -35332,7 +35334,7 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
           return;
         }
         const body = await readJSON(req);
-        const { name, label, description, domain, table, tags, ifAbsent, calculation } = body as {
+        const { name, label, description, domain, table, tags, ifAbsent, calculation, dateColumn } = body as {
           name: string; label: string; description: string; domain: string;
           sql: string; type: string; table: string; tags?: string[];
           /** Refuse to replace an existing metric of the same name. */
@@ -35344,6 +35346,12 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
            * the parse; a request without it is saved exactly as before.
            */
           calculation?: { aggregation?: string; expression?: string; nodeId?: string };
+          /**
+           * Opt-in: the date column of the same table that questions by period read. Saving the metric also saves a
+           * time dimension for it, so "revenue by month" is answered from the semantic layer. When the table already
+           * has a dimension on that column, that one is used and no second one is written.
+           */
+          dateColumn?: { column?: string; nodeId?: string };
         };
         let { sql, type } = body as { sql: string; type: string };
         if (calculation !== undefined) {
@@ -35375,6 +35383,36 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
           return;
         }
         const slug = name.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '');
+        const dimensionsDir = join(projectRoot, 'semantic-layer', 'dimensions');
+        let timeDimension: ReturnType<typeof metricTimeDimension> | undefined;
+        if (dateColumn !== undefined) {
+          const refuse = (message: string) => {
+            res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
+            res.end(serializeJSON({ error: message, code: 'METRIC_DATE_COLUMN_INVALID' }));
+          };
+          const nodeId = typeof dateColumn?.nodeId === 'string' ? dateColumn.nodeId : '';
+          const wanted = typeof dateColumn?.column === 'string' ? dateColumn.column.trim() : '';
+          if (!nodeId || !wanted) {
+            refuse('Choose a date column of the table, or none.');
+            return;
+          }
+          const detail = await nodeDetailWithColumns(projectSnapshot().snapshotId, nodeId);
+          if (!detail || !detail.relation || detail.relation !== table) {
+            refuse(`ZLens cannot read the columns of ${table || 'that table'}. Choose the table again.`);
+            return;
+          }
+          const picked = detail.columns.find((item) => item.name.toLowerCase() === wanted.toLowerCase());
+          if (!picked || !isDateColumn(picked)) {
+            refuse(picked ? `${picked.name} does not hold dates. Choose a date column of ${detail.relation}, or none.` : `"${wanted}" is not a column of the table ${detail.relation}.`);
+            return;
+          }
+          // The dimensions the semantic layer has now, and those saved since it was last read.
+          const dimensions = [
+            ...(semanticLayer?.listDimensions(undefined, { includeVariants: true }) ?? []),
+            ...(existsSync(semanticLayerDir) ? loadSemanticLayerFromDir(semanticLayerDir).listDimensions(undefined, { includeVariants: true }) : []),
+          ];
+          timeDimension = metricTimeDimension({ table, column: picked.name, metric: slug, domain: domain || 'general', dimensions, nameTaken: (candidate) => existsSync(join(dimensionsDir, `${candidate}.yaml`)) });
+        }
         const metricsDir = join(projectRoot, 'semantic-layer', 'metrics');
         mkdirSync(metricsDir, { recursive: true });
         const filePath = join(metricsDir, `${slug}.yaml`);
@@ -35396,8 +35434,16 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
           ...(Array.isArray(tags) && tags.length > 0 ? { tags } : {}),
         }, { lineWidth: -1 });
         writeFileSync(filePath, yaml, 'utf-8');
+        let savedDimension: { name: string; created: boolean; path?: string } | undefined;
+        if (timeDimension && 'create' in timeDimension) {
+          mkdirSync(dimensionsDir, { recursive: true });
+          writeFileSync(join(dimensionsDir, `${timeDimension.create.name}.yaml`), dumpYaml(timeDimension.create, { lineWidth: -1 }), 'utf-8');
+          savedDimension = { name: timeDimension.create.name, created: true, path: `semantic-layer/dimensions/${timeDimension.create.name}.yaml` };
+        } else if (timeDimension) {
+          savedDimension = { name: timeDimension.existing, created: false };
+        }
         res.writeHead(201, { 'Content-Type': 'application/json; charset=utf-8' });
-        res.end(serializeJSON({ ok: true, path: `semantic-layer/metrics/${slug}.yaml` }));
+        res.end(serializeJSON({ ok: true, path: `semantic-layer/metrics/${slug}.yaml`, ...(savedDimension ? { timeDimension: savedDimension } : {}) }));
       } catch (error) {
         res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8' });
         res.end(serializeJSON({ error: error instanceof Error ? error.message : String(error) }));

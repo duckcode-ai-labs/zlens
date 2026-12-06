@@ -356,3 +356,95 @@ export function checkCalculatedMetric(input: { aggregation: string; expression: 
     warnings: expression.warnings,
   };
 }
+
+/**
+ * A column that questions by period can read: a date or time type or, where the catalog gives text or no type (SQLite,
+ * files), a name that says it holds dates. The New metric form offers these as the metric's date.
+ */
+export function isDateColumn(column: { name: string; type?: string }): boolean {
+  const type = (column.type ?? '').trim().toLowerCase();
+  if (/date|time/.test(type)) return true;
+  if (type && !/char|text|string|clob/.test(type)) return false;
+  return /(^|_)(date|datetime|timestamp|day)$|^date_|_(at|on)$/i.test(column.name);
+}
+
+/** A dimension already in the semantic layer, as far as finding the one on a column needs it. */
+export interface MetricTimeDimensionCandidate {
+  name: string;
+  table?: string;
+  sql?: string;
+  expr?: string;
+}
+
+/** The time dimension file saved with a metric: the date column, by day, week, month or year. */
+export interface MetricTimeDimensionDefinition {
+  name: string;
+  label: string;
+  description: string;
+  domain?: string;
+  sql: string;
+  type: 'date';
+  table: string;
+  isTimeDimension: true;
+}
+
+const unquote = (part: string) => part.trim().replace(/^["`[]|["`\]]$/g, '').toLowerCase();
+const relationParts = (relation: string) => relation.split('.').map(unquote).filter(Boolean);
+
+function sameRelation(a: string, b: string): boolean {
+  const left = relationParts(a);
+  const right = relationParts(b);
+  if (!left.length || !right.length) return false;
+  const shorter = left.length <= right.length ? left : right;
+  const longer = shorter === left ? right : left;
+  return shorter.every((part, index) => part === longer[longer.length - shorter.length + index]);
+}
+
+/** The column a dimension reads, when it is one column (`invoice_date`, `"INVOICE_DATE"`, `lines.invoice_date`). */
+function dimensionColumn(dimension: MetricTimeDimensionCandidate): string | undefined {
+  const expression = (dimension.expr ?? dimension.sql ?? '').trim() || dimension.name;
+  if (!/^[\w$"`[\]]+(\.[\w$"`[\]]+)*$/.test(expression)) return undefined;
+  const parts = relationParts(expression);
+  return parts[parts.length - 1];
+}
+
+/**
+ * The time dimension a metric's date column needs (B6): the table's own dimension on that column when it has one, so a
+ * second one is never saved for the same column; otherwise a new one named after the column (or after the table and
+ * the column, when another dimension already has that name).
+ */
+export function metricTimeDimension(input: {
+  table: string;
+  column: string;
+  metric: string;
+  domain?: string;
+  dimensions: Iterable<MetricTimeDimensionCandidate>;
+  /** A name a file already uses, though no dimension in the list has it. */
+  nameTaken?: (name: string) => boolean;
+}): { existing: string } | { create: MetricTimeDimensionDefinition } {
+  const column = unquote(input.column);
+  const dimensions = [...input.dimensions];
+  const existing = dimensions.find((dimension) => dimension.table && sameRelation(dimension.table, input.table) && dimensionColumn(dimension) === column);
+  if (existing) return { existing: existing.name };
+  const slug = (text: string) => text.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '');
+  const names = new Set(dimensions.map((dimension) => dimension.name.toLowerCase()));
+  const free = (name: string) => !names.has(name) && !input.nameTaken?.(name);
+  const base = slug(input.column) || 'date';
+  const parts = relationParts(input.table);
+  const tableLeaf = slug(parts[parts.length - 1] ?? '');
+  let name = free(base) ? base : `${tableLeaf}_${base}`;
+  for (let suffix = 2; !free(name); suffix += 1) name = `${tableLeaf}_${base}_${suffix}`;
+  const words = base.replace(/_/g, ' ');
+  return {
+    create: {
+      name,
+      label: words.charAt(0).toUpperCase() + words.slice(1),
+      description: `The date of each row of ${input.table}, saved with the metric ${input.metric} for questions by day, week, month or year.`,
+      ...(input.domain ? { domain: input.domain } : {}),
+      sql: input.column,
+      type: 'date',
+      table: input.table,
+      isTimeDimension: true,
+    },
+  };
+}

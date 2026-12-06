@@ -2,7 +2,8 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { areaLabel } from './model-map-levels';
 import { Blocks, BookOpen, Boxes, CheckCircle2, Columns3, Download, EyeOff, FileSearch, FolderTree, GitBranch, GraduationCap, Link2, Maximize2, MessageCircle, MessageSquareText, Network, PanelRightClose, PanelRightOpen, Plus, RefreshCw, RotateCcw, Search, Settings2, ShieldCheck, SlidersHorizontal, Sparkles, XCircle } from 'lucide-react';
 import { DEFAULT_MODEL_AREA_ID } from '@zlens/core/modeling-ids';
-import { checkCalculatedMetric, isCalculationColumnName, type CalculatedMetricAggregation } from '@zlens/core/semantic/metric-expression';
+import { checkCalculatedMetric, isCalculationColumnName, isDateColumn, type CalculatedMetricAggregation } from '@zlens/core/semantic/metric-expression';
+import { newMetricIntro } from './new-metric-words';
 import type { DbtMetricAuthoringInput, DbtMetricPatchPreview, ExistingSemanticModel, DbtNodeAuthoringDetail, DbtSourceAuthoringInput, DbtSourcePatchPreview, ManifestModelArea, ManifestModelEntity, ManifestModelRelationship, ModelingAuthoringChange, ModelingChangePreview } from '@zlens/core';
 import { hostAllows, hostReadOnly, readOnlyReason, useHostUi, type HostUiState } from '../../host/host-ui';
 import { api, type AgentRunArtifact, type ContextAuthoringProposalV1, type DbtFirstModelingResponse, type DraftScopeRequest, type WaitingWarehouseDrafts } from '../../api/client';
@@ -2063,10 +2064,10 @@ function Field({ label, children }: { label: string; children: React.ReactNode }
 function Input({ value, onChange, t, placeholder }: { value: string; onChange: (v: string) => void; t: Theme; placeholder?: string }) {
   return <input value={value} placeholder={placeholder} onChange={(e) => onChange(e.target.value)} style={inputStyle(t)} />;
 }
-function Select({ value, onChange, values, labels, t }: { value: string; onChange: (v: string) => void; values: string[]; labels?: Record<string, string>; t: Theme }) {
+function Select({ value, onChange, values, labels, emptyLabel, t }: { value: string; onChange: (v: string) => void; values: string[]; labels?: Record<string, string>; emptyLabel?: string; t: Theme }) {
   return (
     <select value={value} onChange={(e) => onChange(e.target.value)} style={inputStyle(t)}>
-      <option value="">Select…</option>
+      <option value="">{emptyLabel ?? 'Select…'}</option>
       {values.map((item) => (
         <option key={item} value={item}>
           {labels?.[item] ?? item}
@@ -2458,6 +2459,8 @@ function NewMetricDrawer({ data, domain, t, onClose, onSaved }: { data: DbtFirst
   const [columns, setColumns] = useState<Array<{ name: string; type?: string }>>([]);
   const [aggregation, setAggregation] = useState('sum');
   const [column, setColumn] = useState('');
+  // The date column questions by period read; saved with the metric as a time dimension.
+  const [dateColumn, setDateColumn] = useState('');
   const [measure, setMeasure] = useState<'column' | 'calculation'>('column');
   const [calculationAggregation, setCalculationAggregation] = useState<CalculatedMetricAggregation>('sum');
   const [calculation, setCalculation] = useState('');
@@ -2471,10 +2474,16 @@ function NewMetricDrawer({ data, domain, t, onClose, onSaved }: { data: DbtFirst
   useEffect(() => {
     setColumns([]);
     setColumn('');
+    setDateColumn('');
     if (!nodeId) return;
     let active = true;
     void api.getDbtModelingNode(nodeId)
-      .then((detail) => { if (active) setColumns(detail.columns.map((item) => ({ name: item.name, type: item.type }))); })
+      .then((detail) => {
+        if (!active) return;
+        const loaded = detail.columns.map((item) => ({ name: item.name, type: item.type }));
+        setColumns(loaded);
+        setDateColumn(loaded.find((item) => isDateColumn(item))?.name ?? '');
+      })
       .catch((cause) => { if (active) setError(cause instanceof Error ? cause.message : String(cause)); });
     return () => { active = false; };
   }, [nodeId]);
@@ -2489,6 +2498,7 @@ function NewMetricDrawer({ data, domain, t, onClose, onSaved }: { data: DbtFirst
     ? Boolean(relation && slugName && calculationCheck?.ok && metricDomain.trim())
     : Boolean(relation && slugName && expression && metricDomain.trim());
   const usableColumns = columns.filter((item) => isCalculationColumnName(item.name));
+  const dateColumns = columns.filter((item) => isDateColumn(item));
   const unusableColumns = columns.filter((item) => !isCalculationColumnName(item.name));
   // The catalog's column types, when it has them: arithmetic on a text or date column is almost always a mistake.
   const textColumnWarnings = calculationCheck?.ok && calculationAggregation !== 'count'
@@ -2518,9 +2528,10 @@ function NewMetricDrawer({ data, domain, t, onClose, onSaved }: { data: DbtFirst
     setBusy(true);
     setError(null);
     try {
+      const dated = dateColumn ? { dateColumn: { column: dateColumn, nodeId } } : {};
       const result = calculated && calculationCheck?.ok
-        ? await api.createMetric({ name: slugName, label: label.trim() || titleCase(slugName), description: description.trim(), domain: metricDomain.trim(), sql: calculationCheck.sql, type: calculationCheck.aggregation, table: relation, ifAbsent: true, calculation: { aggregation: calculationAggregation, expression: calculation, nodeId } })
-        : await api.createMetric({ name: slugName, label: label.trim() || titleCase(slugName), description: description.trim(), domain: metricDomain.trim(), sql: expression, type: aggregation, table: relation, ifAbsent: true });
+        ? await api.createMetric({ name: slugName, label: label.trim() || titleCase(slugName), description: description.trim(), domain: metricDomain.trim(), sql: calculationCheck.sql, type: calculationCheck.aggregation, table: relation, ifAbsent: true, calculation: { aggregation: calculationAggregation, expression: calculation, nodeId }, ...dated })
+        : await api.createMetric({ name: slugName, label: label.trim() || titleCase(slugName), description: description.trim(), domain: metricDomain.trim(), sql: expression, type: aggregation, table: relation, ifAbsent: true, ...dated });
       if (!result.ok || !result.path) throw new Error(result.error ?? 'The metric could not be saved.');
       await api.reloadSemanticLayer().catch(() => undefined);
       onSaved(result.path);
@@ -2537,9 +2548,7 @@ function NewMetricDrawer({ data, domain, t, onClose, onSaved }: { data: DbtFirst
           <b style={{ flex: 1, fontSize: 15 }}>New metric</b>
           <IconButton t={t} title="Close" onClick={onClose}><XCircle size={15} /></IconButton>
         </div>
-        {calculated
-          ? <Message text="A calculated metric aggregates a value worked out on every row of one table, such as quantity × price. It is saved to semantic-layer/metrics as a reviewable file, and Ask and saved queries can use it as soon as it is saved. Its answers are From Metrics; it becomes Certified only through the usual check and sign-off." t={t} />
-          : <Message text="A metric aggregates one column of one table. It is saved to semantic-layer/metrics as a reviewable file, and Ask and saved queries can use it as soon as it is saved." t={t} />}
+        <Message text={newMetricIntro({ calculated, dateColumn })} t={t} />
         <Field label="Table">
           <Select value={nodeId} onChange={setNodeId} values={tables.map((node) => node.uniqueId)} labels={Object.fromEntries(tables.map((node) => [node.uniqueId, node.relation ?? node.name]))} t={t} />
         </Field>
@@ -2608,6 +2617,11 @@ function NewMetricDrawer({ data, domain, t, onClose, onSaved }: { data: DbtFirst
             </Field>
           </div>
         )}
+        {relation ? (
+          <Field label="Date for questions by period">
+            <Select value={dateColumn} onChange={setDateColumn} values={dateColumns.map((item) => item.name)} labels={Object.fromEntries(dateColumns.map((item) => [item.name, item.type ? `${item.name} (${item.type})` : item.name]))} emptyLabel={dateColumns.length ? 'None' : 'None: this table has no date column'} t={t} />
+          </Field>
+        ) : null}
         <Field label="Metric name"><Input value={name} onChange={setName} t={t} placeholder="total_revenue" /></Field>
         <Field label="Label"><Input value={label} onChange={setLabel} t={t} placeholder="Total revenue" /></Field>
         <Field label="What it measures"><Input value={description} onChange={setDescription} t={t} placeholder="Sum of order amounts, before refunds." /></Field>
