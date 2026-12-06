@@ -96,7 +96,7 @@ import { runContextLine, runContextSummary } from './run-context-summary';
 import { AskRunChecks, AskRunDataUsed, AskRunFlow } from './AskRunFlow';
 import { InvestigationFlow } from './InvestigationFlow';
 import { InvestigationReport } from './InvestigationReport';
-import { analysisOf, runAnalysisOf } from './analysis-line-view';
+import { analysisOf, readerTimeZone, runAnalysisOf } from './analysis-line-view';
 import { ANALYSIS_FOLLOW_UP_QUESTIONS, analysisFollowUpsOf } from './analysis-follow-ups';
 import { ForecastRecipeActions } from './ForecastRecipeActions';
 import { explainInvestigation, investigationActiveLabel, investigationReportOf, isInvestigationReceipt } from './investigation-view';
@@ -971,6 +971,8 @@ export function UnifiedAgentRunPanel({
         workspaceContext: {
           ...(workspaceContext ?? {}),
           ...(notebookPath ? { notebookPath } : {}),
+          // The dates an answer writes (an approval, a signed reason) are on the reader's calendar.
+          ...(readerTimeZone() ? { timeZone: readerTimeZone() } : {}),
           ...(researchSourceRun ? { researchSource: researchSourceFromRun(researchSourceRun) } : {}),
           ...(preparedContext ?? {}),
           ...(priorAuthoringRun && priorAuthoringArtifact ? {

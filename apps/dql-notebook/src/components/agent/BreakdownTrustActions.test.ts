@@ -5,7 +5,7 @@ import { themes } from '../../themes/notebook-theme';
 import type * as ActionsModule from './BreakdownTrustActions';
 import type * as ReportModule from './InvestigationReport';
 import type * as ViewModule from './investigation-view';
-import { analysisOf, signedByline } from './analysis-line-view';
+import { analysisOf, bylineDate, signedByline } from './analysis-line-view';
 
 let actions: typeof ActionsModule;
 let reportModule: typeof ReportModule;
@@ -105,3 +105,20 @@ describe('after approving here', () => {
     expect(actions.reasonsNotCertified(checks, true).map((check) => check.id)).toEqual(['certified_number']);
   });
 });
+
+describe('Snowflake test 1: an approval after a reload, and its date (B3, B4)', () => {
+  it('B3: a stored answer whose recipe was approved from it shows the approval, not "Approve" and the reason it lacked', () => {
+    // What the server now keeps on the stored answer when a person approves from it (one of its two dimensions).
+    const html = render({ ...base, recipe: { state: 'certified', dimensions: [CATEGORY], by: 'DATA_LEAD', at: '2026-12-03T10:00:00.000Z', approvedHere: true } });
+    expect(html).toContain('Recipe approved by DATA_LEAD, 3 Dec 2026: Revenue by Category, compared with the period before and a year earlier. The next answer about Revenue uses this recipe.');
+    expect(html).not.toContain('No one has approved a breakdown recipe');
+    expect(html).not.toContain('Approve this breakdown recipe');
+  });
+
+  it('B4: the date is the reader\'s own day, not the UTC one', () => {
+    // 18:03 on 5 Dec 2026 in Chicago is 00:03 on 6 Dec in UTC.
+    expect(bylineDate('2026-12-06T00:03:00.000Z', 'America/Chicago')).toBe('5 Dec 2026');
+    expect(bylineDate('2026-12-06T00:03:00.000Z', 'Asia/Tokyo')).toBe('6 Dec 2026');
+  });
+});
+

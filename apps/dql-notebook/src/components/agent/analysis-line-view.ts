@@ -29,6 +29,8 @@ export interface AnalysisRecipeView {
   by?: string;
   byName?: string;
   at?: string;
+  /** Approved from this answer: the stored answer keeps it, and shows it after a reload as the click did (B3). */
+  approvedHere?: true;
 }
 
 export interface AnalysisSignedView {
@@ -96,6 +98,7 @@ export function recipeViewOf(value: unknown): AnalysisRecipeView | undefined {
     ...(str(recipe.by) ? { by: str(recipe.by) } : {}),
     ...(str(recipe.byName) ? { byName: str(recipe.byName) } : {}),
     ...(str(recipe.at) ? { at: str(recipe.at) } : {}),
+    ...(recipe.approvedHere === true ? { approvedHere: true as const } : {}),
   };
 }
 
@@ -110,10 +113,18 @@ export function signedViewOf(value: unknown): AnalysisSignedView | undefined {
   };
 }
 
-/** "3 Dec 2026", the way a byline reads. */
-export function bylineDate(iso: string | undefined): string {
+/**
+ * "3 Dec 2026", the way a byline reads, on the reader's own calendar (`timeZone` only for tests). UTC put an approval
+ * made at 18:03 on 5 Dec in Chicago on 6 Dec, a day History did not show (test 1, B4).
+ */
+export function bylineDate(iso: string | undefined, timeZone?: string): string {
   const at = iso ? new Date(iso) : undefined;
-  return at && !Number.isNaN(at.getTime()) ? at.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' }) : iso ?? '';
+  return at && !Number.isNaN(at.getTime()) ? at.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', ...(timeZone ? { timeZone } : {}) }) : iso ?? '';
+}
+
+/** The reader's time zone, sent with a question so the dates an answer writes are on their calendar too. */
+export function readerTimeZone(): string | undefined {
+  try { return Intl.DateTimeFormat().resolvedOptions().timeZone || undefined; } catch { return undefined; }
 }
 
 /** "Reason added by DATA_LEAD, 3 Dec 2026", or "Signed by DATA_LEAD, 3 Dec 2026" without a reason. */

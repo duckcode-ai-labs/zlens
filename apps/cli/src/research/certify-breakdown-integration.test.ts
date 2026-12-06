@@ -126,4 +126,29 @@ describe('certify the recipe, sign the finding', () => {
     expect(JSON.stringify(payload.investigation.facts)).not.toContain('Acme');
     expect(JSON.stringify(payload.investigation.text)).not.toContain('Acme');
   }, 120_000);
+
+  it('on: after a reload the stored answer still shows the approval and the signed reason made from it (test 1, B3)', async () => {
+    const asked = await run(base.on, { question: 'revenue by month', requestedMode: 'ask', audience: 'stakeholder' });
+    const first = await research(base.on, asked.id);
+    const { analysis } = payloadOf(first);
+    // Approve a recipe of fewer dimensions than the answer used, then sign.
+    const kept = analysis.dimensions.slice(0, 1).map((dimension: any) => dimension.ref);
+    const approved = await post(base.on, '/api/analysis/recipes/certify', { runId: first.id, dimensions: kept });
+    expect(approved.status).toBe(200);
+    const signed = await post(base.on, '/api/analysis/findings/sign', { runId: first.id, reason: 'Storms in the Midwest.' });
+    expect(signed.status).toBe(200);
+
+    // What the page reads on a reload: the stored run.
+    const response = await fetch(`${base.on}/api/agent-runs/${encodeURIComponent(first.id)}`);
+    const stored = ((await response.json()) as { run: any }).run;
+    const again = payloadOf(stored).analysis;
+    expect(again.recipe).toEqual({ ...approved.body.recipe, approvedHere: true });
+    expect(again.recipe.dimensions.map((dimension: any) => dimension.ref)).toEqual(kept);
+    expect(again.signedFinding).toEqual(signed.body.signedFinding);
+    expect(again.signedFinding.reason).toBe('Storms in the Midwest.');
+    // Nothing else about the answer changed: its label, its checks and its words are as they were given.
+    expect(stored.trustState).toBe(first.trustState);
+    expect(stored.answer).toBe(first.answer);
+    expect(again.certifiedChecks).toEqual(analysis.certifiedChecks);
+  }, 120_000);
 });

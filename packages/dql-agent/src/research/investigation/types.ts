@@ -69,6 +69,8 @@ export interface InvestigationQueryV1 {
   outcome: PipelineOutcome['kind'];
   tier?: string;
   trust?: string;
+  /** Why a governed query is labelled for review (a join it took is not a certified relationship), as Ask says it. */
+  trustCaveat?: string;
   sql?: string;
   dqlArtifact?: unknown;
   /** The relations the answering statement read. */
@@ -226,6 +228,11 @@ export interface InvestigationRuntime {
   contextSources?: InvestigationContextSource[];
   /** Dimension refs the semantic layer says the metric can be grouped by, when the host has a semantic layer. */
   compatibleDimensionRefs?(metricRef: string): string[] | undefined;
+  /**
+   * The dimensions of a breakdown recipe a person approved for this metric (its own ref, never a ratio's part), on any
+   * lane: a metric read from the tables is broken down by exactly these columns too. Undefined: no approved recipe.
+   */
+  approvedDimensionRefs?(metricRef: string): string[] | undefined;
   /** Relations the headline's relations reach through a validated or certified relationship, without multiplying their rows. */
   joinableRelations?(relations: string[]): string[];
   /** One small AI call choosing dimensions from a ranked list; the reply is validated against the list, never trusted. */

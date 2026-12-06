@@ -87,6 +87,7 @@ export async function runInvestigationQuery(run: InvestigationRun, input: {
     id, purpose: input.purpose, label: input.label, programId: input.programId, intent: input.intent, outcome: outcome.kind,
     ...(answered ? {
       tier: answered.candidate.tier, trust: answered.candidate.trust, sql: answered.candidate.sql,
+      ...(answered.candidate.trustCaveat ? { trustCaveat: answered.candidate.trustCaveat } : {}),
       ...(answered.candidate.artifact !== undefined ? { dqlArtifact: answered.candidate.artifact } : {}),
       ...(answered.candidate.relations?.length ? { relations: answered.candidate.relations } : {}),
       result: {

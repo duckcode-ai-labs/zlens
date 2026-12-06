@@ -121,6 +121,16 @@ describe('the new answers in the standard version, with no override (layer D)', 
     expect(approved.body.recipe).toMatchObject({ state: 'approved' });
   }, 120_000);
 
+  it('after a reload the stored forecast still shows its approved recipe (test 1, B3)', async () => {
+    const asked = await ask('revenue by month');
+    const next = await run({ question: "What's next?", requestedMode: 'research', audience: 'stakeholder', workspaceContext: { researchSource: { runId: asked.id } } });
+    const approved = await post('/api/analysis/forecast-recipes/approve', { runId: next.id });
+    expect(approved.status).toBe(200);
+    const stored = ((await (await fetch(`${base}/api/agent-runs/${encodeURIComponent(next.id)}`)).json()) as { run: any }).run;
+    expect(payloadOf(stored, 'series_analysis').analysis.recipe).toEqual(approved.body.recipe);
+    expect(stored.answer).toBe(next.answer);
+  }, 120_000);
+
   it('what stays in the app for Snowflake only is still not there: notebook analysis cells and the home page list', async () => {
     const unknown = await post('/api/analysis/no-such-path', {});
     expect((await post(ANALYSIS_CELL_RUN_PATH, {})).status).toBe(unknown.status);

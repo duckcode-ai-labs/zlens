@@ -39,7 +39,9 @@ export function BreakdownTrustActions({ analysis, runId, metricLabel, t }: {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [approvedNow, setApprovedNow] = useState(false);
-  const failing = reasonsNotCertified(analysis.certifiedChecks, approvedNow);
+  // Approved from this answer, now or before a reload: the stored answer keeps the approval (B3).
+  const approvedHere = approvedNow || recipe?.approvedHere === true;
+  const failing = reasonsNotCertified(analysis.certifiedChecks, approvedHere);
 
   const approve = async () => {
     setBusy(true);
@@ -86,10 +88,10 @@ export function BreakdownTrustActions({ analysis, runId, metricLabel, t }: {
       ) : null}
 
       {/* The recipe: metric, dimensions, comparison. A Certified answer's reasons already name who approved it. */}
-      {recipe?.state === 'certified' && analysis.trust === 'certified' && !approvedNow ? null : recipe?.state === 'certified' ? (
+      {recipe?.state === 'certified' && analysis.trust === 'certified' && !approvedHere ? null : recipe?.state === 'certified' ? (
         <div style={line} data-testid="breakdown-recipe-approved">
           Recipe approved by {recipe.byName ?? recipe.by}{recipe.at ? `, ${bylineDate(recipe.at)}` : ''}: {metricLabel} by {recipe.dimensions.map((dimension) => dimension.label).join(', ')}, compared with the period before and a year earlier.
-          {approvedNow ? ` The next answer about ${metricLabel} uses this recipe.` : ''}
+          {approvedHere ? ` The next answer about ${metricLabel} uses this recipe.` : ''}
         </div>
       ) : recipe?.state === 'changed' ? (
         <div style={{ ...line, display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
