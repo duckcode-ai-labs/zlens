@@ -27,7 +27,7 @@ import { FORECAST_LINE_SENTENCES } from './label-lines.js';
 import { findLevelShifts, levelWanders, recentRun, wanderingReason } from './level-shift.js';
 import { grainWords, historyFloor, intermittency, periodAfter, periodLabel, prepareSeries, refused } from './prepare.js';
 import { fitSmoothing, seasonalNaiveForecast, seasonalNaiveScale, smoothingForecast } from './smoothing.js';
-import { fixed, formatFigure, minErrorsForLevel, percentArticle, roundTo, roundingStep } from './stats.js';
+import { atLeastZero, fixed, formatFigure, minErrorsForLevel, neverBelowZero, percentArticle, roundTo, roundingStep } from './stats.js';
 import { SERIES_THRESHOLDS } from './thresholds.js';
 import type {
   BaselineReasonV1, ForecastAnsweredV1, ForecastCandidateScoreV1, ForecastPointV1, ForecastResultV1, PreparedSeriesV1,
@@ -331,14 +331,19 @@ export function forecastSeries(input: ForecastInputV1): ForecastResultV1 {
     return refused('too_few_tests', `${capitalize(method.label)} gave no forecast from the full history.`, checks);
   }
   const lastPeriod = periods[periods.length - 1]!;
-  const forecastPoints: ForecastPointV1[] = final.values.map((value, step) => {
+  // A count or an amount that has never been below zero: the forecast and its range start at zero, never below. The
+  // backtest is scored as before, and every actual it scored was at or above zero, so a range floored at zero would
+  // have held exactly as often.
+  const floor = neverBelowZero(values);
+  const forecastPoints: ForecastPointV1[] = final.values.map((raw, step) => {
     const halfWidth = widths[chosen]![step]!;
+    const value = atLeastZero(raw, floor);
     const roundStep = roundingStep(halfWidth) ?? roundingStep(Math.abs(value) / 100) ?? 1;
     const period = periodAfter(lastPeriod, grain, step + 1);
     return {
       period, label: periodLabel(period, grain), step: step + 1, value,
-      low: value - halfWidth, high: value + halfWidth,
-      rounded: { value: roundTo(value, roundStep), low: roundTo(value - halfWidth, roundStep), high: roundTo(value + halfWidth, roundStep), step: roundStep },
+      low: atLeastZero(raw - halfWidth, floor), high: raw + halfWidth,
+      rounded: { value: roundTo(value, roundStep), low: atLeastZero(roundTo(raw - halfWidth, roundStep), floor), high: roundTo(raw + halfWidth, roundStep), step: roundStep },
     };
   });
 

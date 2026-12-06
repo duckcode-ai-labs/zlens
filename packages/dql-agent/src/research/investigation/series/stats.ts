@@ -87,6 +87,37 @@ export function formatFigure(value: number, step: number): string {
   return value.toLocaleString('en-US', { minimumFractionDigits: decimals, maximumFractionDigits: decimals });
 }
 
+/**
+ * A series that has never been below zero, such as a count or an amount. A range or an expected value stated for it
+ * starts at zero, never below (`atLeastZero`). Every value the ranges were tested on was at or above zero, so the floor
+ * changes no backtest count, no "held" count and no verdict: only the words.
+ */
+export function neverBelowZero(values: readonly number[]): boolean {
+  return values.length > 0 && values.every((value) => value >= 0);
+}
+
+/** `value`, or zero when the series has never been below zero and `value` is. */
+export function atLeastZero(value: number, floor: boolean): number {
+  return floor && value < 0 ? 0 : value;
+}
+
+/**
+ * The decimals an observed value is stated with: none for a whole number, as the table shows it (3,147 is 3,147, not
+ * 3,100), and otherwise two, or more when the range's own precision is finer. An observed value is measured, not
+ * estimated, so it is never rounded to its range.
+ */
+export function observedDecimals(value: number, rangeStep: number): number {
+  if (Math.abs(value - Math.round(value)) <= 1e-9 * Math.max(1, Math.abs(value))) return 0;
+  return Math.max(2, decimalsOf(rangeStep / 10));
+}
+
+/** An observed value as the text states it, and as its fact holds it. */
+export function observedFigure(value: number, rangeStep: number): { value: number; text: string } {
+  const decimals = observedDecimals(value, rangeStep);
+  const shown = fixed(value, decimals);
+  return { value: shown, text: shown.toLocaleString('en-US', { minimumFractionDigits: decimals, maximumFractionDigits: decimals }) };
+}
+
 /** A figure the text states without a range: to `decimals` places. */
 export function fixed(value: number, decimals: number): number {
   const result = Number(value.toFixed(decimals));
