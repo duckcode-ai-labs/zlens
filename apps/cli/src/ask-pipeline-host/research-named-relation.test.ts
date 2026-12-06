@@ -26,7 +26,7 @@ const ON_THE_TABLE = statementOn('aa_flights.flights');
 const ON_THE_VIEW = statementOn('aa_flights.flights_live');
 
 type Project = {
-  manifest: unknown; tables: string[]; columns?: Record<string, Record<string, { name: string; type: string }>>; rows?: Array<Record<string, unknown>>;
+  manifest: unknown; tables: string[]; schema?: string; columns?: Record<string, Record<string, { name: string; type: string }>>; rows?: Array<Record<string, unknown>>;
   /** Rows for a check the host runs (a key probe, say), or undefined for the answer's rows. */
   probe?: (sql: string) => Array<Record<string, unknown>> | undefined;
 };
@@ -46,7 +46,7 @@ function fixture(draft: () => string, reading?: () => string, project: Project =
       statements.push(sql);
       if (sql.includes('information_schema.columns')) {
         const rows = project.tables.flatMap((table) => Object.values(project.columns?.[table] ?? COLUMNS).map((column) => ({
-          table_schema: 'aa_flights', table_name: table, column_name: column.name, data_type: column.type.toUpperCase(),
+          table_schema: project.schema ?? 'aa_flights', table_name: table, column_name: column.name, data_type: column.type.toUpperCase(),
         })));
         return { columns: [], rowCount: rows.length, executionTimeMs: 1, rows };
       }
@@ -77,14 +77,15 @@ const fieldOf = (vocabulary: VocabularyIndex, name: string, table = 'flights_liv
 };
 const onTheView = (vocabulary: VocabularyIndex, name: string) => fieldOf(vocabulary, name);
 
-/** The headline's reading in the test: it names no table. */
-const cancelledByMonth = (vocabulary: VocabularyIndex): AnalyticalIntentV1 => ({
+/** The headline's reading in the test: it names no table. On the view unless another table is named. */
+const cancelledByMonthOn = (table: string) => (vocabulary: VocabularyIndex): AnalyticalIntentV1 => ({
   version: 1, kind: 'analytics', reading: 'Cancelled flights by month from November 2021 to December 2022.',
-  measures: [{ ref: onTheView(vocabulary, 'cancelled'), aggregation: 'sum' }],
-  groupBy: [{ ref: onTheView(vocabulary, 'flight_date'), role: 'time', grain: 'month' }],
+  measures: [{ ref: fieldOf(vocabulary, 'cancelled', table), aggregation: 'sum' }],
+  groupBy: [{ ref: fieldOf(vocabulary, 'flight_date', table), role: 'time', grain: 'month' }],
   display: [], filters: [], unresolved: [], provenance: {}, expectedShape: 'trend',
-  time: { ref: onTheView(vocabulary, 'flight_date'), grain: 'month', window: { start: '2021-11-01', end: '2023-01-01', expression: 'from November 2021 to December 2022' } },
+  time: { ref: fieldOf(vocabulary, 'flight_date', table), grain: 'month', window: { start: '2021-11-01', end: '2023-01-01', expression: 'from November 2021 to December 2022' } },
 } as AnalyticalIntentV1);
+const cancelledByMonth = cancelledByMonthOn('flights_live');
 
 /** The tables a draft prompt offered, in order. */
 const offered = (prompt: string | undefined): string[] => [...(prompt ?? '').matchAll(/executable relation:([^\s\]]+)/g)].map((match) => match[1]!.replace(/"/g, '').toLowerCase());
@@ -269,5 +270,96 @@ describe('a table that names the keys of the named table still labels its rows (
     expect(statements.filter((sql) => sql.includes('fleet_size'))).toEqual([]);
     expect(outcome.kind).not.toBe('answered');
     expect(JSON.stringify(outcome)).toContain('the drafted SQL uses fleet_size of aa_flights.airlines, which this reading reads only for the names of the keys of aa_flights.flights_live; its figures, dates and filters come from aa_flights.flights_live');
+  });
+});
+
+/**
+ * The longest name wins in the user's words. "Flights live" also matches the shorter name FLIGHTS; read that way, a
+ * reading the planner bound to the Flight table was held to it, and the answer said the question named it.
+ */
+describe('a table name inside a longer one the question names (B17)', () => {
+  it('"Flights live" names the view only: a reading on the Flight table is not held, and is offered the view as well', async () => {
+    const { outcome, draftPrompts, steps } = await research('Why did cancellations in Flights live change?', () => ON_THE_TABLE, { reading: cancelledByMonthOn('flights') });
+    expect(steps.some((title) => title.startsWith('Read only'))).toBe(false);
+    expect(offered(draftPrompts[0])).toEqual(['aa_flights.flights', 'aa_flights.flights_live']);
+    expect(outcome.kind).toBe('answered');
+  });
+
+  it('"flights and flights live" names both: a reading on the Flight table is held to it', async () => {
+    const { draftPrompts, steps } = await research('Why did cancellations in flights and flights live change?', () => ON_THE_TABLE, { reading: cancelledByMonthOn('flights') });
+    expect(steps).toContain('Read only aa_flights.flights: the question named aa_flights.flights');
+    expect(offered(draftPrompts[0])).toEqual(['aa_flights.flights']);
+  });
+});
+
+/**
+ * A reading whose fields are on two tables joined through a third (order lines, orders, customers). Held to the
+ * table the question named, the table between them is still offered with its modeled joins, for the join only.
+ */
+describe('a table between two of the reading\'s tables still joins them (B17)', () => {
+  const column = (name: string, type = 'varchar') => ({ name, type });
+  const SHOP: Record<string, Record<string, { name: string; type: string }>> = {
+    order_lines: { order_id: column('order_id'), ordered_on: column('ordered_on', 'date'), line_amount: column('line_amount', 'integer') },
+    orders: { order_id: column('order_id'), customer_id: column('customer_id'), channel: column('channel') },
+    customers: { customer_id: column('customer_id'), region: column('region') },
+    promotions: { order_id: column('order_id'), discount: column('discount', 'integer') },
+  };
+  const model = (name: string) => ({ name, origin: 'dbt', referencedBy: [], dbtModel: { uniqueId: `model.${name}`, schema: 'shop', columns: SHOP[name] } });
+  const relationship = (id: string, from: string, to: string, key: string) => ({ id, from, to, keys: [{ from: key, to: key }], cardinality: 'many_to_one', status: 'draft' });
+  const shop: Project = {
+    schema: 'shop',
+    manifest: {
+      sources: Object.fromEntries(Object.keys(SHOP).map((name) => [name, model(name)])),
+      dbtProvenance: { nodes: Object.fromEntries(Object.keys(SHOP).map((name) => [`model.${name}`, { relation: `shop.${name}` }])) },
+      modeling: {
+        entities: Object.fromEntries(Object.keys(SHOP).map((name) => [name, { id: name, dbtUniqueId: `model.${name}` }])),
+        relationships: { a: relationship('lines_to_order', 'order_lines', 'orders', 'order_id'), b: relationship('order_to_customer', 'orders', 'customers', 'customer_id') },
+      },
+    },
+    tables: Object.keys(SHOP),
+    columns: SHOP,
+    rows: [{ region: 'West', line_amount: 120 }, { region: 'East', line_amount: 80 }],
+    // One row per order and per customer; many lines per order; no empty keys.
+    probe: (sql) => {
+      if (/HAVING COUNT\(\*\) > 1/.test(sql)) return /FROM shop\.(orders|customers)\b/.test(sql) ? [] : [{ order_id: 'o1' }];
+      if (sql.includes('AS key_rows')) return [{ key_rows: 20, key_empty: 0 }];
+      return undefined;
+    },
+  };
+  /** Line amount (on the order lines) by region (on the customers), in December 2022. */
+  const byRegion = (vocabulary: VocabularyIndex): AnalyticalIntentV1 => ({
+    version: 1, kind: 'analytics', reading: 'Line amount by region in December 2022.',
+    measures: [{ ref: fieldOf(vocabulary, 'line_amount', 'order_lines'), aggregation: 'sum' }],
+    groupBy: [{ ref: fieldOf(vocabulary, 'region', 'customers'), role: 'categorical' }],
+    display: [], filters: [], unresolved: [], provenance: {}, expectedShape: 'grouped',
+    time: { ref: fieldOf(vocabulary, 'ordered_on', 'order_lines'), window: { start: '2022-12-01', end: '2023-01-01', expression: 'in December 2022' } },
+  } as AnalyticalIntentV1);
+  const joined = (extra = '', where = '') => `SELECT c.region, SUM(l.line_amount) AS line_amount FROM shop.order_lines l JOIN shop.orders o ON o.order_id = l.order_id JOIN shop.customers c ON c.customer_id = o.customer_id${extra} WHERE l.ordered_on >= DATE '2022-12-01' AND l.ordered_on < DATE '2023-01-01'${where} GROUP BY c.region`;
+  const QUESTION = 'Why did line amounts in Order lines change in December 2022?';
+  const opts = { project: shop, reading: byRegion };
+
+  it('pin: the orders table between them is offered with its modeled joins, and a statement that joins through it is answered, as on main', async () => {
+    const { outcome, draftPrompts, statements } = await research(QUESTION, () => joined(), opts);
+    expect(offered(draftPrompts[0])).toEqual(expect.arrayContaining(['shop.order_lines', 'shop.customers', 'shop.orders']));
+    expect(draftPrompts[0]).toContain('preferred join (declared, not validated: lines_to_order)');
+    expect(draftPrompts[0]).toContain('preferred join (declared, not validated: order_to_customer)');
+    expect(outcome.kind).toBe('answered');
+    expect(statements.some((sql) => sql.includes('JOIN shop.orders o ON o.order_id = l.order_id'))).toBe(true);
+  });
+
+  it('held to the order lines, the draft is offered the reading\'s tables and the one between, and a statement that reads a fourth table is refused', async () => {
+    const { outcome, draftPrompts, statements, steps } = await research(QUESTION, () => joined(' JOIN shop.promotions p ON p.order_id = o.order_id', ' AND p.discount > 0'), opts);
+    expect(steps).toContain('Read only shop.order_lines, shop.customers: the question named shop.order_lines');
+    for (const prompt of draftPrompts) expect(offered(prompt)).toEqual(['shop.order_lines', 'shop.customers', 'shop.orders']);
+    expect(statements.filter((sql) => sql.includes('promotions'))).toEqual([]);
+    expect(outcome.kind).not.toBe('answered');
+    expect(JSON.stringify(outcome)).toContain('the drafted SQL reads shop.promotions; the question named shop.order_lines, so this reading reads only shop.order_lines, shop.customers, and shop.orders to join them, and a period they hold no rows for has no data');
+  });
+
+  it('a statement that filters on a column of the table between, other than its join keys, is refused', async () => {
+    const { outcome, statements } = await research(QUESTION, () => joined('', " AND o.channel = 'web'"), opts);
+    expect(statements.filter((sql) => sql.includes('channel'))).toEqual([]);
+    expect(outcome.kind).not.toBe('answered');
+    expect(JSON.stringify(outcome)).toContain('the drafted SQL uses channel of shop.orders, which this reading reads only to join shop.order_lines, shop.customers; its figures, dates and filters come from shop.order_lines');
   });
 });
