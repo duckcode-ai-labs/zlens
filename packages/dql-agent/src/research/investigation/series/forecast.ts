@@ -331,9 +331,10 @@ export function forecastSeries(input: ForecastInputV1): ForecastResultV1 {
     return refused('too_few_tests', `${capitalize(method.label)} gave no forecast from the full history.`, checks);
   }
   const lastPeriod = periods[periods.length - 1]!;
-  // A count or an amount that has never been below zero: the forecast and its range start at zero, never below. The
-  // backtest is scored as before, and every actual it scored was at or above zero, so a range floored at zero would
-  // have held exactly as often.
+  // A count or an amount that has never been below zero: the forecast and both ends of its range are at zero or above,
+  // so the range never ends below where it starts (a count falling to zero: "about 0, between 0 and 0", never "0 and
+  // -6"). The backtest is scored as before, on the range as measured. Every actual it scored was at or above zero, and
+  // the floored range holds every such actual the measured one held, so "held N of M" stays true.
   const floor = neverBelowZero(values);
   const forecastPoints: ForecastPointV1[] = final.values.map((raw, step) => {
     const halfWidth = widths[chosen]![step]!;
@@ -342,8 +343,13 @@ export function forecastSeries(input: ForecastInputV1): ForecastResultV1 {
     const period = periodAfter(lastPeriod, grain, step + 1);
     return {
       period, label: periodLabel(period, grain), step: step + 1, value,
-      low: atLeastZero(raw - halfWidth, floor), high: raw + halfWidth,
-      rounded: { value: roundTo(value, roundStep), low: atLeastZero(roundTo(raw - halfWidth, roundStep), floor), high: roundTo(raw + halfWidth, roundStep), step: roundStep },
+      low: atLeastZero(raw - halfWidth, floor), high: atLeastZero(raw + halfWidth, floor),
+      rounded: {
+        value: roundTo(value, roundStep),
+        low: atLeastZero(roundTo(raw - halfWidth, roundStep), floor),
+        high: atLeastZero(roundTo(raw + halfWidth, roundStep), floor),
+        step: roundStep,
+      },
     };
   });
 

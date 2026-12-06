@@ -59,6 +59,46 @@ describe('B8: a range for a count never goes below zero', () => {
     expect(scan.text).toContain('2022-12-23 (5,281, above 0 to 500)');
   });
 
+  it('a forecast of a count falling to zero: the range never ends below where it starts', () => {
+    // Open tickets falling by about 5 a day; the trend runs below zero within the week ahead.
+    const noise = [1, -1, 2, 0, -2, 1, -1];
+    const falling = Array.from({ length: 63 }, (_, index) => ({
+      period: new Date(Date.parse('2024-01-01T00:00:00Z') + index * DAY).toISOString().slice(0, 10),
+      value: Math.max(0, 320 - 5 * index + noise[index % 7]!),
+    }));
+    const result = forecastSeries({ points: falling, grain: 'day', gaps: 'zero', label: 'open tickets', horizon: 7 });
+    if (result.status !== 'answered') throw new Error(result.status);
+    // Before: "2024-03-07: about 0 (most likely between 0 and -6, an 80% range)".
+    expect(result.text).toContain('2024-03-07: about 0 (most likely between 0 and 0, an 80% range)');
+    expect(result.text).not.toMatch(/\s-\d/);
+    for (const point of result.points) {
+      expect(point.low).toBeLessThanOrEqual(point.value);
+      expect(point.value).toBeLessThanOrEqual(point.high);
+      expect(point.rounded.low).toBeLessThanOrEqual(point.rounded.value);
+      expect(point.rounded.value).toBeLessThanOrEqual(point.rounded.high);
+    }
+    // The backtest is scored on the range as measured, exactly as before.
+    expect(result.labelLine).toBe('forecast_backtested');
+    expect(result.backtest).toMatchObject({ origins: 36, tested: 182, held: 182 });
+    expect(verifyAskNarration({ text: result.text, factSet: { factSetId: 'forecast', facts: result.facts } })).toEqual({ ok: true, failures: [], unverified: [] });
+  });
+
+  it('"is this unusual" on a count that fell to zero: the range never ends below where it starts; the verdict is unchanged', () => {
+    const tickets = [389, 374, 358, 346, 331, 316, 302, 287, 273, 256, 242, 229, 215, 197, 185, 170, 158, 142, 125, 112, 99, 84, 69, 54, 41, 27, 9, 0, 0, 0];
+    const result = checkUnusual({
+      points: tickets.map((value, index) => ({ period: new Date(Date.parse('2020-01-06T00:00:00Z') + index * DAY).toISOString().slice(0, 10), value })),
+      grain: 'day', gaps: 'zero', label: 'open tickets',
+    });
+    if (result.status !== 'checked') throw new Error(result.status);
+    // Before: "(0 to -29, a 99% range)". The trend the history sets runs below zero, so its measured range lies wholly
+    // below zero; stated, both ends are zero.
+    expect(result.text).toContain('(0 to 0, a 99% range)');
+    expect(result.range.low).toBeLessThanOrEqual(result.range.high);
+    expect(result.rounded).toMatchObject({ value: 0, low: 0, high: 0 });
+    expect(result.halfWidth).toBeGreaterThan(0);
+    expect(result).toMatchObject({ direction: 'above', unusual: true, history: { tested: 15, held: 12 } });
+  });
+
   it('a series that has been below zero keeps a range below zero', () => {
     const swinging = upTo('2022-12-09');
     const result = checkUnusual({ ...swinging, points: swinging.points.map((point) => ({ ...point, value: point.value - 150 })), label: 'net change' });

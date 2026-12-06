@@ -160,12 +160,18 @@ export function checkUnusual(input: UnusualInputV1): UnusualResultV1 {
   const difference = target.value - baseline.expected;
   const unusual = Math.abs(difference) > baseline.halfWidth;
   const direction = !unusual ? 'inside' : difference > 0 ? 'above' : 'below';
-  // A count or an amount that has never been below zero gets a range that starts at zero, never below it.
+  // A count or an amount that has never been below zero gets a range whose two ends are at zero or above, so it never
+  // ends below where it starts (a count that fell to zero: "0 to 0", never "0 to -29").
   const atZero = neverBelowZero(values.slice(historyStart, targetIndex + 1));
   const low = atLeastZero(baseline.expected - baseline.halfWidth, atZero);
-  const high = baseline.expected + baseline.halfWidth;
+  const high = atLeastZero(baseline.expected + baseline.halfWidth, atZero);
   const step = roundingStep(baseline.halfWidth) ?? 1;
-  const rounded = { value: atLeastZero(roundTo(baseline.expected, step), atZero), low: atLeastZero(roundTo(low, step), atZero), high: roundTo(high, step), step };
+  const rounded = {
+    value: atLeastZero(roundTo(baseline.expected, step), atZero),
+    low: atLeastZero(roundTo(low, step), atZero),
+    high: atLeastZero(roundTo(high, step), atZero),
+    step,
+  };
   // The value observed is stated as measured, never rounded to the range.
   const observed = observedFigure(target.value, step);
   const actual = observed.value;

@@ -293,10 +293,10 @@ const EXPECTED_TEST_FILES = 231;
 // 3202 with the notebook's breakdown and forecast cells, the app for Snowflake only (notebook-cells/analysis-cells.test.ts, +9).
 // 3204 with the "Why did it move?" summary sentence rounded like the panel's figures (datasets/driver-analysis.test.ts +2).
 // 3206 with a field defined on two models reported once in a breakdown (research/investigation/driver-stage.test.ts +2).
-// 3227 with the forecast and "unusual" fixes from the internal Snowflake test: ranges for a count start at zero, the
-// observed value stated as measured, "Is this unusual?" on a range checks its last period, a count of rows named as one
-// (series/flights-cancellations.test.ts +6, series/unusual.test.ts +1, series-answer.test.ts +3).
-const EXPECTED_TESTS = 3227;
+// 3229 with the forecast and "unusual" fixes from the internal Snowflake test: neither end of a range for a count below
+// zero, the observed value stated as measured, "Is this unusual?" on a range checks its last period, a count of rows
+// named as one (series/flights-cancellations.test.ts +8, series/unusual.test.ts +1, series-answer.test.ts +3).
+const EXPECTED_TESTS = 3229;
 // The heavy lane's share of EXPECTED_TESTS (catalog.test.ts 77 + project-state.test.ts 4), pinned so
 // a lane run on its own (CI runs the two lanes as separate steps) is audited as exactly as both together.
 // The ordinary lane's share is the difference: 3123.

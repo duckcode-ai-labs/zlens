@@ -206,7 +206,7 @@ export interface UnusualCheckedV1 {
   labelLine: Extract<AnalysisLabelLineIdV1, 'unusual_vs_history'>;
   target: SeriesPointV1;
   expected: number;
-  /** The range as stated: for a series that has never been below zero, it starts at zero, never below. */
+  /** The range as stated: for a series that has never been below zero, neither end is below zero. */
   range: { low: number; high: number; level: number };
   /** The measured half-width of the range either side of the expected value, before any floor at zero. */
   halfWidth?: number;
