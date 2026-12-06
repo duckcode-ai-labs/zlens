@@ -1,6 +1,10 @@
-import { describe, expect, it, vi } from 'vitest';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterAll, describe, expect, it, vi } from 'vitest';
 import type { ConnectionConfig, QueryExecutor } from '@zlens/connectors';
-import type { AgentMessage, AgentProvider, AgentRunRequest, AnalyticalIntentV1, VocabularyIndex } from '@zlens/agent';
+import { resolveSemanticLayer } from '@zlens/core';
+import type { AgentMessage, AgentProvider, AgentRunRequest, AnalyticalIntentV1, ForecastLedgerEntryV1, VocabularyIndex } from '@zlens/agent';
 import { createAskPipelineHost, type AskPipelineHostDeps } from './host.js';
 import { createInvestigationExecutor } from '../research/investigation-executor.js';
 
@@ -30,6 +34,9 @@ type Project = {
   manifest: unknown; tables: string[]; schema?: string; columns?: Record<string, Record<string, { name: string; type: string }>>; rows?: Array<Record<string, unknown>>;
   /** Rows for a check the host runs (a key probe, say), or undefined for the answer's rows. */
   probe?: (sql: string) => Array<Record<string, unknown>> | undefined;
+  /** A project folder and its semantic layer (imported governed metrics), when the test has one. */
+  root?: string;
+  semanticLayer?: ReturnType<typeof resolveSemanticLayer>;
 };
 function fixture(draft: () => string, reading?: () => string, project: Project = { manifest, tables: ['flights', 'flights_live'] }) {
   const statements: string[] = [];
@@ -42,7 +49,7 @@ function fixture(draft: () => string, reading?: () => string, project: Project =
     },
   };
   const deps: AskPipelineHostDeps = {
-    projectRoot: '/tmp/ask-named-relation',
+    projectRoot: project.root ?? '/tmp/ask-named-relation',
     executor: { executeQuery: vi.fn(async (sql: string) => {
       statements.push(sql);
       if (sql.includes('information_schema.columns')) {
@@ -56,10 +63,16 @@ function fixture(draft: () => string, reading?: () => string, project: Project =
       return { columns: Object.keys(rows[0]!), rowCount: rows.length, executionTimeMs: 1, rows };
     }) } as unknown as QueryExecutor,
     resolveConnection: async () => connection,
-    getSemanticLayer: () => undefined,
+    getSemanticLayer: () => project.semanticLayer ?? undefined,
     getManifest: () => ({ snapshotId: 'snapshot:named-relation', manifest: project.manifest as never }),
     selectProvider: async () => provider,
-    compileSemantic: async () => { throw new Error('no semantic layer'); },
+    // A project with a semantic layer compiles its governed metrics as the app does (B24); the others have none.
+    ...(project.semanticLayer ? { semanticEngine: async () => 'native' as const } : {}),
+    compileSemantic: async (request) => {
+      const composed = project.semanticLayer?.composeQuery({ ...request, driver: 'duckdb' } as never);
+      if (!composed) throw new Error('no semantic layer');
+      return { sql: composed.sql, engine: 'native' } as never;
+    },
     priorIntent: () => undefined,
   };
   return { host: createAskPipelineHost(deps), statements, draftPrompts };
@@ -461,5 +474,146 @@ describe('B21 end to end: the re-test\'s forecast reads the view it names, up to
     // With no known end, the latest day returned (22 December) is left out as still filling in, and forecast.
     expect(result.answer).toMatch(/^Cancelled in 2022-12-22: about \d/);
     expect(result.answer).not.toMatch(/holds no|2026-12-05/);
+  });
+});
+
+/**
+ * B24 end to end: the second re-test asked the same question with an imported governed metric "Cancelled flights" on
+ * the Flight table (the case B21's test above does not have). The reading settled on that metric, so the forecast read
+ * the Flight table, not the view the question names, and refused for its months with no row.
+ *
+ * A series question that names a table holding the metric's column and date now reads that table: the view's column,
+ * by the view's date, AI-generated, with both facts said. A metric the view cannot be read for (a count of a constant
+ * 1 per flight) keeps the governed metric.
+ */
+describe('B24 end to end: an imported governed metric on another table does not take the view the question names', () => {
+  const QUESTION = 'Forecast daily cancelled flights in Flights live for the next 7 days.';
+  const TODAY = new Date('2026-12-06T12:00:00Z');
+  const roots: string[] = [];
+  afterAll(() => { for (const root of roots) rmSync(root, { recursive: true, force: true }); });
+  /** A project with the view, the Flight table, and two imported governed metrics defined on the Flight table. */
+  function project(): Project {
+    const root = mkdtempSync(join(tmpdir(), 'zlens-named-table-'));
+    roots.push(root);
+    mkdirSync(join(root, 'semantic-layer', 'cubes'), { recursive: true });
+    mkdirSync(join(root, 'semantic-layer', 'metrics'), { recursive: true });
+    writeFileSync(join(root, 'semantic-layer', 'cubes', 'flight_history.yaml'), [
+      'name: flight_history', 'label: Flight history', 'table: aa_flights.flight_history', 'sql: SELECT * FROM aa_flights.flight_history',
+      'measures:',
+      '  - { name: cancelled_flights, label: Cancelled flights, sql: SUM(cancelled), type: sum, aggregation: sum, agg_time_dimension: flight_date }',
+      '  - { name: flight_count, label: Flight count, sql: SUM(1), type: sum, aggregation: sum, agg_time_dimension: flight_date }',
+      'dimensions:', '  - { name: airline_code, label: Airline, sql: airline_code, type: string }',
+      'time_dimensions:', '  - { name: flight_date, label: Flight date, sql: flight_date, granularities: [day, week, month], primary_time: true }', '',
+    ].join('\n'));
+    writeFileSync(join(root, 'semantic-layer', 'metrics', 'flight_ops.yaml'), [
+      'metrics:',
+      '  - { name: cancelled_flights, label: Cancelled flights, cube: flight_history, table: aa_flights.flight_history, sql: SUM(cancelled), type: sum, aggregation: sum, metric_type: simple, type_params: { measure: cancelled_flights }, agg_time_dimension: flight_date }',
+      '  - { name: flight_count, label: Flight count, cube: flight_history, table: aa_flights.flight_history, sql: SUM(1), type: sum, aggregation: sum, metric_type: simple, type_params: { measure: flight_count }, agg_time_dimension: flight_date }', '',
+    ].join('\n'));
+    return {
+      root,
+      semanticLayer: resolveSemanticLayer({ provider: 'dql', path: 'semantic-layer' } as never, root),
+      manifest: {
+        sources: { flight_history: source('flight_history'), flights_live: source('flights_live') },
+        dbtProvenance: { nodes: { 'model.flight_history': { relation: 'aa_flights.flight_history' }, 'model.flights_live': { relation: 'aa_flights.flights_live' } } },
+        modeling: { entities: {
+          flight_history: { dbtUniqueId: 'model.flight_history', status: 'draft' },
+          flights_live: { dbtUniqueId: 'model.flights_live', status: 'draft', useInstead: { entity: 'flight_history', reason: 'it holds every year' } },
+        } },
+      },
+      tables: ['flight_history', 'flights_live'],
+    };
+  }
+  /** Cancelled flights per day: on the view 1 September to 22 December 2022 (the view holds no 2021 rows). */
+  const cancelledOn = (at: number) => 300 + [40, -30, 20, 10, 50, -60, 30][new Date(at).getUTCDay()]! + Math.round(12 * Math.sin((at / 86_400_000) * 2.3));
+  const VIEW_DAYS: Array<[number, number]> = [[Date.UTC(2022, 8, 1), Date.UTC(2022, 11, 23)]];
+  /** The Flight table, as in the re-test: December 2021, then November and December 2022, nothing between. */
+  const TABLE_DAYS: Array<[number, number]> = [[Date.UTC(2021, 11, 1), Date.UTC(2022, 0, 1)], [Date.UTC(2022, 10, 1), Date.UTC(2022, 11, 23)]];
+  /**
+   * The rows for a statement, by day or month, within its window: the view's for the AI's statement, the Flight
+   * table's for the governed metric's compiled one (its columns named as compiled: the date by its grain, the metric).
+   */
+  const rowsFor = (sql: string): Array<Record<string, unknown>> => {
+    const onView = /\bFROM aa_flights\.flights_live\b/.test(sql);
+    if (!onView && !/\baa_flights\.flight_history\b/.test(sql)) return [];
+    const monthly = /DATE_TRUNC\('month'/i.test(sql);
+    const from = /flight_date\s*>=\s*(?:DATE\s*)?'(\d{4}-\d{2}-\d{2})/i.exec(sql)?.[1];
+    const until = /flight_date\s*<\s*(?:DATE\s*)?'(\d{4}-\d{2}-\d{2})/i.exec(sql)?.[1];
+    const periodKey = onView ? 'period' : /\bAS\s+(flight_date_\w+)/i.exec(sql)?.[1] ?? 'period';
+    const valueKey = onView ? 'cancelled' : /\bAS\s+(cancelled_flights|flight_count)\b/i.exec(sql)?.[1] ?? 'cancelled';
+    const totals = new Map<string, number>();
+    for (const [start, end] of onView ? VIEW_DAYS : TABLE_DAYS) {
+      for (let at = start; at < end; at += 86_400_000) {
+        const day = new Date(at).toISOString().slice(0, 10);
+        if ((from && day < from) || (until && day >= until)) continue;
+        const key = monthly ? `${day.slice(0, 7)}-01` : day;
+        totals.set(key, (totals.get(key) ?? 0) + (valueKey === 'flight_count' ? 2_500 + cancelledOn(at) : cancelledOn(at)));
+      }
+    }
+    return [...totals.entries()].map(([period, value]) => ({ [periodKey]: period, [valueKey]: value }));
+  };
+  /** The AI's statement for a reading of the view's column: by its grain, over its window when it has one. */
+  const statementFor = (prompt: string): string => {
+    const intent = JSON.parse(/^INTENT: (\{.*\})$/m.exec(prompt)![1]!) as { time?: { grain?: string; window?: { start: string; end: string } } };
+    const monthly = intent.time?.grain === 'month';
+    const window = intent.time?.window;
+    return `SELECT ${monthly ? "DATE_TRUNC('month', flight_date)" : 'flight_date'} AS period, SUM(cancelled) AS cancelled FROM aa_flights.flights_live${window ? ` WHERE flight_date >= DATE '${window.start}' AND flight_date < DATE '${window.end}'` : ''} GROUP BY 1`;
+  };
+  /** The reading settles on the imported governed metric, by its own date (as in the re-test). */
+  const onTheMetric = (metric: string) => (vocabulary: VocabularyIndex): AnalyticalIntentV1 => {
+    const ref = vocabulary.entries.find((entry) => entry.kind === 'metric' && entry.name === metric)!.ref;
+    const date = vocabulary.entries.find((entry) => entry.kind === 'dimension' && entry.name === 'flight_date')!.ref;
+    return {
+      version: 1, kind: 'analytics', reading: `${metric} by day over all periods.`, measures: [{ ref }], groupBy: [{ ref: date, role: 'time', grain: 'day' }],
+      display: [], filters: [], unresolved: [], provenance: {}, expectedShape: 'trend', time: { ref: date, grain: 'day' },
+    } as AnalyticalIntentV1;
+  };
+
+  async function forecast(question: string, metric: string) {
+    let vocabulary: VocabularyIndex | undefined;
+    let prompts: string[] = [];
+    const opened = fixture(() => statementFor(prompts.at(-1)!), () => JSON.stringify(onTheMetric(metric)(vocabulary!)), { ...project(), probe: rowsFor });
+    prompts = opened.draftPrompts;
+    const scoped = await opened.host.openScope(context(question));
+    if (!('scope' in scoped)) throw new Error('the scope should open');
+    vocabulary = scoped.scope.vocabulary();
+    const ledger: ForecastLedgerEntryV1[] = [];
+    const recipesAskedFor: string[] = [];
+    const executor = createInvestigationExecutor({
+      host: opened.host, loadRun: async () => undefined, advancedAnalytics: true, now: () => TODAY,
+      forecastLedger: { entries: () => [], record: (entries) => { ledger.push(...entries); } },
+      analysisRecords: { recipeFor: () => undefined, signedFindingFor: () => undefined, forecastRecipeFor: (ref) => { recipesAskedFor.push(ref); return undefined; } },
+    });
+    const result = await executor({ ...context(question), request: { question, requestedMode: 'ask' } as AgentRunRequest });
+    const reads = opened.statements.filter((sql) => !sql.includes('information_schema'));
+    return { result, reads, ledger, recipesAskedFor, vocabulary };
+  }
+
+  it('the re-test\'s question reads the view\'s column, forecasts from the view\'s rows, is AI-generated, and says both facts', async () => {
+    const { result, reads, ledger, recipesAskedFor, vocabulary } = await forecast(QUESTION, 'cancelled_flights');
+    expect(reads.length).toBeGreaterThan(0);
+    for (const sql of reads) expect(sql).toMatch(/\bFROM aa_flights\.flights_live\b/);
+    expect(result.trustState).toBe('review_required');
+    expect(result.answer).toMatch(/^Cancelled in 2022-12-23: about \d/);
+    expect(result.answer).toContain('This reads cancelled in flights live, the table the question names. The governed metric Cancelled flights is defined on flight history.');
+    expect(result.answer).not.toMatch(/inside the series have no value|holds no/);
+    const title = result.artifacts?.[0]?.title;
+    expect(title).toBeTruthy();
+    expect(String(title)).not.toMatch(/Cancelled flights/);
+    // What is kept is keyed by the view's column, never by the governed metric.
+    const viewColumn = vocabulary!.entries.find((entry) => entry.kind === 'column' && entry.name === 'cancelled' && /flights_live$/.test(entry.physical?.relation ?? ''))!.ref;
+    expect(ledger.length).toBeGreaterThan(0);
+    for (const entry of ledger) expect(entry.metric.ref).toBe(viewColumn);
+    expect(recipesAskedFor).toEqual([viewColumn]);
+    const reading = result.askPipelineReceipt?.intent;
+    expect(reading?.measures.map((measure) => measure.ref)).toEqual([viewColumn]);
+    expect(reading?.reading).toBe('Cancelled in flights live by day.');
+    expect(JSON.stringify(reading)).not.toContain('cancelled_flights');
+  });
+
+  it('flight_count, the sum of a constant 1, keeps the governed metric and B20\'s sentence', async () => {
+    const { result, reads } = await forecast('How many flights will there be each day over the next 7 days in Flights live?', 'flight_count');
+    expect(reads.some((sql) => /\bflights_live\b/.test(sql))).toBe(false);
+    expect(result.answer).toContain('Flight count is defined on flight history, not on flights live, which the question names, so this reads flight history.');
   });
 });

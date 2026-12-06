@@ -454,7 +454,8 @@ describe('B20: a governed count defined on another table than the one the questi
     relations: ['FLIGHTS', 'FLIGHTS_LIVE'].map((name) => ({
       schema: 'AA_FLIGHTS', name, columns: [{ name: 'FLIGHT_DATE', dataType: 'DATE' }, { name: 'FLIGHT_NUMBER', dataType: 'NUMBER' }],
     })),
-    metrics: [{ name: 'flight_count', model: 'flight_ops_flights', aggregation: 'count', type: 'simple', expr: 'flight_number', physical: { relation: 'ANALYTICS.AA_FLIGHTS.FLIGHTS', column: 'FLIGHT_NUMBER', aggregate: 'count' } }],
+    // As in the re-test: the sum of a constant 1 per flight, which the view cannot be read for (B24 keeps the metric).
+    metrics: [{ name: 'flight_count', model: 'flight_ops_flights', aggregation: 'sum', type: 'simple', expr: '1', physical: { relation: 'ANALYTICS.AA_FLIGHTS.FLIGHTS', expr: '1', aggregate: 'sum' } }],
     dimensions: [{ name: 'flight_date', model: 'flight_ops_flights', dataType: 'date', isTime: true, timeGrains: ['day', 'month'], physical: { relation: 'ANALYTICS.AA_FLIGHTS.FLIGHTS', column: 'FLIGHT_DATE' } }],
   });
   const COUNT = 'metric:flight_ops_flights.flight_count';
@@ -789,5 +790,162 @@ describe('B21: the history ends where the data does, and a refusal never says th
     const outcome = await forecast({ freshness: 'reads', series: (day, window) => (window && day >= window.start && day < window.end && day >= '2022-09-01' ? 0 : undefined) });
     expect(outcome.analysis.refused?.message).toBe('CANCELLED is zero in every day from 2022-09-01 to 2022-12-22.');
     notHoldsNone(seriesAnswerText(outcome.analysis));
+  });
+});
+
+describe('B24: the table a series question names holds the measure, so it is read in place of the governed metric', () => {
+  // Snowflake re-test 2: "Forecast daily cancelled flights in Flights live for the next 7 days." The reading settled on
+  // the imported governed metric, defined on the Flight table, though the view the question names has the same column.
+  const FLIGHTS = 'ANALYTICS.AA_FLIGHTS.FLIGHTS';
+  const relation = (name: string, columns: string[]) => ({ schema: 'AA_FLIGHTS', name, columns: columns.map((column) => ({ name: column, dataType: column.endsWith('DATE') ? 'DATE' : 'NUMBER' })) });
+  const warehouse = buildVocabularyIndex({
+    relations: [
+      relation('FLIGHTS', ['FLIGHT_DATE', 'CANCELLED', 'FLIGHT_NUMBER']),
+      relation('FLIGHTS_LIVE', ['FLIGHT_DATE', 'CANCELLED', 'FLIGHT_NUMBER']),
+      relation('FLIGHTS_ARCHIVE', ['SNAPSHOT_ON', 'CANCELLED']),
+      // ORDERS has the orders metric's column and date, so only the question's words decide (B24, addition 1).
+      relation('ORDERS', ['FLIGHT_DATE', 'FLIGHT_NUMBER']),
+    ],
+    metrics: [
+      { name: 'cancelled_flights', model: 'flight_ops_flights', label: 'Cancelled flights', aggregation: 'sum', type: 'simple', expr: 'cancelled', physical: { relation: FLIGHTS, expr: '"AA_FLIGHTS"."FLIGHTS"."CANCELLED"', aggregate: 'sum' } },
+      // A count of a constant: SUM of 1 per row.
+      { name: 'flight_count', model: 'flight_ops_flights', label: 'Flight count', aggregation: 'sum', type: 'simple', expr: '1', physical: { relation: FLIGHTS, expr: '1', aggregate: 'sum' } },
+      // A filter folded into the expression.
+      { name: 'weekend_cancellations', model: 'flight_ops_flights', label: 'Weekend cancellations', aggregation: 'sum', type: 'simple', expr: 'cancelled', physical: { relation: FLIGHTS, expr: `CASE WHEN DAYOFWEEK("AA_FLIGHTS"."FLIGHTS"."FLIGHT_DATE") IN (0, 6) THEN "AA_FLIGHTS"."FLIGHTS"."CANCELLED" END`, aggregate: 'sum' } },
+      // A count of one column: read from the named table as its rows (B10).
+      { name: 'flights_flown', model: 'flight_ops_flights', label: 'Flights flown', aggregation: 'count', type: 'simple', expr: 'flight_number', physical: { relation: FLIGHTS, column: 'FLIGHT_NUMBER', aggregate: 'count' } },
+      // A metric named as a table: orders, counted on the Flight table's numbers.
+      { name: 'orders', model: 'flight_ops_flights', label: 'Orders', aggregation: 'count', type: 'simple', expr: 'order_id', physical: { relation: FLIGHTS, expr: '"AA_FLIGHTS"."FLIGHTS"."FLIGHT_NUMBER"', aggregate: 'count' } },
+    ],
+    dimensions: [{ name: 'flight_date', model: 'flight_ops_flights', dataType: 'date', isTime: true, timeGrains: ['day', 'month'], physical: { relation: FLIGHTS, column: 'FLIGHT_DATE' } }],
+  });
+  const DATE = 'dimension:flight_ops_flights.flight_date';
+  const METRIC = (name: string) => `metric:flight_ops_flights.${name}`;
+  const column = (table: string, name: string) => {
+    const found = warehouse.entries.find((entry) => entry.kind === 'column' && entry.name === name && new RegExp(`\\.${table}$`).test(entry.physical?.relation ?? entry.model ?? ''));
+    if (!found) throw new Error(`no ${name} on ${table}`);
+    return found.ref;
+  };
+  const reading = (metric: string) => ({
+    version: 1, kind: 'analytics', reading: 'Daily figure.', measures: [{ ref: METRIC(metric) }], groupBy: [{ ref: DATE, role: 'time', grain: 'day' }],
+    display: [], filters: [], expectedShape: 'trend', unresolved: [], provenance: {}, time: { ref: DATE, grain: 'day' },
+  } as AnalyticalIntentV1);
+  const NOTE = 'This reads CANCELLED in FLIGHTS LIVE, the table the question names. The governed metric Cancelled flights is defined on FLIGHTS.';
+
+  async function ask(question: string, metric: string, request: SeriesRequestV1 = { kind: 'forecast', grain: 'day', horizon: 7 }) {
+    const ran: AnalyticalIntentV1[] = [];
+    const runtime: InvestigationRuntime = {
+      read: async () => ({ kind: 'reading', intent: reading(metric), lane: 'governed', text: '', receipt: receipt() } as PipelineOutcome),
+      runIntent: async (intent) => {
+        ran.push(intent);
+        const window = intent.time?.window;
+        const time = intent.groupBy.find((group) => group.role === 'time');
+        const grain = time?.grain ?? 'day';
+        const totals = new Map<string, number>();
+        for (let at = Date.parse('2022-09-01T00:00:00Z'); at < Date.parse('2022-12-23T00:00:00Z'); at += 86_400_000) {
+          const day = new Date(at).toISOString().slice(0, 10);
+          if (window && (day < window.start || day >= window.end)) continue;
+          const key = grain === 'day' ? day : `${day.slice(0, 7)}-01`;
+          totals.set(key, (totals.get(key) ?? 0) + 300 + [40, -30, 20, 10, 50, -60, 30][new Date(at).getUTCDay()]! + Math.round(12 * Math.sin((at / 86_400_000) * 2.3)));
+        }
+        const rows = [...totals.entries()].map(([key, value]) => ({ FLIGHT_DATE: key, VALUE: value }));
+        const governed = intent.measures[0]!.ref.startsWith('metric:');
+        return {
+          kind: 'answered', intent, text: '',
+          result: {
+            columns: ['FLIGHT_DATE', 'VALUE'], rows, rowCount: rows.length, executionTimeMs: 1,
+            columnsMeta: [{ name: 'FLIGHT_DATE', kind: 'date' as const, ref: time?.ref, grain }, { name: 'VALUE', kind: 'number' as const, ref: intent.measures[0]!.ref }],
+          },
+          candidate: (governed ? { tier: 'semantic', trust: 'governed', sql: 'SELECT 1', proof: [] } : { tier: 'exploratory', trust: 'review_required', sql: 'SELECT 1', proof: [] }) as unknown as Extract<PipelineOutcome, { kind: 'answered' }>['candidate'],
+          receipt: receipt(),
+        } as PipelineOutcome;
+      },
+      vocabulary: () => warehouse,
+      remainingMs: () => 180_000,
+      onStep: () => {},
+    };
+    const outcome = await runSeriesInvestigation({ question, request, source: { kind: 'question' }, runtime, now: () => new Date('2026-12-06T12:00:00Z') });
+    if (outcome.kind !== 'series') throw new Error(outcome.kind);
+    return { ...outcome, ran };
+  }
+
+  it('"cancelled flights in Flights live": every query reads the view\'s column by the view\'s date; AI-generated, named after the column, with both facts', async () => {
+    const outcome = await ask('Forecast daily cancelled flights in Flights live for the next 7 days.', 'cancelled_flights');
+    expect(outcome.ran.length).toBeGreaterThan(0);
+    for (const intent of outcome.ran) {
+      expect(intent.measures.map(({ ref, aggregation }) => ({ ref, aggregation }))).toEqual([{ ref: column('FLIGHTS_LIVE', 'CANCELLED'), aggregation: 'sum' }]);
+      expect([...intent.groupBy.map((group) => group.ref), intent.time?.ref]).toEqual([...intent.groupBy.map(() => column('FLIGHTS_LIVE', 'FLIGHT_DATE')), column('FLIGHTS_LIVE', 'FLIGHT_DATE')]);
+    }
+    expect(outcome.analysis.refused).toBeUndefined();
+    expect(outcome.analysis.trust).toBe('ai_generated');
+    expect(outcome.analysis.metric).toEqual({ ref: column('FLIGHTS_LIVE', 'CANCELLED'), label: 'CANCELLED' });
+    expect(outcome.analysis.text).toMatch(/^CANCELLED in 2022-12-23: about /);
+    expect(outcome.analysis.tableNote).toBe(NOTE);
+    expect(seriesAnswerText(outcome.analysis).split('\n\n').slice(0, 2)).toEqual([outcome.analysis.text, NOTE]);
+    // The governed metric appears only in the sentence: what is kept (ledger, track record, recipe) is keyed by the column.
+    expect(outcome.frame).toMatchObject({ metric: { ref: column('FLIGHTS_LIVE', 'CANCELLED'), label: 'CANCELLED' }, timeRef: column('FLIGHTS_LIVE', 'FLIGHT_DATE'), lane: 'ai' });
+    expect(outcome.measuredReading?.measures).toEqual([{ ref: column('FLIGHTS_LIVE', 'CANCELLED'), aggregation: 'sum' }]);
+    expect(outcome.measuredReading?.groupBy.map((group) => group.ref)).toEqual([column('FLIGHTS_LIVE', 'FLIGHT_DATE')]);
+    expect(outcome.measuredReading?.time?.ref).toBe(column('FLIGHTS_LIVE', 'FLIGHT_DATE'));
+    // The reading's words are the column's too (the reader's sentence names the governed metric).
+    expect(outcome.measuredReading?.reading).toBe('CANCELLED in FLIGHTS LIVE by day.');
+    expect(outcome.frame.reading).toBe('CANCELLED in FLIGHTS LIVE by day.');
+    expect(JSON.stringify(outcome.analysis.metric) + JSON.stringify(outcome.frame) + JSON.stringify(outcome.measuredReading)).not.toContain('cancelled_flights');
+  });
+
+  it('"Is this unusual?" and "since when" read the named table too', async () => {
+    for (const request of [{ kind: 'unusual' }, { kind: 'since_when' }] as SeriesRequestV1[]) {
+      const outcome = await ask('Were cancelled flights in Flights live unusual lately?', 'cancelled_flights', request);
+      expect(outcome.ran.every((intent) => intent.measures[0]!.ref === column('FLIGHTS_LIVE', 'CANCELLED'))).toBe(true);
+      expect(outcome.analysis.trust).toBe('ai_generated');
+      expect(outcome.analysis.tableNote).toBe(NOTE);
+    }
+  });
+
+  it('a count of one column is read as the named table\'s rows, as when the reading names the column (B10)', async () => {
+    const outcome = await ask('How many flights flown each day over the next 7 days in Flights live?', 'flights_flown');
+    for (const intent of outcome.ran) expect(intent.measures.map(({ ref, aggregation }) => ({ ref, aggregation }))).toEqual([{ ref: column('FLIGHTS_LIVE', 'FLIGHT_DATE'), aggregation: 'count' }]);
+    expect(outcome.analysis.trust).toBe('ai_generated');
+    expect(outcome.analysis.metric.label).toBe('Number of rows in FLIGHTS LIVE');
+    expect(outcome.analysis.tableNote).toBe('This reads the rows of FLIGHTS LIVE, the table the question names. The governed metric Flights flown is defined on FLIGHTS.');
+    expect(outcome.measuredReading?.measures).toEqual([{ ref: column('FLIGHTS_LIVE', 'FLIGHT_NUMBER'), aggregation: 'count', alias: 'Number of rows in FLIGHTS LIVE' }]);
+    expect(outcome.measuredReading?.reading).toBe('Number of rows in FLIGHTS LIVE by day.');
+  });
+
+  it('a count of a constant keeps the governed metric and B20\'s sentence', async () => {
+    const outcome = await ask('How many flights will there be each day over the next 7 days in Flights live?', 'flight_count');
+    for (const intent of outcome.ran) expect(intent.measures.map((measure) => measure.ref)).toEqual([METRIC('flight_count')]);
+    expect(outcome.analysis.trust).toBe('governed');
+    expect(outcome.analysis.tableNote).toBe('Flight count is defined on FLIGHTS, not on FLIGHTS LIVE, which the question names, so this reads FLIGHTS.');
+  });
+
+  it('a question whose only table word is the metric\'s own name has not named a table: the governed metric is read', async () => {
+    const outcome = await ask('Forecast orders next week.', 'orders');
+    for (const intent of outcome.ran) expect(intent.measures.map((measure) => measure.ref)).toEqual([METRIC('orders')]);
+    expect(outcome.analysis.trust).toBe('governed');
+    expect(outcome.analysis.tableNote).toBeUndefined();
+    expect(tablesNamedByQuestion('Forecast orders next week.', warehouse).map((entry) => entry.name)).toEqual(['ORDERS']);
+    expect(tablesNamedByQuestion('Forecast orders next week.', warehouse, ['orders', 'Orders'])).toEqual([]);
+  });
+
+  it('a filtered metric, and a named table without the metric\'s date column, keep the governed metric', async () => {
+    const filtered = await ask('Forecast daily weekend cancellations in Flights live for the next 7 days.', 'weekend_cancellations');
+    for (const intent of filtered.ran) expect(intent.measures.map((measure) => measure.ref)).toEqual([METRIC('weekend_cancellations')]);
+    expect(filtered.analysis.trust).toBe('governed');
+    expect(filtered.analysis.tableNote).toMatch(/^Weekend cancellations is defined on FLIGHTS, not on FLIGHTS LIVE/);
+    const noDate = await ask('Forecast daily cancelled flights in Flights archive for the next 7 days.', 'cancelled_flights');
+    for (const intent of noDate.ran) expect(intent.measures.map((measure) => measure.ref)).toEqual([METRIC('cancelled_flights')]);
+    expect(noDate.analysis.trust).toBe('governed');
+    expect(noDate.analysis.tableNote).toMatch(/^Cancelled flights is defined on FLIGHTS, not on FLIGHTS ARCHIVE/);
+  });
+
+  it('pin: a question that names no table, or the metric\'s own table, reads the governed metric as before', async () => {
+    for (const question of ['Forecast daily cancelled flights for the next 7 days.', 'Forecast daily cancelled flights in the Flights table for the next 7 days.']) {
+      const outcome = await ask(question, 'cancelled_flights');
+      for (const intent of outcome.ran) expect(intent.measures.map((measure) => measure.ref)).toEqual([METRIC('cancelled_flights')]);
+      expect(outcome.analysis.trust).toBe('governed');
+      expect(outcome.analysis.tableNote).toBeUndefined();
+      expect(outcome.measuredReading).toBeUndefined();
+    }
   });
 });

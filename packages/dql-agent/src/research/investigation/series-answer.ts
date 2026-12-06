@@ -22,7 +22,7 @@ import { readingLane } from '../../ask-pipeline/resolve-intent.js';
 import type { SeriesQuestionV1 } from '../../ask-pipeline/series-question.js';
 import { formatDecimal } from '../../analytical-execution-graph.js';
 import { recordReadingCalls, runInvestigationQuery, type InvestigationRun } from './context.js';
-import { planInvestigationFrame, type InvestigationFramePlan } from './frame.js';
+import { entryLabel, planInvestigationFrame, type InvestigationFramePlan } from './frame.js';
 import type { VocabularyEntry, VocabularyIndex } from '../../ask-pipeline/vocabulary.js';
 import { bucketDayOf, investigationIntent, resultColumns, timeBucket, type InvestigationFrameCore } from './intents.js';
 import { DEFAULT_INVESTIGATION_LIMITS } from './loop.js';
@@ -261,22 +261,114 @@ function tableWords(vocabulary: VocabularyIndex, relation: string): string {
 /** Lower case, with underscores and every other mark as single spaces, so "FLIGHTS_LIVE" and "Flights live" read alike. */
 const plainWords = (text: string) => ` ${text.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()} `;
 
+/** Where each of `names` is said in `said` (plain words), as character spans. */
+function spansOf(said: string, names: Array<string | undefined>): Array<{ start: number; end: number }> {
+  const spans: Array<{ start: number; end: number }> = [];
+  for (const name of new Set(names.filter((value): value is string => Boolean(value)).map((value) => plainWords(value).trim()))) {
+    if (!name) continue;
+    for (let at = said.indexOf(` ${name} `); at >= 0; at = said.indexOf(` ${name} `, at + 1)) spans.push({ start: at + 1, end: at + 1 + name.length });
+  }
+  return spans;
+}
+
 /**
  * The tables a question names, by their names as words ("in Flights live", "the FLIGHTS_LIVE view"). A name found only
- * inside a longer table name the question says ("flights" in "flights live") does not count.
+ * inside a longer table name the question says ("flights" in "flights live") does not count, nor one found only inside
+ * the words in `besides` (a metric's own name: "orders" in "forecast orders" names the metric, not a table).
  */
-export function tablesNamedByQuestion(question: string, vocabulary: VocabularyIndex): VocabularyEntry[] {
+export function tablesNamedByQuestion(question: string, vocabulary: VocabularyIndex, besides: Array<string | undefined> = []): VocabularyEntry[] {
   const said = plainWords(question);
   const spans: Array<{ entry: VocabularyEntry; start: number; end: number }> = [];
   for (const entry of vocabulary.entries) {
     if (entry.kind !== 'relation') continue;
-    for (const name of new Set([entry.name, entry.label].filter((value): value is string => Boolean(value)).map((value) => plainWords(value).trim()))) {
-      if (!name) continue;
-      for (let at = said.indexOf(` ${name} `); at >= 0; at = said.indexOf(` ${name} `, at + 1)) spans.push({ entry, start: at + 1, end: at + 1 + name.length });
-    }
+    for (const span of spansOf(said, [entry.name, entry.label])) spans.push({ entry, ...span });
   }
-  const named = spans.filter((span) => !spans.some((other) => other.entry !== span.entry && other.end - other.start > span.end - span.start && other.start <= span.start && other.end >= span.end));
+  const other = spansOf(said, besides);
+  const inside = (span: { start: number; end: number }, outer: { start: number; end: number }) => outer.start <= span.start && outer.end >= span.end;
+  const named = spans
+    .filter((span) => !spans.some((longer) => longer.entry !== span.entry && longer.end - longer.start > span.end - span.start && inside(span, longer)))
+    .filter((span) => !other.some((words) => inside(span, words)));
   return [...new Set(named.map((span) => span.entry))];
+}
+
+/** Aggregates a plain one-column metric can be read with from another table, as the reading names them. */
+const PLAIN_AGGREGATES: Record<string, NonNullable<InvestigationMetric['aggregation']>> = {
+  sum: 'sum', count: 'count', count_distinct: 'count_distinct', min: 'min', max: 'max', avg: 'avg', average: 'avg', mean: 'avg', median: 'median',
+};
+
+/** A column reference with nothing else (`cancelled`, `"AA"."FLIGHTS"."CANCELLED"`): its last part, else undefined. */
+function bareColumn(text: string | undefined): string | undefined {
+  const match = /^\s*(?:"?[A-Za-z_][\w$]*"?\s*\.\s*)*"?([A-Za-z_][\w$]*)"?\s*$/.exec(text ?? '');
+  return match?.[1];
+}
+
+/**
+ * The one column and plain aggregate a governed metric reads, by its physical binding: `SUM(cancelled)`, or the column
+ * with its aggregate. Undefined for anything else: a filter folded into the expression, a constant (a count of 1), a
+ * formula, a derived, ratio or engine-only metric.
+ */
+function plainColumnOf(entry: VocabularyEntry): { relation: string; column: string; aggregation: NonNullable<InvestigationMetric['aggregation']> } | undefined {
+  if ((entry.kind !== 'metric' && entry.kind !== 'measure') || entry.inventory || entry.derived || entry.engineOnly) return undefined;
+  if (entry.metricType && entry.metricType !== 'simple') return undefined;
+  const physical = entry.physical;
+  if (!physical?.relation) return undefined;
+  const call = /^\s*([a-z_]+)\s*\(\s*(.*?)\s*\)\s*$/i.exec(physical.expr ?? '');
+  const aggregate = (call?.[1] ?? physical.aggregate ?? entry.aggregation ?? '').toLowerCase();
+  const aggregation = PLAIN_AGGREGATES[aggregate];
+  const column = physical.column ? bareColumn(physical.column) : bareColumn(call ? call[2] : physical.expr);
+  if (!aggregation || !column || (physical.aggregate && PLAIN_AGGREGATES[physical.aggregate.toLowerCase()] !== aggregation)) return undefined;
+  return { relation: physical.relation, column, aggregation };
+}
+
+/** A column of `relation` by its name, in any case. */
+function columnOn(vocabulary: VocabularyIndex, relation: string, name: string): VocabularyEntry | undefined {
+  const wanted = name.replace(/"/g, '').toLowerCase();
+  return vocabulary.entries.find((entry) => entry.kind === 'column'
+    && (entry.physical?.column ?? entry.name).replace(/"/g, '').toLowerCase() === wanted
+    && samePhysicalRelation(entry.physical?.relation ?? entry.model ?? '', relation));
+}
+
+/**
+ * B24 (the owner's rule): the table a series question names holds the measure. A governed metric
+ * read for a forecast, "Is this unusual?" or "since when" question that names another table, by words other than the
+ * metric's own, is read from that table when the metric is one plain aggregate of one column with no filter, and the
+ * named table has a column of that name and the metric's date column: "cancelled flights in Flights live" asks about
+ * the view. The series is that column on that table, named after the column, on the AI-written lane; the answer says
+ * both facts. Undefined, so the metric is read as before (with B20's sentence), for a filtered, derived, ratio or
+ * count-of-a-constant metric, a series with filters, a question that names no other table, or a named table without
+ * the column or the date; and when two named tables would do.
+ */
+export function namedTableMeasure(input: {
+  question: string | undefined;
+  plan: Pick<InvestigationFramePlan, 'metric' | 'timeRef' | 'baseFilters'>;
+  vocabulary: VocabularyIndex;
+}): { metric: InvestigationMetric; timeRef: string; table: string; note: (rows: boolean) => string } | undefined {
+  const { question, plan, vocabulary } = input;
+  if (!question || plan.baseFilters.length || plan.metric.ratio) return undefined;
+  const entry = vocabulary.get(plan.metric.ref);
+  const plain = entry ? plainColumnOf(entry) : undefined;
+  const dateColumn = columnBehind(vocabulary, plan.timeRef);
+  if (!entry || !plain || !dateColumn) return undefined;
+  const dateName = dateColumn.physical?.column ?? dateColumn.name;
+  const metricWords = [entry.name, entry.label, plan.metric.label, ...entry.aliases];
+  const candidates = tablesNamedByQuestion(question, vocabulary, metricWords)
+    .map((named) => named.physical?.relation ?? named.model ?? named.name)
+    .filter((relation) => !samePhysicalRelation(relation, plain.relation))
+    .map((relation) => ({ relation, column: columnOn(vocabulary, relation, plain.column), date: columnOn(vocabulary, relation, dateName) }))
+    .filter((candidate): candidate is { relation: string; column: VocabularyEntry; date: VocabularyEntry } => Boolean(candidate.column && candidate.date));
+  if (candidates.length !== 1) return undefined;
+  const [chosen] = candidates as [{ relation: string; column: VocabularyEntry; date: VocabularyEntry }];
+  const label = entryLabel(vocabulary, chosen.column.ref);
+  const metricLabel = plan.metric.label.charAt(0).toUpperCase() + plan.metric.label.slice(1);
+  const additive = plain.aggregation === 'sum' || plain.aggregation === 'count';
+  const table = tableWords(vocabulary, chosen.relation);
+  return {
+    metric: { ref: chosen.column.ref, label, additivity: additive ? 'additive' : 'non_additive', aggregation: plain.aggregation },
+    timeRef: chosen.date.ref,
+    table,
+    // A count of one column is read as the table's rows, as when the reading names the column itself (B10).
+    note: (rows) => `This reads ${rows ? `the rows of ${table}` : `${label} in ${table}`}, the table the question names. The governed metric ${metricLabel} is defined on ${tableWords(vocabulary, plain.relation)}.`,
+  };
 }
 
 /**
@@ -292,7 +384,8 @@ export function metricTableNote(input: { question: string | undefined; metric: P
   const defined = relationOf(vocabulary, entry);
   if (!defined) return undefined;
   const readTables = [defined, ...input.read.map((ref) => relationOf(vocabulary, vocabulary.get(ref)))].filter((relation): relation is string => Boolean(relation));
-  const notRead = tablesNamedByQuestion(input.question, vocabulary)
+  // A table word said only inside the metric's own name ("orders" in "forecast orders") names the metric (B24).
+  const notRead = tablesNamedByQuestion(input.question, vocabulary, [entry.name, entry.label, input.metric.label, ...entry.aliases])
     .map((named) => named.physical?.relation ?? named.model ?? named.name)
     .filter((relation) => !readTables.some((table) => samePhysicalRelation(table, relation)));
   if (!notRead.length) return undefined;
@@ -479,14 +572,17 @@ export async function runSeriesInvestigation(input: {
     return { kind: 'not_investigable', reason, receipt };
   }
   const askedGrain = request.kind === 'forecast' && request.grain ? request.grain : plan.grain;
+  // B24: a governed metric read for a question that names another table holding the measure reads that table.
+  const named = namedTableMeasure({ question: input.question, plan, vocabulary: runtime.vocabulary() });
   // "How many flights": a reading that counts one column is a count of the rows in each period (see `rowsCounted`).
-  const counted = rowsCounted(plan, runtime.vocabulary(), reading);
-  const metric = counted?.metric ?? plan.metric;
-  const timeRef = counted?.timeRef ?? plan.timeRef;
+  const counted = rowsCounted(named ? { metric: named.metric, timeRef: named.timeRef } : plan, runtime.vocabulary(), named ? undefined : reading);
+  const metric = counted?.metric ?? named?.metric ?? plan.metric;
+  const timeRef = counted?.timeRef ?? named?.timeRef ?? plan.timeRef;
+  const seriesLane: 'governed' | 'ai' = named ? 'ai' : plan.lane;
   const core: InvestigationFrameCore = { metric, timeRef, grain: askedGrain, baseFilters: plan.baseFilters };
   const frame: SeriesFrameV1 = {
     metric: { ref: metric.ref, label: metric.label }, timeRef, grain: askedGrain,
-    baseFilters: plan.baseFilters, filters: seriesFilters(plan.baseFilters), lane: plan.lane, reading: plan.reading,
+    baseFilters: plan.baseFilters, filters: seriesFilters(plan.baseFilters), lane: seriesLane, reading: plan.reading,
   };
   step('frame', `Reading ${metric.label} by ${askedGrain}`, 'done', { programId: 'frame', ...(plan.baseFilters.length ? { detail: `Keeping the question's ${plan.baseFilters.length === 1 ? 'filter' : 'filters'}.` } : {}) });
 
@@ -494,14 +590,15 @@ export async function runSeriesInvestigation(input: {
   const freshnessStarted = Date.now();
   const freshnessRecord = record('freshness', 'freshness', 'Checked how far the data runs');
   // On the same date field the series is measured on.
-  const fresh = await observeFreshness(run, { ...plan, timeRef });
+  const fresh = await observeFreshness(run, { ...plan, timeRef, ...(named ? { metric, lane: seriesLane } : {}) });
   freshnessRecord.queryIds = fresh.queryIds;
   freshnessRecord.ms = Date.now() - freshnessStarted;
   if (!fresh.observedThrough) freshnessRecord.outcome = 'failed';
   step('check', fresh.observedThrough ? `The data runs through ${formatDay(addDays(parseDay(fresh.observedThrough)!, -1))}` : 'Could not read how far the data runs, so the current period is left out', fresh.observedThrough ? 'done' : 'missed', { ms: freshnessRecord.ms, programId: 'freshness' });
 
   // B20: said when the question names a table the governed metric is not defined on (words only).
-  const tableNote = metricTableNote({ question: input.question, metric, read: [timeRef, ...plan.baseFilters.map((predicate) => predicate.ref)], vocabulary: runtime.vocabulary() });
+  // B24: the table the question names was read instead, and the answer says so.
+  const tableNote = named?.note(Boolean(counted)) ?? metricTableNote({ question: input.question, metric, read: [timeRef, ...plan.baseFilters.map((predicate) => predicate.ref)], vocabulary: runtime.vocabulary() });
   const base = (): Omit<SeriesAnswerV1, 'text' | 'checks' | 'trust'> => ({
     version: 1, program: request.kind, metric: frame.metric, grain: frame.grain, filters: frame.filters, ...(tableNote ? { tableNote } : {}),
   });
@@ -527,10 +624,11 @@ export async function runSeriesInvestigation(input: {
     if (!measured.ok) {
       seriesRecord.outcome = 'failed'; seriesRecord.reason = measured.message;
       step('analyze', `Could not measure ${metric.label} by ${attempt.grain}`, 'failed', { ms: Date.now() - started, detail: measured.message, programId: 'series' });
-      outcome = refusedAnswer('no_history', measured.message, [], lane === 'governed' ? 'governed' : 'ai_generated');
+      outcome = refusedAnswer('no_history', measured.message, [], lane === 'governed' && !named ? 'governed' : 'ai_generated');
       break;
     }
-    const trust: SeriesAnswerV1['trust'] = measured.tier === 'certified' || measured.tier === 'semantic' ? 'governed' : 'ai_generated';
+    // A table the question named, read in place of a governed metric, is never From Metrics (B24).
+    const trust: SeriesAnswerV1['trust'] = !named && (measured.tier === 'certified' || measured.tier === 'semantic') ? 'governed' : 'ai_generated';
     const gaps = metric.additivity === 'additive' ? 'zero' as const : 'refuse' as const;
     // The engines get the periods as the query returned them, so their checks say how many had no row (B20). The
     // history shown is the series they read: a short run of periods with no row counted as zero, as before.
@@ -607,15 +705,35 @@ export async function runSeriesInvestigation(input: {
     outcome = sinceWhenAnswer(result, { ...base(), grain: attempt.grain }, trust, history, recent);
     break;
   }
-  if (!outcome) outcome = refusedAnswer('no_history', `The history of ${metric.label} could not be read.`, [], lane === 'governed' ? 'governed' : 'ai_generated');
+  if (!outcome) outcome = refusedAnswer('no_history', `The history of ${metric.label} could not be read.`, [], lane === 'governed' && !named ? 'governed' : 'ai_generated');
   record('report', 'report', 'Wrote the answer');
   step('report', 'Wrote the answer', 'done', { programId: 'report', detail: outcome.text.slice(0, 300) });
-  // The receipt's reading names what was measured: the counted column is read as the rows of its table.
-  const measuredReading = counted
-    ? { ...reading, measures: reading.measures.map((measure) => ((runtime.vocabulary().get(measure.ref)?.ref ?? measure.ref) === plan.metric.ref ? { ...measure, alias: metric.label } : measure)) }
-    : undefined;
+  // The receipt's reading names what was measured: the counted column is read as the rows of its table, and a named
+  // table's column in place of the governed metric (B24), by that table's date, so nothing is kept under the metric.
+  const isMetric = (ref: string) => (runtime.vocabulary().get(ref)?.ref ?? ref) === plan.metric.ref;
+  const isDate = (ref: string) => (runtime.vocabulary().get(ref)?.ref ?? ref) === plan.timeRef;
+  const namedMeasure = (measure: AnalyticalIntentV1['measures'][number]): AnalyticalIntentV1['measures'][number] => ({
+    ref: named!.metric.ref,
+    ...(named!.metric.aggregation ? { aggregation: named!.metric.aggregation } : {}),
+    ...(counted ? { alias: metric.label } : {}),
+    ...(measure.scope ? { scope: measure.scope } : {}),
+  });
+  // Its words too: the reader's sentence names the governed metric, so a named table's reading is worded from the column.
+  const namedWords = named ? `${counted ? metric.label : `${metric.label} in ${named.table}`} by ${outcome.grain}.` : undefined;
+  const namedReading = namedWords ? namedWords.charAt(0).toUpperCase() + namedWords.slice(1) : undefined;
+  const measuredReading = named
+    ? {
+      ...reading,
+      reading: namedReading!,
+      measures: reading.measures.map((measure) => (isMetric(measure.ref) ? namedMeasure(measure) : measure)),
+      groupBy: reading.groupBy.map((group) => (group.role === 'time' || isDate(group.ref) ? { ...group, ref: named.timeRef } : group)),
+      ...(reading.time ? { time: { ...reading.time, ref: named.timeRef } } : {}),
+    }
+    : counted
+      ? { ...reading, measures: reading.measures.map((measure) => (isMetric(measure.ref) ? { ...measure, alias: metric.label } : measure)) }
+      : undefined;
   return {
-    kind: 'series', analysis: outcome, receipt, queries: run.queries, frame: { ...frame, grain: outcome.grain },
+    kind: 'series', analysis: outcome, receipt, queries: run.queries, frame: { ...frame, grain: outcome.grain, ...(namedReading ? { reading: namedReading } : {}) },
     ...(seriesQueryId ? { seriesQueryId } : {}), ...(measuredReading ? { measuredReading } : {}),
   };
 }
