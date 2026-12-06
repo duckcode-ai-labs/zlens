@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { ConnectionConfig, QueryExecutor } from '@zlens/connectors';
 import type { AgentMessage, AgentProvider, AgentRunRequest, AnalyticalIntentV1, VocabularyIndex } from '@zlens/agent';
 import { createAskPipelineHost, type AskPipelineHostDeps } from './host.js';
+import { createInvestigationExecutor } from '../research/investigation-executor.js';
 
 /**
  * Snowflake test 1, B17: "Why did cancellations in Flights live change?" measured its headline on the Flight table
@@ -361,5 +362,104 @@ describe('a table between two of the reading\'s tables still joins them (B17)', 
     expect(statements.filter((sql) => sql.includes('channel'))).toEqual([]);
     expect(outcome.kind).not.toBe('answered');
     expect(JSON.stringify(outcome)).toContain('the drafted SQL uses channel of shop.orders, which this reading reads only to join shop.order_lines, shop.customers; its figures, dates and filters come from shop.order_lines, shop.customers');
+  });
+});
+
+/**
+ * B21 end to end: the re-test's question, through the Ask host and the series code together. The chat asked
+ * "Forecast daily cancelled flights in Flights live for the next 7 days." on 5 Dec 2026. The view the question names
+ * holds cancellations from 1 September to 22 December 2022, and its drafted model prefers the Flight table. The
+ * forecast read the Flight table cut at today's date and answered "The data holds no cancelled flights before
+ * 2026-12-05", though its query had returned rows.
+ *
+ * The host now keeps the view the question named (B17, above), and the series ends where the data does, also when
+ * the check of how far the data runs fails (B21).
+ */
+describe('B21 end to end: the re-test\'s forecast reads the view it names, up to where its data ends', () => {
+  const QUESTION = 'Forecast daily cancelled flights in Flights live for the next 7 days.';
+  const TODAY = new Date('2026-12-05T12:00:00Z');
+  const project: Project = {
+    manifest: {
+      sources: { flight_history: source('flight_history'), flights_live: source('flights_live') },
+      dbtProvenance: { nodes: { 'model.flight_history': { relation: 'aa_flights.flight_history' }, 'model.flights_live': { relation: 'aa_flights.flights_live' } } },
+      modeling: { entities: {
+        flight_history: { dbtUniqueId: 'model.flight_history', status: 'draft' },
+        flights_live: { dbtUniqueId: 'model.flights_live', status: 'draft', useInstead: { entity: 'flight_history', reason: 'it holds every year' } },
+      } },
+    },
+    tables: ['flight_history', 'flights_live'],
+  };
+  /** Cancelled flights per day on the view, 1 September to 22 December 2022: a weekly pattern and a little wander. */
+  const cancelledOn = (at: number) => 300 + [40, -30, 20, 10, 50, -60, 30][new Date(at).getUTCDay()]! + Math.round(12 * Math.sin((at / 86_400_000) * 2.3));
+  const viewRows = (sql: string): Array<Record<string, unknown>> => {
+    const monthly = /DATE_TRUNC\('month'/.test(sql);
+    const window = /flight_date >= DATE '(\d{4}-\d{2}-\d{2})' AND flight_date < DATE '(\d{4}-\d{2}-\d{2})'/.exec(sql);
+    const totals = new Map<string, number>();
+    for (let at = Date.UTC(2022, 8, 1); at < Date.UTC(2022, 11, 23); at += 86_400_000) {
+      const day = new Date(at).toISOString().slice(0, 10);
+      if (window && (day < window[1]! || day >= window[2]!)) continue;
+      const key = monthly ? `${day.slice(0, 7)}-01` : day;
+      totals.set(key, (totals.get(key) ?? 0) + cancelledOn(at));
+    }
+    return [...totals.entries()].map(([period, cancelled]) => ({ period, cancelled }));
+  };
+  /**
+   * The AI's statement for each reading: by the reading's grain, over its window when it has one, on the view. With
+   * `monthsOn`, a reading by month (the first read of the check of how far the data runs) is written on that table.
+   */
+  const statementFor = (prompt: string, monthsOn = 'flights_live'): string => {
+    const intent = JSON.parse(/^INTENT: (\{.*\})$/m.exec(prompt)![1]!) as { time?: { grain?: string; window?: { start: string; end: string } } };
+    const monthly = intent.time?.grain === 'month';
+    const window = intent.time?.window;
+    return `SELECT ${monthly ? "DATE_TRUNC('month', flight_date)" : 'flight_date'} AS period, SUM(cancelled) AS cancelled FROM aa_flights.${monthly ? monthsOn : 'flights_live'}${window ? ` WHERE flight_date >= DATE '${window.start}' AND flight_date < DATE '${window.end}'` : ''} GROUP BY 1`;
+  };
+  /** The forecast's reading of the question: the view's cancelled flights by day. */
+  const daily = (vocabulary: VocabularyIndex): AnalyticalIntentV1 => ({
+    version: 1, kind: 'analytics', reading: 'CANCELLED by day over all periods.',
+    measures: [{ ref: fieldOf(vocabulary, 'cancelled'), aggregation: 'sum' }],
+    groupBy: [{ ref: fieldOf(vocabulary, 'flight_date'), role: 'time', grain: 'day' }],
+    display: [], filters: [], unresolved: [], provenance: {}, expectedShape: 'trend',
+  } as AnalyticalIntentV1);
+
+  async function forecast(how: { freshnessFails?: boolean } = {}) {
+    let vocabulary: VocabularyIndex | undefined;
+    let prompts: string[] = [];
+    // The check of how far the data runs reads by month first. In the re-test its AI-written SQL failed; here the AI
+    // writes it on the Flight table, the table the view's drafted model prefers, and the host refuses it (B17).
+    const opened = fixture(() => statementFor(prompts.at(-1)!, how.freshnessFails ? 'flight_history' : undefined), () => JSON.stringify(daily(vocabulary!)), {
+      ...project,
+      probe: (sql) => (/\bFROM aa_flights\.flights_live\b/.test(sql) ? viewRows(sql) : []),
+    });
+    prompts = opened.draftPrompts;
+    const scoped = await opened.host.openScope(context(QUESTION));
+    if (!('scope' in scoped)) throw new Error('the scope should open');
+    vocabulary = scoped.scope.vocabulary();
+    const executor = createInvestigationExecutor({ host: opened.host, loadRun: async () => undefined, advancedAnalytics: true, now: () => TODAY });
+    const steps: string[] = [];
+    const result = await executor({ ...context(QUESTION), emit: (event: { message: string }) => { steps.push(event.message); }, request: { question: QUESTION, requestedMode: 'ask' } as AgentRunRequest });
+    const reads = opened.statements.filter((sql) => !sql.includes('information_schema'));
+    return { result, reads, steps };
+  }
+
+  it('the forecast reads only the view, finds where its data ends, and forecasts the next day from its rows', async () => {
+    const { result, reads } = await forecast();
+    expect(reads.length).toBeGreaterThan(0);
+    for (const sql of reads) expect(sql).toMatch(/\bFROM aa_flights\.flights_live\b/);
+    expect(reads.join('\n')).not.toContain('2026-');
+    // The check finds the view's last row on 22 December, so that day is complete and the forecast starts the next.
+    expect(result.answer).toMatch(/^Cancelled in 2022-12-23: about \d/);
+    expect(result.answer).not.toMatch(/holds no/);
+  });
+
+  it('when the check of how far the data runs fails, the series reads every day of the view and still forecasts from its rows', async () => {
+    const { result, reads, steps } = await forecast({ freshnessFails: true });
+    expect(steps).toContain('Could not read how far the data runs, so the current period is left out');
+    // Only the series read ran, on the view, by day, with no window (before B21 it was cut at today's date, and the
+    // view's 2022 rows fell outside it). The check's statements on the Flight table were refused, never run.
+    expect(reads).toEqual([expect.stringMatching(/^SELECT flight_date AS period, SUM\(cancelled\) AS cancelled FROM aa_flights\.flights_live GROUP BY 1/)]);
+    expect(reads.join('\n')).not.toContain('2026-');
+    // With no known end, the latest day returned (22 December) is left out as still filling in, and forecast.
+    expect(result.answer).toMatch(/^Cancelled in 2022-12-22: about \d/);
+    expect(result.answer).not.toMatch(/holds no|2026-12-05/);
   });
 });
