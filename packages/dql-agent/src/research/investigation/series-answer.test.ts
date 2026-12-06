@@ -968,3 +968,91 @@ describe('B24: the table a series question names holds the measure, so it is rea
     }
   });
 });
+
+describe('B23: a full season with no row refuses only when it is inside what the answer reads', () => {
+  // Snowflake re-test 2: the Flight table holds December 2021 and November to December 2022 only. "Were cancellations
+  // on December 27, 2022 unusual?" reads the 56 days before it, all with rows, yet was refused for the ten months with
+  // no row before them. Re-test 1 answered it.
+  const flights = buildVocabularyIndex({
+    relations: [{ schema: 'AA_FLIGHTS', name: 'FLIGHTS', columns: [{ name: 'FLIGHT_DATE', dataType: 'DATE' }, { name: 'CANCELLED', dataType: 'NUMBER' }] }],
+    metrics: [{ name: 'cancelled_flights', model: 'flight_ops_flights', label: 'Cancelled flights', aggregation: 'sum', type: 'simple', expr: 'cancelled', physical: { relation: 'ANALYTICS.AA_FLIGHTS.FLIGHTS', column: 'CANCELLED', aggregate: 'sum' } }],
+    dimensions: [{ name: 'flight_date', model: 'flight_ops_flights', dataType: 'date', isTime: true, timeGrains: ['day', 'month'], physical: { relation: 'ANALYTICS.AA_FLIGHTS.FLIGHTS', column: 'FLIGHT_DATE' } }],
+  });
+  const METRIC = 'metric:flight_ops_flights.cancelled_flights';
+  const DATE = 'dimension:flight_ops_flights.flight_date';
+  // Cancelled flights per day, 1 November to 31 December 2022 (27 December is 3,147), as in the series engine's tests.
+  const LATE_2022 = [
+    37, 49, 54, 768, 644, 99, 67, 90, 828, 1225, 445, 42, 27, 29, 35, 43, 113, 169, 165, 68, 32, 31, 28, 16, 29, 28, 112, 42, 444, 430,
+    235, 106, 111, 82, 58, 102, 53, 66, 41, 83, 197, 140, 423, 126, 176, 279, 98, 118, 179, 330, 540, 2492, 5281, 3232, 3171, 4014, 3147, 2873, 2508, 130, 191,
+  ];
+  const dayAfter = (start: string, days: number) => new Date(Date.parse(`${start}T00:00:00Z`) + days * 86_400_000).toISOString().slice(0, 10);
+  const TABLE = new Map<string, number>([
+    ...Array.from({ length: 31 }, (_, index) => [dayAfter('2021-12-01', index), 60 + (index % 7) * 9] as [string, number]),
+    ...LATE_2022.map((value, index) => [dayAfter('2022-11-01', index), value] as [string, number]),
+  ]);
+  /** The question as the reading carries it: one day stated, or none (a forecast). */
+  async function ask(question: string, request: SeriesRequestV1, stated?: { start: string; end: string }, rows: Map<string, number> = TABLE) {
+    const reading = {
+      version: 1, kind: 'analytics', reading: 'Daily cancelled flights.', measures: [{ ref: METRIC }], groupBy: [{ ref: DATE, role: 'time', grain: 'day' }],
+      display: [], filters: [], expectedShape: 'trend', unresolved: [], provenance: {}, time: { ref: DATE, grain: 'day', ...(stated ? { window: stated } : {}) },
+    } as AnalyticalIntentV1;
+    const runtime: InvestigationRuntime = {
+      read: async () => ({ kind: 'reading', intent: reading, lane: 'governed', text: '', receipt: receipt() } as PipelineOutcome),
+      runIntent: async (intent, options) => {
+        const window = intent.time?.window;
+        const time = intent.groupBy.find((group) => group.role === 'time');
+        const grain = time?.grain ?? 'day';
+        const totals = new Map<string, number>();
+        for (const [day, value] of rows) {
+          if (window && (day < window.start || day >= window.end)) continue;
+          const key = grain === 'day' ? day : `${day.slice(0, 7)}-01`;
+          totals.set(key, (totals.get(key) ?? 0) + value);
+        }
+        // As the Ask pipeline does unless told not to: every day of a windowed daily reading is a row, 0 when it had none.
+        if (options.fillGaps !== false && window && grain === 'day' && totals.size > 0) {
+          for (let day = window.start; day < window.end; day = dayAfter(day, 1)) totals.set(day, totals.get(day) ?? 0);
+        }
+        const all = [...totals.entries()].sort(([left], [right]) => left.localeCompare(right)).map(([key, value]) => ({ FLIGHT_DATE: key, VALUE: value }));
+        return {
+          kind: 'answered', intent, text: '',
+          result: {
+            columns: ['FLIGHT_DATE', 'VALUE'], rows: all, rowCount: all.length, executionTimeMs: 1,
+            columnsMeta: [{ name: 'FLIGHT_DATE', kind: 'date' as const, ref: time?.ref, grain }, { name: 'VALUE', kind: 'number' as const, ref: intent.measures[0]!.ref }],
+          },
+          candidate: { tier: 'semantic', trust: 'governed', sql: 'SELECT 1', proof: [] } as unknown as Extract<PipelineOutcome, { kind: 'answered' }>['candidate'],
+          receipt: receipt(),
+        } as PipelineOutcome;
+      },
+      vocabulary: () => flights,
+      remainingMs: () => 180_000,
+      onStep: () => {},
+    };
+    const outcome = await runSeriesInvestigation({ question, request, source: { kind: 'question' }, runtime, now: () => new Date('2026-12-06T12:00:00Z') });
+    if (outcome.kind !== 'series') throw new Error(outcome.kind);
+    return outcome.analysis;
+  }
+  const DEC_27 = { start: '2022-12-27', end: '2022-12-28' };
+  const GAP = '304 days inside the series have no value (the first is 2022-01-01)';
+
+  it('"Were cancellations on December 27, 2022 unusual?" is answered from the 56 days before it, as in re-test 1', async () => {
+    const analysis = await ask('In the Flight table, were cancellations on December 27, 2022 unusual?', { kind: 'unusual' }, DEC_27);
+    expect(analysis.refused).toBeUndefined();
+    // Re-test 1's first sentence, word for word; the earlier days tested start after the ten months with no row.
+    expect(seriesAnswerText(analysis)).toBe('Cancelled flights in 2022-12-27 was 3,147, above the range expected from the last 56 days (0 to 2,000, a 99% range). A range built this way held for 35 of the 42 earlier days checked. The level of Cancelled flights wanders from one day to the next, so this could not check for one clear change in level.');
+    expect(analysis.history).toMatchObject({ from: '2021-12-01', to: '2022-12-31', points: 396 });
+    expect(analysis.series?.map((point) => point.period)).toEqual(Array.from({ length: 36 }, (_, index) => dayAfter('2022-11-26', index)));
+    expect(analysis.checks[0]!.text).toBe('396 days from 2021-12-01 to 2022-12-31; the 304 days with no rows before 2022-11-01 are not read');
+  });
+
+  it('B20 still holds where the gap is inside what is read: a forecast over the whole history refuses with the gap sentence', async () => {
+    const analysis = await ask('Forecast daily cancelled flights in the Flight table for the next 7 days.', { kind: 'forecast', grain: 'day', horizon: 7 });
+    expect(analysis.refused?.message).toBe(GAP);
+    expect(seriesAnswerText(analysis)).not.toMatch(/are zero/);
+  });
+
+  it('a full season with no row inside the 56 days before the day asked about still refuses with the gap sentence', async () => {
+    const holed = new Map([...TABLE].filter(([day]) => !(day >= '2022-12-05' && day < '2022-12-12')));
+    const analysis = await ask('In the Flight table, were cancellations on December 27, 2022 unusual?', { kind: 'unusual' }, DEC_27, holed);
+    expect(analysis.refused?.message).toMatch(/^7 days inside the series have no value \(the first is 2022-12-05\)$/);
+  });
+});

@@ -65,7 +65,27 @@ export function periodAfter(period: string, grain: Grain, steps: number): string
 
 export type PreparedSeriesResult = { ok: true; series: PreparedSeriesV1; checks: SeriesCheckV1[] } | { ok: false; refusal: SeriesRefusedV1 };
 
-export function prepareSeries(input: SeriesInputV1): PreparedSeriesResult {
+export interface PrepareSeriesOptionsV1 {
+  /**
+   * A run of periods with no row a full season long: `refuse` the series (the default), or `report` it in
+   * `noDataRuns`, counted as zero, for a program that reads only part of the series to judge against what it reads
+   * (B23). Only for `gaps: 'zero'`; any gap still refuses otherwise.
+   */
+  noDataRuns?: 'refuse' | 'report';
+}
+
+/** The sentence for periods with no row that are no data: how many, and the first. */
+export function noValueMessage(gaps: readonly string[], grain: Grain): string {
+  return `${gaps.length} ${grainWords(grain, gaps.length)} inside the series have no value (the first is ${periodLabel(gaps[0]!, grain)})`;
+}
+
+/** A refusal for periods with no row that are no data, as the series preparation gives it. */
+export function noValueRefusal(gaps: readonly string[], grain: Grain): SeriesRefusedV1 {
+  const message = noValueMessage(gaps, grain);
+  return refused('invalid_series', message, [{ id: 'series_shape', status: 'failed', reason: message }]);
+}
+
+export function prepareSeries(input: SeriesInputV1, options: PrepareSeriesOptionsV1 = {}): PreparedSeriesResult {
   const grain = input.grain;
   const seasonLength = input.seasonLength ?? DEFAULT_SEASON_LENGTH[grain];
   const label = input.label?.trim() || 'the metric';
@@ -107,32 +127,39 @@ export function prepareSeries(input: SeriesInputV1): PreparedSeriesResult {
     cursor = periodAfter(cursor, grain, 1);
   }
   // Periods with no row at all count as zero only for a metric that adds up, and only in runs shorter than a season: a
-  // full season with no row is no data (a table that skips ten months), never a season of zeros (B20).
-  if (gaps.length && (input.gaps !== 'zero' || longestRun(gaps, grain) >= seasonLength)) {
-    return fail(`${gaps.length} ${grainWords(grain, gaps.length)} inside the series have no value (the first is ${periodLabel(gaps[0]!, grain)})`);
-  }
+  // full season with no row is no data (a table that skips ten months), never a season of zeros (B20). A program that
+  // reads only part of the series asks for those runs instead, and refuses only when one is inside what it reads (B23).
+  const runs = input.gaps === 'zero' ? gapRuns(gaps, grain).filter((run) => run.length >= seasonLength) : [];
+  if (gaps.length && (input.gaps !== 'zero' || (runs.length && options.noDataRuns !== 'report'))) return { ok: false, refusal: noValueRefusal(gaps, grain) };
+  const indexOf = new Map(points.map((point, index) => [point.period, index]));
+  const noDataRuns = runs.map((run) => ({ from: indexOf.get(run.first)!, to: indexOf.get(run.first)! + run.length - 1 }));
+  const span = `${points.length} ${grainWords(grain, points.length)} from ${points[0]!.label} to ${points[points.length - 1]!.label}`;
+  // Reported runs a season long are no data, not zeros: the program that reads around them says what it read (B23).
+  const noData = runs.reduce((total, run) => total + run.length, 0);
+  const counted = gaps.length - noData;
   const checks: SeriesCheckV1[] = [{
     id: 'series_shape', status: 'passed',
-    reason: gaps.length
-      ? `${points.length} ${grainWords(grain, points.length)} from ${points[0]!.label} to ${points[points.length - 1]!.label}; ${gaps.length} with no rows counted as zero`
-      : `${points.length} ${grainWords(grain, points.length)} from ${points[0]!.label} to ${points[points.length - 1]!.label}, none missing`,
+    reason: !gaps.length
+      ? `${span}, none missing`
+      : noData
+        ? `${span}; ${noData} with no rows in a full season or more are no data (the first is ${periodLabel(runs[0]!.first, grain)})${counted ? `; ${counted} other${counted === 1 ? '' : 's'} with no rows counted as zero` : ''}`
+        : `${span}; ${gaps.length} with no rows counted as zero`,
   }];
   return {
     ok: true,
-    series: { grain, seasonLength, label, points, values: points.map((point) => point.value), zeroFilled: gaps.length },
+    series: { grain, seasonLength, label, points, values: points.map((point) => point.value), zeroFilled: gaps.length, noDataRuns, noRow: gaps.map((gap) => indexOf.get(gap)!) },
     checks,
   };
 }
 
-/** The most periods in a row among `periods` (sorted, oldest first). */
-function longestRun(periods: readonly string[], grain: Grain): number {
-  let longest = 0;
-  let run = 0;
+/** The runs of periods in a row among `periods` (sorted, oldest first): each run's first period and length. */
+function gapRuns(periods: readonly string[], grain: Grain): Array<{ first: string; length: number }> {
+  const runs: Array<{ first: string; length: number }> = [];
   for (let index = 0; index < periods.length; index += 1) {
-    run = index > 0 && periodAfter(periods[index - 1]!, grain, 1) === periods[index] ? run + 1 : 1;
-    longest = Math.max(longest, run);
+    if (index > 0 && periodAfter(periods[index - 1]!, grain, 1) === periods[index]) runs[runs.length - 1]!.length += 1;
+    else runs.push({ first: periods[index]!, length: 1 });
   }
-  return longest;
+  return runs;
 }
 
 /** The shared floors: at least 12 points and 2 full seasons. */

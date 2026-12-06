@@ -73,6 +73,26 @@ describe('a series as whole, equal periods', () => {
     expect(tile.ok && tile.series.points.length).toBe(30);
   });
 
+  it('B23: a full season with no row can be reported to the program instead of refused; the default still refuses', () => {
+    const days = (from: string, to: string) => {
+      const out: Array<{ period: string; value: number }> = [];
+      for (let at = Date.parse(`${from}T00:00:00Z`); at <= Date.parse(`${to}T00:00:00Z`); at += 86_400_000) out.push({ period: new Date(at).toISOString().slice(0, 10), value: 18_000 });
+      return out;
+    };
+    const input = { grain: 'day' as const, gaps: 'zero' as const, points: [...days('2021-12-01', '2021-12-31'), ...days('2022-11-01', '2022-11-10'), ...days('2022-11-13', '2022-12-22')] };
+    expect(prepareSeries(input)).toMatchObject({ ok: false, refusal: { message: '306 days inside the series have no value (the first is 2022-01-01)' } });
+    const reported = prepareSeries(input, { noDataRuns: 'report' });
+    if (!reported.ok) throw new Error(reported.refusal.message);
+    // Only the run a season long is no data; the two days in November are a short gap.
+    expect(reported.series.noDataRuns).toEqual([{ from: 31, to: 334 }]);
+    expect(reported.series.points[31]!.period).toBe('2022-01-01');
+    expect(reported.series.points[334]!.period).toBe('2022-10-31');
+    expect(reported.series.noRow).toHaveLength(306);
+    expect(reported.checks[0]!.reason).toBe('387 days from 2021-12-01 to 2022-12-22; 304 with no rows in a full season or more are no data (the first is 2022-01-01); 2 others with no rows counted as zero');
+    // A metric that does not add up refuses any gap, reported or not.
+    expect(prepareSeries({ ...input, gaps: 'refuse' }, { noDataRuns: 'report' }).ok).toBe(false);
+  });
+
   it('the floors are 12 points and 2 full seasons', () => {
     expect(historyFloor(12, 1, 'year').ok).toBe(true);
     expect(historyFloor(11, 1, 'year').ok).toBe(false);

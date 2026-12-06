@@ -58,6 +58,13 @@ export interface PreparedSeriesV1 {
   values: number[];
   /** Periods inside the span that had no value and were counted as zero. */
   zeroFilled: number;
+  /**
+   * Runs of periods with no row at least a season long, oldest first, as indexes into `points` (first and last).
+   * Empty unless the caller asked for them to be reported rather than refused (B23).
+   */
+  noDataRuns: Array<{ from: number; to: number }>;
+  /** Every period with no row, as indexes into `points`, oldest first. */
+  noRow: number[];
 }
 
 export type SeriesCheckIdV1 =

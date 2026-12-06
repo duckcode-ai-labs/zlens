@@ -652,7 +652,9 @@ export async function runSeriesInvestigation(input: {
     // For a metric that adds up, the series runs to the end of the history read: a complete period with no row just
     // before it is a gap like any other, as it was when the pipeline added it as a zero row (B20).
     const seriesInput = { points: measured.points.map((point) => ({ period: point.period, value: point.value })), grain: attempt.grain, gaps, ...(gaps === 'zero' ? { end: measured.end } : {}), label: metric.label };
-    const prepared = gaps === 'zero' ? prepareSeries(seriesInput) : undefined;
+    // "Is this unusual?" judges a full season with no row against what it reads, so its history is the series it
+    // prepared, such a season included (B23).
+    const prepared = gaps === 'zero' ? prepareSeries(seriesInput, { noDataRuns: request.kind === 'unusual' ? 'report' : 'refuse' }) : undefined;
     const read = prepared?.ok ? prepared.series.points : measured.points;
     step('analyze', `Measured ${read.length} ${attempt.grain}s of ${metric.label}`, 'done', { ms: Date.now() - started, programId: 'series', detail: `${read[0]!.label} to ${read[read.length - 1]!.label}` });
     const recent = read.slice(-36);

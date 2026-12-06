@@ -308,7 +308,9 @@ const EXPECTED_TEST_FILES = 232;
 // data holds none when rows came back (series-answer.test.ts +7).
 // 3278 with a series question that names another table holding the governed metric's column read from that table
 // (series-answer.test.ts +9, B24).
-const EXPECTED_TESTS = 3278;
+// 3287 with a full season of periods with no row refused by "Is this unusual?" only when it is inside what the check
+// reads (series-answer.test.ts +3, series/flights-cancellations.test.ts +5, series/prepare.test.ts +1, B23).
+const EXPECTED_TESTS = 3287;
 // The heavy lane's share of EXPECTED_TESTS (catalog.test.ts 77 + project-state.test.ts 4), pinned so
 // a lane run on its own (CI runs the two lanes as separate steps) is audited as exactly as both together.
 // The ordinary lane's share is the difference: 3123.
