@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { checkCalculatedMetric, checkMetricExpression, calculatedMetricAdditivity, isCalculationColumnName, isDateColumn, metricTimeDimension } from './metric-expression.js';
+import { checkCalculatedMetric, checkMetricExpression, calculatedMetricAdditivity, isCalculationColumnName, isDateColumn, metricDateColumns, metricTimeDimension } from './metric-expression.js';
 import { SemanticLayer, parseMetricDefinition } from './semantic-layer.js';
 import { listDialectDrivers } from './sql-dialect.js';
 
@@ -167,6 +167,16 @@ describe('the date a new metric is saved with', () => {
       { name: 'quantity', type: 'INTEGER' }, { name: 'price', type: 'REAL' }, { name: 'country', type: 'TEXT' },
       { name: 'date_key', type: 'NUMBER' }, { name: 'update_count' }, { name: 'candidate' },
     ]) expect(isDateColumn(column), JSON.stringify(column)).toBe(false);
+  });
+
+  it('offers only date columns whose name SQL reads without quotes, so the first plain one is chosen; a column named date is offered', () => {
+    // The dimension file stores the name as it stands, and the semantic layer puts it into SQL unquoted.
+    const offered = metricDateColumns([
+      { name: 'Order Date', type: 'DATE' }, { name: 'Shipped-At', type: 'TIMESTAMP' }, { name: '2nd_date', type: 'DATE' },
+      { name: 'date', type: 'TEXT' }, { name: 'amount', type: 'REAL' }, { name: 'shipped_at', type: 'TIMESTAMP' },
+    ]);
+    expect(offered.map((column) => column.name)).toEqual(['date', 'shipped_at']);
+    expect(metricDateColumns([{ name: 'Order Date', type: 'DATE' }])).toEqual([]);
   });
 
   it('a new time dimension named after the column, on the metric\'s table', () => {

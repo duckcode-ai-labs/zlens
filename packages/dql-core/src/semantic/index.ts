@@ -62,6 +62,7 @@ export {
   calculatedMetricAdditivity,
   isCalculationColumnName,
   isDateColumn,
+  metricDateColumns,
   metricTimeDimension,
   CALCULATED_METRIC_AGGREGATIONS,
   CALCULATED_METRIC_FUNCTIONS,

@@ -368,6 +368,17 @@ export function isDateColumn(column: { name: string; type?: string }): boolean {
   return /(^|_)(date|datetime|timestamp|day)$|^date_|_(at|on)$/i.test(column.name);
 }
 
+/** A name SQL reads without quotes. The dimension file stores the date column's name as it stands. */
+const PLAIN_COLUMN_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
+
+/**
+ * The date columns New metric offers as a metric's date, in the table's order: date columns whose name SQL reads
+ * without quotes (`date` and `invoice_date` are offered; `Order Date` is not). The form chooses the first.
+ */
+export function metricDateColumns<T extends { name: string; type?: string }>(columns: Iterable<T>): T[] {
+  return [...columns].filter((column) => PLAIN_COLUMN_NAME.test(column.name) && isDateColumn(column));
+}
+
 /** A dimension already in the semantic layer, as far as finding the one on a column needs it. */
 export interface MetricTimeDimensionCandidate {
   name: string;

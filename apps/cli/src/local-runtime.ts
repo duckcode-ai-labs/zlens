@@ -328,6 +328,7 @@ import {
   readBlockVisualizationSource,
   checkCalculatedMetric,
   isDateColumn,
+  metricDateColumns,
   metricTimeDimension,
   UNUSUAL_MARKER_DEFAULT_LEVEL,
 } from '@zlens/core';
@@ -35404,6 +35405,11 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
           const picked = detail.columns.find((item) => item.name.toLowerCase() === wanted.toLowerCase());
           if (!picked || !isDateColumn(picked)) {
             refuse(picked ? `${picked.name} does not hold dates. Choose a date column of ${detail.relation}, or none.` : `"${wanted}" is not a column of the table ${detail.relation}.`);
+            return;
+          }
+          // The dimension file stores the name as it stands, so a name SQL reads only in quotes cannot be the date.
+          if (!metricDateColumns([picked]).length) {
+            refuse(`${picked.name} needs quotes in SQL, so it cannot be the metric's date. Choose another date column of ${detail.relation}, or none.`);
             return;
           }
           // The dimensions the semantic layer has now, and those saved since it was last read.

@@ -29,6 +29,10 @@ function retailProject(dimensions: Record<string, string> = {}) {
   db.exec('CREATE TABLE online_retail_lines (invoice TEXT, quantity INTEGER, invoice_date TEXT, price REAL, country TEXT)');
   // A table with no date column at all.
   db.exec('CREATE TABLE price_list (stock_code TEXT, price REAL)');
+  // Orders with a date column whose name needs quotes in SQL, and one named just "date".
+  db.exec('CREATE TABLE orders ("Order Date" DATE, date TEXT, amount REAL)');
+  const order = db.prepare('INSERT INTO orders VALUES (?, ?, ?)');
+  for (const [day, amount] of [['2011-11-02', 10], ['2011-12-05', 7.5], ['2011-12-20', 4]] as const) order.run(day, day, amount);
   const insert = db.prepare('INSERT INTO online_retail_lines VALUES (?, ?, ?, ?, ?)');
   const cents: Record<string, number> = {};
   const lines: Array<[string, number, string, number, string]> = [
@@ -80,16 +84,16 @@ function revenue(nodeId: string, dateColumn?: string) {
  * Ask "What was revenue by month in 2011?". The reader names the semantic date when the project has one on the
  * table, and the raw column when it has none, as Ask's reader does.
  */
-async function revenueByMonth(projectRoot: string) {
+async function revenueByMonth(projectRoot: string, { metric = 'revenue', table = TABLE, column = 'invoice_date' } = {}) {
   const semanticLayer = resolveSemanticLayer(undefined, projectRoot)!;
   const manifest = buildManifest({ projectRoot });
   const vocabulary = buildProjectVocabulary({ semanticLayer, manifest, driver: 'sqlite', relations: embeddedManifestRelations(manifest, projectRoot) });
-  const semanticDate = vocabulary.entries.find((entry) => entry.kind === 'dimension' && entry.physical?.relation === TABLE && entry.physical?.column === 'invoice_date');
-  const timeRef = semanticDate?.ref ?? `column:${TABLE}.invoice_date`;
+  const semanticDate = vocabulary.entries.find((entry) => entry.kind === 'dimension' && entry.physical?.relation === table && entry.physical?.column === column);
+  const timeRef = semanticDate?.ref ?? `column:${table}.${column}`;
   const reading = JSON.stringify({
-    version: 1, kind: 'analytics', reading: 'Revenue by month in 2011.',
-    measures: [{ ref: 'metric:revenue' }], groupBy: [{ ref: timeRef, role: 'time', grain: 'month' }], display: [], filters: [], unresolved: [],
-    provenance: { 'metric:revenue': 'q:revenue' }, expectedShape: 'trend',
+    version: 1, kind: 'analytics', reading: `${metric} by month in 2011.`,
+    measures: [{ ref: `metric:${metric}` }], groupBy: [{ ref: timeRef, role: 'time', grain: 'month' }], display: [], filters: [], unresolved: [],
+    provenance: { [`metric:${metric}`]: `q:${metric}` }, expectedShape: 'trend',
     time: { ref: timeRef, grain: 'month', window: { start: '2011-11-01', end: '2012-01-01' } },
   });
   const provider: AgentProvider = { name: 'ollama', available: async () => true, generate: async () => reading };
@@ -120,9 +124,9 @@ async function revenueByMonth(projectRoot: string) {
 }
 
 /** The answer's months and money, as Ask returned them. */
-function monthlyMoney(result: any): Record<string, number> {
+function monthlyMoney(result: any, metric = 'revenue'): Record<string, number> {
   const rows = (result.artifacts?.[0]?.payload?.result?.rows ?? []) as Array<Record<string, unknown>>;
-  return Object.fromEntries(rows.map((row) => [String(Object.values(row)[0]).slice(0, 7), Number(row.revenue)]));
+  return Object.fromEntries(rows.map((row) => [String(Object.values(row)[0]).slice(0, 7), Number(row[metric])]));
 }
 
 describe('B6 (a): a new metric is saved with its date, so questions by period are From Metrics', () => {
@@ -219,5 +223,31 @@ describe('B6 (a): a new metric is saved with its date, so questions by period ar
     }
     expect(existsSync(join(projectRoot, 'semantic-layer', 'metrics', 'units.yaml'))).toBe(false);
     expect(existsSync(join(projectRoot, 'semantic-layer', 'dimensions'))).toBe(false);
+  }, 60_000);
+
+  it('a date column whose name needs quotes is not saved as the date; a column named date is, and answers by month From Metrics', async () => {
+    const { projectRoot, node, post } = await open();
+    const sales = (dateColumn: string) => ({
+      name: 'sales', label: 'Sales', description: '', domain: 'retail', sql: 'amount', type: 'sum', table: 'main.orders', ifAbsent: true,
+      dateColumn: { column: dateColumn, nodeId: node('main.orders').uniqueId },
+    });
+    // The semantic layer would put "Order Date" into SQL unquoted, so it is refused, and neither file is written.
+    expect(await post(sales('Order Date'))).toEqual({ status: 400, body: { code: 'METRIC_DATE_COLUMN_INVALID', error: 'Order Date needs quotes in SQL, so it cannot be the metric\'s date. Choose another date column of main.orders, or none.' } });
+    expect(existsSync(join(projectRoot, 'semantic-layer', 'metrics', 'sales.yaml'))).toBe(false);
+    expect(existsSync(join(projectRoot, 'semantic-layer', 'dimensions'))).toBe(false);
+
+    // A column named exactly "date" is a plain name: offered, saved, and read by month.
+    expect(await post(sales('date'))).toMatchObject({ status: 201, body: { ok: true, timeDimension: { name: 'date', created: true, path: 'semantic-layer/dimensions/date.yaml' } } });
+    expect(readFileSync(join(projectRoot, 'semantic-layer', 'dimensions', 'date.yaml'), 'utf-8')).toContain('sql: date\ntype: date\ntable: main.orders\nisTimeDimension: true\n');
+    server?.close();
+    server = undefined;
+
+    const { result, timeRef } = await revenueByMonth(projectRoot, { metric: 'sales', table: 'main.orders', column: 'date' });
+    expect(timeRef).toBe('dimension:orders.date');
+    expect(result.trustState, JSON.stringify(result.artifacts?.[0]?.payload?.askPipeline?.refusals ?? result)).toBe('governed');
+    expect(result.artifacts?.[0]?.payload?.sourceTier).toBe('semantic_layer');
+    const money = monthlyMoney(result, 'sales');
+    expect(money['2011-11']).toBeCloseTo(10, 6);
+    expect(money['2011-12']).toBeCloseTo(11.5, 6);
   }, 60_000);
 });

@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { areaLabel } from './model-map-levels';
 import { Blocks, BookOpen, Boxes, CheckCircle2, Columns3, Download, EyeOff, FileSearch, FolderTree, GitBranch, GraduationCap, Link2, Maximize2, MessageCircle, MessageSquareText, Network, PanelRightClose, PanelRightOpen, Plus, RefreshCw, RotateCcw, Search, Settings2, ShieldCheck, SlidersHorizontal, Sparkles, XCircle } from 'lucide-react';
 import { DEFAULT_MODEL_AREA_ID } from '@zlens/core/modeling-ids';
-import { checkCalculatedMetric, isCalculationColumnName, isDateColumn, type CalculatedMetricAggregation } from '@zlens/core/semantic/metric-expression';
+import { checkCalculatedMetric, isCalculationColumnName, metricDateColumns, type CalculatedMetricAggregation } from '@zlens/core/semantic/metric-expression';
 import { newMetricIntro } from './new-metric-words';
 import type { DbtMetricAuthoringInput, DbtMetricPatchPreview, ExistingSemanticModel, DbtNodeAuthoringDetail, DbtSourceAuthoringInput, DbtSourcePatchPreview, ManifestModelArea, ManifestModelEntity, ManifestModelRelationship, ModelingAuthoringChange, ModelingChangePreview } from '@zlens/core';
 import { hostAllows, hostReadOnly, readOnlyReason, useHostUi, type HostUiState } from '../../host/host-ui';
@@ -2482,7 +2482,7 @@ function NewMetricDrawer({ data, domain, t, onClose, onSaved }: { data: DbtFirst
         if (!active) return;
         const loaded = detail.columns.map((item) => ({ name: item.name, type: item.type }));
         setColumns(loaded);
-        setDateColumn(loaded.find((item) => isDateColumn(item))?.name ?? '');
+        setDateColumn(metricDateColumns(loaded)[0]?.name ?? '');
       })
       .catch((cause) => { if (active) setError(cause instanceof Error ? cause.message : String(cause)); });
     return () => { active = false; };
@@ -2498,7 +2498,7 @@ function NewMetricDrawer({ data, domain, t, onClose, onSaved }: { data: DbtFirst
     ? Boolean(relation && slugName && calculationCheck?.ok && metricDomain.trim())
     : Boolean(relation && slugName && expression && metricDomain.trim());
   const usableColumns = columns.filter((item) => isCalculationColumnName(item.name));
-  const dateColumns = columns.filter((item) => isDateColumn(item));
+  const dateColumns = metricDateColumns(columns);
   const unusableColumns = columns.filter((item) => !isCalculationColumnName(item.name));
   // The catalog's column types, when it has them: arithmetic on a text or date column is almost always a mistake.
   const textColumnWarnings = calculationCheck?.ok && calculationAggregation !== 'count'
