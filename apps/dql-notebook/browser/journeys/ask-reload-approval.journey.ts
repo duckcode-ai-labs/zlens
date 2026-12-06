@@ -58,6 +58,8 @@ test.beforeEach(async () => {
 });
 
 test.afterEach(async () => {
+  // The page keeps its connections open; close them, or the server waits for them.
+  server?.closeAllConnections();
   await new Promise<void>((done) => (server ? server.close(() => done()) : done()));
   server = undefined;
   for (const name of CASSETTE_ENV) {
@@ -97,7 +99,8 @@ async function openConversation(page: Page): Promise<void> {
     }), { message: 'every Inter font file has loaded' })
     .toBe(true);
   await page.getByRole('button', { name: 'Ask', exact: true }).first().click();
-  await page.getByRole('button', { name: new RegExp(`${THREAD_TITLE}|revenue by month`) }).first().click();
+  // The list names a chat by its title or its first question, depending on when it loaded (see answer-note.journey.ts).
+  await page.getByRole('complementary').getByRole('button', { name: new RegExp(`^(${THREAD_TITLE}|revenue by month)`) }).first().click();
   await expect(page.getByTestId('breakdown-trust-actions')).toBeVisible({ timeout: 30_000 });
 }
 

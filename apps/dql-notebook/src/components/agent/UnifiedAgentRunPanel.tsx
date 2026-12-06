@@ -866,13 +866,17 @@ export function UnifiedAgentRunPanel({
   // copy, so the saved chat holds it too and the next reload draws it at once.
   const itemsRef = useRef(items);
   itemsRef.current = items;
+  const storedAnswerRequestRef = useRef(0);
   useEffect(() => {
     const takeStoredAnswer = (event: Event) => {
       const runId = storedAnswerChangedRunId(event);
       const threadId = threadIdRef.current;
       if (!runId || !threadId || !itemsRef.current.some((item) => item.kind === 'run' && item.run.id === runId)) return;
+      // Approve, then sign: only the copy fetched after the last change is taken, whichever answer arrives first.
+      const request = ++storedAnswerRequestRef.current;
       api.getAgentThread(threadId)
         .then(({ runs }) => {
+          if (request !== storedAnswerRequestRef.current) return;
           const stored = runs.find((run) => run.id === runId);
           if (stored) setItems((current) => withStoredAnswers(current, [stored]));
         })
