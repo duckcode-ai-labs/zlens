@@ -429,7 +429,8 @@ export function metricTimeDimension(input: {
   const dimensions = [...input.dimensions];
   const existing = column ? dimensions.find((dimension) => sameTable(dimension.table, input.table, 'shared') && dimensionColumn(dimension) === column) : undefined;
   if (existing) return { existing: existing.name };
-  const slug = (text: string) => text.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '');
+  // Runs of other characters become one `_`, none at either end (no end-anchored repetition to backtrack on).
+  const slug = (text: string) => text.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean).join('_');
   const names = new Set(dimensions.map((dimension) => dimension.name.toLowerCase()));
   const free = (name: string) => !names.has(name) && !input.nameTaken?.(name);
   const base = slug(input.column) || 'date';
