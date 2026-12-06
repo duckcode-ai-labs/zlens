@@ -25,7 +25,12 @@ const statementOn = (table: string) => `SELECT DATE_TRUNC('month', flight_date) 
 const ON_THE_TABLE = statementOn('aa_flights.flights');
 const ON_THE_VIEW = statementOn('aa_flights.flights_live');
 
-function fixture(draft: () => string, reading?: () => string, project: { manifest: unknown; tables: string[] } = { manifest, tables: ['flights', 'flights_live'] }) {
+type Project = {
+  manifest: unknown; tables: string[]; columns?: Record<string, Record<string, { name: string; type: string }>>; rows?: Array<Record<string, unknown>>;
+  /** Rows for a check the host runs (a key probe, say), or undefined for the answer's rows. */
+  probe?: (sql: string) => Array<Record<string, unknown>> | undefined;
+};
+function fixture(draft: () => string, reading?: () => string, project: Project = { manifest, tables: ['flights', 'flights_live'] }) {
   const statements: string[] = [];
   const draftPrompts: string[] = [];
   const provider: AgentProvider = {
@@ -40,12 +45,14 @@ function fixture(draft: () => string, reading?: () => string, project: { manifes
     executor: { executeQuery: vi.fn(async (sql: string) => {
       statements.push(sql);
       if (sql.includes('information_schema.columns')) {
-        const rows = project.tables.flatMap((table) => Object.keys(COLUMNS).map((column) => ({
-          table_schema: 'aa_flights', table_name: table, column_name: column, data_type: column === 'flight_date' ? 'DATE' : column === 'cancelled' ? 'INTEGER' : 'VARCHAR',
+        const rows = project.tables.flatMap((table) => Object.values(project.columns?.[table] ?? COLUMNS).map((column) => ({
+          table_schema: 'aa_flights', table_name: table, column_name: column.name, data_type: column.type.toUpperCase(),
         })));
         return { columns: [], rowCount: rows.length, executionTimeMs: 1, rows };
       }
-      return { columns: ['month', 'cancelled'], rowCount: 2, executionTimeMs: 1, rows: [{ month: '2022-11-01', cancelled: 40 }, { month: '2022-12-01', cancelled: 75 }] };
+      const rows = project.probe?.(sql) ?? project.rows ?? [{ month: '2022-11-01', cancelled: 40 }, { month: '2022-12-01', cancelled: 75 }];
+      if (rows.length === 0) return { columns: [], rowCount: 0, executionTimeMs: 1, rows };
+      return { columns: Object.keys(rows[0]!), rowCount: rows.length, executionTimeMs: 1, rows };
     }) } as unknown as QueryExecutor,
     resolveConnection: async () => connection,
     getSemanticLayer: () => undefined,
@@ -82,7 +89,7 @@ const cancelledByMonth = (vocabulary: VocabularyIndex): AnalyticalIntentV1 => ({
 /** The tables a draft prompt offered, in order. */
 const offered = (prompt: string | undefined): string[] => [...(prompt ?? '').matchAll(/executable relation:([^\s\]]+)/g)].map((match) => match[1]!.replace(/"/g, '').toLowerCase());
 
-async function research(question: string, draft: () => string, options: { project?: { manifest: unknown; tables: string[] }; reading?: (vocabulary: VocabularyIndex) => AnalyticalIntentV1 } = {}) {
+async function research(question: string, draft: () => string, options: { project?: Project; reading?: (vocabulary: VocabularyIndex) => AnalyticalIntentV1 } = {}) {
   const opened = fixture(draft, undefined, options.project);
   const scoped = await opened.host.openScope(context(question));
   if (!('scope' in scoped)) throw new Error('the scope should open');
@@ -194,5 +201,73 @@ describe('a research or series reading counts the user\'s own question as naming
     const { outcome, draftPrompts } = await research(UNNAMED, () => daily('flight_history'), { project: deprecatedView, reading: dailySeries('flights_live') });
     expect(offered(draftPrompts[0])).toEqual(FILTERED_ON_MAIN);
     expect(outcome.kind).toBe('answered');
+  });
+});
+
+/**
+ * Names, not keys, under the hold. On main a drill on the named view shows names beside codes ("Southwest (WN)"): the
+ * table that names a key's rows is added to the draft. Held to the view, that table stays allowed for the names and
+ * the column they join on. Nothing can stand in for the view: a statement that reads another table, or only the
+ * names table, is refused, and so is one that takes a figure from the names table.
+ */
+describe('a table that names the keys of the named table still labels its rows (B17)', () => {
+  const FLIGHT = { flight_date: { name: 'flight_date', type: 'date' }, cancelled: { name: 'cancelled', type: 'integer' }, airline_id: { name: 'airline_id', type: 'varchar' } };
+  const AIRLINE = { airline_id: { name: 'airline_id', type: 'varchar' }, airline_name: { name: 'airline_name', type: 'varchar' }, fleet_size: { name: 'fleet_size', type: 'integer' } };
+  const withColumns = (name: string, columns: Record<string, { name: string; type: string }>) => ({ name, origin: 'dbt', referencedBy: [], dbtModel: { uniqueId: `model.${name}`, schema: 'aa_flights', columns } });
+  const airlines: Project = {
+    manifest: { sources: { flights: withColumns('flights', FLIGHT), flights_live: withColumns('flights_live', FLIGHT), airlines: withColumns('airlines', AIRLINE) } },
+    tables: ['flights', 'flights_live', 'airlines'],
+    columns: { flights: FLIGHT, flights_live: FLIGHT, airlines: AIRLINE },
+    rows: [{ airline_name: 'Southwest', airline_id: 'WN', cancelled: 30 }, { airline_name: 'Delta', airline_id: 'DL', cancelled: 12 }],
+    // One row per airline in the names table; many flights per airline; no empty keys.
+    probe: (sql) => {
+      if (/HAVING COUNT\(\*\) > 1/.test(sql)) return sql.includes('FROM aa_flights.airlines') ? [] : [{ airline_id: 'WN' }];
+      if (sql.includes('AS key_rows')) return [{ key_rows: 20, key_empty: 0 }];
+      return undefined;
+    },
+  };
+  /** The drill: cancellations by airline on the view, in December 2022 (or over all its dates). */
+  const byAirline = (vocabulary: VocabularyIndex, allDates = false): AnalyticalIntentV1 => ({
+    version: 1, kind: 'analytics', reading: allDates ? 'Cancelled flights by airline.' : 'Cancelled flights by airline in December 2022.',
+    measures: [{ ref: onTheView(vocabulary, 'cancelled'), aggregation: 'sum' }],
+    groupBy: [{ ref: onTheView(vocabulary, 'airline_id'), role: 'key' }],
+    display: [], filters: [], unresolved: [], provenance: {}, expectedShape: 'grouped',
+    ...(allDates ? {} : { time: { ref: onTheView(vocabulary, 'flight_date'), window: { start: '2022-12-01', end: '2023-01-01', expression: 'in December 2022' } } }),
+  } as AnalyticalIntentV1);
+  const december = `WHERE f.flight_date >= DATE '2022-12-01' AND f.flight_date < DATE '2023-01-01'`;
+  const named = (facts: string, where = december) => `SELECT a.airline_name, f.airline_id, SUM(f.cancelled) AS cancelled FROM ${facts} f JOIN aa_flights.airlines a ON a.airline_id = f.airline_id ${where} GROUP BY a.airline_name, f.airline_id`;
+  const QUESTION = 'Why did cancellations in Flights live change in December 2022?';
+
+  it('pin: a drill on the named view shows names, as on main', async () => {
+    const { outcome, draftPrompts, statements } = await research(QUESTION, () => named('aa_flights.flights_live'), { project: airlines, reading: byAirline });
+    expect(offered(draftPrompts[0])).toEqual(expect.arrayContaining(['aa_flights.flights_live', 'aa_flights.airlines']));
+    expect(draftPrompts[0]).toContain('airline_name');
+    expect(outcome.kind).toBe('answered');
+    expect(statements.some((sql) => sql.includes('FROM aa_flights.flights_live f JOIN aa_flights.airlines a'))).toBe(true);
+    expect(JSON.stringify(outcome)).toContain('shows airline_name for the ids it shows');
+  });
+
+  it('held to the view, the drill is offered the view and its names table, and a statement on the Flight table is refused', async () => {
+    const { outcome, draftPrompts, statements } = await research(QUESTION, () => named('aa_flights.flights'), { project: airlines, reading: byAirline });
+    for (const prompt of draftPrompts) expect(offered(prompt)).toEqual(['aa_flights.flights_live', 'aa_flights.airlines']);
+    expect(statements.filter((sql) => /\baa_flights\.flights\b(?!_)/i.test(sql))).toEqual([]);
+    expect(outcome.kind).not.toBe('answered');
+    expect(JSON.stringify(outcome)).toContain('the drafted SQL reads aa_flights.flights; the question named aa_flights.flights_live, so this reading reads only aa_flights.flights_live, and aa_flights.airlines for the names of its keys');
+  });
+
+  it('a statement that reads only the names table is refused', async () => {
+    const onlyNames = 'SELECT airline_name, airline_id, COUNT(*) AS cancelled FROM aa_flights.airlines GROUP BY airline_name, airline_id';
+    const { outcome, statements } = await research('Why did cancellations in Flights live change?', () => onlyNames, { project: airlines, reading: (vocabulary) => byAirline(vocabulary, true) });
+    expect(statements.filter((sql) => sql.includes('FROM aa_flights.airlines GROUP BY'))).toEqual([]);
+    expect(outcome.kind).not.toBe('answered');
+    expect(JSON.stringify(outcome)).toContain('the drafted SQL does not read aa_flights.flights_live; the question named it, so this reading takes its figures, dates and filters from aa_flights.flights_live');
+  });
+
+  it('a statement that filters on a column of the names table other than its key and name is refused', async () => {
+    const bigFleets = named('aa_flights.flights_live', `${december} AND a.fleet_size > 100`);
+    const { outcome, statements } = await research(QUESTION, () => bigFleets, { project: airlines, reading: byAirline });
+    expect(statements.filter((sql) => sql.includes('fleet_size'))).toEqual([]);
+    expect(outcome.kind).not.toBe('answered');
+    expect(JSON.stringify(outcome)).toContain('the drafted SQL uses fleet_size of aa_flights.airlines, which this reading reads only for the names of the keys of aa_flights.flights_live; its figures, dates and filters come from aa_flights.flights_live');
   });
 });
