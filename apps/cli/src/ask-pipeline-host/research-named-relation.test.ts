@@ -360,6 +360,6 @@ describe('a table between two of the reading\'s tables still joins them (B17)', 
     const { outcome, statements } = await research(QUESTION, () => joined('', " AND o.channel = 'web'"), opts);
     expect(statements.filter((sql) => sql.includes('channel'))).toEqual([]);
     expect(outcome.kind).not.toBe('answered');
-    expect(JSON.stringify(outcome)).toContain('the drafted SQL uses channel of shop.orders, which this reading reads only to join shop.order_lines, shop.customers; its figures, dates and filters come from shop.order_lines');
+    expect(JSON.stringify(outcome)).toContain('the drafted SQL uses channel of shop.orders, which this reading reads only to join shop.order_lines, shop.customers; its figures, dates and filters come from shop.order_lines, shop.customers');
   });
 });

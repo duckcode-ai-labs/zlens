@@ -2752,7 +2752,7 @@ export function createAskPipelineHost(deps: AskPipelineHostDeps): AskPipelineHos
           ...(owners.some((owner) => bridgeOf(owner)) ? [`to join ${heldTo.join(', ')}`] : []),
           ...(owners.some((owner) => namesOf(owner).length > 0) ? [`for the names of the keys of ${heldTo.join(', ')}`] : []),
         ];
-        return `the drafted SQL uses ${misused.map((item) => item.column).join(', ')} of ${owners.join(', ')}, which this reading reads only ${purposes.join(' and ')}; its figures, dates and filters come from ${namedRead.join(', ')}`;
+        return `the drafted SQL uses ${misused.map((item) => item.column).join(', ')} of ${owners.join(', ')}, which this reading reads only ${purposes.join(' and ')}; its figures, dates and filters come from ${heldTo.join(', ')}`;
       };
       if (heldTo) {
         relations = [...heldTo];
