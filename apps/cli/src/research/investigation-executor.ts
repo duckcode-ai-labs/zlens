@@ -320,7 +320,10 @@ export function createInvestigationExecutor(deps: InvestigationExecutorDeps): Ag
         runtime: { ...runtime, read: async (question) => { reading = await scope.read(question, { guidance: SERIES_READING_GUIDANCE, seriesReading: true }); return reading; } },
         ...(deps.now ? { now: deps.now } : {}),
       });
-      const frameIntent = source.kind === 'run' ? source.intent : reading?.kind === 'reading' ? reading.intent : undefined;
+      // A count of one column is shown as the rows it counted (B10): the story's Measures names them.
+      const frameIntent = seriesOutcome.kind === 'series' && seriesOutcome.measuredReading
+        ? seriesOutcome.measuredReading
+        : source.kind === 'run' ? source.intent : reading?.kind === 'reading' ? reading.intent : undefined;
       const seriesReceipt = investigationRootReceipt({ scope, reading, outcome: seriesOutcome, steps, startedAt, ...(frameIntent ? { intent: frameIntent } : {}) });
       const seriesTelemetry = investigationTelemetry(seriesReceipt, seriesOutcome, scope, startedAt);
       return seriesOutcomeResult({ runId, outcome: seriesOutcome, receipt: seriesReceipt, telemetry: seriesTelemetry, startedAt, routeReason: routeDecision?.reason, deps, now: deps.now?.() ?? new Date(), ...(timeZone ? { timeZone } : {}) });

@@ -327,5 +327,116 @@ describe('B10: "How many flights will there be each day?" read as a count of one
     expect(analysis.forecast?.points).toHaveLength(7);
     expect(analysis.text).toMatch(/^Number of rows in flight legs in 2023-01-01: about 18,/);
     expect(seriesAnswerText(analysis)).not.toMatch(/flight number/i);
+    // The receipt's reading names the rows too: the story's Measures shows "… as Number of rows in flight legs (count)".
+    expect(outcome.measuredReading?.measures).toEqual([{ ref: NUMBER, aggregation: 'count', alias: 'Number of rows in flight legs' }]);
+  });
+});
+
+describe('B10 on a warehouse: a count of one column of a view is named as the view\'s rows, however its date field is spelled', () => {
+  // As a warehouse lists them: a view and the table it reads, in capitals; the modeled date fields are bound with the
+  // database in their relation and spell the column in lower case.
+  const warehouse = buildVocabularyIndex({
+    relations: ['FLIGHTS', 'FLIGHTS_LIVE'].map((name) => ({
+      schema: 'AA_FLIGHTS', name, columns: [{ name: 'FLIGHT_DATE', dataType: 'DATE' }, { name: 'FLIGHT_NUMBER', dataType: 'NUMBER' }, { name: 'CANCELLED', dataType: 'NUMBER' }],
+    })),
+    dimensions: [
+      { name: 'flight_date', model: 'flights_live', dataType: 'date', isTime: true, timeGrains: ['day', 'month'], physical: { relation: 'ANALYTICS.AA_FLIGHTS.FLIGHTS_LIVE', column: 'flight_date' } },
+      { name: 'flight_date', model: 'flight_ops_flights', dataType: 'date', isTime: true, timeGrains: ['day', 'month'], physical: { relation: 'ANALYTICS.AA_FLIGHTS.FLIGHTS', column: 'FLIGHT_DATE' } },
+    ],
+  });
+  const NUMBER = 'column:AA_FLIGHTS.FLIGHTS_LIVE.FLIGHT_NUMBER';
+  const LIVE_DATE = 'column:AA_FLIGHTS.FLIGHTS_LIVE.FLIGHT_DATE';
+  const FLIGHTS_DATE = 'column:AA_FLIGHTS.FLIGHTS.FLIGHT_DATE';
+  const MODELED_LIVE_DATE = 'dimension:flights_live.flight_date';
+  const MODELED_FLIGHTS_DATE = 'dimension:flight_ops_flights.flight_date';
+  /** Flights per day: a weekly pattern and a small wobble from one day to the next. */
+  const perDay = (day: string) => {
+    const at = Date.parse(`${day}T00:00:00Z`);
+    return 18_000 + [400, -300, 200, 100, 500, -1_600, 300][new Date(at).getUTCDay()]! + Math.round(250 * Math.sin((at / 86_400_000) * 2.3));
+  };
+  /** "In the FLIGHTS_LIVE view, forecast the number of rows per day": a count of one column, grouped by the view's date. */
+  const counted = (time: string): AnalyticalIntentV1 => ({
+    version: 1, kind: 'analytics', reading: 'Forecast the number of rows per day in the FLIGHTS_LIVE view, measured as the daily count of FLIGHTS_LIVE rows.',
+    measures: [{ ref: NUMBER, aggregation: 'count' }], groupBy: [{ ref: LIVE_DATE, role: 'time', grain: 'day' }], display: [], filters: [], expectedShape: 'trend', unresolved: [], provenance: {},
+    time: { ref: time, grain: 'day' },
+  } as AnalyticalIntentV1);
+
+  async function measure(reading: AnalyticalIntentV1, request: SeriesRequestV1) {
+    const ran: AnalyticalIntentV1[] = [];
+    const runtime: InvestigationRuntime = {
+      read: async () => ({ kind: 'reading', intent: reading, lane: 'ai', text: '', receipt: receipt() } as PipelineOutcome),
+      runIntent: async (intent) => {
+        ran.push(intent);
+        const window = intent.time?.window;
+        const time = intent.groupBy.find((group) => group.role === 'time');
+        const grain = time?.grain ?? 'day';
+        const totals = new Map<string, number>();
+        for (let at = Date.parse('2022-09-01T00:00:00Z'); at < Date.parse('2022-12-23T00:00:00Z'); at += 86_400_000) {
+          const day = new Date(at).toISOString().slice(0, 10);
+          if (window && (day < window.start || day >= window.end)) continue;
+          const key = grain === 'day' ? day : `${day.slice(0, 7)}-01`;
+          totals.set(key, (totals.get(key) ?? 0) + perDay(day));
+        }
+        const rows = [...totals.entries()].map(([key, value]) => ({ FLIGHT_DATE: key, VALUE: value }));
+        const result = {
+          // As Snowflake returns it: the columns in capitals.
+          columns: ['FLIGHT_DATE', 'VALUE'], rows, rowCount: rows.length, executionTimeMs: 1,
+          columnsMeta: [{ name: 'FLIGHT_DATE', kind: 'date' as const, ref: time?.ref, grain }, { name: 'VALUE', kind: 'number' as const, ref: intent.measures[0]!.ref }],
+        };
+        return {
+          kind: 'answered', intent, text: '', result,
+          candidate: { tier: 'exploratory', trust: 'review_required', sql: 'SELECT 1', proof: [] } as unknown as Extract<PipelineOutcome, { kind: 'answered' }>['candidate'],
+          receipt: receipt(),
+        } as PipelineOutcome;
+      },
+      vocabulary: () => warehouse,
+      remainingMs: () => 180_000,
+      onStep: () => {},
+    };
+    const outcome = await runSeriesInvestigation({ question: 'q', request, source: { kind: 'question' }, runtime, now: () => new Date('2022-12-23T12:00:00Z') });
+    if (outcome.kind !== 'series') throw new Error(outcome.kind);
+    return { ...outcome, ran };
+  }
+  const seriesIntentOf = (outcome: Awaited<ReturnType<typeof measure>>) => outcome.queries.find((query) => query.id === outcome.seriesQueryId)!.intent;
+
+  it('the reading\'s date field is the view\'s modeled date, bound with the database: the rows of FLIGHTS LIVE, counted on its own date', async () => {
+    const outcome = await measure(counted(MODELED_LIVE_DATE), { kind: 'forecast', grain: 'day', horizon: 7 });
+    expect(outcome.analysis.metric).toEqual({ ref: LIVE_DATE, label: 'Number of rows in FLIGHTS LIVE' });
+    expect(seriesIntentOf(outcome).measures).toEqual([{ ref: LIVE_DATE, alias: 'value', aggregation: 'count' }]);
+    expect(seriesIntentOf(outcome).groupBy.find((group) => group.role === 'time')?.ref).toBe(LIVE_DATE);
+    expect(outcome.analysis.refused).toBeUndefined();
+    expect(outcome.analysis.text).toMatch(/^Number of rows in FLIGHTS LIVE in 2022-12-23: about 1[678],\d{3} \(most likely between /);
+    expect(seriesAnswerText(outcome.analysis)).not.toMatch(/flight.number/i);
+    expect(outcome.measuredReading?.measures).toEqual([{ ref: NUMBER, aggregation: 'count', alias: 'Number of rows in FLIGHTS LIVE' }]);
+  });
+
+  it('the reading\'s date field is on the table the view reads: the rows of FLIGHTS LIVE are counted on the view\'s own date, the one it grouped by', async () => {
+    for (const time of [FLIGHTS_DATE, MODELED_FLIGHTS_DATE]) {
+      const outcome = await measure(counted(time), { kind: 'forecast', grain: 'day', horizon: 7 });
+      expect(outcome.analysis.metric.label).toBe('Number of rows in FLIGHTS LIVE');
+      expect(seriesIntentOf(outcome).measures).toEqual([{ ref: LIVE_DATE, alias: 'value', aggregation: 'count' }]);
+      // Every query reads the view's own date field, the freshness check included: never the other table's.
+      expect(outcome.ran.flatMap((intent) => [...intent.groupBy.map((group) => group.ref), intent.time?.ref])).not.toContain(time);
+      expect(outcome.frame.timeRef).toBe(LIVE_DATE);
+      expect(outcome.analysis.text).toMatch(/^Number of rows in FLIGHTS LIVE in 2022-12-23: about 1[678],\d{3} \(most likely between /);
+    }
+  });
+
+  it('"unusual" and "since when" name the same rows', async () => {
+    for (const request of [{ kind: 'unusual' }, { kind: 'since_when' }] as SeriesRequestV1[]) {
+      const outcome = await measure(counted(MODELED_LIVE_DATE), request);
+      expect(outcome.analysis.metric.label).toBe('Number of rows in FLIGHTS LIVE');
+      expect(outcome.analysis.refused).toBeUndefined();
+      expect(seriesAnswerText(outcome.analysis)).toContain('Number of rows in FLIGHTS LIVE');
+      expect(seriesAnswerText(outcome.analysis)).not.toMatch(/flight.number/i);
+    }
+  });
+
+  it('a count grouped by another table\'s date only is not renamed: it stays the count of the column, as before', async () => {
+    const elsewhere = { ...counted(FLIGHTS_DATE), groupBy: [{ ref: FLIGHTS_DATE, role: 'time', grain: 'day' }] } as AnalyticalIntentV1;
+    const outcome = await measure(elsewhere, { kind: 'forecast', grain: 'day', horizon: 7 });
+    expect(outcome.analysis.metric).toEqual({ ref: NUMBER, label: 'FLIGHT NUMBER' });
+    expect(outcome.frame.timeRef).toBe(FLIGHTS_DATE);
+    expect(outcome.measuredReading).toBeUndefined();
   });
 });

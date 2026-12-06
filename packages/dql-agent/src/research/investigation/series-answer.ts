@@ -15,14 +15,15 @@
  * best it can say is "Forecast, backtested", and its track record.
  */
 import { resolveAnalysisLine, type AnalysisLineId } from '@zlens/core';
-import type { Grain, IntentPredicate } from '../../ask-pipeline/intent.js';
+import type { AnalyticalIntentV1, Grain, IntentPredicate } from '../../ask-pipeline/intent.js';
 import type { AskStoryStepV1 } from '../../ask-pipeline/outcomes.js';
+import { samePhysicalRelation } from '../../ask-pipeline/physical-binding.js';
 import { readingLane } from '../../ask-pipeline/resolve-intent.js';
 import type { SeriesQuestionV1 } from '../../ask-pipeline/series-question.js';
 import { formatDecimal } from '../../analytical-execution-graph.js';
 import { recordReadingCalls, runInvestigationQuery, type InvestigationRun } from './context.js';
 import { planInvestigationFrame, type InvestigationFramePlan } from './frame.js';
-import type { VocabularyIndex } from '../../ask-pipeline/vocabulary.js';
+import type { VocabularyEntry, VocabularyIndex } from '../../ask-pipeline/vocabulary.js';
 import { bucketDayOf, investigationIntent, resultColumns, timeBucket, type InvestigationFrameCore } from './intents.js';
 import { DEFAULT_INVESTIGATION_LIMITS } from './loop.js';
 import { figureOf, observeFreshness } from './programs.js';
@@ -129,7 +130,11 @@ export interface ForecastRecipeStatusV1 {
 }
 
 export type SeriesInvestigationOutcome =
-  | { kind: 'series'; analysis: SeriesAnswerV1; receipt: InvestigationReceiptV1; queries: InvestigationQueryV1[]; frame: SeriesFrameV1; seriesQueryId?: string }
+  | {
+    kind: 'series'; analysis: SeriesAnswerV1; receipt: InvestigationReceiptV1; queries: InvestigationQueryV1[]; frame: SeriesFrameV1; seriesQueryId?: string;
+    /** The reading as it was measured, when that differs from what was read: a count of one column, named as rows. */
+    measuredReading?: AnalyticalIntentV1;
+  }
   | { kind: 'reading_ended'; outcome: import('../../ask-pipeline/outcomes.js').PipelineOutcome; receipt: InvestigationReceiptV1 }
   | { kind: 'clarify'; question: string; options: string[]; receipt: InvestigationReceiptV1 }
   | { kind: 'not_investigable'; reason: string; receipt: InvestigationReceiptV1 };
@@ -186,22 +191,51 @@ interface MeasuredSeries {
  * A reading that counts one column of a table ("How many flights will there be each day?" read as a count of
  * FLIGHT_NUMBER) asks how many rows each period has. The series counts the table's own date field instead, which every
  * row in a period has, so a row with an empty column is never left out, and it is named after the table's rows, not
- * after the column the reading happened to count. Undefined when the reading measures anything else, or when the date
- * field is on another table.
+ * after the column the reading happened to count.
+ *
+ * The date field is the reading's own when it is on the counted table, however it is spelled: a column, or a modeled
+ * date whose relation carries the database and whose column the warehouse spells in capitals. When the reading's date
+ * field is on another table, the date it groups the counted table by is used, so the rows are counted on their own
+ * table's dates. Undefined when the reading measures anything else, or when no date field of the counted table is named.
  */
-export function rowsCounted(plan: Pick<InvestigationFramePlan, 'metric' | 'timeRef'>, vocabulary: VocabularyIndex): InvestigationMetric | undefined {
+export function rowsCounted(
+  plan: Pick<InvestigationFramePlan, 'metric' | 'timeRef'>,
+  vocabulary: VocabularyIndex,
+  reading?: Pick<AnalyticalIntentV1, 'groupBy'>,
+): { metric: InvestigationMetric; timeRef: string } | undefined {
   const { metric } = plan;
   if (metric.aggregation !== 'count' || metric.ratio || !metric.ref.startsWith('column:')) return undefined;
   const counted = vocabulary.get(metric.ref);
-  const time = vocabulary.get(plan.timeRef);
   const table = counted?.model;
-  if (!counted || !table || !time) return undefined;
-  const timeColumn = time.kind === 'column' ? time
-    : time.physical?.relation && time.physical.column ? vocabulary.get(`column:${time.physical.relation}.${time.physical.column}`) : undefined;
-  if (!timeColumn || timeColumn.model !== table) return undefined;
+  if (!counted || !table) return undefined;
+  const onTable = (ref: string | undefined) => {
+    const column = ref ? columnBehind(vocabulary, ref) : undefined;
+    return column && samePhysicalRelation(column.model, table) ? column : undefined;
+  };
+  const timeColumn = onTable(plan.timeRef) ?? onTable(reading?.groupBy.find((group) => group.role === 'time')?.ref);
+  if (!timeColumn) return undefined;
   const relation = vocabulary.get(`relation:${table}`);
   const name = (relation?.label ?? relation?.name ?? table.split('.').pop() ?? table).replace(/_/g, ' ');
-  return { ref: timeColumn.ref, label: `Number of rows in ${name}`, additivity: 'additive', aggregation: 'count' };
+  return { metric: { ref: timeColumn.ref, label: `Number of rows in ${name}`, additivity: 'additive', aggregation: 'count' }, timeRef: timeColumn.ref };
+}
+
+/**
+ * The column a date field reads: the field itself when it is a column, or the column a modeled field is bound to. A
+ * bound entry may spell its relation with the database while the column ref is logical, and the warehouse may spell
+ * the column in capitals where the model spells it in lower case.
+ */
+function columnBehind(vocabulary: VocabularyIndex, ref: string): VocabularyEntry | undefined {
+  const entry = vocabulary.get(ref);
+  if (!entry) return undefined;
+  if (entry.kind === 'column') return entry;
+  const relation = entry.physical?.relation;
+  const column = entry.physical?.column;
+  if (!relation || !column) return undefined;
+  const leaf = column.replace(/"/g, '').toLowerCase();
+  return vocabulary.get(`column:${relation}.${column}`)
+    ?? vocabulary.entries.find((candidate) => candidate.kind === 'column'
+      && (candidate.physical?.column ?? candidate.name).replace(/"/g, '').toLowerCase() === leaf
+      && samePhysicalRelation(candidate.physical?.relation ?? candidate.model, relation));
 }
 
 /** The metric by `grain` over its history up to `end` (exclusive), one query through the pipeline. */
@@ -350,10 +384,12 @@ export async function runSeriesInvestigation(input: {
   }
   const askedGrain = request.kind === 'forecast' && request.grain ? request.grain : plan.grain;
   // "How many flights": a reading that counts one column is a count of the rows in each period (see `rowsCounted`).
-  const metric = rowsCounted(plan, runtime.vocabulary()) ?? plan.metric;
-  const core: InvestigationFrameCore = { metric, timeRef: plan.timeRef, grain: askedGrain, baseFilters: plan.baseFilters };
+  const counted = rowsCounted(plan, runtime.vocabulary(), reading);
+  const metric = counted?.metric ?? plan.metric;
+  const timeRef = counted?.timeRef ?? plan.timeRef;
+  const core: InvestigationFrameCore = { metric, timeRef, grain: askedGrain, baseFilters: plan.baseFilters };
   const frame: SeriesFrameV1 = {
-    metric: { ref: metric.ref, label: metric.label }, timeRef: plan.timeRef, grain: askedGrain,
+    metric: { ref: metric.ref, label: metric.label }, timeRef, grain: askedGrain,
     baseFilters: plan.baseFilters, filters: seriesFilters(plan.baseFilters), lane: plan.lane, reading: plan.reading,
   };
   step('frame', `Reading ${metric.label} by ${askedGrain}`, 'done', { programId: 'frame', ...(plan.baseFilters.length ? { detail: `Keeping the question's ${plan.baseFilters.length === 1 ? 'filter' : 'filters'}.` } : {}) });
@@ -361,7 +397,8 @@ export async function runSeriesInvestigation(input: {
   // 2. How far the data runs: a period still filling in is not part of the history.
   const freshnessStarted = Date.now();
   const freshnessRecord = record('freshness', 'freshness', 'Checked how far the data runs');
-  const fresh = await observeFreshness(run, plan);
+  // On the same date field the series is measured on.
+  const fresh = await observeFreshness(run, { ...plan, timeRef });
   freshnessRecord.queryIds = fresh.queryIds;
   freshnessRecord.ms = Date.now() - freshnessStarted;
   if (!fresh.observedThrough) freshnessRecord.outcome = 'failed';
@@ -468,7 +505,14 @@ export async function runSeriesInvestigation(input: {
   if (!outcome) outcome = refusedAnswer('no_history', `The history of ${metric.label} could not be read.`, [], lane === 'governed' ? 'governed' : 'ai_generated');
   record('report', 'report', 'Wrote the answer');
   step('report', 'Wrote the answer', 'done', { programId: 'report', detail: outcome.text.slice(0, 300) });
-  return { kind: 'series', analysis: outcome, receipt, queries: run.queries, frame: { ...frame, grain: outcome.grain }, ...(seriesQueryId ? { seriesQueryId } : {}) };
+  // The receipt's reading names what was measured: the counted column is read as the rows of its table.
+  const measuredReading = counted
+    ? { ...reading, measures: reading.measures.map((measure) => ((runtime.vocabulary().get(measure.ref)?.ref ?? measure.ref) === plan.metric.ref ? { ...measure, alias: metric.label } : measure)) }
+    : undefined;
+  return {
+    kind: 'series', analysis: outcome, receipt, queries: run.queries, frame: { ...frame, grain: outcome.grain },
+    ...(seriesQueryId ? { seriesQueryId } : {}), ...(measuredReading ? { measuredReading } : {}),
+  };
 }
 
 function forecastAnswer(result: ForecastAnsweredV1, base: Omit<SeriesAnswerV1, 'text' | 'checks' | 'trust'>, trust: SeriesAnswerV1['trust'], history: SeriesAnswerV1['history'], series: SeriesPointViewV1[], byMonthInstead?: Grain): SeriesAnswerV1 {

@@ -327,3 +327,57 @@ describe('Snowflake test 1: what an answer says about its label and its dates (B
       .toBe('Revenue is a semantic metric, but ordered_at is a table column, not a semantic dimension, so its figures come from SQL the AI wrote.');
   });
 });
+
+describe('Snowflake re-test: a count of one column is named as the rows it counted (B10)', () => {
+  const NUMBER = 'column:AA_FLIGHTS.FLIGHTS_LIVE.FLIGHT_NUMBER';
+  const LIVE_DATE = 'column:AA_FLIGHTS.FLIGHTS_LIVE.FLIGHT_DATE';
+  const MODELED_LIVE_DATE = 'dimension:flights_live.flight_date';
+  // As a warehouse lists the view; its modeled date is bound with the database and spells the column in lower case.
+  const warehouse = buildVocabularyIndex({
+    relations: [{ schema: 'AA_FLIGHTS', name: 'FLIGHTS_LIVE', columns: [{ name: 'FLIGHT_DATE', dataType: 'DATE' }, { name: 'FLIGHT_NUMBER', dataType: 'NUMBER' }] }],
+    dimensions: [{ name: 'flight_date', model: 'flights_live', dataType: 'date', isTime: true, timeGrains: ['day', 'month'], physical: { relation: 'ANALYTICS.AA_FLIGHTS.FLIGHTS_LIVE', column: 'flight_date' } }],
+  });
+  const counted = {
+    version: 1, kind: 'analytics', reading: 'Forecast the number of rows per day in the FLIGHTS_LIVE view, measured as the daily count of FLIGHTS_LIVE rows.',
+    measures: [{ ref: NUMBER, aggregation: 'count' }], groupBy: [{ ref: LIVE_DATE, role: 'time', grain: 'day' }], display: [], filters: [], expectedShape: 'trend', unresolved: [], provenance: {},
+    time: { ref: MODELED_LIVE_DATE, grain: 'day' },
+  } as AnalyticalIntentV1;
+  /** Flights per day from 1 Sep to 22 Dec 2022, in capitals as Snowflake returns them. */
+  const flights = (intent: AnalyticalIntentV1): PipelineOutcome => {
+    const window = intent.time?.window;
+    const time = intent.groupBy.find((group) => group.role === 'time');
+    const grain = time?.grain ?? 'day';
+    const totals = new Map<string, number>();
+    for (let at = Date.UTC(2022, 8, 1); at < Date.UTC(2022, 11, 23); at += 86_400_000) {
+      const day = new Date(at).toISOString().slice(0, 10);
+      if (window && (day < window.start || day >= window.end)) continue;
+      const key = grain === 'day' ? day : `${day.slice(0, 7)}-01`;
+      totals.set(key, (totals.get(key) ?? 0) + 18_000 + [400, -300, 200, 100, 500, -1_600, 300][new Date(at).getUTCDay()]! + Math.round(250 * Math.sin((at / 86_400_000) * 2.3)));
+    }
+    const rows = [...totals.entries()].map(([key, value]) => ({ FLIGHT_DATE: key, VALUE: value }));
+    return {
+      kind: 'answered', intent, text: '',
+      result: {
+        columns: ['FLIGHT_DATE', 'VALUE'], rows, rowCount: rows.length, executionTimeMs: 1,
+        columnsMeta: [{ name: 'FLIGHT_DATE', kind: 'date' as const, ref: time?.ref }, { name: 'VALUE', kind: 'number' as const, ref: intent.measures[0]!.ref }],
+      },
+      candidate: { tier: 'exploratory', trust: 'review_required', sql: 'SELECT 1', proof: [] } as unknown as Extract<PipelineOutcome, { kind: 'answered' }>['candidate'],
+      receipt: receipt({ warehouse: { attempts: 1, failures: 0, executions: 1 } }),
+    };
+  };
+
+  it('the answer, the table and the story\'s Measures name the rows of FLIGHTS LIVE, never the flight number column', async () => {
+    const { host } = fakeHost({ read: { ...readingOf(counted), lane: 'ai' } as PipelineOutcome, answer: flights, vocabulary: warehouse });
+    const executor = createInvestigationExecutor({ host, loadRun: async () => undefined, advancedAnalytics: true, now: () => new Date('2022-12-23T12:00:00Z') });
+    const result = await executor(run({ question: 'In the FLIGHTS_LIVE view, forecast the number of rows per day for the next 7 days.', requestedMode: 'ask' }).context);
+    const artifact = result.artifacts?.[0];
+    expect(artifact?.title).toBe('Forecast of Number of rows in FLIGHTS LIVE');
+    expect(result.answer).toMatch(/^Number of rows in FLIGHTS LIVE in 2022-12-23: about 1[678],\d{3} \(most likely between /);
+    // The table's value column, shown as "Number of rows in flights live" (it was "flight_number", shown "Flight number").
+    expect((artifact?.payload as { result: { columns: string[] } }).result.columns).toEqual(['period', 'number_of_rows_in_flights_live', 'range_low', 'range_high', 'kind']);
+    // The story's "Measures" reads "column:… as Number of rows in FLIGHTS LIVE (count)".
+    expect(result.askPipelineReceipt?.intent?.measures).toEqual([{ ref: NUMBER, aggregation: 'count', alias: 'Number of rows in FLIGHTS LIVE' }]);
+    expect(result.askPipelineReceipt?.intent?.reading).toBe(counted.reading);
+    expect(JSON.stringify([result.answer, artifact?.title, (artifact?.payload as { result: unknown }).result])).not.toMatch(/flight.number/i);
+  });
+});
