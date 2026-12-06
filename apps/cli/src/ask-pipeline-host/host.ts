@@ -1868,7 +1868,7 @@ export interface AskRequestScope {
   /** The proven, policed reading of a question; nothing is prepared or executed. */
   read(question: string, options?: AskScopeRunOptions & { allowAiSql?: boolean; seriesReading?: boolean }): Promise<PipelineOutcome>;
   /** A settled reading through every later stage of the pipeline. */
-  runIntent(intent: AnalyticalIntentV1, options: AskScopeRunOptions & { allowAiSql: boolean; origin?: 'research_program' | 'source_run' }): Promise<PipelineOutcome>;
+  runIntent(intent: AnalyticalIntentV1, options: AskScopeRunOptions & { allowAiSql: boolean; origin?: 'research_program' | 'source_run'; fillGaps?: boolean }): Promise<PipelineOutcome>;
   /** One provider call on the run's ledger, for Research's own small prompts. */
   dispatch(purpose: 'research_select' | 'research_narrate', messages: AgentMessage[]): Promise<string>;
 }
@@ -4346,7 +4346,7 @@ export function createAskPipelineHost(deps: AskPipelineHostDeps): AskPipelineHos
         const onStep = runOptions.onStep ?? (() => undefined);
         const state = newRunState(onStep);
         const outcome = await runPipeline(state, {
-          question: intent.reading, resolvedIntent: { intent, origin: runOptions.origin ?? 'research_program' },
+          question: intent.reading, resolvedIntent: { intent, origin: runOptions.origin ?? 'research_program', ...(runOptions.fillGaps === false ? { fillGaps: false } : {}) },
           prior: undefined, priorExecuted: undefined, priorAnswerSummary: undefined, selection: undefined, memberSelection: undefined, conversation: undefined,
           explorationOptIn: false, explorationAuto: runOptions.allowAiSql && deps.autoExploration !== false, clauseCoverage: false,
           ...(runOptions.deadlineMs ? { deadlineMs: runOptions.deadlineMs } : {}),

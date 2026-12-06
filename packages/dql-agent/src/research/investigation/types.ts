@@ -144,8 +144,9 @@ export interface InvestigationReportV1 {
   /** The same change from the period before, a year earlier (`pct` now, `yearAgoPct` then). */
   seasonality?: { seasonal: boolean; pct?: string; yearAgoPct?: string };
   ruledOut: Array<{ dimension: InvestigationDimensionRef; maxExcess: string; text: string; queryIds: string[] }>;
-  inconclusive: Array<{ dimension: InvestigationDimensionRef; reason: string; queryIds: string[] }>;
-  notInvestigated: Array<{ dimension?: InvestigationDimensionRef; reason: 'budget' | 'deadline' | 'cancelled' | 'truncated_members' | 'not_expressible' | 'failed' | 'not_started'; detail?: string }>;
+  /** `within`: for a breakdown inside one member, that member ("Cancellation code: A"). */
+  inconclusive: Array<{ dimension: InvestigationDimensionRef; reason: string; queryIds: string[]; within?: string }>;
+  notInvestigated: Array<{ dimension?: InvestigationDimensionRef; reason: 'budget' | 'deadline' | 'cancelled' | 'truncated_members' | 'not_expressible' | 'failed' | 'not_started'; detail?: string; within?: string }>;
   caveats: InvestigationCaveatV1[];
   confidence: { level: 'high' | 'medium' | 'low'; reasons: string[] };
   chart?: { trend?: { columns: string[]; rows: Array<Record<string, unknown>>; columnsMeta?: ResultColumnMeta[] } };
@@ -216,7 +217,8 @@ export interface InvestigationContextItemV1 {
 /** What an investigation needs from its host: one request's pipeline, its clock and a place for steps. */
 export interface InvestigationRuntime {
   read(question: string): Promise<PipelineOutcome>;
-  runIntent(intent: AnalyticalIntentV1, options: { allowAiSql: boolean }): Promise<PipelineOutcome>;
+  /** `fillGaps: false`: a period with no rows stays out of the result (the pipeline otherwise adds it as 0). */
+  runIntent(intent: AnalyticalIntentV1, options: { allowAiSql: boolean; fillGaps?: false }): Promise<PipelineOutcome>;
   vocabulary(): VocabularyIndex;
   remainingMs(): number;
   signal?: AbortSignal;

@@ -132,6 +132,8 @@ export async function measureHeadline(run: InvestigationRun, frame: Investigatio
     const span = { start: windows.yearAgoPrior.start, end: windows.current.end };
     const result = await runInvestigationQuery(run, {
       purpose: 'headline', programId: 'headline', allowAiSql: true,
+      // A month with no rows is not a month of 0: the trend lists the months that hold data.
+      fillGaps: false,
       label: `${metric.label} by ${grain} from ${windows.yearAgoPrior.label} to ${windows.current.label}`,
       intent: investigationIntent(frame, { reading: `${metric.label} by ${grain} from ${windows.yearAgoPrior.label} to ${windows.current.label}.`, window: span, groupBy: [timeBucket(frame)], shape: 'trend' }),
     });
@@ -146,8 +148,8 @@ export async function measureHeadline(run: InvestigationRun, frame: Investigatio
           const day = bucketDayOf(row[picked.columns.time!]);
           return day !== undefined && day >= window.start && day < window.end;
         });
-        // A semantic engine can return every bucket of the span, zero-filled:
-        // the data starts at the first bucket that holds a value.
+        // A warehouse or engine can still return buckets that read 0 before
+        // the data starts: the data starts at the first bucket that holds a value.
         const firstBucket = result.rows.rows
           .filter((row) => rowHasValue(row, picked.columns))
           .map((row) => bucketDayOf(row[picked.columns.time!]))

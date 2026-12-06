@@ -188,7 +188,7 @@ export function buildInvestigationReport(input: {
       }
       if (dimensionVerdict.verdict === 'inconclusive') {
         const reason = dimensionVerdict.reason ?? 'no member stood out';
-        inconclusive.push({ dimension, reason, queryIds: outcome.queryIds });
+        inconclusive.push({ dimension, reason, queryIds: outcome.queryIds, ...(parent ? { within: `${parent.dimension.label}: ${parent.row.label}` } : {}) });
         facts.push({ factId: `f-inconclusive-${inconclusive.length}`, kind: 'investigation_dimension', details: { dimension: dimension.label, reason, queryIds: outcome.queryIds.join(',') } });
         if (!parent) inconclusiveNames.push(dimension.label);
         continue;
@@ -307,16 +307,24 @@ export function buildInvestigationReport(input: {
     }
     const seen = new Set<string>();
     for (const entry of drivers.notInvestigated) {
-      const key = `${entry.dimension.ref}:${entry.reason}`;
+      const key = `${entry.within ?? ''}|${entry.dimension.ref}:${entry.reason}`;
       if (seen.has(key)) continue;
       seen.add(key);
-      notInvestigated.push({ dimension: entry.dimension, reason: entry.reason, ...(entry.detail ? { detail: entry.detail } : {}) });
+      notInvestigated.push({ dimension: entry.dimension, reason: entry.reason, ...(entry.detail ? { detail: entry.detail } : {}), ...(entry.within ? { within: entry.within } : {}) });
     }
-    const byReason = new Map<NotInvestigatedReason, string[]>();
-    for (const entry of notInvestigated) byReason.set(entry.reason, [...(byReason.get(entry.reason) ?? []), entry.dimension!.label]);
-    for (const [reason, labels] of byReason) {
+    // A breakdown inside one member that could not be made says which member: the same field broken down over the
+    // whole change is a different breakdown (Snowflake test 1, B2).
+    const byReason = new Map<string, { reason: NotInvestigatedReason; within?: string; labels: string[] }>();
+    for (const entry of notInvestigated) {
+      const key = `${entry.within ?? ''}|${entry.reason}`;
+      const group = byReason.get(key) ?? { reason: entry.reason, ...(entry.within ? { within: entry.within } : {}), labels: [] };
+      group.labels.push(entry.dimension!.label);
+      byReason.set(key, group);
+    }
+    for (const { reason, within, labels } of byReason.values()) {
       const names = [...new Set(labels)];
-      driverText.push(`Not broken down by ${names.length > 4 ? `${names.slice(0, 4).join(', ')} and others` : names.join(', ')}: ${NOT_INVESTIGATED_WORDS[reason]}.`);
+      const list = names.length > 4 ? `${names.slice(0, 4).join(', ')} and others` : names.join(', ');
+      driverText.push(within ? `Within ${within}, not broken down by ${list}: ${NOT_INVESTIGATED_WORDS[reason]}.` : `Not broken down by ${list}: ${NOT_INVESTIGATED_WORDS[reason]}.`);
     }
 
     for (const item of [...drivers.analysed, ...drivers.drilled]) {
@@ -325,7 +333,7 @@ export function buildInvestigationReport(input: {
       if (table.nullMember) caveats.push({ code: 'null_member', text: `Some ${item.dimension.label} values are not set; they count as one member, "(not set)".`, queryIds: item.outcome.queryIds });
     }
     const truncated = notInvestigated.filter((entry) => entry.reason === 'truncated_members');
-    if (truncated.length) caveats.push({ code: 'truncated_members', text: `${truncated.map((entry) => entry.dimension!.label).join(', ')} had more members than one result holds, so ${truncated.length === 1 ? 'it was' : 'they were'} not broken down.` });
+    if (truncated.length) caveats.push({ code: 'truncated_members', text: `${truncated.map((entry) => (entry.within ? `${entry.dimension!.label} (within ${entry.within})` : entry.dimension!.label)).join(', ')} had more members than one result holds, so ${truncated.length === 1 ? 'it was' : 'they were'} not broken down.` });
     if (drivers.aiSql && !headline.aiSql) caveats.push({ code: 'ai_sql', text: 'Some breakdowns come from SQL the AI wrote; review them before relying on them.' });
     if (frame.metric.additivity === 'non_additive' && drivers.analysed.length) caveats.push({ code: 'non_additive', text: `${capitalize(label)} does not add up across members, so the breakdowns show each member's own change, not a share of the total.` });
     const memberSeasonal = drivers.memberSeasonality;

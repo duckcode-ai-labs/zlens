@@ -179,7 +179,15 @@ export interface RunAskPipelineInput {
    * reading's are, and every later stage (literal proofs, grounding, policies,
    * tiers, execution) runs unchanged.
    */
-  resolvedIntent?: { intent: AnalyticalIntentV1; origin: 'research_program' | 'source_run' };
+  resolvedIntent?: {
+    intent: AnalyticalIntentV1;
+    origin: 'research_program' | 'source_run';
+    /**
+     * `false`: a period of the window with no rows stays out of the result. A why answer's trend lists the months
+     * that hold data, and a year earlier with no rows is unknown, not a measured 0. Plain Ask still fills.
+     */
+    fillGaps?: boolean;
+  };
   /** `reading`: stop once the reading is proven and policed; nothing is prepared, drafted or executed. */
   stopAfter?: 'reading';
   /**
@@ -1966,7 +1974,7 @@ async function runAskPipelineOnce(input: RunAskPipelineInput): Promise<PipelineO
   const described: ExecutedRows = { ...executed.result, columnsMeta };
   // A series must cover the period it claims: a month the warehouse returned
   // no rows for is a month with nothing in it, not a month left out.
-  const filled = fillPeriodGaps(intent, described);
+  const filled = input.resolvedIntent?.fillGaps === false ? { result: described, added: 0 } : fillPeriodGaps(intent, described);
   const result = filled.result;
   // A certified block served as published with an identity caveat says so in the answer.
   const tieNote = executed.proofs.find((line) => line.startsWith('tie: '))?.slice('tie: '.length);
