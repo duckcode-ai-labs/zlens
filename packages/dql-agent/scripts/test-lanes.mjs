@@ -300,7 +300,8 @@ const EXPECTED_TEST_FILES = 232;
 // 3232 with no forecast right after a spike when the level wanders (series/flights-cancellations.test.ts +3);
 // 3237 with a count of one column named as its table's rows however the date field is spelled (series-answer.test.ts +5).
 // 3245 with a semantic answer by period in date order (prepare/semantic-time-order.test.ts +8, B18).
-const EXPECTED_TESTS = 3245;
+// 3249 with one sentence for a year earlier with no rows (research/investigation/loop.test.ts +4, B17).
+const EXPECTED_TESTS = 3249;
 // The heavy lane's share of EXPECTED_TESTS (catalog.test.ts 77 + project-state.test.ts 4), pinned so
 // a lane run on its own (CI runs the two lanes as separate steps) is audited as exactly as both together.
 // The ordinary lane's share is the difference: 3123.
