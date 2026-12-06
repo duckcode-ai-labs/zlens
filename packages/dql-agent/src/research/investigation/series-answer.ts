@@ -22,6 +22,7 @@ import type { SeriesQuestionV1 } from '../../ask-pipeline/series-question.js';
 import { formatDecimal } from '../../analytical-execution-graph.js';
 import { recordReadingCalls, runInvestigationQuery, type InvestigationRun } from './context.js';
 import { planInvestigationFrame, type InvestigationFramePlan } from './frame.js';
+import type { VocabularyIndex } from '../../ask-pipeline/vocabulary.js';
 import { bucketDayOf, investigationIntent, resultColumns, timeBucket, type InvestigationFrameCore } from './intents.js';
 import { DEFAULT_INVESTIGATION_LIMITS } from './loop.js';
 import { figureOf, observeFreshness } from './programs.js';
@@ -32,7 +33,7 @@ import { sinceWhen } from './series/level-shift.js';
 import { formatFigure, percentArticle } from './series/stats.js';
 import type { ForecastAnsweredV1, LevelShiftCheckedV1, SeriesCheckV1, SeriesRefusalReasonV1, UnusualCheckedV1 } from './series/types.js';
 import type {
-  InvestigationFrameSource, InvestigationLimits, InvestigationProgramKind, InvestigationProgramRecordV1, InvestigationQueryV1,
+  InvestigationFrameSource, InvestigationLimits, InvestigationMetric, InvestigationProgramKind, InvestigationProgramRecordV1, InvestigationQueryV1,
   InvestigationReceiptV1, InvestigationRuntime,
 } from './types.js';
 
@@ -181,6 +182,28 @@ interface MeasuredSeries {
   aiSql: boolean;
 }
 
+/**
+ * A reading that counts one column of a table ("How many flights will there be each day?" read as a count of
+ * FLIGHT_NUMBER) asks how many rows each period has. The series counts the table's own date field instead, which every
+ * row in a period has, so a row with an empty column is never left out, and it is named after the table's rows, not
+ * after the column the reading happened to count. Undefined when the reading measures anything else, or when the date
+ * field is on another table.
+ */
+export function rowsCounted(plan: Pick<InvestigationFramePlan, 'metric' | 'timeRef'>, vocabulary: VocabularyIndex): InvestigationMetric | undefined {
+  const { metric } = plan;
+  if (metric.aggregation !== 'count' || metric.ratio || !metric.ref.startsWith('column:')) return undefined;
+  const counted = vocabulary.get(metric.ref);
+  const time = vocabulary.get(plan.timeRef);
+  const table = counted?.model;
+  if (!counted || !table || !time) return undefined;
+  const timeColumn = time.kind === 'column' ? time
+    : time.physical?.relation && time.physical.column ? vocabulary.get(`column:${time.physical.relation}.${time.physical.column}`) : undefined;
+  if (!timeColumn || timeColumn.model !== table) return undefined;
+  const relation = vocabulary.get(`relation:${table}`);
+  const name = (relation?.label ?? relation?.name ?? table.split('.').pop() ?? table).replace(/_/g, ' ');
+  return { ref: timeColumn.ref, label: `Number of rows in ${name}`, additivity: 'additive', aggregation: 'count' };
+}
+
 /** The metric by `grain` over its history up to `end` (exclusive), one query through the pipeline. */
 async function measureSeries(run: InvestigationRun, core: InvestigationFrameCore, grain: Grain, end: string): Promise<MeasuredSeries | { ok: false; message: string; queryId?: string; stopped?: boolean }> {
   const endDay = parseDay(end)!;
@@ -196,7 +219,7 @@ async function measureSeries(run: InvestigationRun, core: InvestigationFrameCore
   if (result.status === 'no_rows') return { ok: false, message: `The data holds no ${core.metric.label} before ${lastLabel}.`, queryId: result.id };
   if (result.status === 'unanswered') return { ok: false, message: result.message, queryId: result.id };
   if (result.rows.truncated) return { ok: false, message: `The history of ${core.metric.label} has more ${grain}s than one query returns, so it was not read in full.`, queryId: result.id };
-  const picked = resultColumns(result.rows, { ...core, grain }, run.runtime.vocabulary(), { time: true });
+  const picked = core.metric.ref === core.timeRef ? countedOnTimeColumns(result.rows) : resultColumns(result.rows, { ...core, grain }, run.runtime.vocabulary(), { time: true });
   if (!picked.ok) return { ok: false, message: picked.reason, queryId: result.id };
   // Rows by bucket (a warehouse may return a timestamp inside the bucket): the metric over each bucket's rows.
   const buckets = new Map<string, Array<Record<string, unknown>>>();
@@ -224,6 +247,19 @@ async function measureSeries(run: InvestigationRun, core: InvestigationFrameCore
   return { ok: true, points, queryId: result.id, ...(record?.tier ? { tier: record.tier } : {}), aiSql: result.aiSql };
 }
 
+/**
+ * The rows counted on the date field itself: both columns name that field, so the period is the column whose cells
+ * are dates and the count is the other one.
+ */
+function countedOnTimeColumns(result: { columns: string[]; rows: Array<Record<string, unknown>> }): { ok: true; columns: { time: string; value: string } } | { ok: false; reason: string } {
+  const isDate = (column: string) => result.rows.length > 0 && result.rows.every((row) => bucketDayOf(row[column]) !== undefined);
+  const time = result.columns.filter(isDate);
+  const value = result.columns.filter((column) => !time.includes(column));
+  return time.length === 1 && value.length === 1
+    ? { ok: true, columns: { time: time[0]!, value: value[0]! } }
+    : { ok: false, reason: 'the result does not show which column holds the period and which the count of rows' };
+}
+
 /** The period a question about one value names, when it names exactly one bucket of the series' grain. */
 function statedTarget(plan: InvestigationFramePlan, grain: Grain): string | undefined {
   const stated = plan.stated?.current;
@@ -231,6 +267,16 @@ function statedTarget(plan: InvestigationFramePlan, grain: Grain): string | unde
   const start = parseDay(stated.start);
   if (!start || formatDay(startOfGrain(start, grain)) !== stated.start) return undefined;
   return formatDay(addGrains(start, grain, 1)) === stated.end ? stated.start : undefined;
+}
+
+/**
+ * The last period of the window an earlier answer covered ("revenue by month from December 2009 to November 2011"):
+ * the value a follow-up's "Is this unusual?" is about. When that period is not complete yet, the latest complete one
+ * is checked instead, and the answer says so.
+ */
+function lastStatedPeriod(plan: InvestigationFramePlan, grain: Grain): string | undefined {
+  const end = plan.stated?.current ? parseDay(plan.stated.current.end) : undefined;
+  return end ? formatDay(startOfGrain(addDays(end, -1), grain)) : undefined;
 }
 
 /**
@@ -303,12 +349,14 @@ export async function runSeriesInvestigation(input: {
     return { kind: 'not_investigable', reason, receipt };
   }
   const askedGrain = request.kind === 'forecast' && request.grain ? request.grain : plan.grain;
-  const core: InvestigationFrameCore = { metric: plan.metric, timeRef: plan.timeRef, grain: askedGrain, baseFilters: plan.baseFilters };
+  // "How many flights": a reading that counts one column is a count of the rows in each period (see `rowsCounted`).
+  const metric = rowsCounted(plan, runtime.vocabulary()) ?? plan.metric;
+  const core: InvestigationFrameCore = { metric, timeRef: plan.timeRef, grain: askedGrain, baseFilters: plan.baseFilters };
   const frame: SeriesFrameV1 = {
-    metric: { ref: plan.metric.ref, label: plan.metric.label }, timeRef: plan.timeRef, grain: askedGrain,
+    metric: { ref: metric.ref, label: metric.label }, timeRef: plan.timeRef, grain: askedGrain,
     baseFilters: plan.baseFilters, filters: seriesFilters(plan.baseFilters), lane: plan.lane, reading: plan.reading,
   };
-  step('frame', `Reading ${plan.metric.label} by ${askedGrain}`, 'done', { programId: 'frame', ...(plan.baseFilters.length ? { detail: `Keeping the question's ${plan.baseFilters.length === 1 ? 'filter' : 'filters'}.` } : {}) });
+  step('frame', `Reading ${metric.label} by ${askedGrain}`, 'done', { programId: 'frame', ...(plan.baseFilters.length ? { detail: `Keeping the question's ${plan.baseFilters.length === 1 ? 'filter' : 'filters'}.` } : {}) });
 
   // 2. How far the data runs: a period still filling in is not part of the history.
   const freshnessStarted = Date.now();
@@ -327,9 +375,9 @@ export async function runSeriesInvestigation(input: {
   });
 
   // 3. The history, one series, and the program.
-  const seriesRecord = record('headline', 'series', `Measured ${plan.metric.label} by ${askedGrain} over its history`);
+  const seriesRecord = record('headline', 'series', `Measured ${metric.label} by ${askedGrain} over its history`);
   const attempts: Array<{ grain: Grain; horizon?: number; byMonthInstead?: Grain }> = [{ grain: askedGrain, ...(request.horizon ? { horizon: request.horizon } : {}) }];
-  if (request.kind === 'forecast' && MONTHS_IN[askedGrain] && plan.metric.additivity === 'additive') {
+  if (request.kind === 'forecast' && MONTHS_IN[askedGrain] && metric.additivity === 'additive') {
     attempts.push({ grain: 'month', horizon: MONTHS_IN[askedGrain]! * (request.horizon ?? 1), byMonthInstead: askedGrain });
   }
   let outcome: SeriesAnswerV1 | undefined;
@@ -342,14 +390,14 @@ export async function runSeriesInvestigation(input: {
     if (measured.queryId) { seriesRecord.queryIds.push(measured.queryId); seriesQueryId = measured.queryId; }
     if (!measured.ok) {
       seriesRecord.outcome = 'failed'; seriesRecord.reason = measured.message;
-      step('analyze', `Could not measure ${plan.metric.label} by ${attempt.grain}`, 'failed', { ms: Date.now() - started, detail: measured.message, programId: 'series' });
+      step('analyze', `Could not measure ${metric.label} by ${attempt.grain}`, 'failed', { ms: Date.now() - started, detail: measured.message, programId: 'series' });
       outcome = refusedAnswer('no_history', measured.message, [], lane === 'governed' ? 'governed' : 'ai_generated');
       break;
     }
     const trust: SeriesAnswerV1['trust'] = measured.tier === 'certified' || measured.tier === 'semantic' ? 'governed' : 'ai_generated';
-    step('analyze', `Measured ${measured.points.length} ${attempt.grain}s of ${plan.metric.label}`, 'done', { ms: Date.now() - started, programId: 'series', detail: `${measured.points[0]!.label} to ${measured.points[measured.points.length - 1]!.label}` });
-    const gaps = plan.metric.additivity === 'additive' ? 'zero' as const : 'refuse' as const;
-    const seriesInput = { points: measured.points.map((point) => ({ period: point.period, value: point.value })), grain: attempt.grain, gaps, label: plan.metric.label };
+    step('analyze', `Measured ${measured.points.length} ${attempt.grain}s of ${metric.label}`, 'done', { ms: Date.now() - started, programId: 'series', detail: `${measured.points[0]!.label} to ${measured.points[measured.points.length - 1]!.label}` });
+    const gaps = metric.additivity === 'additive' ? 'zero' as const : 'refuse' as const;
+    const seriesInput = { points: measured.points.map((point) => ({ period: point.period, value: point.value })), grain: attempt.grain, gaps, label: metric.label };
     const recent = measured.points.slice(-36);
     const history = { from: measured.points[0]!.label, to: measured.points[measured.points.length - 1]!.label, points: measured.points.length, ...(fresh.observedThrough ? { through: fresh.observedThrough } : {}) };
     const programStarted = Date.now();
@@ -373,8 +421,11 @@ export async function runSeriesInvestigation(input: {
       break;
     }
     if (request.kind === 'unusual') {
-      // A question about a window of periods scans every one, corrected for how many it checks (contract, 3 Dec).
-      const window = statedWindow(plan, attempt.grain, measured.points);
+      // A question about a window of periods scans every one, corrected for how many it checks (contract, 3 Dec). The
+      // window must be the question's own: a follow-up on an earlier answer ("Is this unusual?") asks about that
+      // answer's latest value, and the span the answer covered is not a window the follow-up asked about.
+      const fromAnswer = input.source.kind === 'run';
+      const window = fromAnswer ? undefined : statedWindow(plan, attempt.grain, measured.points);
       if (window) {
         const scan = scanUnusualWindow({ ...seriesInput, from: window.from, to: window.to, ...(request.level ? { level: request.level } : {}) });
         const programRecord = record('verdict', 'unusual', `Checked every ${attempt.grain} in the window against the range its history expects`);
@@ -388,7 +439,7 @@ export async function runSeriesInvestigation(input: {
         outcome = windowAnswer(scan, { ...base(), grain: attempt.grain }, trust, history, recent);
         break;
       }
-      const target = statedTarget(plan, attempt.grain);
+      const target = statedTarget(plan, attempt.grain) ?? (fromAnswer ? lastStatedPeriod(plan, attempt.grain) : undefined);
       const inSeries = target && measured.points.some((point) => point.period === target) ? target : undefined;
       const result = checkUnusual({ ...seriesInput, ...(inSeries ? { target: inSeries } : {}), ...(request.level ? { level: request.level } : {}) });
       const programRecord = record('verdict', 'unusual', 'Checked the value against the range its history expects');
@@ -414,7 +465,7 @@ export async function runSeriesInvestigation(input: {
     outcome = sinceWhenAnswer(result, { ...base(), grain: attempt.grain }, trust, history, recent);
     break;
   }
-  if (!outcome) outcome = refusedAnswer('no_history', `The history of ${plan.metric.label} could not be read.`, [], lane === 'governed' ? 'governed' : 'ai_generated');
+  if (!outcome) outcome = refusedAnswer('no_history', `The history of ${metric.label} could not be read.`, [], lane === 'governed' ? 'governed' : 'ai_generated');
   record('report', 'report', 'Wrote the answer');
   step('report', 'Wrote the answer', 'done', { programId: 'report', detail: outcome.text.slice(0, 300) });
   return { kind: 'series', analysis: outcome, receipt, queries: run.queries, frame: { ...frame, grain: outcome.grain }, ...(seriesQueryId ? { seriesQueryId } : {}) };

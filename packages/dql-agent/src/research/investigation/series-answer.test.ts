@@ -77,6 +77,8 @@ const byMonth: AnalyticalIntentV1 = {
   time: { ref: TIME, grain: 'month' },
 } as AnalyticalIntentV1;
 const fromRun = (intent: AnalyticalIntentV1 = byMonth): InvestigationFrameSource => ({ kind: 'run', runId: 'run-1', intent });
+/** The question read on its own (a typed question, not a follow-up on an answer). */
+const reading = (intent: AnalyticalIntentV1): PipelineOutcome => ({ kind: 'reading', intent, lane: 'governed', text: '', receipt: receipt() } as PipelineOutcome);
 
 async function series(request: SeriesRequestV1, data: Array<{ day: string; revenue: number }>, options: { tier?: string; source?: InvestigationFrameSource; read?: PipelineOutcome } = {}) {
   const steps: AskStoryStepV1[] = [];
@@ -180,11 +182,34 @@ describe('"is this unusual" and "since when"', () => {
   it('a question about a window checks every period in it, corrected for how many, and says how many (3 Dec 2026)', async () => {
     const year: AnalyticalIntentV1 = { ...byMonth, groupBy: [], time: { ref: TIME, grain: 'month', window: { start: '2024-08-01', end: '2025-08-01' } } } as AnalyticalIntentV1;
     const spiked = days('2021-01-01', '2025-08-21', (month, value) => (month === '2025-03' ? value * 1.6 : value));
-    const { analysis } = await series({ kind: 'unusual' }, spiked, { source: fromRun(year) });
+    // The question itself names the window ("Was anything unusual from August 2024 to July 2025?").
+    const { analysis } = await series({ kind: 'unusual' }, spiked, { source: { kind: 'question' }, read: reading(year) });
     expect(analysis.scan).toMatchObject({ scanned: 12, falseFindingRate: 0.01 });
     expect(analysis.scan?.standOut.map((point) => point.label)).toEqual(['March 2025']);
     expect(analysis.line?.id).toBe('unusual_vs_history');
     expect(seriesAnswerText(analysis)).toMatch(/^Checked 12 months of Revenue, August 2024 to July 2025, each against the 99% range its own history expects, correcting for the 12 checks\. One stands out: March 2025/);
+  });
+
+  it('B7: "Is this unusual?" on an answer over a range of months checks the answer\'s last month, not its first', async () => {
+    // "What was revenue by month from August 2023 to July 2025?", then the follow-up, with the data starting in August 2023.
+    const range: AnalyticalIntentV1 = { ...byMonth, time: { ref: TIME, grain: 'month', window: { start: '2023-08-01', end: '2025-08-01' } } } as AnalyticalIntentV1;
+    const { analysis, steps } = await series({ kind: 'unusual' }, days('2023-08-01', '2025-08-21'), { source: fromRun(range) });
+    // The last month, July 2025, has 23 months of history before it: the floor's own reason, not "nothing to compare it with".
+    expect(analysis.scan).toBeUndefined();
+    expect(analysis.refused?.reason).toBe('short_history');
+    expect(seriesAnswerText(analysis)).toBe('The history holds 23 months (1 full season of 12); this needs at least 12 points and 2 full seasons, 24 months.');
+    expect(steps.map((step) => step.title).join(' | ')).not.toMatch(/Checked every month in the window/);
+    // With enough history, the last month of the answer is the one checked.
+    const longer = await series({ kind: 'unusual' }, LONG, { source: fromRun(range) });
+    expect(longer.analysis.scan).toBeUndefined();
+    expect(longer.analysis.unusual?.label).toBe('July 2025');
+  });
+
+  it('B7: an answer whose range ends in the month still filling in: the latest complete month, and it says so', async () => {
+    const range: AnalyticalIntentV1 = { ...byMonth, time: { ref: TIME, grain: 'month', window: { start: '2023-09-01', end: '2025-09-01' } } } as AnalyticalIntentV1;
+    const { analysis } = await series({ kind: 'unusual' }, LONG, { source: fromRun(range) });
+    expect(analysis.unusual?.label).toBe('July 2025');
+    expect(analysis.text).toMatch(/^The data has no complete value for the period asked about, so this checks the latest complete one\./);
   });
 
   it('a period the question names is the one checked', async () => {
@@ -240,5 +265,67 @@ describe('what the answer carries', () => {
     expect(analysis).toMatchObject(shape);
     expect(analysis.checks.every((check) => typeof check.text === 'string' && typeof check.passed === 'boolean')).toBe(true);
     expect(analysis.series?.length).toBeLessThanOrEqual(36);
+  });
+});
+
+describe('B10: "How many flights will there be each day?" read as a count of one column', () => {
+  const flights = buildVocabularyIndex({
+    relations: [{ schema: 'travel', name: 'flight_legs', columns: [{ name: 'flight_date', dataType: 'DATE' }, { name: 'flight_number', dataType: 'INTEGER' }, { name: 'cancelled', dataType: 'INTEGER' }] }],
+  });
+  const DATE = flights.entries.find((entry) => entry.kind === 'column' && entry.name === 'flight_date')!.ref;
+  const NUMBER = flights.entries.find((entry) => entry.kind === 'column' && entry.name === 'flight_number')!.ref;
+  /** Flights per day: a weekly pattern, the same every week. */
+  const perDay = (day: string) => 18_000 + [400, -300, 200, 100, 500, -1_600, 300][new Date(`${day}T00:00:00Z`).getUTCDay()]!;
+
+  it('counts the rows of each day on the table\'s own date field and names them as rows of the table, not as the column counted', async () => {
+    const counted: AnalyticalIntentV1 = {
+      version: 1, kind: 'analytics', reading: 'Daily flight counts.',
+      measures: [{ ref: NUMBER, aggregation: 'count' }], groupBy: [{ ref: DATE, role: 'time', grain: 'day' }], display: [], filters: [], expectedShape: 'trend', unresolved: [], provenance: {},
+      time: { ref: DATE, grain: 'day' },
+    } as AnalyticalIntentV1;
+    const ran: AnalyticalIntentV1[] = [];
+    const runtime: InvestigationRuntime = {
+      read: async () => reading(counted),
+      runIntent: async (intent) => {
+        ran.push(intent);
+        const window = intent.time?.window;
+        const rows: Array<Record<string, unknown>> = [];
+        for (let at = Date.parse(`${window?.start ?? '2022-11-01'}T00:00:00Z`); at < Date.parse(`${window?.end ?? '2023-01-01'}T00:00:00Z`) && at < Date.parse('2023-01-01T00:00:00Z'); at += 86_400_000) {
+          const day = new Date(at).toISOString().slice(0, 10);
+          if (day >= '2022-09-01') rows.push({ flight_date__day: day, value: perDay(day) });
+        }
+        const grouped = intent.groupBy.some((group) => group.role === 'time');
+        const result = grouped
+          ? {
+            // Both columns name the date field: the period, and the count of rows on it.
+            columns: ['flight_date__day', 'value'], rows, rowCount: rows.length, executionTimeMs: 1,
+            columnsMeta: [{ name: 'flight_date__day', kind: 'date' as const, ref: DATE, grain: 'day' }, { name: 'value', kind: 'number' as const, ref: intent.measures[0]!.ref }],
+          }
+          : { columns: ['value'], rows: [{ value: rows.reduce((total, row) => total + Number(row.value), 0) }], rowCount: 1, executionTimeMs: 1 };
+        return {
+          kind: 'answered', intent, text: '', result,
+          candidate: { tier: 'exploratory', trust: 'review_required', sql: 'SELECT 1', proof: [] } as unknown as Extract<PipelineOutcome, { kind: 'answered' }>['candidate'],
+          receipt: receipt(),
+        } as PipelineOutcome;
+      },
+      vocabulary: () => flights,
+      remainingMs: () => 180_000,
+      onStep: () => {},
+    };
+    const outcome = await runSeriesInvestigation({
+      question: 'How many flights will there be each day over the next 7 days?',
+      request: { kind: 'forecast', grain: 'day', horizon: 7 }, source: { kind: 'question' }, runtime, now: () => new Date('2023-01-01T12:00:00Z'),
+    });
+    if (outcome.kind !== 'series') throw new Error(outcome.kind);
+    const { analysis } = outcome;
+    // The series query counts the rows of each day: a count on the date field, never the flight number column.
+    const seriesQuery = outcome.queries.find((query) => query.id === outcome.seriesQueryId)!;
+    expect(seriesQuery.intent.measures).toEqual([{ ref: DATE, alias: 'value', aggregation: 'count' }]);
+    expect(ran.flatMap((intent) => intent.measures.map((measure) => measure.ref))).toContain(DATE);
+    expect(analysis.metric.label).toBe('Number of rows in flight legs');
+    expect(analysis.refused).toBeUndefined();
+    expect(analysis.forecast?.points).toHaveLength(7);
+    expect(analysis.text).toMatch(/^Number of rows in flight legs in 2023-01-01: about 18,/);
+    expect(seriesAnswerText(analysis)).not.toMatch(/flight number/i);
   });
 });

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { verifyAskNarration } from '../../../ask-result-narration.js';
 import type { SeriesInputV1 } from './types.js';
-import { checkUnusual } from './unusual.js';
+import { checkUnusual, scanUnusualWindow } from './unusual.js';
 
 function random(seed: number): () => number {
   let state = seed >>> 0;
@@ -122,6 +122,14 @@ describe('is this unusual', () => {
     if (result.status !== 'checked') throw new Error('expected a result');
     const check = verifyAskNarration({ text: result.text, factSet: { factSetId: 'unusual', facts: result.facts } });
     expect(check).toEqual({ ok: true, failures: [], unverified: [] });
+  });
+
+  it('B7: a window where no period can be checked gives the latest period\'s reason, not the first\'s', () => {
+    // 23 months, January 2019 to November 2020: even the last has only 22 months before it.
+    const result = scanUnusualWindow({ ...monthly(orders(23, 4)), from: '2019-01-01', to: '2020-12-01' });
+    expect(result.status).toBe('refused');
+    // Before: "The history starts on or after January 2019, so there is nothing to compare it with."
+    expect(result.status === 'refused' && result.message).toBe('The history holds 22 months (1 full season of 12); this needs at least 12 points and 2 full seasons, 24 months.');
   });
 
   it('gives the same answer every time', () => {

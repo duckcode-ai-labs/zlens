@@ -15,7 +15,7 @@ import { formatDay, parseDay } from '../windows.js';
 import { findLevelShifts, levelWanders, sinceWhen, wanderingReason } from './level-shift.js';
 import { grainWords, historyFloor, intermittency, prepareSeries, refused } from './prepare.js';
 import { designColumns, designRow, leastSquares, predictRow } from './regression.js';
-import { MAD_TO_SD, benjaminiHochberg, fixed, formatFigure, median, medianAbsoluteDeviation, normalTwoSidedP, roundTo, roundingStep, percentArticle } from './stats.js';
+import { MAD_TO_SD, atLeastZero, benjaminiHochberg, fixed, formatFigure, median, medianAbsoluteDeviation, neverBelowZero, normalTwoSidedP, observedFigure, roundTo, roundingStep, percentArticle } from './stats.js';
 import { SERIES_THRESHOLDS, TWO_SIDED_NORMAL_Z } from './thresholds.js';
 import type { LevelShiftV1, SeriesCheckV1, SeriesInputV1, SeriesRefusedV1, UnusualCheckedV1, UnusualResultV1 } from './types.js';
 
@@ -156,15 +156,25 @@ export function checkUnusual(input: UnusualInputV1): UnusualResultV1 {
   });
 
   const target = points[targetIndex]!;
-  const low = baseline.expected - baseline.halfWidth;
-  const high = baseline.expected + baseline.halfWidth;
+  // The verdict is the measured distance from the expected value; the floor below changes only the words.
   const difference = target.value - baseline.expected;
   const unusual = Math.abs(difference) > baseline.halfWidth;
   const direction = !unusual ? 'inside' : difference > 0 ? 'above' : 'below';
+  // A count or an amount that has never been below zero gets a range whose two ends are at zero or above, so it never
+  // ends below where it starts (a count that fell to zero: "0 to 0", never "0 to -29").
+  const atZero = neverBelowZero(values.slice(historyStart, targetIndex + 1));
+  const low = atLeastZero(baseline.expected - baseline.halfWidth, atZero);
+  const high = atLeastZero(baseline.expected + baseline.halfWidth, atZero);
   const step = roundingStep(baseline.halfWidth) ?? 1;
-  const rounded = { value: roundTo(baseline.expected, step), low: roundTo(low, step), high: roundTo(high, step), step };
-  const actualStep = step / 10;
-  const actual = roundTo(target.value, actualStep);
+  const rounded = {
+    value: atLeastZero(roundTo(baseline.expected, step), atZero),
+    low: atLeastZero(roundTo(low, step), atZero),
+    high: atLeastZero(roundTo(high, step), atZero),
+    step,
+  };
+  // The value observed is stated as measured, never rounded to the range.
+  const observed = observedFigure(target.value, step);
+  const actual = observed.value;
   const levelPct = fixed(level * 100, 1);
   const first = points[historyStart]!;
   const last = points[targetIndex - 1]!;
@@ -178,7 +188,7 @@ export function checkUnusual(input: UnusualInputV1): UnusualResultV1 {
     details: { period: target.label, historyFrom: first.label, historyTo: last.label, direction, metric: label },
   }];
   const where = direction === 'inside' ? 'inside' : direction;
-  let text = `${capitalize(label)} in ${target.label} was ${formatFigure(actual, actualStep)}, ${where} the range expected from the last ${history.length} ${grainWords(grain, history.length)} (${formatFigure(rounded.low, step)} to ${formatFigure(rounded.high, step)}, ${percentArticle(levelPct)} ${levelPct}% range).`;
+  let text = `${capitalize(label)} in ${target.label} was ${observed.text}, ${where} the range expected from the last ${history.length} ${grainWords(grain, history.length)} (${formatFigure(rounded.low, step)} to ${formatFigure(rounded.high, step)}, ${percentArticle(levelPct)} ${levelPct}% range).`;
   if (tested) text += ` A range built this way held for ${held} of the ${tested} earlier ${grainWords(grain, tested)} checked.`;
   if (wandering.wanders) text += ` The level of ${label} wanders from one ${grainWords(grain, 1)} to the next, so this could not check for one clear change in level.`;
   return {
@@ -187,6 +197,7 @@ export function checkUnusual(input: UnusualInputV1): UnusualResultV1 {
     target,
     expected: baseline.expected,
     range: { low, high, level },
+    halfWidth: baseline.halfWidth,
     rounded,
     score: difference / baseline.scale,
     unusual,
@@ -262,11 +273,13 @@ export function scanUnusualWindow(input: UnusualWindowInputV1): UnusualWindowRes
   const rate = Math.round((1 - level) * 1e9) / 1e9;
   const checked: Array<{ point: typeof inWindow[number]; result: UnusualCheckedV1; pValue: number }> = [];
   let firstRefusal: SeriesRefusedV1 | undefined;
+  let lastRefusal: SeriesRefusedV1 | undefined;
   let notChecked = 0;
   for (const point of inWindow) {
     const result = checkUnusual({ ...input, level, target: point.period });
-    if (result.status === 'refused') { notChecked += 1; firstRefusal ??= result; continue; }
-    const halfWidth = (result.range.high - result.range.low) / 2;
+    if (result.status === 'refused') { notChecked += 1; firstRefusal ??= result; lastRefusal = result; continue; }
+    // The measured half-width: a range floored at zero is not narrower for the test.
+    const halfWidth = result.halfWidth ?? (result.range.high - result.range.low) / 2;
     const statistic = halfWidth > 0 ? ((result.target.value - result.expected) / halfWidth) * z : Number.POSITIVE_INFINITY;
     checked.push({ point, result, pValue: normalTwoSidedP(statistic) });
   }
@@ -274,14 +287,15 @@ export function scanUnusualWindow(input: UnusualWindowInputV1): UnusualWindowRes
   const shiftResult = sinceWhen({ ...input, points: input.points.filter((point) => String(point.period instanceof Date ? point.period.toISOString() : point.period).slice(0, 10) < input.to) });
   const shift = shiftResult.status === 'checked' && shiftResult.shift && shiftResult.shift.period >= input.from && shiftResult.shift.period < input.to ? shiftResult.shift : undefined;
   const levelWandersNow = shiftResult.status === 'checked' && shiftResult.checks.some((check) => check.id === 'level_shift' && check.status === 'not_run' && /wanders/.test(check.reason));
-  if (!checked.length && !shift) return firstRefusal ?? refused('short_history', `No period from ${input.from} to before ${input.to} could be checked against its history.`, prepared.checks);
+  // Nothing could be checked: the latest period has the most history, so its reason is the one that says what is missing.
+  if (!checked.length && !shift) return lastRefusal ?? refused('short_history', `No period from ${input.from} to before ${input.to} could be checked against its history.`, prepared.checks);
   const kept = benjaminiHochberg(checked.map((entry) => entry.pValue), rate);
   const nearShift = (period: string) => shift !== undefined && Math.abs(points.findIndex((point) => point.period === period) - shift.index) <= 2;
   const standOut: UnusualWindowPointV1[] = checked
     .filter((entry, index) => kept[index] && entry.result.direction !== 'inside' && !nearShift(entry.point.period))
     .map(({ point, result, pValue }) => ({
       period: point.period, label: point.label,
-      actual: roundTo(result.target.value, result.rounded.step / 10), expected: result.rounded.value, low: result.rounded.low, high: result.rounded.high, step: result.rounded.step,
+      actual: observedFigure(result.target.value, result.rounded.step).value, expected: result.rounded.value, low: result.rounded.low, high: result.rounded.high, step: result.rounded.step,
       direction: result.direction === 'above' ? 'above' as const : 'below' as const,
       pValue,
     }));
@@ -297,7 +311,7 @@ export function scanUnusualWindow(input: UnusualWindowInputV1): UnusualWindowRes
     values: { scanned: checked.length, standOut: standOut.length, notChecked, levelPct, falseFindingPct: fixed(rate * 100, 1) },
     details: { from: first.label, to: last.label, metric: label, ...(shift ? { shift: shift.label } : {}) },
   }];
-  const listed = standOut.map((point) => `${point.label} (${formatFigure(point.actual, point.step / 10)}, ${point.direction} ${formatFigure(point.low, point.step)} to ${formatFigure(point.high, point.step)})`);
+  const listed = standOut.map((point) => `${point.label} (${observedFigure(point.actual, point.step).text}, ${point.direction} ${formatFigure(point.low, point.step)} to ${formatFigure(point.high, point.step)})`);
   const sentences = [
     `Checked ${checked.length} ${grainWords(grain, checked.length)} of ${label}, ${first.label} to ${last.label}, each against the ${levelPct}% range its own history expects, correcting for the ${checked.length} checks.`,
     standOut.length
