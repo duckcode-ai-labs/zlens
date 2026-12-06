@@ -390,6 +390,7 @@ import {
   appTileSourceProblem,
   appTileAnswerResponse,
   appTileQuestionResult,
+  markTileQuestionsNotOffered,
   readAppTileQuestion,
   type AppTileQuestionEvidence,
   type AppTileQuestionRequest,
@@ -770,7 +771,7 @@ import { editionFingerprint, followsPage, homePersonKey, movedOnPage, pageFigure
 import { addPageMonitor, listPageMonitors, MonitorStoreError, removePageMonitor } from './schedule/app-monitor-store.js';
 import { loadOrCreateSnapshotKey, localSnapshotSigner, readSnapshotPublicKey, signSnapshotWith, snapshotBodyIssues, snapshotFigures, snapshotFileName, verifySnapshot } from './snapshot/app-snapshot.js';
 import { DriverProbeError, dashboardDriverProbeItem, dashboardExploreProbeItem, expandDashboardDriverItems, foldDashboardDriverTiles, withDriverFilterScopes } from './datasets/dashboard-drivers.js';
-import { attachUnusualChecks, expandDashboardForecastItems, expectedRangeMonitorProblem, foldDashboardForecastTiles, measureAddsUp, readExpectedRangeRequests } from './datasets/dashboard-forecasts.js';
+import { appSourceAiWritten, attachUnusualChecks, expandDashboardForecastItems, expectedRangeMonitorProblem, foldDashboardForecastTiles, measureAddsUp, readExpectedRangeRequests } from './datasets/dashboard-forecasts.js';
 import { compileDatasetTileQuery, datasetTileRowsAsTheyAre, sourceColumnReference, type CompiledDatasetTileQuery } from './datasets/tile-query-compiler.js';
 import { decorateDatasetDescriptor, joinableTables, joinRepeatsKeyMessage, joinUniquenessSql, readDbtArtifacts, relatedTablesContext, type RelatedTablesContext } from './datasets/related-tables.js';
 import { joinCertifyDecision, nextRelationshipId, savedQueryReview, type RowKeyCheck } from './datasets/inline-certify.js';
@@ -8424,7 +8425,16 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
     if (!probeRunId) {
       const page = loadAppDashboard(projectRoot, asked.context.appId, asked.context.dashboardId)?.dashboard;
       const item = page?.layout.items.find((candidate) => candidate.i === tileId);
-      return appTileQuestionReply(appTileQuestionProblem(item, kind) ?? 'This tile could not run this question. Refresh the page, then ask again.', startedAt);
+      // B13: a why the tile's data cannot answer says what the data lacks, from its own Dataset contract.
+      let descriptor: DatasetDescriptor | undefined;
+      if (kind === 'why' && item?.sourceId) {
+        try {
+          descriptor = resolveAppSourceCatalogRecords(projectRoot, [item.sourceId], APP_SOURCE_POLICY).items[0]?.capabilities.dataset;
+        } catch {
+          descriptor = undefined;
+        }
+      }
+      return appTileQuestionReply(appTileQuestionProblem(item, kind, descriptor) ?? 'This tile could not run this question. Refresh the page, then ask again.', startedAt);
     }
     const evidence = appTileQuestionByRun.get(probeRunId);
     if (!evidence || evidence.expiresAt < Date.now() || evidence.appId !== asked.context.appId || evidence.dashboardId !== asked.context.dashboardId
@@ -24832,6 +24842,8 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
           enabled: forecastsEnabled,
           descriptorFor: (item) => (item.sourceId ? datasetSourceById.get(item.sourceId)?.capabilities.dataset : undefined),
           sourceErrorFor: (item) => datasetSetupError ?? (item.sourceId ? datasetSourceErrors.get(item.sourceId) : undefined),
+          // B11: a forecast over SQL the AI wrote is AI-generated until someone certifies it.
+          aiWrittenFor: (item) => appSourceAiWritten(item.sourceId ? datasetSourceById.get(item.sourceId) : undefined, manifest.blockDeclarations ?? Object.values(manifest.blocks ?? {})),
         });
         const executionItems = forecastExpansion.executionItems;
         // Filters scoped to a tile also reach the views that explain or explore it.
@@ -26913,6 +26925,12 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
             ? [{ tileId: tileQuestion.fromTileId, level: UNUSUAL_MARKER_DEFAULT_LEVEL }]
             : readExpectedRangeRequests((body as Record<string, unknown> | undefined)?.expectedRangeChecks),
           additiveFor: (item, measure) => measureAddsUp(item.sourceId ? datasetSourceById.get(item.sourceId)?.capabilities.dataset : undefined, measure),
+        });
+        // B13: "Why did it change?" is offered only on a tile whose data can explain a change by period (both versions).
+        markTileQuestionsNotOffered({
+          tiles,
+          items: executionItems,
+          descriptorFor: (item) => (item.sourceId ? datasetSourceById.get(item.sourceId)?.capabilities.dataset : undefined),
         });
         // What each block tile's source declares as a measure (its metric
         // mappings or output contract), so the page story and the tile caption

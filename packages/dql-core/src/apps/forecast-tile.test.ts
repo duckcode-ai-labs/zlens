@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { parseDashboardDocument } from './dashboard-document.js';
 import {
+  FORECAST_TILE_FIRST_LABELS,
   FORECAST_TILE_UNAVAILABLE_TEXT,
   forecastErrorSentence,
   forecastHeldSentence,
@@ -12,6 +13,7 @@ import {
   unusualCheckLine,
   unusualCheckSentence,
   type ForecastTileAnswered,
+  type ForecastTileBasis,
   type UnusualTileChecked,
 } from './forecast-tile.js';
 import { evaluateMonitors, expectedRangeTileId, readAppMonitors } from './monitors.js';
@@ -117,9 +119,24 @@ describe('forecast tile words', () => {
   });
 
   it('never shows Certified: From Metrics, Not in this data, or not available here', () => {
-    expect(forecastTileTrustWords(answered)).toBe('From Metrics');
+    expect(forecastTileTrustWords({ ...answered, basis: 'governed' })).toBe('From Metrics');
     expect(forecastTileTrustWords({ ...answered, status: 'refused', reason: 'short_history', message: 'Too short.' })).toBe('Not in this data');
     expect(forecastTileTrustWords({ version: 1, status: 'unavailable', message: FORECAST_TILE_UNAVAILABLE_TEXT })).toBe('Not available here');
+  });
+
+  it('says From Metrics only when the server found the history came from governed definitions (B11)', () => {
+    // Test 1: a forecast over an uncertified saved query Ask wrote said "From Metrics" while its source tile said
+    // "Not certified yet". The first label is the server's basis, never a constant.
+    expect(forecastTileTrustWords({ ...answered, basis: 'ai_generated' })).toBe('AI-generated');
+    // Not decided by the contract (a person's own data nobody certified): no higher than the data's own label.
+    expect(forecastTileTrustWords({ ...answered, basis: 'not_governed' })).toBe('AI-generated');
+    // A forecast with no basis (made before the server set one) never claims From Metrics.
+    expect(forecastTileTrustWords(answered)).toBe('AI-generated');
+    for (const basis of Object.keys(FORECAST_TILE_FIRST_LABELS) as ForecastTileBasis[]) {
+      expect(forecastTileTrustWords({ ...answered, basis })).not.toMatch(/certif/i);
+      // The basis travels in the forecast itself, which never carries the word.
+      expect(basis).not.toMatch(/certif/i);
+    }
   });
 
   it('writes figures in the measure unit without false precision', () => {

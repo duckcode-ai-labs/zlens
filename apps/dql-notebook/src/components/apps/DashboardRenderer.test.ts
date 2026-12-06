@@ -82,6 +82,21 @@ describe('App dashboard interaction contract', () => {
     expect(appAiTileFocus({ ...dataset, i: 'x' }, { tileId: 'x', tileType: 'text', status: 'ok' } as any)).toBeNull();
   });
 
+  it('focuses the panel on a tile without "Why did it change?" where the page run says its data cannot compare periods (B13)', async () => {
+    const { appAiTileFocus } = await dashboardHelpers();
+    const daily = {
+      i: 'cancelled-by-day', x: 0, y: 0, w: 6, h: 4, title: 'Cancelled Flights by day', sourceId: 'app:block:general:a1', viz: { type: 'line' },
+      query: { dimensions: [{ field: 'FL_DATE', timeGrain: 'day' }], measures: [{ measure: 'CANCELLED_FLIGHTS' }] },
+    } as any;
+    const ran = {
+      tileId: 'cancelled-by-day', status: 'ok', tileType: 'dataset',
+      result: { columns: ['FL_DATE_day', 'CANCELLED_FLIGHTS'], rows: [{ FL_DATE_day: '2022-12-22', CANCELLED_FLIGHTS: 410 }, { FL_DATE_day: '2022-12-23', CANCELLED_FLIGHTS: 5281 }], rowCount: 2, executionTime: 1 },
+    } as any;
+    expect(appAiTileFocus(daily, ran)?.questions).toEqual(['why', 'unusual', 'next']);
+    const marked = { ...ran, questionsNotOffered: { why: 'This tile is built on a saved query, which does not offer period comparisons, so ZLens cannot split its change by period.' } };
+    expect(appAiTileFocus(daily, marked)).toEqual({ kind: 'tile', tileId: 'cancelled-by-day', title: 'Cancelled Flights by day', source: 'dataset', questions: ['unusual', 'next'] });
+  });
+
   it('makes a published Dataset mark choose explicitly between its declared filter and hierarchy drill', async () => {
     const { TileBody } = await dashboardHelpers();
     const item = {

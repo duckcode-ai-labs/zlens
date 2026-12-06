@@ -1,8 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import type { DashboardGridItem, DatasetDescriptor } from '@zlens/core';
+import { forecastTileTrustWords, savedQueryResultDescriptor, type DashboardGridItem, type DatasetDescriptor } from '@zlens/core';
 import { buildAppDigest } from '../schedule/app-digest.js';
 import {
   advancedTileOperationProblem,
+  appSourceAiWritten,
   attachUnusualChecks,
   expandDashboardForecastItems,
   expectedRangeMonitorProblem,
@@ -10,6 +11,7 @@ import {
   expectedRangesFromTiles,
   foldDashboardForecastTiles,
   forecastSeriesTileId,
+  forecastTileBasis,
   measureAddsUp,
   readExpectedRangeRequests,
 } from './dashboard-forecasts.js';
@@ -130,6 +132,117 @@ describe('forecast tiles in the page run (advanced analytics in Apps)', () => {
     const failed: any[] = [{ tileId: forecastSeriesTileId('trend-forecast'), status: 'error', error: 'The warehouse is asleep.' }];
     foldDashboardForecastTiles(failed, ran.runs, today);
     expect(failed).toEqual([{ tileId: 'trend-forecast', tileType: 'forecast', title: 'Revenue: forecast', viz: { type: 'line' }, status: 'error', error: 'The warehouse is asleep.' }]);
+  });
+});
+
+describe('a forecast tile\'s first label: only what its data earned (B11)', () => {
+  // Test 1: "Cancelled flights by day" was an Ask answer added to an App, so a saved query of SQL the AI wrote that
+  // nobody certified (#443). Its tile said "Not certified yet"; the forecast built on it said "From Metrics".
+  const askAnswer = savedQueryResultDescriptor({
+    sourceId: 'app:block:general:ask-daily', sourceRevision: 'sha256:r1', savedQuery: 'cancelled_flights_by_day',
+    qualifiedId: 'general::block::cancelled_flights_by_day', lifecycle: 'draft', certified: false,
+    columns: [{ name: 'FL_DATE', type: 'DATE' }, { name: 'CANCELLED_FLIGHTS', type: 'BIGINT' }], groupBy: ['FL_DATE'], typesFrom: 'run',
+  })!;
+  const dailyForecast: DashboardGridItem = {
+    i: 'cancellations-forecast', x: 0, y: 0, w: 6, h: 6, sourceId: askAnswer.id, sourceRevision: askAnswer.sourceRevision, title: 'Cancelled flights: forecast',
+    forecast: { version: 1, measure: 'CANCELLED_FLIGHTS', timeField: 'FL_DATE', grain: 'month' },
+    viz: { type: 'line' },
+  };
+  const covered = { outcome: 'covered', adaptations: [] };
+
+  function forecastOver(input: { descriptor: DatasetDescriptor; item?: DashboardGridItem; aiWritten?: boolean; dataset: Record<string, unknown> }) {
+    const item = input.item ?? dailyForecast;
+    const expanded = expandDashboardForecastItems({
+      items: [item], enabled: true, descriptorFor: () => input.descriptor, sourceErrorFor: () => undefined,
+      ...(input.aiWritten === undefined ? {} : { aiWrittenFor: () => input.aiWritten! }),
+    });
+    const tiles: any[] = [{ tileId: forecastSeriesTileId(item.i), status: 'ok', result: { rows: seriesRows(), rowCount: 36 }, dataset: input.dataset }];
+    foldDashboardForecastTiles(tiles, expanded.runs, today);
+    expect(tiles[0]).toMatchObject({ tileId: item.i, tileType: 'forecast', status: 'ok', forecast: { status: 'answered' } });
+    return tiles[0].forecast;
+  }
+
+  it('an Ask answer nobody certified is AI-generated, not From Metrics', () => {
+    const forecast = forecastOver({ descriptor: askAnswer, aiWritten: true, dataset: { trust: 'review_required', validation: covered } });
+    expect(forecast.basis).toBe('ai_generated');
+    expect(forecastTileTrustWords(forecast)).toBe('AI-generated');
+  });
+
+  it('the same saved query once someone certified it is From Metrics: a certified query is a governed definition', () => {
+    const certifiedAnswer = { ...askAnswer, lifecycle: 'certified', trust: 'certified' } as DatasetDescriptor;
+    const forecast = forecastOver({ descriptor: certifiedAnswer, aiWritten: true, dataset: { trust: 'certified', validation: covered } });
+    expect(forecast.basis).toBe('governed');
+    expect(forecastTileTrustWords(forecast)).toBe('From Metrics');
+  });
+
+  it('a certified saved query read beyond what it certifies is not From Metrics', () => {
+    const certifiedAnswer = { ...askAnswer, lifecycle: 'certified', trust: 'certified' } as DatasetDescriptor;
+    const topRows = { outcome: 'adapted', adaptations: [{ kind: 'saved_query_rollup', message: 'Totals only the top rows.', topRowsOnly: 10 }] };
+    expect(forecastOver({ descriptor: certifiedAnswer, aiWritten: false, dataset: { trust: 'certified', validation: topRows } }).basis).toBe('not_governed');
+    expect(forecastOver({ descriptor: certifiedAnswer, aiWritten: true, dataset: { trust: 'certified', validation: topRows } }).basis).toBe('ai_generated');
+  });
+
+  it('a semantic model\'s metric is From Metrics, unless the history went through a join nobody certified', () => {
+    const semantic = { ...descriptor, kind: 'semantic', lifecycle: 'draft', trust: 'review_required', execution: { route: 'semantic', adapterId: 'native' } } as unknown as DatasetDescriptor;
+    const governed = forecastOver({ descriptor: semantic, item: forecastItem, dataset: { trust: 'review_required', validation: covered } });
+    expect(governed.basis).toBe('governed');
+    expect(forecastTileTrustWords(governed)).toBe('From Metrics');
+    const joined = forecastOver({ descriptor: semantic, item: forecastItem, dataset: { trust: 'review_required', validation: covered, joins: [{ id: 'j', table: 'customers', trust: 'review_required', sentence: 'Drafted.' }] } });
+    expect(joined.basis).toBe('not_governed');
+  });
+
+  it('a person\'s own data nobody certified (not decided by the contract) reads no higher than its own label', () => {
+    const own = { ...descriptor, lifecycle: 'draft', trust: 'review_required' } as DatasetDescriptor;
+    const forecast = forecastOver({ descriptor: own, item: forecastItem, aiWritten: false, dataset: { trust: 'review_required', validation: covered } });
+    expect(forecast.basis).toBe('not_governed');
+    expect(forecastTileTrustWords(forecast)).toBe('AI-generated');
+    // Without the runtime saying who wrote the source, an uncertified source is never From Metrics either.
+    expect(forecastOver({ descriptor: askAnswer, dataset: { trust: 'review_required', validation: covered } }).basis).toBe('not_governed');
+  });
+
+  it('a refused forecast stays Not in this data, whoever wrote its source', () => {
+    const expanded = expandDashboardForecastItems({ items: [dailyForecast], enabled: true, descriptorFor: () => askAnswer, sourceErrorFor: () => undefined, aiWrittenFor: () => true });
+    const tiles: any[] = [{ tileId: forecastSeriesTileId(dailyForecast.i), status: 'ok', result: { rows: seriesRows(10), rowCount: 10 }, dataset: { trust: 'review_required' } }];
+    foldDashboardForecastTiles(tiles, expanded.runs, today);
+    expect(tiles[0].forecast).toMatchObject({ status: 'refused' });
+    expect(tiles[0].forecast.basis).toBeUndefined();
+    expect(forecastTileTrustWords(tiles[0].forecast)).toBe('Not in this data');
+  });
+
+  it('switch off (standard OSS): runs no query and answers "not available here" exactly as before, with no first label from the data', () => {
+    let asked = 0;
+    const expanded = expandDashboardForecastItems({
+      items: [trend, dailyForecast], enabled: false, descriptorFor: () => askAnswer, sourceErrorFor: () => undefined,
+      aiWrittenFor: () => { asked += 1; return true; },
+    });
+    expect(expanded.executionItems).toEqual([trend]);
+    expect(asked).toBe(0);
+    const tiles: any[] = [];
+    foldDashboardForecastTiles(tiles, expanded.runs, today);
+    expect(tiles).toEqual([{
+      tileId: 'cancellations-forecast', tileType: 'forecast', title: 'Cancelled flights: forecast', viz: { type: 'line' }, status: 'ok',
+      forecast: { version: 1, status: 'unavailable', message: 'Forecast tiles are not available here, so this tile shows no data. The rest of the page is unchanged.' },
+    }]);
+    expect(forecastTileTrustWords(tiles[0].forecast)).toBe('Not available here');
+  });
+
+  it('reads who wrote a source from its block declaration, else from the tags its record carries', () => {
+    const record = { kind: 'block', sourcePath: '_drafts/cancelled_flights_by_day.dql', tags: ['ask-generated', 'app-source'] };
+    // An Ask answer added to an App (#443) carries the ask-generated tag.
+    expect(appSourceAiWritten(record, [])).toBe(true);
+    // Ask's own draft fields say so too, whatever its tags.
+    expect(appSourceAiWritten({ ...record, tags: ['app-source'] }, [{ filePath: record.sourcePath, tags: ['app-source'], draftMetadata: { sourceQuestion: 'How many flights were cancelled each day?' } } as never])).toBe(true);
+    // A person's own saved query, and a semantic model, are not AI-written.
+    expect(appSourceAiWritten({ ...record, tags: ['finance'] }, [{ filePath: record.sourcePath, tags: ['finance'] } as never])).toBe(false);
+    expect(appSourceAiWritten({ kind: 'semantic', sourcePath: 'semantic:orders', tags: ['ai-generated'] }, [])).toBe(false);
+    expect(appSourceAiWritten(undefined, [])).toBe(false);
+  });
+
+  it('decides from the run\'s own evidence, never the tile\'s claims', () => {
+    const query = { dimensions: [{ field: 'FL_DATE', timeGrain: 'month', alias: 'period' }], measures: [{ measure: 'CANCELLED_FLIGHTS', alias: 'value' }] } as never;
+    // A series that ran as review-required is not governed, whatever the layout item says about itself.
+    expect(forecastTileBasis({ query, series: { tileId: 's', status: 'ok', trustState: 'review_required', dataset: { trust: 'review_required', validation: covered } }, semantic: false, aiWritten: false })).toBe('not_governed');
+    expect(forecastTileBasis({ query, series: { tileId: 's', status: 'ok', dataset: { trust: 'certified', validation: covered } }, semantic: false, aiWritten: true })).toBe('governed');
   });
 });
 

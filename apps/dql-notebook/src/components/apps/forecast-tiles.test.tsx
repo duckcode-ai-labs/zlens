@@ -26,6 +26,8 @@ const answered: ForecastTileAnswered = {
   method: { id: 'holt_winters_additive', label: 'Holt-Winters smoothing (additive season)' },
   baseline: { id: 'seasonal_naive', label: 'the same period last season' },
   backtest: { origins: 21, tested: 45, held: 38, methodErrorPct: 7.8, baselineErrorPct: 11.1 },
+  // The server found the history came from governed definitions (B11).
+  basis: 'governed',
 };
 
 const text = (html: string) => html.replace(/<style>[\s\S]*?<\/style>/g, '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ');
@@ -42,6 +44,16 @@ describe('the forecast tile on the page (advanced analytics in Apps)', () => {
     expect(words).not.toContain('12,749');
     expect(words).not.toMatch(/certified/i);
     expect(html).toContain('<svg');
+  });
+
+  it('says AI-generated, not From Metrics, when the server found the history came from SQL the AI wrote (B11)', () => {
+    const words = text(renderToStaticMarkup(<ForecastView forecast={{ ...answered, basis: 'ai_generated' }} />));
+    expect(words).toContain('AI-generated · Forecast, backtested');
+    expect(words).not.toContain('From Metrics');
+    expect(words).not.toMatch(/certified/i);
+    // A forecast the server gave no basis never claims From Metrics.
+    const { basis: _basis, ...withoutBasis } = answered;
+    expect(text(renderToStaticMarkup(<ForecastView forecast={withoutBasis} />))).not.toContain('From Metrics');
   });
 
   it('a refusal is Not in this data with its reason, never an empty chart', () => {

@@ -17,13 +17,17 @@
 import {
   expectedRangeTileId,
   FORECAST_TILE_UNAVAILABLE_TEXT,
+  readerTileTrust,
   UNUSUAL_MARKER_DEFAULT_LEVEL,
   UNUSUAL_MARKER_LEVELS,
   type DashboardGridItem,
   type DatasetDescriptor,
+  type ForecastTileBasis,
   type ForecastTileV1,
   tileQueryOutputAliases,
+  type ManifestBlock,
   type MonitorExpectedRanges,
+  type ReaderTrustTile,
   type TileQuery,
   type UnusualTileCheckV1,
 } from '@zlens/core';
@@ -31,6 +35,7 @@ import {
   checkTileUnusual,
   foldForecastTile,
   forecastUnitFromColumnsMeta,
+  hasGeneratedAppSourceOrigin,
   planForecastTile,
   FORECAST_PERIOD_ALIAS,
   FORECAST_VALUE_ALIAS,
@@ -43,6 +48,47 @@ export interface DashboardForecastRun {
   error?: string;
   /** Advanced analytics is off here: the tile answers "not available here". */
   unavailable?: boolean;
+  /** Where the history's Dataset came from, for the forecast's first label (`forecastTileBasis`). */
+  source?: { semantic: boolean; aiWritten: boolean };
+}
+
+/**
+ * Whether AI wrote an App source's SQL: Ask, an agent or notebook research left its origin on the saved query (the
+ * question it answered, or a generated tag). An Ask answer added to an App is such a saved query (#443). Read from
+ * the project's own block declaration where it has one, else from the tags the catalog record carries.
+ */
+export function appSourceAiWritten(
+  source: { kind: string; sourcePath: string; tags?: readonly string[] } | undefined,
+  blocks: ReadonlyArray<Pick<ManifestBlock, 'filePath' | 'tags' | 'draftMetadata'>>,
+): boolean {
+  if (!source || source.kind !== 'block') return false;
+  const block = blocks.find((candidate) => candidate.filePath === source.sourcePath);
+  return hasGeneratedAppSourceOrigin(block ?? { tags: [...(source.tags ?? [])] });
+}
+
+/**
+ * Who vouches for a forecast's history (B11; contract section 2, settled 3 Dec 2026), from the series run's own
+ * evidence: From Metrics only when the history came from governed definitions (a certified saved query or Dataset
+ * that ran within what it certifies, or a semantic model's metric through certified joins); AI-generated when AI
+ * wrote the SQL and nobody certified it. Anything else is `not_governed` (not decided by the contract; it reads no
+ * higher than the data's own label). Never Certified.
+ */
+export function forecastTileBasis(input: {
+  /** The series query the history came from. */
+  query: TileQuery;
+  /** The series run tile, with its Dataset evidence. */
+  series: RunTile;
+  semantic: boolean;
+  aiWritten: boolean;
+}): ForecastTileBasis {
+  const dataTrust = readerTileTrust({ query: input.query }, input.series as unknown as ReaderTrustTile)?.state;
+  if (dataTrust === 'certified') return 'governed';
+  if (input.aiWritten) return 'ai_generated';
+  const dataset = input.series.dataset as ReaderTrustTile['dataset'] | undefined;
+  const outcome = dataset?.validation?.outcome;
+  const joinsCertified = (dataset?.joins ?? []).every((join) => join.trust === 'certified');
+  if (input.semantic && dataTrust !== 'blocked' && joinsCertified && outcome !== 'needs_review' && outcome !== 'rejected') return 'governed';
+  return 'not_governed';
 }
 
 /** The synthetic id of a forecast tile's governed series query. */
@@ -56,6 +102,8 @@ export function expandDashboardForecastItems(input: {
   enabled: boolean;
   descriptorFor: (item: DashboardGridItem) => DatasetDescriptor | undefined;
   sourceErrorFor: (item: DashboardGridItem) => string | undefined;
+  /** Whether AI wrote the item's source (`appSourceAiWritten`); not AI-written when absent. */
+  aiWrittenFor?: (item: DashboardGridItem) => boolean;
 }): { executionItems: DashboardGridItem[]; runs: Map<string, DashboardForecastRun>; executionOwners: Map<string, string> } {
   const executionItems: DashboardGridItem[] = [];
   const runs = new Map<string, DashboardForecastRun>();
@@ -80,7 +128,7 @@ export function expandDashboardForecastItems(input: {
       runs.set(item.i, { item, error: planned.reason });
       continue;
     }
-    runs.set(item.i, { item, plan: planned.plan });
+    runs.set(item.i, { item, plan: planned.plan, source: { semantic: descriptor.kind === 'semantic', aiWritten: input.aiWrittenFor?.(item) ?? false } });
     const id = forecastSeriesTileId(item.i);
     executionItems.push({
       i: id,
@@ -168,13 +216,17 @@ export function foldDashboardForecastTiles(tiles: RunTile[], runs: Map<string, D
       ? ran
       : ran.map((row) => ({ [FORECAST_PERIOD_ALIAS]: row[read.period], [FORECAST_VALUE_ALIAS]: row[read.value] }));
     const totalRows = Number(series.result.rowCount);
-    const forecast = foldForecastTile({
+    const folded = foldForecastTile({
       plan: run.plan,
       rows,
       ...(unit ? { unit } : {}),
       today,
       ...(Number.isFinite(totalRows) && totalRows > rows.length ? { totalRows } : {}),
     });
+    // The first label is the server's, from the history's own evidence (B11): never one its data did not earn.
+    const forecast: ForecastTileV1 = folded.status === 'answered'
+      ? { ...folded, basis: forecastTileBasis({ query: run.plan.query, series, semantic: run.source?.semantic ?? false, aiWritten: run.source?.aiWritten ?? false }) }
+      : folded;
     tiles.push({
       ...header,
       status: 'ok',

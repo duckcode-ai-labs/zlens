@@ -57,13 +57,24 @@ export function isSemanticDatasetTile(item: Pick<LayoutItem, 'sourceId'>): boole
  * change?" needs a period comparison, which a semantic Dataset does not offer. "What's next?" returns here once a
  * forecast reads a semantic run's own column names on every semantic adapter: #466 does it for the native semantic
  * compiler, and MetricFlow and dbt Cloud are not tested yet.
+ *
+ * "Why did it change?" is not offered either where the page run says the tile's data cannot explain a change by
+ * period (`questionsNotOffered.why`, B13): a saved query's fields, such as an Ask answer added to an App, offer no
+ * period comparison. The server decides that from the Dataset contract the driver analysis reads.
  */
 export function appTileQuestionsFor(item: LayoutItem, tile: RunTile | undefined): Array<'why' | 'unusual' | 'next'> {
   if (!driverProbeFor(item, tile)) return [];
   const query = item.query as Parameters<typeof tileQueryOutputAliases>[0];
   const singleLine = query.dimensions.length === 1;
   if (isSemanticDatasetTile(item)) return singleLine ? ['unusual'] : [];
-  return singleLine ? ['why', 'unusual', 'next'] : ['why'];
+  const why = whyNotOffered(tile) ? [] : ['why' as const];
+  return singleLine ? [...why, 'unusual', 'next'] : why;
+}
+
+/** The page run's own word that this tile's data cannot answer "Why did it change?" (B13), with its plain reason. */
+export function whyNotOffered(tile: RunTile | undefined): string | undefined {
+  const marked = (tile as { questionsNotOffered?: { why?: unknown } } | undefined)?.questionsNotOffered?.why;
+  return typeof marked === 'string' && marked.trim() ? marked : undefined;
 }
 
 /**
