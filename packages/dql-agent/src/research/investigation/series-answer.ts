@@ -30,6 +30,7 @@ import { figureOf, observeFreshness } from './programs.js';
 import { addDays, addGrains, dayOf, formatDay, parseDay, startOfGrain, windowLabel } from './windows.js';
 import { checkUnusual, scanUnusualWindow, type UnusualWindowCheckedV1 } from './series/unusual.js';
 import { forecastSeries } from './series/forecast.js';
+import { prepareSeries } from './series/prepare.js';
 import { sinceWhen } from './series/level-shift.js';
 import { formatFigure, percentArticle } from './series/stats.js';
 import type { ForecastAnsweredV1, LevelShiftCheckedV1, SeriesCheckV1, SeriesRefusalReasonV1, UnusualCheckedV1 } from './series/types.js';
@@ -65,6 +66,11 @@ export interface SeriesAnswerV1 {
   /** Not in this data: why the program would not answer, in plain words. */
   refused?: { reason: SeriesRefusalReasonV1 | 'no_history'; message: string };
   withheld?: string;
+  /**
+   * B20: the plain sentence when a governed metric is defined on another table than one the question names, and no
+   * query here reads the named one. Words only: what is measured and read does not change.
+   */
+  tableNote?: string;
   /** Who vouches for the history the program read: governed definitions, or SQL the AI wrote. Never certified. */
   trust: 'governed' | 'ai_generated';
   checks: Array<{ id: string; passed: boolean; required: boolean; text: string }>;
@@ -182,6 +188,8 @@ export function completeSeriesEnd(observedThrough: string | undefined, grain: Gr
 interface MeasuredSeries {
   ok: true;
   points: SeriesPointViewV1[];
+  /** The first period after the history read. */
+  end: string;
   queryId?: string;
   tier?: string;
   aiSql: boolean;
@@ -238,14 +246,72 @@ function columnBehind(vocabulary: VocabularyIndex, ref: string): VocabularyEntry
       && samePhysicalRelation(candidate.physical?.relation ?? candidate.model, relation));
 }
 
+/** The table an entry is read from: its own physical relation, or its model's. */
+function relationOf(vocabulary: VocabularyIndex, entry: VocabularyEntry | undefined): string | undefined {
+  if (!entry) return undefined;
+  return entry.physical?.relation ?? (entry.model ? vocabulary.get(`relation:${entry.model}`)?.physical?.relation ?? entry.model : undefined);
+}
+
+/** A table's name as a reader says it: its label, else its last part, with underscores as spaces. */
+function tableWords(vocabulary: VocabularyIndex, relation: string): string {
+  const entry = vocabulary.entries.find((candidate) => candidate.kind === 'relation' && samePhysicalRelation(candidate.physical?.relation ?? candidate.model, relation));
+  return (entry?.label ?? entry?.name ?? relation.replace(/"/g, '').split('.').pop() ?? relation).replace(/_/g, ' ');
+}
+
+/** Lower case, with underscores and every other mark as single spaces, so "FLIGHTS_LIVE" and "Flights live" read alike. */
+const plainWords = (text: string) => ` ${text.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()} `;
+
+/**
+ * The tables a question names, by their names as words ("in Flights live", "the FLIGHTS_LIVE view"). A name found only
+ * inside a longer table name the question says ("flights" in "flights live") does not count.
+ */
+export function tablesNamedByQuestion(question: string, vocabulary: VocabularyIndex): VocabularyEntry[] {
+  const said = plainWords(question);
+  const spans: Array<{ entry: VocabularyEntry; start: number; end: number }> = [];
+  for (const entry of vocabulary.entries) {
+    if (entry.kind !== 'relation') continue;
+    for (const name of new Set([entry.name, entry.label].filter((value): value is string => Boolean(value)).map((value) => plainWords(value).trim()))) {
+      if (!name) continue;
+      for (let at = said.indexOf(` ${name} `); at >= 0; at = said.indexOf(` ${name} `, at + 1)) spans.push({ entry, start: at + 1, end: at + 1 + name.length });
+    }
+  }
+  const named = spans.filter((span) => !spans.some((other) => other.entry !== span.entry && other.end - other.start > span.end - span.start && other.start <= span.start && other.end >= span.end));
+  return [...new Set(named.map((span) => span.entry))];
+}
+
+/**
+ * B20: "Flight count is defined on FLIGHTS, not on FLIGHTS LIVE, which the question names, so this reads FLIGHTS." Said
+ * when a governed metric (or measure) is read for a question that names a table no query here reads. Words only: the
+ * metric and the tables read stay as chosen. Undefined for a question that names no table, names the metric's own, or
+ * names only tables the series reads (its date field and filters included), and for a column read from the tables.
+ */
+export function metricTableNote(input: { question: string | undefined; metric: Pick<InvestigationMetric, 'ref' | 'label'>; read: string[]; vocabulary: VocabularyIndex }): string | undefined {
+  const { vocabulary } = input;
+  const entry = vocabulary.get(input.metric.ref);
+  if (!input.question || (entry?.kind !== 'metric' && entry?.kind !== 'measure')) return undefined;
+  const defined = relationOf(vocabulary, entry);
+  if (!defined) return undefined;
+  const readTables = [defined, ...input.read.map((ref) => relationOf(vocabulary, vocabulary.get(ref)))].filter((relation): relation is string => Boolean(relation));
+  const notRead = tablesNamedByQuestion(input.question, vocabulary)
+    .map((named) => named.physical?.relation ?? named.model ?? named.name)
+    .filter((relation) => !readTables.some((table) => samePhysicalRelation(table, relation)));
+  if (!notRead.length) return undefined;
+  const label = input.metric.label.charAt(0).toUpperCase() + input.metric.label.slice(1);
+  const definedOn = tableWords(vocabulary, defined);
+  const named = [...new Set(notRead.map((relation) => tableWords(vocabulary, relation)))];
+  const names = named.length === 1 ? named[0]! : `${named.slice(0, -1).join(', ')} and ${named[named.length - 1]}`;
+  return `${label} is defined on ${definedOn}, not on ${names}, which the question names, so this reads ${definedOn}.`;
+}
+
 /** The metric by `grain` over its history up to `end` (exclusive), one query through the pipeline. */
 async function measureSeries(run: InvestigationRun, core: InvestigationFrameCore, grain: Grain, end: string): Promise<MeasuredSeries | { ok: false; message: string; queryId?: string; stopped?: boolean }> {
   const endDay = parseDay(end)!;
   const start = formatDay(addGrains(endDay, grain, -SERIES_HISTORY_SPAN[grain]));
   const window = { start, end };
   const lastLabel = windowLabel({ start: formatDay(addGrains(endDay, grain, -1)), end }, grain);
+  // A period with no row stays out of the result (the pipeline would add it as 0): the series decides what it is (B20).
   const result = await runInvestigationQuery(run, {
-    purpose: 'headline', programId: 'series', allowAiSql: true,
+    purpose: 'headline', programId: 'series', allowAiSql: true, fillGaps: false,
     label: `${core.metric.label} by ${grain} up to ${lastLabel}`,
     intent: investigationIntent({ ...core, grain }, { reading: `${core.metric.label} by ${grain} up to ${lastLabel}.`, window, timeGrain: grain, groupBy: [timeBucket({ ...core, grain }, grain)], shape: 'trend' }),
   });
@@ -278,7 +344,7 @@ async function measureSeries(run: InvestigationRun, core: InvestigationFrameCore
   if (first > 0) points.splice(0, first);
   if (!points.length || first < 0) return { ok: false, message: `The data holds no ${core.metric.label} before ${lastLabel}.`, queryId: result.id };
   const record = run.queries.find((query) => query.id === result.id);
-  return { ok: true, points, queryId: result.id, ...(record?.tier ? { tier: record.tier } : {}), aiSql: result.aiSql };
+  return { ok: true, points, end, queryId: result.id, ...(record?.tier ? { tier: record.tier } : {}), aiSql: result.aiSql };
 }
 
 /**
@@ -404,8 +470,10 @@ export async function runSeriesInvestigation(input: {
   if (!fresh.observedThrough) freshnessRecord.outcome = 'failed';
   step('check', fresh.observedThrough ? `The data runs through ${formatDay(addDays(parseDay(fresh.observedThrough)!, -1))}` : 'Could not read how far the data runs, so the current period is left out', fresh.observedThrough ? 'done' : 'missed', { ms: freshnessRecord.ms, programId: 'freshness' });
 
+  // B20: said when the question names a table the governed metric is not defined on (words only).
+  const tableNote = metricTableNote({ question: input.question, metric, read: [timeRef, ...plan.baseFilters.map((predicate) => predicate.ref)], vocabulary: runtime.vocabulary() });
   const base = (): Omit<SeriesAnswerV1, 'text' | 'checks' | 'trust'> => ({
-    version: 1, program: request.kind, metric: frame.metric, grain: frame.grain, filters: frame.filters,
+    version: 1, program: request.kind, metric: frame.metric, grain: frame.grain, filters: frame.filters, ...(tableNote ? { tableNote } : {}),
   });
   const refusedAnswer = (reason: NonNullable<SeriesAnswerV1['refused']>['reason'], message: string, checks: SeriesAnswerV1['checks'], trust: SeriesAnswerV1['trust'], extra: Partial<SeriesAnswerV1> = {}): SeriesAnswerV1 => ({
     ...base(), ...extra, trust, checks, refused: { reason, message }, withheld: message, text: message,
@@ -432,11 +500,17 @@ export async function runSeriesInvestigation(input: {
       break;
     }
     const trust: SeriesAnswerV1['trust'] = measured.tier === 'certified' || measured.tier === 'semantic' ? 'governed' : 'ai_generated';
-    step('analyze', `Measured ${measured.points.length} ${attempt.grain}s of ${metric.label}`, 'done', { ms: Date.now() - started, programId: 'series', detail: `${measured.points[0]!.label} to ${measured.points[measured.points.length - 1]!.label}` });
     const gaps = metric.additivity === 'additive' ? 'zero' as const : 'refuse' as const;
-    const seriesInput = { points: measured.points.map((point) => ({ period: point.period, value: point.value })), grain: attempt.grain, gaps, label: metric.label };
-    const recent = measured.points.slice(-36);
-    const history = { from: measured.points[0]!.label, to: measured.points[measured.points.length - 1]!.label, points: measured.points.length, ...(fresh.observedThrough ? { through: fresh.observedThrough } : {}) };
+    // The engines get the periods as the query returned them, so their checks say how many had no row (B20). The
+    // history shown is the series they read: a short run of periods with no row counted as zero, as before.
+    // For a metric that adds up, the series runs to the end of the history read: a complete period with no row just
+    // before it is a gap like any other, as it was when the pipeline added it as a zero row (B20).
+    const seriesInput = { points: measured.points.map((point) => ({ period: point.period, value: point.value })), grain: attempt.grain, gaps, ...(gaps === 'zero' ? { end: measured.end } : {}), label: metric.label };
+    const prepared = gaps === 'zero' ? prepareSeries(seriesInput) : undefined;
+    const read = prepared?.ok ? prepared.series.points : measured.points;
+    step('analyze', `Measured ${read.length} ${attempt.grain}s of ${metric.label}`, 'done', { ms: Date.now() - started, programId: 'series', detail: `${read[0]!.label} to ${read[read.length - 1]!.label}` });
+    const recent = read.slice(-36);
+    const history = { from: read[0]!.label, to: read[read.length - 1]!.label, points: read.length, ...(fresh.observedThrough ? { through: fresh.observedThrough } : {}) };
     const programStarted = Date.now();
     if (request.kind === 'forecast') {
       const result = forecastSeries({ ...seriesInput, horizon: attempt.horizon ?? 1, ...(request.level ? { level: request.level } : {}) });
@@ -619,8 +693,8 @@ export const FORECAST_CERTAINTY_WORDS = /\b(?:will be|will reach|will hit|defini
  * sentence, then the track record and the recipe. A refusal is its reason. No model writes or edits any of it.
  */
 export function seriesAnswerText(analysis: SeriesAnswerV1, extra: { recipeLine?: string } = {}): string {
-  if (analysis.refused) return analysis.refused.message;
-  const parts = [analysis.text];
+  if (analysis.refused) return [analysis.refused.message, analysis.tableNote].filter(Boolean).join('\n\n');
+  const parts = [analysis.text, ...(analysis.tableNote ? [analysis.tableNote] : [])];
   // "Unusual" states its expected range and how often such a range held in its own sentences: that is its line.
   if (analysis.line && analysis.program !== 'unusual') parts.push(analysis.line.sentence);
   else if (!analysis.line && analysis.withheld) parts.push(analysis.withheld);

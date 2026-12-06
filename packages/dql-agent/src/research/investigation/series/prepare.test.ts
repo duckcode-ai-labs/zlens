@@ -35,6 +35,44 @@ describe('a series as whole, equal periods', () => {
     expect(result.ok && result.series.points.map((point) => point.label)).toEqual(['Q2 2025', 'Q3 2025', 'Q4 2025']);
   });
 
+  it('B20: a full season with no row is no data, never a season of zeros; a shorter run still counts as zero', () => {
+    // A table with December 2021 and November to December 2022 only (Snowflake re-test 1): ten months with no row.
+    const days = (from: string, to: string) => {
+      const out: Array<{ period: string; value: number }> = [];
+      for (let at = Date.parse(`${from}T00:00:00Z`); at <= Date.parse(`${to}T00:00:00Z`); at += 86_400_000) out.push({ period: new Date(at).toISOString().slice(0, 10), value: 18_000 });
+      return out;
+    };
+    const skipped = prepareSeries({ grain: 'day', gaps: 'zero', label: 'flight count', points: [...days('2021-12-01', '2021-12-31'), ...days('2022-11-01', '2022-12-22')] });
+    expect(skipped).toMatchObject({ ok: false, refusal: { reason: 'invalid_series', message: '304 days inside the series have no value (the first is 2022-01-01)' } });
+    // A week is a full season of days: 7 days with no row in a row is no data.
+    const week = prepareSeries({ grain: 'day', gaps: 'zero', points: [...days('2022-11-01', '2022-11-10'), ...days('2022-11-18', '2022-11-30')] });
+    expect(week.ok === false && week.refusal.message).toBe('7 days inside the series have no value (the first is 2022-11-11)');
+    // Six days, and two short runs: counted as zero, as before.
+    const short = prepareSeries({ grain: 'day', gaps: 'zero', points: [...days('2022-11-01', '2022-11-10'), ...days('2022-11-17', '2022-11-20'), ...days('2022-11-23', '2022-11-30')] });
+    expect(short.ok && short.series.zeroFilled).toBe(8);
+    expect(short.ok && short.checks[0]!.reason).toBe('30 days from 2022-11-01 to 2022-11-30; 8 with no rows counted as zero');
+    // Months: a run one month short of a season (11) still counts as zero; a run of a full season (12) is no data.
+    const months = (from: number, count: number) => Array.from({ length: count }, (_, index) => ({ period: new Date(Date.UTC(2015, from + index, 1)).toISOString().slice(0, 10), value: 1_000 }));
+    const elevenMonths = prepareSeries({ grain: 'month', gaps: 'zero', points: [...months(0, 24), ...months(35, 24)] });
+    expect(elevenMonths.ok && elevenMonths.series.zeroFilled).toBe(11);
+    const twelveMonths = prepareSeries({ grain: 'month', gaps: 'zero', points: [...months(0, 24), ...months(36, 24)] });
+    expect(twelveMonths.ok === false && twelveMonths.refusal.message).toBe('12 months inside the series have no value (the first is January 2017)');
+  });
+
+  it('B20: with a known end, a period with no row before it is a gap like any other; without one, the series ends at its last value', () => {
+    const months = Array.from({ length: 30 }, (_, index) => ({ period: new Date(Date.UTC(2020, index, 1)).toISOString().slice(0, 10), value: 1_000 }));
+    // Rows through June 2022; the history read ends before August 2022: July had no row.
+    const ended = prepareSeries({ grain: 'month', gaps: 'zero', end: '2022-08-01', points: months });
+    expect(ended.ok && ended.series.points.slice(-2)).toEqual([{ period: '2022-06-01', label: 'June 2022', value: 1_000 }, { period: '2022-07-01', label: 'July 2022', value: 0 }]);
+    expect(ended.ok && ended.checks[0]!.reason).toBe('31 months from January 2020 to July 2022; 1 with no rows counted as zero');
+    // A full season with no row before the end is no data.
+    const silent = prepareSeries({ grain: 'month', gaps: 'zero', end: '2023-07-01', points: months });
+    expect(silent.ok === false && silent.refusal.message).toBe('12 months inside the series have no value (the first is July 2022)');
+    // No end (an App tile, a notebook cell, a monitor): the series ends at its last value, as before.
+    const tile = prepareSeries({ grain: 'month', gaps: 'zero', points: months });
+    expect(tile.ok && tile.series.points.length).toBe(30);
+  });
+
   it('the floors are 12 points and 2 full seasons', () => {
     expect(historyFloor(12, 1, 'year').ok).toBe(true);
     expect(historyFloor(11, 1, 'year').ok).toBe(false);

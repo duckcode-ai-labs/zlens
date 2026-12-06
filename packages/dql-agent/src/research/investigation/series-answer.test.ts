@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { AnalyticalIntentV1 } from '../../ask-pipeline/intent.js';
 import type { AskStoryStepV1, PipelineOutcome, PipelineReceipt } from '../../ask-pipeline/outcomes.js';
 import { buildVocabularyIndex } from '../../ask-pipeline/vocabulary.js';
-import { FORECAST_CERTAINTY_WORDS, runSeriesInvestigation, seriesAnswerText, type SeriesAnswerV1, type SeriesRequestV1 } from './series-answer.js';
+import { FORECAST_CERTAINTY_WORDS, metricTableNote, runSeriesInvestigation, seriesAnswerText, tablesNamedByQuestion, type SeriesAnswerV1, type SeriesRequestV1 } from './series-answer.js';
 import type { InvestigationFrameSource, InvestigationRuntime } from './types.js';
 
 const TIME = 'dimension:orders.ordered_at';
@@ -445,5 +445,224 @@ describe('B10 on a warehouse: a count of one column of a view is named as the vi
     expect(outcome.analysis.metric).toEqual({ ref: NUMBER, label: 'FLIGHT NUMBER' });
     expect(outcome.frame.timeRef).toBe(FLIGHTS_DATE);
     expect(outcome.measuredReading).toBeUndefined();
+  });
+});
+
+describe('B20: a governed count defined on another table than the one the question names', () => {
+  // Snowflake re-test 1: the imported flight count is defined on the Flight table; the question names the live view.
+  const warehouse = buildVocabularyIndex({
+    relations: ['FLIGHTS', 'FLIGHTS_LIVE'].map((name) => ({
+      schema: 'AA_FLIGHTS', name, columns: [{ name: 'FLIGHT_DATE', dataType: 'DATE' }, { name: 'FLIGHT_NUMBER', dataType: 'NUMBER' }],
+    })),
+    metrics: [{ name: 'flight_count', model: 'flight_ops_flights', aggregation: 'count', type: 'simple', expr: 'flight_number', physical: { relation: 'ANALYTICS.AA_FLIGHTS.FLIGHTS', column: 'FLIGHT_NUMBER', aggregate: 'count' } }],
+    dimensions: [{ name: 'flight_date', model: 'flight_ops_flights', dataType: 'date', isTime: true, timeGrains: ['day', 'month'], physical: { relation: 'ANALYTICS.AA_FLIGHTS.FLIGHTS', column: 'FLIGHT_DATE' } }],
+  });
+  const COUNT = 'metric:flight_ops_flights.flight_count';
+  const DATE = 'dimension:flight_ops_flights.flight_date';
+  const ASKED = 'How many flights will there be each day over the next 7 days in Flights live?';
+  const NOTE = 'Flight count is defined on FLIGHTS, not on FLIGHTS LIVE, which the question names, so this reads FLIGHTS.';
+  const reading = {
+    version: 1, kind: 'analytics', reading: 'Daily flight count.', measures: [{ ref: COUNT }], groupBy: [{ ref: DATE, role: 'time', grain: 'day' }],
+    display: [], filters: [], expectedShape: 'trend', unresolved: [], provenance: {}, time: { ref: DATE, grain: 'day' },
+  } as AnalyticalIntentV1;
+  /** Flights per day from `from` to 22 Dec 2022: a weekly pattern and a small wobble. */
+  async function forecast(question: string, days: (day: string) => boolean = (day) => day >= '2022-09-01') {
+    const ran: AnalyticalIntentV1[] = [];
+    const filled: boolean[] = [];
+    const runtime: InvestigationRuntime = {
+      read: async () => ({ kind: 'reading', intent: reading, lane: 'governed', text: '', receipt: receipt() } as PipelineOutcome),
+      runIntent: async (intent, options) => {
+        ran.push(intent);
+        const window = intent.time?.window;
+        const time = intent.groupBy.find((group) => group.role === 'time');
+        const grain = time?.grain ?? 'day';
+        const totals = new Map<string, number>();
+        for (let at = Date.parse('2021-12-01T00:00:00Z'); at < Date.parse('2022-12-23T00:00:00Z'); at += 86_400_000) {
+          const day = new Date(at).toISOString().slice(0, 10);
+          if (!days(day) || (window && (day < window.start || day >= window.end))) continue;
+          const key = grain === 'day' ? day : `${day.slice(0, 7)}-01`;
+          totals.set(key, (totals.get(key) ?? 0) + 18_000 + [400, -300, 200, 100, 500, -1_600, 300][new Date(at).getUTCDay()]! + Math.round(250 * Math.sin((at / 86_400_000) * 2.3)));
+        }
+        // As the Ask pipeline does unless told not to: every day of a windowed daily reading is a row, 0 when it had none.
+        const fills = options.fillGaps !== false && Boolean(window) && grain === 'day' && totals.size > 0;
+        if (window && intent.groupBy.length === 1) filled.push(fills);
+        if (fills) for (let at = Date.parse(`${window!.start}T00:00:00Z`); at < Date.parse(`${window!.end}T00:00:00Z`); at += 86_400_000) totals.set(new Date(at).toISOString().slice(0, 10), totals.get(new Date(at).toISOString().slice(0, 10)) ?? 0);
+        const rows = [...totals.entries()].sort(([left], [right]) => left.localeCompare(right)).map(([key, value]) => ({ FLIGHT_DATE: key, VALUE: value }));
+        return {
+          kind: 'answered', intent, text: '',
+          result: {
+            columns: ['FLIGHT_DATE', 'VALUE'], rows, rowCount: rows.length, executionTimeMs: 1,
+            columnsMeta: [{ name: 'FLIGHT_DATE', kind: 'date' as const, ref: time?.ref, grain }, { name: 'VALUE', kind: 'number' as const, ref: intent.measures[0]!.ref }],
+          },
+          candidate: { tier: 'semantic', trust: 'governed', sql: 'SELECT 1', proof: [] } as unknown as Extract<PipelineOutcome, { kind: 'answered' }>['candidate'],
+          receipt: receipt(),
+        } as PipelineOutcome;
+      },
+      vocabulary: () => warehouse,
+      remainingMs: () => 180_000,
+      onStep: () => {},
+    };
+    const outcome = await runSeriesInvestigation({ question, request: { kind: 'forecast', grain: 'day', horizon: 7 }, source: { kind: 'question' }, runtime, now: () => new Date('2022-12-23T12:00:00Z') });
+    if (outcome.kind !== 'series') throw new Error(outcome.kind);
+    return { ...outcome, ran, filled };
+  }
+
+  it('says plainly that the count is defined on FLIGHTS, not the view the question names; what is read does not change', async () => {
+    const outcome = await forecast(ASKED);
+    expect(outcome.analysis.refused).toBeUndefined();
+    expect(outcome.analysis.tableNote).toBe(NOTE);
+    const text = seriesAnswerText(outcome.analysis);
+    expect(text.split('\n\n').slice(0, 2)).toEqual([outcome.analysis.text, NOTE]);
+    expect(outcome.analysis.text).toMatch(/^Flight count in 2022-12-23: about /);
+    // Words only: every query still measures the governed count by its own date field.
+    expect(outcome.ran.length).toBeGreaterThan(0);
+    for (const intent of outcome.ran) {
+      expect(intent.measures.map((measure) => measure.ref)).toEqual([COUNT]);
+      expect([...intent.groupBy.map((group) => group.ref), intent.time?.ref].filter(Boolean).every((ref) => ref === DATE)).toBe(true);
+    }
+  });
+
+  it('says it on a refusal too', async () => {
+    const outcome = await forecast(ASKED, (day) => day >= '2022-12-10');
+    expect(outcome.analysis.refused).toBeDefined();
+    expect(seriesAnswerText(outcome.analysis)).toBe(`${outcome.analysis.refused!.message}\n\n${NOTE}`);
+  });
+
+  it('says nothing when the question names no table, or names the table the count is defined on', async () => {
+    for (const question of ['How many flights will there be each day over the next 7 days?', 'How many flights will there be each day over the next 7 days in the FLIGHTS table?', "What's next?"]) {
+      const outcome = await forecast(question);
+      expect(outcome.analysis.tableNote).toBeUndefined();
+      expect(seriesAnswerText(outcome.analysis)).not.toContain('which the question names');
+    }
+  });
+
+  it('a table that skips ten months: the days with no row are no data, never "304 of 396 days are zero"', async () => {
+    // The Flight table of the re-test holds December 2021 and November to December 2022 only.
+    const outcome = await forecast(ASKED, (day) => day < '2022-01-01' || day >= '2022-11-01');
+    // The series reads only the days that have rows; the series decides what the others are.
+    expect(outcome.filled.at(-1)).toBe(false);
+    expect(outcome.analysis.refused?.message).toBe('304 days inside the series have no value (the first is 2022-01-01)');
+    const text = seriesAnswerText(outcome.analysis);
+    expect(text).toBe(`304 days inside the series have no value (the first is 2022-01-01)\n\n${NOTE}`);
+    expect(text).not.toMatch(/are zero/);
+  });
+
+  it('a few days with no row in a row still count as zero days, as before', async () => {
+    const outcome = await forecast(ASKED, (day) => day >= '2022-09-01' && !(day >= '2022-10-10' && day < '2022-10-13'));
+    expect(outcome.analysis.refused).toBeUndefined();
+    expect(outcome.analysis.checks.map((check) => check.text).join(' ')).toContain('3 with no rows counted as zero');
+  });
+
+  it('a daily count with single days with no row answers word for word as on main; only the first check says how many were counted as zero', async () => {
+    // Main read the same days as zeros the pipeline added. The answer, the history and the series shown are unchanged.
+    const lonely = ['2022-09-14', '2022-10-03', '2022-10-27', '2022-11-15', '2022-12-06'];
+    const outcome = await forecast('How many flights will there be each day over the next 7 days?', (day) => day >= '2022-09-01' && !lonely.includes(day));
+    expect(seriesAnswerText(outcome.analysis)).toBe("Flight count in 2022-12-23: about 16,000 (most likely between 15,000 and 18,000, an 80% range); 2022-12-24: about 18,000 (most likely between 17,000 and 20,000, an 80% range); 2022-12-25: about 18,000 (most likely between 17,000 and 20,000, an 80% range); 2022-12-26: about 17,000 (most likely between 16,000 and 18,000, an 80% range); 2022-12-27: about 17,000 (most likely between 15,000 and 18,000, an 80% range); 2022-12-28: about 18,000 (most likely between 16,000 and 19,000, an 80% range); 2022-12-29: about 18,000 (most likely between 16,000 and 19,000, an 80% range). In 160 of 182 past forecasts tested, the actual value fell inside a range this wide. This method missed by 10.1% on average, against 12.7% for the same period last season.\n\nAssumes recent patterns continue. It does not know about plans, prices or events that are not in the data.");
+    expect(outcome.analysis.history).toEqual({ from: '2022-09-01', to: '2022-12-22', points: 113, through: '2022-12-23' });
+    // The days shown: the last 36, where 6 Dec had no row and reads as zero, as on main.
+    expect(outcome.analysis.series).toHaveLength(36);
+    expect(outcome.analysis.series?.find((point) => point.period === '2022-12-06')?.value).toBe(0);
+    expect(outcome.analysis.checks.map((check) => check.text)).toEqual(["113 days from 2022-09-01 to 2022-12-22; 5 with no rows counted as zero", "113 days (16 full seasons of 7); needs at least 12 points and 2 full seasons, 14 days", "5 of 113 days are zero", "No level shift stands out in the 113 days", "7 days ahead from 113 days of history", "36 origins tested, each forecasting 7 days ahead from the history before it", "Holt-Winters smoothing (additive season) missed by 0.87 times the typical change from one season to the next, against 1.09 times the typical change from one season to the next for the same period last season, and less 7 days ahead too", "The 80% range of Holt-Winters smoothing (additive season) held 160 of 182 times in the test"]);
+  });
+
+  it('reads a table name as words, never one found only inside a longer name the question says', () => {
+    const named = (question: string) => tablesNamedByQuestion(question, warehouse).map((entry) => entry.name).sort();
+    expect(named('in Flights live')).toEqual(['FLIGHTS_LIVE']);
+    expect(named('In the FLIGHTS_LIVE view, how many flights a day?')).toEqual(['FLIGHTS', 'FLIGHTS_LIVE']);
+    expect(named('flight counts by day')).toEqual([]);
+    // A column read from the tables is not a governed metric: no sentence.
+    expect(metricTableNote({ question: ASKED, metric: { ref: 'column:AA_FLIGHTS.FLIGHTS.FLIGHT_NUMBER', label: 'Flight number' }, read: [], vocabulary: warehouse })).toBeUndefined();
+  });
+});
+
+describe('B20: a complete period with no row just before the end of the history counts as zero, as on main', () => {
+  // A monthly count with rows from January 2019 through October 2022 and on 1 to 3 December, none in November; asked
+  // on 5 December. Main's pipeline added November as a zero row; the series now reads it as a gap before its end.
+  const flights = buildVocabularyIndex({
+    relations: [{ schema: 'AA_FLIGHTS', name: 'FLIGHTS', columns: [{ name: 'FLIGHT_DATE', dataType: 'DATE' }, { name: 'FLIGHT_NUMBER', dataType: 'NUMBER' }] }],
+    metrics: [{ name: 'flight_count', model: 'flight_ops_flights', aggregation: 'count', type: 'simple', expr: 'flight_number', physical: { relation: 'ANALYTICS.AA_FLIGHTS.FLIGHTS', column: 'FLIGHT_NUMBER', aggregate: 'count' } }],
+    dimensions: [{ name: 'flight_date', model: 'flight_ops_flights', dataType: 'date', isTime: true, timeGrains: ['day', 'month'], physical: { relation: 'ANALYTICS.AA_FLIGHTS.FLIGHTS', column: 'FLIGHT_DATE' } }],
+  });
+  const COUNT = 'metric:flight_ops_flights.flight_count';
+  const DATE = 'dimension:flight_ops_flights.flight_date';
+  const monthly = {
+    version: 1, kind: 'analytics', reading: 'Monthly flight count.', measures: [{ ref: COUNT }], groupBy: [{ ref: DATE, role: 'time', grain: 'month' }],
+    display: [], filters: [], expectedShape: 'trend', unresolved: [], provenance: {}, time: { ref: DATE, grain: 'month' },
+  } as AnalyticalIntentV1;
+  const perDay = (at: number) => {
+    const date = new Date(at);
+    return 600 + Math.round(80 * Math.sin((2 * Math.PI * date.getUTCMonth()) / 12)) + [10, -20, 15, 5, 25, -40, 5][date.getUTCDay()]!;
+  };
+  const monthAfter = (period: string) => {
+    const [year, month] = period.split('-').map(Number);
+    return new Date(Date.UTC(year!, month!, 1)).toISOString().slice(0, 10);
+  };
+  /** Rows from 1 Jan 2019 to 3 Dec 2022, none from `empty.from` (inclusive) to `empty.to` (exclusive). */
+  async function ask(request: Asked, empty: { from: string; to: string }) {
+    const runtime: InvestigationRuntime = {
+      read: async () => ({ kind: 'reading', intent: monthly, lane: 'governed', text: '', receipt: receipt() } as PipelineOutcome),
+      runIntent: async (intent, options) => {
+        const window = intent.time?.window;
+        const time = intent.groupBy.find((group) => group.role === 'time');
+        const grain = time?.grain ?? 'month';
+        const totals = new Map<string, number>();
+        for (let at = Date.parse('2019-01-01T00:00:00Z'); at < Date.parse('2022-12-04T00:00:00Z'); at += 86_400_000) {
+          const day = new Date(at).toISOString().slice(0, 10);
+          if ((day >= empty.from && day < empty.to) || (window && (day < window.start || day >= window.end))) continue;
+          const key = grain === 'day' ? day : `${day.slice(0, 7)}-01`;
+          totals.set(key, (totals.get(key) ?? 0) + perDay(at));
+        }
+        // As the Ask pipeline does unless told not to: every period of a windowed reading is a row, 0 when it had none.
+        if (options.fillGaps !== false && window && totals.size > 0) {
+          for (let period = window.start; period < window.end; period = grain === 'day' ? new Date(Date.parse(`${period}T00:00:00Z`) + 86_400_000).toISOString().slice(0, 10) : monthAfter(period)) {
+            totals.set(period, totals.get(period) ?? 0);
+          }
+        }
+        const rows = [...totals.entries()].sort(([left], [right]) => left.localeCompare(right)).map(([key, value]) => ({ FLIGHT_DATE: key, VALUE: value }));
+        return {
+          kind: 'answered', intent, text: '',
+          result: {
+            columns: ['FLIGHT_DATE', 'VALUE'], rows, rowCount: rows.length, executionTimeMs: 1,
+            columnsMeta: [{ name: 'FLIGHT_DATE', kind: 'date' as const, ref: time?.ref, grain }, { name: 'VALUE', kind: 'number' as const, ref: intent.measures[0]!.ref }],
+          },
+          candidate: { tier: 'semantic', trust: 'governed', sql: 'SELECT 1', proof: [] } as unknown as Extract<PipelineOutcome, { kind: 'answered' }>['candidate'],
+          receipt: receipt(),
+        } as PipelineOutcome;
+      },
+      vocabulary: () => flights,
+      remainingMs: () => 180_000,
+      onStep: () => {},
+    };
+    const outcome = await runSeriesInvestigation({ question: 'Monthly flight count', request, source: { kind: 'question' }, runtime, now: () => new Date('2022-12-05T12:00:00Z') });
+    if (outcome.kind !== 'series') throw new Error(outcome.kind);
+    return outcome.analysis;
+  }
+  type Asked = Parameters<typeof runSeriesInvestigation>[0]['request'];
+  const NOVEMBER = { from: '2022-11-01', to: '2022-12-01' };
+
+  it("a forecast reads November as zero and forecasts December, word for word as on main", async () => {
+    const analysis = await ask({ kind: 'forecast', grain: 'month', horizon: 1 }, NOVEMBER);
+    // Main's answer, word for word (captured by running main's code on the same rows).
+    expect(seriesAnswerText(analysis)).toBe("Flight count in December 2022: about 17,350 (most likely between 17,310 and 17,400, an 80% range). This repeats the same period last season. In 27 of the last 30 months tested, the actual value fell inside a range this wide. In the test, the same period last season missed by 3% on average.\n\nNo model did better than \"same period last season\" in the test.");
+    expect(analysis.history).toEqual({"from": "January 2019", "to": "November 2022", "points": 47, "through": "2022-12-04"});
+    expect(analysis.series?.slice(-2)).toEqual([{"period": "2022-10-01", "label": "October 2022", "value": 16115}, {"period": "2022-11-01", "label": "November 2022", "value": 0}]);
+    // Only the first check differs from main: it counts November as a period with no row, counted as zero.
+    expect(analysis.checks.map((check) => check.text)).toEqual(["47 months from January 2019 to November 2022; 1 with no rows counted as zero", "47 months (3 full seasons of 12); needs at least 12 points and 2 full seasons, 24 months", "1 of 47 months are zero", "No level shift stands out in the 47 months", "1 month ahead from 47 months of history", "34 origins tested, each forecasting 1 month ahead from the history before it", "Holt-Winters smoothing (additive season) missed by 1.02 times the typical change from one season to the next, against 1.03 times the typical change from one season to the next for the same period last season (it needs 5% less)", "The 80% range of the same period last season held 27 of 30 times in the test"]);
+  });
+
+  it("\"Is this unusual?\" checks November, word for word as on main", async () => {
+    const analysis = await ask({ kind: 'unusual' }, NOVEMBER);
+    // Main's answer, word for word (captured by running main's code on the same rows).
+    expect(seriesAnswerText(analysis)).toBe("Flight count in November 2022 was 0, below the range expected from the last 46 months (15,820 to 15,980, a 99% range). A range built this way held for 20 of the 22 earlier months checked.");
+    expect(analysis.history).toEqual({"from": "January 2019", "to": "November 2022", "points": 47, "through": "2022-12-04"});
+    expect(analysis.series?.slice(-2)).toEqual([{"period": "2022-10-01", "label": "October 2022", "value": 16115}, {"period": "2022-11-01", "label": "November 2022", "value": 0}]);
+    // Only the first check differs from main: it counts November as a period with no row, counted as zero.
+    expect(analysis.checks.map((check) => check.text)).toEqual(["47 months from January 2019 to November 2022; 1 with no rows counted as zero", "46 months (3 full seasons of 12); needs at least 12 points and 2 full seasons, 24 months", "No months are zero", "No level shift stands out in the 46 months of history", "The history's typical spread is measured from 46 months", "A range built this way held for 20 of 22 earlier months"]);
+  });
+
+  it('a full season with no row at the end of the history is no data: refused with the gap sentence, never as zeros', async () => {
+    const analysis = await ask({ kind: 'forecast', grain: 'month', horizon: 1 }, { from: '2021-12-01', to: '2022-12-01' });
+    expect(analysis.refused?.message).toBe("12 months inside the series have no value (the first is December 2021)");
+    expect(seriesAnswerText(analysis)).not.toMatch(/are zero/);
   });
 });
