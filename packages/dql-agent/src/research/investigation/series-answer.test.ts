@@ -422,6 +422,13 @@ describe('B10 on a warehouse: a count of one column of a view is named as the vi
     }
   });
 
+  it('the reading\'s date field is not in the vocabulary: the rows of FLIGHTS LIVE, counted on the view\'s date it grouped by', async () => {
+    const outcome = await measure(counted('column:AA_FLIGHTS.FLIGHTS_LIVE.FLIGHT_DAY'), { kind: 'forecast', grain: 'day', horizon: 7 });
+    expect(outcome.analysis.metric).toEqual({ ref: LIVE_DATE, label: 'Number of rows in FLIGHTS LIVE' });
+    expect(outcome.frame.timeRef).toBe(LIVE_DATE);
+    expect(outcome.analysis.text).toMatch(/^Number of rows in FLIGHTS LIVE in 2022-12-23: about 1[678],\d{3} \(most likely between /);
+  });
+
   it('"unusual" and "since when" name the same rows', async () => {
     for (const request of [{ kind: 'unusual' }, { kind: 'since_when' }] as SeriesRequestV1[]) {
       const outcome = await measure(counted(MODELED_LIVE_DATE), request);
