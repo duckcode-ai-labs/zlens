@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { checkCalculatedMetric, checkMetricExpression, calculatedMetricAdditivity, isCalculationColumnName } from './metric-expression.js';
+import { checkCalculatedMetric, checkMetricExpression, calculatedMetricAdditivity, isCalculationColumnName, isDateColumn, metricDateColumns, metricTimeDimension } from './metric-expression.js';
 import { SemanticLayer, parseMetricDefinition } from './semantic-layer.js';
 import { listDialectDrivers } from './sql-dialect.js';
 
@@ -149,5 +149,66 @@ describe('a calculated metric', () => {
     for (const driver of listDialectDrivers()) {
       expect(layer.composeQuery({ metrics: ['avg_line'], dimensions: [], driver })?.sql, driver).toContain('AVG(ROUND(ABS(COALESCE(price, 0) * quantity) / NULLIF(quantity, 0), 2)) AS avg_line');
     }
+  });
+});
+
+/**
+ * B6 (a), internal test 1: a calculated metric saved from Modeling → New metric had no time dimension, so "revenue by
+ * month" read the raw date column and was answered with SQL the AI wrote. The form now saves one for the date column
+ * the person picks, or uses the table's own.
+ */
+describe('the date a new metric is saved with', () => {
+  it('offers date and time columns, and text columns whose name says date', () => {
+    for (const column of [
+      { name: 'invoice_date', type: 'DATE' }, { name: 'loaded', type: 'TIMESTAMP_NTZ' }, { name: 'ts', type: 'timestamp with time zone' },
+      { name: 'invoice_date', type: 'TEXT' }, { name: 'created_at' }, { name: 'order_day', type: 'varchar' }, { name: 'date_key', type: 'string' },
+    ]) expect(isDateColumn(column), JSON.stringify(column)).toBe(true);
+    for (const column of [
+      { name: 'quantity', type: 'INTEGER' }, { name: 'price', type: 'REAL' }, { name: 'country', type: 'TEXT' },
+      { name: 'date_key', type: 'NUMBER' }, { name: 'update_count' }, { name: 'candidate' },
+    ]) expect(isDateColumn(column), JSON.stringify(column)).toBe(false);
+  });
+
+  it('offers only date columns whose name SQL reads without quotes, so the first plain one is chosen; a column named date is offered', () => {
+    // The dimension file stores the name as it stands, and the semantic layer puts it into SQL unquoted.
+    const offered = metricDateColumns([
+      { name: 'Order Date', type: 'DATE' }, { name: 'Shipped-At', type: 'TIMESTAMP' }, { name: '2nd_date', type: 'DATE' },
+      { name: 'date', type: 'TEXT' }, { name: 'amount', type: 'REAL' }, { name: 'shipped_at', type: 'TIMESTAMP' },
+    ]);
+    expect(offered.map((column) => column.name)).toEqual(['date', 'shipped_at']);
+    expect(metricDateColumns([{ name: 'Order Date', type: 'DATE' }])).toEqual([]);
+  });
+
+  it('a new time dimension named after the column, on the metric\'s table', () => {
+    expect(metricTimeDimension({ table: 'main.online_retail_lines', column: 'invoice_date', metric: 'revenue', domain: 'retail', dimensions: [] })).toEqual({
+      create: {
+        name: 'invoice_date', label: 'Invoice date', domain: 'retail', sql: 'invoice_date', type: 'date', table: 'main.online_retail_lines', isTimeDimension: true,
+        description: 'The date of each row of main.online_retail_lines, saved with the metric revenue for questions by day, week, month or year.',
+      },
+    });
+  });
+
+  it('the table\'s own dimension on that column, however it is written; never a second one', () => {
+    for (const existing of [
+      { name: 'order_day', table: 'main.online_retail_lines', sql: 'invoice_date' },
+      { name: 'order_day', table: 'online_retail_lines', sql: '"INVOICE_DATE"' },
+      { name: 'order_day', table: '"MAIN"."ONLINE_RETAIL_LINES"', expr: 'online_retail_lines.invoice_date', sql: 'ignored' },
+      { name: 'invoice_date', table: 'main.online_retail_lines' },
+    ]) {
+      expect(metricTimeDimension({ table: 'main.online_retail_lines', column: 'INVOICE_DATE', metric: 'revenue', dimensions: [existing] }), JSON.stringify(existing))
+        .toEqual({ existing: existing.name });
+    }
+  });
+
+  it('a name another table\'s dimension or a file already uses gets the table\'s name in front', () => {
+    const elsewhere = [{ name: 'invoice_date', table: 'main.invoices', sql: 'invoice_date' }];
+    const made = metricTimeDimension({ table: 'main.online_retail_lines', column: 'invoice_date', metric: 'revenue', dimensions: elsewhere });
+    expect(made).toMatchObject({ create: { name: 'online_retail_lines_invoice_date', sql: 'invoice_date', table: 'main.online_retail_lines' } });
+    const taken = new Set(['invoice_date', 'online_retail_lines_invoice_date']);
+    expect(metricTimeDimension({ table: 'main.online_retail_lines', column: 'invoice_date', metric: 'revenue', dimensions: [], nameTaken: (name) => taken.has(name) }))
+      .toMatchObject({ create: { name: 'online_retail_lines_invoice_date_2' } });
+    // A dimension on another column of the same table is not the date's.
+    expect(metricTimeDimension({ table: 'main.online_retail_lines', column: 'invoice_date', metric: 'revenue', dimensions: [{ name: 'country', table: 'main.online_retail_lines', sql: 'country' }] }))
+      .toMatchObject({ create: { name: 'invoice_date' } });
   });
 });

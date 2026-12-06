@@ -61,6 +61,9 @@ export {
   checkCalculatedMetric,
   calculatedMetricAdditivity,
   isCalculationColumnName,
+  isDateColumn,
+  metricDateColumns,
+  metricTimeDimension,
   CALCULATED_METRIC_AGGREGATIONS,
   CALCULATED_METRIC_FUNCTIONS,
   CALCULATED_METRIC_MAX_LENGTH,
@@ -70,4 +73,6 @@ export type {
   CalculatedMetricAdditivity,
   CalculatedMetricCheck,
   MetricExpressionCheck,
+  MetricTimeDimensionCandidate,
+  MetricTimeDimensionDefinition,
 } from './metric-expression.js';
