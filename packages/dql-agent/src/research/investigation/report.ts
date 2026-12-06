@@ -19,6 +19,11 @@ import { lastDayBefore } from './windows.js';
 export const MATERIAL_CHANGE_PCT = 2;
 /** For a share-like ratio, the same threshold in percentage points. */
 export const MATERIAL_CHANGE_POINTS = 1;
+/**
+ * The one sentence a why answer adds when its year-earlier period holds no rows (Snowflake test 1, B17). Without it
+ * the answer gave no year-earlier figure and did not say why. It is added only where that figure would have been.
+ */
+export const noYearEarlier = (period: string): string => `There is no data for ${period}, so the change is not compared with a year earlier.`;
 
 const numberOf = (value: ExactDecimal) => Number(formatDecimal(value));
 const capitalize = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
@@ -127,6 +132,8 @@ export function buildInvestigationReport(input: {
       : `${capitalize(label)} was steady in ${currentWindow.label}: ${format(headline.current!)} against ${format(headline.prior!)} in ${priorWindow.label}${percentWords(pct, true)}.`;
     if (yoyDelta && yearAgo !== undefined) {
       text += ` Compared with ${yearAgoWindow.label} (${format(yearAgo)}), it was ${yoyDelta.coefficient < 0n ? 'down' : 'up'} ${magnitude(yoyDelta)}${percentWords(yoyPct, false)}.`;
+    } else if (headline.yearAgoNoRows && yearAgoWindow.start !== priorWindow.start) {
+      text += ` ${noYearEarlier(yearAgoWindow.label)}`;
     }
     if (seasonality?.seasonal && seasonality.pct !== undefined && seasonality.yearAgoPct !== undefined) {
       text += ` The same change happened a year earlier: ${yearAgoPriorWindow.label} to ${yearAgoWindow.label} moved ${signedPercent(seasonality.yearAgoPct)}, against ${signedPercent(seasonality.pct)} now.`;

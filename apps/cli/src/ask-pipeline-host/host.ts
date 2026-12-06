@@ -96,7 +96,7 @@ import { parseTablePicks, tableIndexLines, tableIndexMessages, TABLE_INDEX_PICKS
 import { modelAnswerGroups, routeQuestionToAreas, type ModelRoute } from './model-routing.js';
 import { buildProjectVocabulary, buildVocabularySource, draftedMeaningRelations, embeddedManifestRelations, namedBlockNotServed, normalizeRelationName, warehouseFirstCatalog, type VocabularySourceInput } from './vocabulary-source.js';
 import { askedThingLine, groupingKeyLabels, keyLabelLine, keyLabels, unlistedAskedThings, unlistedThingFailure, unnamedGroupingKeys, unnamedKeyFailure, type EntityKey, type KeyLabel, type KeyReference, type UnlistedThing } from './key-labels.js';
-import { businessIdentifierLine, businessIdentifiers, modelingEntityTexts, certifiedJoinViolations, classifySqlJoins, ledgerJoins, markerTableLine, markerTables, modeledJoinPaths, modelingRelationshipEdges, modelingRelationshipTables, sharedParentShortcuts, type LedgerJoin } from './join-relationships.js';
+import { businessIdentifierLine, businessIdentifiers, modelingEntityTexts, certifiedJoinViolations, classifySqlJoins, ledgerJoins, markerTableLine, markerTables, modeledJoinPaths, modelingRelationshipEdges, modelingRelationshipTables, sharedParentShortcuts, type LedgerJoin, type ModelingRelationshipEdge } from './join-relationships.js';
 import { readEnv } from '@zlens/core';
 import { readValueProfile, renderColumnProfile } from '../value-profile.js';
 import { resultReviewEnabled } from '../result-review-setting.js';
@@ -1162,6 +1162,26 @@ export function mentionsName(text: string, name: string): boolean {
   return new RegExp(`(^|[^a-z0-9])${words.join('[\\s_-]+')}(e?s)?([^a-z0-9]|$)`).test(lower);
 }
 
+/**
+ * Where a table name occurs in some text, matched as `mentionsName` matches it: each occurrence as a start and an end
+ * in the text padded with one space each side. Used to let a longer table name win over a shorter one inside it.
+ */
+export function nameSpans(text: string, name: string): Array<[number, number]> {
+  const lower = ` ${text.toLowerCase()} `;
+  const plain = name.toLowerCase();
+  const spans: Array<[number, number]> = [];
+  if (!plain) return spans;
+  for (let at = lower.indexOf(` ${plain} `); at >= 0; at = lower.indexOf(` ${plain} `, at + 1)) spans.push([at + 1, at + 1 + plain.length]);
+  if (plain.replace(/[^a-z]/g, '').length < 4) return spans;
+  const words = plain.split(/[_\s]+/).filter(Boolean).map((word) => word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+  if (words.length === 0) return spans;
+  for (const match of lower.matchAll(new RegExp(`(^|[^a-z0-9])(${words.join('[\\s_-]+')}(?:e?s)?)(?=[^a-z0-9]|$)`, 'g'))) {
+    const start = match.index! + match[1]!.length;
+    spans.push([start, start + match[2]!.length]);
+  }
+  return spans;
+}
+
 const SKILL_WORD = /[a-z][a-z0-9]{2,}/g;
 const SKILL_STOPWORDS = new Set(['the', 'and', 'for', 'with', 'what', 'which', 'each', 'all', 'are', 'from', 'that', 'this', 'how', 'many', 'much', 'our', 'have', 'has', 'jaffle', 'main', 'dev']);
 
@@ -1837,6 +1857,11 @@ interface AskRunState {
   /** The tables the model chose from a routed area's index, once per question; `failed` when the call gave none. */
   areaPicks?: { picks: string[]; offered: number; failed?: string };
   checkRound: number;
+  /**
+   * A research program's reading (Research's runIntent: why, forecast, unusual, since when). When the user's own
+   * question names a table the reading reads, the draft reads only the reading's tables (Snowflake test 1, B17).
+   */
+  researchProgramReading?: boolean;
   steps: AskStoryStepV1[];
   onStep(step: AskStoryStepV1): void;
 }
@@ -2597,11 +2622,29 @@ export function createAskPipelineHost(deps: AskPipelineHostDeps): AskPipelineHos
         const relation = current.entries.find((item) => item.kind === 'relation' && [item.model ?? '', ...item.aliases, ...(item.physical?.binding?.aliases ?? [])].some((name) => name.toLowerCase() === tail || name.toLowerCase().endsWith(`.${tail}`)));
         return relation ? entryPhysicalRelation(relation) : undefined;
       };
+      // THE USER'S OWN QUESTION NAMES TABLES TOO (Snowflake test 1, B17 and B21). A research or series reading is
+      // drafted from the program's own words ("CANCELLED by month over all periods."), which name no table; the
+      // question the user asked ("... in Flights live ...") does. Plain Ask drafts from the user's question already.
+      const askedByUser = state.researchProgramReading ? ` ${request.question ?? ''} `.toLowerCase() : '';
+      const namesOfTable = (entry: VocabularyEntry) => [entry.name, entry.model ?? '', ...(entry.physical?.binding?.aliases ?? [])].filter(Boolean);
+      const namesTable = (text: string) => (entry: VocabularyEntry) => entry.kind === 'relation' && namesOfTable(entry).some((name) => mentionsName(text, name));
+      // THE LONGEST NAME WINS in the user's words: "Flights live" names FLIGHTS_LIVE, not FLIGHTS as well. Words a
+      // longer table name already matched do not also name a shorter one; "flights and flights live" names both.
+      const userNamed = (() => {
+        if (!askedByUser.trim()) return [] as string[];
+        const found = current.entries
+          .filter((entry) => entry.kind === 'relation')
+          .map((entry) => ({ relation: entryPhysicalRelation(entry), spans: namesOfTable(entry).flatMap((name) => nameSpans(askedByUser, name)) }))
+          .filter((item): item is { relation: string; spans: Array<[number, number]> } => Boolean(item.relation) && item.spans.length > 0);
+        const insideLonger = (span: [number, number], own: string) => found.some((other) => !sameTable(other.relation, own, 'shared')
+          && other.spans.some(([start, end]) => start <= span[0] && span[1] <= end && end - start > span[1] - span[0]));
+        return found.filter((item) => item.spans.some((span) => !insideLonger(span, item.relation))).map((item) => item.relation);
+      })();
       const text = ` ${question} ${intent?.reading ?? ''} `.toLowerCase();
-      const named = current.entries
-        .filter((entry) => entry.kind === 'relation' && [entry.name, entry.model ?? '', ...(entry.physical?.binding?.aliases ?? [])].some((name) => name && mentionsName(text, name)))
+      const named = [...current.entries
+        .filter(namesTable(text))
         .map((entry) => entryPhysicalRelation(entry))
-        .filter((relation): relation is string => Boolean(relation));
+        .filter((relation): relation is string => Boolean(relation)), ...userNamed];
       const mentioned = [...`${reason ?? ''} ${previous?.error ?? ''}`.matchAll(/\b(?:column|relation|dimension|metric|measure):[A-Za-z0-9_.$"]+/g)].map((match) => match[0]);
       // A FOLLOW-UP TO AN AI-DRAFTED ANSWER starts from the tables that statement read.
       const priorDraftRelations = prior?.drafted && prior.sql
@@ -2636,6 +2679,85 @@ export function createAskPipelineHost(deps: AskPipelineHostDeps): AskPipelineHos
         return found ? [...found.columns, ...(found.embeddedColumns ?? [])].map((column) => column.name) : [];
       };
       const readingRelations = [...new Set(refs.map(relationOf).filter((relation): relation is string => Boolean(relation)))];
+      // A RESEARCH READING ON A TABLE THE QUESTION NAMED READS ONLY THE READING'S TABLES (Snowflake test 1, B17).
+      // "Why did cancellations in Flights live change?" measured its headline on the Flight table, which holds the
+      // year before, while the rest of the answer read the view: one answer over two tables. When the user's own
+      // question names a table the reading's fields are on, the draft is shown only those tables, a statement that
+      // reads another is refused, and a period they hold no rows for has no data. A question that names no table,
+      // and every plain Ask question, chooses its tables as before.
+      const namedRead = readingRelations.filter((relation) => userNamed.some((named) => sameTable(named, relation, 'shared')));
+      const heldTo = namedRead.length > 0 ? readingRelations : undefined;
+      // A TABLE THAT NAMES THE KEYS of the held tables (airline names for airline codes) still labels the rows, as it
+      // does on every other answer: the table the names-not-keys code below adds for a key column of a held table.
+      // It may give the names and the column they join on; the figures, the dates and the filters come from the
+      // held tables, and a statement that does not read the table the question named is refused.
+      const namesLabels: KeyLabel[] = [];
+      // A TABLE BETWEEN two of the held tables, on a route the team modeled (order lines to orders to customers),
+      // stays allowed too, for the join only: the columns its modeled join uses.
+      const bridges: Array<{ relation: string; columns: string[] }> = [];
+      const isBound = (relation: string) => Boolean(heldTo?.some((held) => sameTable(held, relation, 'shared')));
+      const namesOf = (relation: string) => namesLabels.filter((item) => sameTable(item.labelRelation, relation, 'shared'));
+      const bridgeOf = (relation: string) => bridges.find((item) => sameTable(item.relation, relation, 'shared'));
+      const allowBridge = (between: string[], through: string[], edges: ModelingRelationshipEdge[]) => {
+        if (!between.every((end) => isBound(end))) return;
+        for (const relation of through) {
+          if (isBound(relation)) continue;
+          const columns = edges.flatMap((edge) => [
+            ...(sameTable(edge.fromRelation, relation, 'tail') ? edge.keys.map((key) => key.from) : []),
+            ...(sameTable(edge.toRelation, relation, 'tail') ? edge.keys.map((key) => key.to) : []),
+          ]);
+          const known = bridgeOf(relation);
+          if (known) known.columns = [...new Set([...known.columns, ...columns])];
+          else bridges.push({ relation, columns: [...new Set(columns)] });
+        }
+      };
+      const allowNames = (items: KeyLabel[]) => {
+        for (const item of items) {
+          if (!isBound(item.keyRelation) || isBound(item.labelRelation)) continue;
+          if (!namesLabels.some((known) => sameTable(known.labelRelation, item.labelRelation, 'shared') && known.labelKey === item.labelKey && known.label === item.label)) namesLabels.push(item);
+        }
+      };
+      const isHeld = (relation: string) => !heldTo || isBound(relation) || namesOf(relation).length > 0 || bridgeOf(relation) !== undefined;
+      const holdsNoRows = () => `a period ${heldTo!.length === 1 ? 'it holds' : 'they hold'} no rows for has no data`;
+      const heldOutside = (outside: string[]) => {
+        const names = [...new Set(namesLabels.map((item) => item.labelRelation))];
+        const between = bridges.map((item) => item.relation);
+        return `the drafted SQL reads ${outside.join(', ')}; the question named ${namedRead.join(', ')}, so this reading reads only ${heldTo!.join(', ')}${between.length ? `, and ${between.join(', ')} to join them` : ''}${names.length ? `, and ${names.join(', ')} for the names of its keys` : ''}, and ${holdsNoRows()}`;
+      };
+      // What a statement may read under the hold: every table it reads is held or names a held table's keys, it
+      // reads the table the question named, and from a names table it takes only the names and the join column.
+      const heldStatementProblem = (read: string[], columns?: Array<{ relation?: string; column: string }>): string | undefined => {
+        if (!heldTo) return undefined;
+        const outside = read.filter((relation) => !isHeld(relation));
+        if (outside.length > 0) return heldOutside(outside);
+        const unread = namedRead.filter((named) => !read.some((relation) => sameTable(relation, named, 'shared')));
+        if (unread.length > 0) return `the drafted SQL does not read ${unread.join(', ')}; the question named it, so this reading takes its figures, dates and filters from ${unread.join(', ')}, and ${holdsNoRows()}`;
+        const namesRead = read.filter((relation) => !isBound(relation));
+        if (!columns || namesRead.length === 0) return undefined;
+        const plain = (name: string) => name.replace(/["`[\]]/g, '').toLowerCase();
+        const holds = (relation: string, column: string) => knownColumns(relation).some((known) => plain(known) === plain(column));
+        const misused: Array<{ relation: string; column: string }> = [];
+        for (const item of columns) {
+          // A column whose table is not written is the held table's when that table has it.
+          const owner = item.relation
+            ? namesRead.find((relation) => sameTable(relation, item.relation, 'shared'))
+            : read.some((relation) => isBound(relation) && holds(relation, item.column)) ? undefined : namesRead.find((relation) => holds(relation, item.column));
+          if (!owner) continue;
+          const allowed = [...namesOf(owner).flatMap((label) => [label.labelKey, label.label]), ...(bridgeOf(owner)?.columns ?? [])].map(plain);
+          if (!allowed.includes(plain(item.column)) && !misused.some((known) => sameTable(known.relation, owner, 'shared') && plain(known.column) === plain(item.column))) misused.push({ relation: owner, column: item.column });
+        }
+        if (misused.length === 0) return undefined;
+        const owners = [...new Set(misused.map((item) => item.relation))];
+        const purposes = [
+          ...(owners.some((owner) => bridgeOf(owner)) ? [`to join ${heldTo.join(', ')}`] : []),
+          ...(owners.some((owner) => namesOf(owner).length > 0) ? [`for the names of the keys of ${heldTo.join(', ')}`] : []),
+        ];
+        return `the drafted SQL uses ${misused.map((item) => item.column).join(', ')} of ${owners.join(', ')}, which this reading reads only ${purposes.join(' and ')}; its figures, dates and filters come from ${heldTo.join(', ')}`;
+      };
+      if (heldTo) {
+        relations = [...heldTo];
+        hostStep({ phase: 'schema', title: `Read only ${heldTo.join(', ')}: the question named ${namedRead.join(', ')}`, state: 'done', detail: `this reading reads no other table, except one on a modeled route between its tables, for the join, and one that names its keys, for the names; ${holdsNoRows()}` });
+      }
       const reachesReading = (candidate: string) => joinsAnyRelation(candidate, readingRelations, sourceColumns);
       // Tables that share a key with the reading's tables come first; the rest
       // stay available. Whether a table is "right" is the AI's call, disclosed.
@@ -2670,8 +2792,8 @@ export function createAskPipelineHost(deps: AskPipelineHostDeps): AskPipelineHos
         columns: [...item.columns, ...(item.embeddedColumns ?? [])].map((column) => column.name),
       }));
       const briefChars = indexRelations.reduce((total, item) => total + item.name.length + 30 + item.columns.reduce((sum, column) => sum + column.length + 16, 0), 0);
-      let indexPicked = state.tableIndexPicks ?? [];
-      if (briefChars > WHOLE_SCHEMA_CHARS && !state.tableIndexPicks) {
+      let indexPicked = heldTo ? [] : state.tableIndexPicks ?? [];
+      if (!heldTo && briefChars > WHOLE_SCHEMA_CHARS && !state.tableIndexPicks) {
         const ranked = catalogPick(`${question} ${open} ${contextText}`, [], indexRelations.length);
         const lines = tableIndexLines(indexRelations, ranked);
         const offered = lines.map((line) => line.slice(2, line.indexOf(': ')));
@@ -2700,9 +2822,9 @@ export function createAskPipelineHost(deps: AskPipelineHostDeps): AskPipelineHos
           if (relations.length < TABLE_INDEX_PICKS && !relations.some((known) => physicalRelationIdentity(known) === physicalRelationIdentity(relation))) relations.push(relation);
         }
       }
-      const catalogPicked = indexPicked.length ? [] : catalogPick(`${question} ${open} ${contextText}`, relations, 3);
+      const catalogPicked = indexPicked.length || heldTo ? [] : catalogPick(`${question} ${open} ${contextText}`, relations, 3);
       for (const relation of catalogPicked) if (relations.length < 5) relations.push(relation);
-      if (relations.length < 4 && indexPicked.length === 0) {
+      if (relations.length < 4 && indexPicked.length === 0 && !heldTo) {
         try {
           // THE ENVELOPE HOLDS: drafted SQL chooses among the relations this
           // request admits, not every relation in the project.
@@ -2725,7 +2847,7 @@ export function createAskPipelineHost(deps: AskPipelineHostDeps): AskPipelineHos
       };
       const mapEdges = modelingRelationshipEdges(deps.getManifest().manifest);
       // A MARKER TABLE brings the table its values live on.
-      for (const item of markerTables(relations, mapEdges, sourceColumns)) {
+      for (const item of heldTo ? [] : markerTables(relations, mapEdges, sourceColumns)) {
         const base = relations.find((relation) => sameTable(relation, item.base, 'tail')) ?? admitted(item.base);
         if (base && !relations.some((relation) => physicalRelationIdentity(relation) === physicalRelationIdentity(base))) { relations.push(base); bridged.push(base); }
       }
@@ -2736,6 +2858,9 @@ export function createAskPipelineHost(deps: AskPipelineHostDeps): AskPipelineHos
           for (const path of paths) {
             const through = path.through.map(admitted);
             if (through.some((relation) => !relation)) continue;
+            // Held to the table the question named (B17): a route between two of the held tables, for the join only.
+            if (heldTo) allowBridge(path.between, through as string[], path.edges);
+            if (through.some((relation) => !isHeld(relation!))) continue;
             for (const relation of through as string[]) {
               if (!relations.some((known) => physicalRelationIdentity(known) === physicalRelationIdentity(relation))) { relations.push(relation); bridged.push(relation); }
             }
@@ -2820,6 +2945,8 @@ export function createAskPipelineHost(deps: AskPipelineHostDeps): AskPipelineHos
       await settleLabels(keyLabels(readingKeys, { edges: mapEdges, entities: entityKeys, relations: physicalTables, columnsOf: knownColumns, resolve: warehouseTable }));
       for (const item of labelsFor(readingKeys)) {
         const missing = [item.keyRelation, item.labelRelation].filter((relation) => !relations.some((known) => physicalRelationIdentity(known) === physicalRelationIdentity(relation)));
+        // Held to the table the question named (B17): only the names of its own keys.
+        if (heldTo) { if (!isBound(item.keyRelation)) continue; allowNames([item]); }
         if (missing.length === 0) continue;
         for (const relation of missing) { relations.push(relation); namingTables.push(relation); }
         keyLines.push(keyLabelLine(item));
@@ -2832,6 +2959,7 @@ export function createAskPipelineHost(deps: AskPipelineHostDeps): AskPipelineHos
       await settleLabels(askedNames().map((item) => item.label));
       for (const item of askedNames()) {
         const missing = [item.label.keyRelation, item.label.labelRelation].filter((relation) => !relations.some((known) => physicalRelationIdentity(known) === physicalRelationIdentity(relation)));
+        if (heldTo) { if (!isBound(item.label.keyRelation)) continue; allowNames([item.label]); }
         if (missing.length === 0) continue;
         for (const relation of missing) { relations.push(relation); namingTables.push(relation); }
         keyLines.push(askedThingLine(item));
@@ -2887,7 +3015,7 @@ export function createAskPipelineHost(deps: AskPipelineHostDeps): AskPipelineHos
         .filter((item) => { if (item.kind !== 'column') return false; const physical = entryPhysicalRelation(item); return physical !== undefined && physicalRelationIdentity(physical) === physicalRelationIdentity(relation); })
         .map((item) => [item.physical?.column ?? item.name.split('.').pop()!, item.dataType].filter(Boolean).join(' '));
       const briefCard = (relation: string): string => `- executable relation:${relation} [in brief]: ${(briefColumns.get(physicalRelationIdentity(relation)) ?? describedColumns(relation)).join(', ')}`;
-      if (warehouseKeys) {
+      if (warehouseKeys && !heldTo) {
         const described = current.entries
           .filter((item) => item.kind === 'relation' && entryPhysicalRelation(item) !== undefined && current.entries.some((column) => column.kind === 'column' && samePhysicalEntry(column, item)))
           .map((item) => entryPhysicalRelation(item)!);
@@ -2934,7 +3062,7 @@ export function createAskPipelineHost(deps: AskPipelineHostDeps): AskPipelineHos
       let routed: ModelRoute | undefined;
       // Tables outside the model the reading named, shown in brief beside a routed area (R3).
       const outsideBrief = new Set<string>();
-      if (!wholeSchema) {
+      if (!wholeSchema && !heldTo) {
         const builtManifest = deps.getManifest().manifest;
         // A dbt-bound table by the relation dbt builds; a warehouse-bound one
         // (hybrid or warehouse-first) by its own relation.
@@ -3061,8 +3189,11 @@ export function createAskPipelineHost(deps: AskPipelineHostDeps): AskPipelineHos
       // is left: the team said not to answer from its rows.
       const relationEntryOf = (relation: string) => current.entries.find((item) => item.kind === 'relation' && entryPhysicalRelation(item) !== undefined && physicalRelationIdentity(entryPhysicalRelation(item)!) === physicalRelationIdentity(relation));
       const askedText = question.toLowerCase();
-      const deprecatedLeftOut = relations.filter((relation) => relationEntryOf(relation)?.deprecated === true
-        && !askedText.includes(((tableName(relation) || relation)).replace(/["`\[\]]/g, '').toLowerCase()));
+      // Named by the question, or, for a research or series reading, by the user's own question (B17, B21).
+      const questionNames = (relation: string) => askedText.includes(((tableName(relation) || relation)).replace(/["`\[\]]/g, '').toLowerCase())
+        || userNamed.some((named) => sameTable(named, relation, 'shared'));
+      const deprecatedLeftOut = heldTo ? [] : relations.filter((relation) => relationEntryOf(relation)?.deprecated === true
+        && !questionNames(relation));
       if (deprecatedLeftOut.length > 0 && deprecatedLeftOut.length < relations.length) {
         relations = relations.filter((relation) => !deprecatedLeftOut.includes(relation));
       } else deprecatedLeftOut.length = 0;
@@ -3072,7 +3203,7 @@ export function createAskPipelineHost(deps: AskPipelineHostDeps): AskPipelineHos
       // preference, not a removal: a person confirms it by deprecating.
       const preferred: string[] = [];
       relations = relations.flatMap((relation) => {
-        if (askedText.includes(((tableName(relation) || relation)).replace(/["`\[\]]/g, '').toLowerCase())) return [relation];
+        if (heldTo || questionNames(relation)) return [relation];
         let target: string | undefined;
         let reason: string | undefined;
         for (let entry = relationEntryOf(relation), hops = 0; entry?.useInstead && hops < 3; hops += 1) {
@@ -3374,6 +3505,9 @@ export function createAskPipelineHost(deps: AskPipelineHostDeps): AskPipelineHos
         const sql = drafted ? await withStatedSeasons(await withSeasonYears(await withBothNameParts(priorMask ? priorMask.restoreText(drafted) : drafted))) : drafted;
         if (!sql) { dispatch.outcome = 'error'; return { error: 'the provider returned no SQL' }; }
         dispatch.outcome = 'sql';
+        // A reading held to the table the question named: a statement that names another table is refused (B17).
+        const namedOutside = heldTo ? relationsInSql(sql).filter((relation) => parsePhysicalIdentifier(relation).length >= 2 && !isHeld(relation)) : [];
+        if (namedOutside.length > 0) return { error: heldOutside(namedOutside) };
         const runtimeSchema = runtimeSchemaForVocabulary(current)
           .filter((table) => relations.some((relation) => physicalRelationIdentity(relation) === physicalRelationIdentity(table.relation)));
         const validation = validateSqlAgainstLocalContext(sql, view.pack, {
@@ -3395,8 +3529,12 @@ export function createAskPipelineHost(deps: AskPipelineHostDeps): AskPipelineHos
           const foreign = read.find((relation) => !inspectedRelationMatches(relation, runtimeSchema, dialect));
           if (foreign) return { error: `the drafted SQL reads ${foreign}, which this request did not inspect` };
           if (read.length === 0) return { error: 'the drafted SQL names no inspected relation' };
+          const unreadableHeld = heldStatementProblem(read);
+          if (unreadableHeld) return { error: unreadableHeld };
           return { sql, relations: read, proof: [`reads only the inspected physical bindings: ${read.join(', ')} (no SQL grammar could read this statement; relations proven by name)`], engine: dialect };
         }
+        const heldProblem = heldStatementProblem(validation.referencedRelations, validation.referencedColumns);
+        if (heldProblem) return { error: heldProblem };
         return { sql, relations: validation.referencedRelations, proof: [`validated against the inspected physical bindings: it reads ${validation.referencedRelations.join(', ') || 'admitted relations only'}`, ...validation.warnings.slice(0, 3)], engine: dialect };
       };
       // THE CHECKS BEFORE ANYTHING RUNS. Every value the question states and
@@ -3814,8 +3952,10 @@ export function createAskPipelineHost(deps: AskPipelineHostDeps): AskPipelineHos
         const thingOptions = { tables: [...relations, ...physicalTables], label: labelsFor, columnsOf: knownColumns };
         await settleLabels(unlistedAskedThings(sql, question, { ...thingOptions, label: (keys: KeyReference[]) => keyLabels(keys, options) }).map((item) => item.label));
         const grouped = groupingKeyLabels(sql, question, labelsFor, knownColumns);
-        const keys = unnamedGroupingKeys(sql, question, labelsFor, knownColumns);
-        const things = unlistedAskedThings(sql, question, thingOptions);
+        // Held to the table the question named (B17): the names of its own keys only, and those may be read.
+        const keys = unnamedGroupingKeys(sql, question, labelsFor, knownColumns).filter((item) => !heldTo || isBound(item.keyRelation));
+        const things = unlistedAskedThings(sql, question, thingOptions).filter((item) => !heldTo || isBound(item.label.keyRelation));
+        if (heldTo) allowNames([...keys, ...things.map((item) => item.label)]);
         const problems = [...things.map(unlistedThingFailure), ...keys.map(unnamedKeyFailure)];
         // Recorded when there is something to judge, and after a statement that failed it (the fix is seen to pass).
         const judgedBefore = state.hostChecks.some((check) => check.id === 'key_labels');
@@ -3826,7 +3966,7 @@ export function createAskPipelineHost(deps: AskPipelineHostDeps): AskPipelineHos
         return { keys, things, problems };
       };
       const includeRelations = async (wanted: string[]): Promise<void> => {
-        const fresh = [...new Set(wanted)].filter((relation) => !relations.some((known) => physicalRelationIdentity(known) === physicalRelationIdentity(relation)));
+        const fresh = [...new Set(wanted)].filter((relation) => isHeld(relation) && !relations.some((known) => physicalRelationIdentity(known) === physicalRelationIdentity(relation)));
         if (fresh.length === 0) return;
         const undescribed = fresh.filter((relation) => !current.entries.some((item) => item.kind === 'column' && (() => { const physical = entryPhysicalRelation(item); return physical !== undefined && physicalRelationIdentity(physical) === physicalRelationIdentity(relation); })()));
         if (undescribed.length > 0) {
@@ -4002,6 +4142,7 @@ export function createAskPipelineHost(deps: AskPipelineHostDeps): AskPipelineHos
         if (allowed) {
           for (const relation of view.source?.relations ?? []) {
             const name = relation.binding ? physicalRelationText(relation.binding) : [relation.schema, relation.name].filter(Boolean).join('.');
+            if (!isHeld(name)) continue;
             for (const column of [...relation.columns, ...(relation.embeddedColumns ?? [])]) {
               if (column.dataType && !/char|text|string|variant|array|json|object/i.test(column.dataType)) continue;
               if (!allowed(name, column.name)) continue;
@@ -4059,6 +4200,8 @@ export function createAskPipelineHost(deps: AskPipelineHostDeps): AskPipelineHos
         if (again) first = again;
       }
       if (!first || !('declined' in first)) return finalize(first);
+      // A reading held to the table the question named looks in no other table (B17).
+      if (heldTo) return { declined: `${first.declined.replace(/[.\s]+$/, '')} (Ask read only ${heldTo.join(', ')}: the question named ${namedRead.join(', ')})` };
       // THE WIDER LOOK: a decline over the tables first chosen is not a
       // decline over the project. Search every table for a column the missing
       // words name, add what is found, and draft once more.
@@ -4345,6 +4488,7 @@ export function createAskPipelineHost(deps: AskPipelineHostDeps): AskPipelineHos
       runIntent: async (intent, runOptions) => {
         const onStep = runOptions.onStep ?? (() => undefined);
         const state = newRunState(onStep);
+        if ((runOptions.origin ?? 'research_program') === 'research_program') state.researchProgramReading = true;
         const outcome = await runPipeline(state, {
           question: intent.reading, resolvedIntent: { intent, origin: runOptions.origin ?? 'research_program', ...(runOptions.fillGaps === false ? { fillGaps: false } : {}) },
           prior: undefined, priorExecuted: undefined, priorAnswerSummary: undefined, selection: undefined, memberSelection: undefined, conversation: undefined,

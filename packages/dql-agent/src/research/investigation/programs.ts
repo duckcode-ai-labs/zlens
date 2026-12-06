@@ -111,6 +111,11 @@ export interface HeadlineFigures {
   failure?: string;
   /** The run was stopped before every period was measured. */
   stopped?: boolean;
+  /**
+   * The year-earlier period holds no rows, so there is no year-earlier figure. The answer says so in one sentence
+   * instead of leaving the comparison out silently (Snowflake test 1, B17).
+   */
+  yearAgoNoRows?: boolean;
   series?: { columns: string[]; rows: Array<Record<string, unknown>>; columnsMeta?: ResultColumnMeta[] };
 }
 
@@ -126,6 +131,8 @@ export async function measureHeadline(run: InvestigationRun, frame: Investigatio
   const seen = new Set<WindowKey>();
   /** Periods that start before the first bucket with data: their figures are unknown. */
   const unknown = new Set<WindowKey>();
+  /** Periods with no rows: none in the series, all of it before the data starts, or none from their own query. */
+  const noRows = new Set<WindowKey>();
 
   const bucketed = WINDOW_KEYS.every((key) => bucketsIn(windows[key], grain));
   if (bucketed) {
@@ -157,6 +164,8 @@ export async function measureHeadline(run: InvestigationRun, frame: Investigatio
           .sort()[0];
         for (const key of WINDOW_KEYS) {
           const window = windows[key];
+          const rows = inWindow(window);
+          if (rows.length === 0 || (firstBucket !== undefined && window.end <= firstBucket)) noRows.add(key);
           // A period that starts before the first bucket with data is covered
           // in part or not at all: its figure is unknown, never the sum of the
           // part the data happens to hold.
@@ -168,7 +177,6 @@ export async function measureHeadline(run: InvestigationRun, frame: Investigatio
             }
             continue;
           }
-          const rows = inWindow(window);
           // The two compared periods are zero when the series has data but
           // not there; a year earlier with no rows is unknown.
           if (rows.length === 0 && (key === 'yearAgo' || key === 'yearAgoPrior' || metric.additivity !== 'additive')) continue;
@@ -209,6 +217,7 @@ export async function measureHeadline(run: InvestigationRun, frame: Investigatio
       const value = figureOf(metric, result.rows.rows, picked.columns);
       if (value !== undefined) { figures[key] = value; seen.add(key); }
     } else if (result.status === 'no_rows') {
+      noRows.add(key);
       if ((key === 'current' || key === 'prior') && metric.additivity === 'additive') { figures[key] = { coefficient: 0n, scale: 0 }; seen.add(key); }
     } else if (key === 'current' || key === 'prior') {
       figures.failure ??= result.message;
@@ -216,6 +225,7 @@ export async function measureHeadline(run: InvestigationRun, frame: Investigatio
   }
   if (figures.current === undefined && figures.prior === undefined && !figures.failure && !figures.stopped) figures.noData = true;
   if (figures.current !== undefined && figures.prior !== undefined && isZero(figures.current) && isZero(figures.prior) && metric.additivity === 'additive') figures.noData = true;
+  if (figures.yearAgo === undefined && noRows.has('yearAgo')) figures.yearAgoNoRows = true;
   return figures;
 }
 
@@ -247,7 +257,10 @@ async function measureHeadlineBySeason(run: InvestigationRun, frame: Investigati
   figures.series = { columns: result.rows.columns, rows: ordered, ...(result.rows.columnsMeta ? { columnsMeta: result.rows.columnsMeta } : {}) };
   for (const key of WINDOW_KEYS) {
     const rows = result.rows.rows.filter((row) => seasonOf(row) === Number(windows[key].start));
-    if (rows.length === 0) continue;
+    if (rows.length === 0) {
+      if (key === 'yearAgo') figures.yearAgoNoRows = true;
+      continue;
+    }
     const value = figureOf(metric, rows, picked.columns);
     if (value !== undefined) figures[key] = value;
   }

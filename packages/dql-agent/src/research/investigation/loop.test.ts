@@ -362,3 +362,43 @@ describe('an investigation of a change', () => {
     expect(clarify.kind).toBe('clarify');
   });
 });
+
+/**
+ * Snowflake test 1, B17: a why answer whose year-earlier period held no rows gave no year-earlier figure and did not
+ * say why. It now says so in one sentence, where the year-earlier figure would have been. An answer whose
+ * year-earlier period has rows reads word for word as before.
+ */
+describe('a year earlier with no rows (B17)', () => {
+  const FROM_2025 = DAYS.filter((row) => row.day >= '2025-01-01');
+  const WITHOUT_JULY_2024 = DAYS.filter((row) => !row.day.startsWith('2024-07'));
+  const JULY = 'Revenue fell 520.00 (17.3%) in July 2025 compared with June 2025: 2480.00 against 3000.00.';
+
+  it('a year earlier before the data starts: one sentence says there is no data for it', async () => {
+    const { report } = await investigate({ kind: 'question' }, scripted({ read: readingOutcome(reading()), data: FROM_2025 }));
+    expect(report.frame.windows.current.label).toBe('July 2025');
+    expect(report.headline.yearAgo).toBeUndefined();
+    expect(report.headline.text).toBe(`${JULY} There is no data for July 2024, so the change is not compared with a year earlier.`);
+    expectVerified(report);
+  });
+
+  it('a year earlier with no rows inside the data: the same sentence', async () => {
+    const { report } = await investigate({ kind: 'question' }, scripted({ read: readingOutcome(reading()), data: WITHOUT_JULY_2024 }));
+    expect(report.headline.yearAgo).toBeUndefined();
+    expect(report.headline.text).toBe(`${JULY} There is no data for July 2024, so the change is not compared with a year earlier.`);
+    expectVerified(report);
+  });
+
+  it('pin: a year earlier with rows reads word for word as before', async () => {
+    const { report } = await investigate({ kind: 'question' }, scripted({ read: readingOutcome(reading()) }));
+    expect(report.headline.text).toBe(`${JULY} Compared with July 2024 (3100.00), it was down 620.00 (20.0%).`);
+    expect(report.text).not.toContain('There is no data for');
+  });
+
+  it('pin: a year earlier with rows, and none in the period before it, reads as before', async () => {
+    // June 2025 against May 2025: June 2024 has rows; May 2024 is before the data starts.
+    const june = reading({ reading: 'Revenue in June 2025.', time: { ref: TIME, grain: 'month', window: { start: '2025-06-01', end: '2025-07-01' } } });
+    const { report } = await investigate(fromRun(june), scripted());
+    expect(report.headline.text).toBe('Revenue fell 100.00 (3.2%) in June 2025 compared with May 2025: 3000.00 against 3100.00. Compared with June 2024 (3000.00), it was up 0.00 (0.0%).');
+    expect(report.text).not.toContain('There is no data for');
+  });
+});

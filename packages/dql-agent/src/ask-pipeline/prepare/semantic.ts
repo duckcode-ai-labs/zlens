@@ -197,6 +197,11 @@ export function bindSemanticRequest(intent: AnalyticalIntentV1, vocabulary: Voca
       ? metrics[Number(intent.ordering.ref.slice('measure:'.length)) || 0]
       : orderEntry ? timeName(intent.ordering.ref, orderEntry) : semanticName({ kind: 'dimension', name: intent.ordering.ref, ref: intent.ordering.ref, aliases: [], roles: [] });
     if (name) orderBy = [{ name, direction: intent.ordering.direction }];
+  } else if (timeDimension && !intent.limit) {
+    // A READING BY PERIOD COMES BACK IN DATE ORDER (Snowflake test 1, B18). With no order and no limit the
+    // statement had no ORDER BY, so the periods came back in whatever order the warehouse returned them: in order
+    // on a laptop's SQLite, mixed on Snowflake. Ascending time is asked for; the rows are the same.
+    orderBy = [{ name: timeDimension.name, direction: 'asc' }];
   }
   return {
     request: {
@@ -336,9 +341,13 @@ export function bindSemanticExecutionProgram(
     };
     const bound = bindSemanticRequest(branchIntent, vocabulary, engine);
     if (!bound.request) return { refusal: bound.refusal };
+    // A branch carries the date order only when the reading asked for no order and no limit (B18); a ranked or
+    // limited comparison is ordered and cut once, after alignment, as before.
+    const request = { ...bound.request };
+    if (intent.ordering || intent.limit) delete request.orderBy;
     branches.push({
       id: `semantic-period-${ordinal += 1}`,
-      request: bound.request,
+      request,
       outputs: group.map((leaf) => ({ source: bound.request!.metrics[0]!, as: leaf.output })),
       // A metric carrying an authored prior-period offset is a comparison
       // branch by definition; its SQL still comes from MetricFlow.
