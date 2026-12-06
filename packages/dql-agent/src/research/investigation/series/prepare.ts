@@ -89,9 +89,13 @@ export function prepareSeries(input: SeriesInputV1): PreparedSeriesResult {
   if (known.length === 0) return fail(`the series has no values`);
 
   // Leading and trailing periods without a value are outside the series;
-  // the ones inside the span are gaps.
+  // the ones inside the span are gaps. With a known end, the span runs up to it:
+  // a complete period with no row just before the end is a gap too (B20).
   const first = known[0]!;
-  const last = known[known.length - 1]!;
+  const endDay = input.end ? parseDay(input.end) : undefined;
+  if (input.end && !endDay) return fail(`the end "${String(input.end)}" is not a date`);
+  const end = endDay ? formatDay(startOfGrain(endDay, grain)) : undefined;
+  const last = end && periodAfter(known[known.length - 1]!, grain, 1) < end ? periodAfter(end, grain, -1) : known[known.length - 1]!;
   const points: PreparedSeriesV1['points'] = [];
   const gaps: string[] = [];
   let cursor = first;

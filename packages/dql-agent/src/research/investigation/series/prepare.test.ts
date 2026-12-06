@@ -59,6 +59,20 @@ describe('a series as whole, equal periods', () => {
     expect(twelveMonths.ok === false && twelveMonths.refusal.message).toBe('12 months inside the series have no value (the first is January 2017)');
   });
 
+  it('B20: with a known end, a period with no row before it is a gap like any other; without one, the series ends at its last value', () => {
+    const months = Array.from({ length: 30 }, (_, index) => ({ period: new Date(Date.UTC(2020, index, 1)).toISOString().slice(0, 10), value: 1_000 }));
+    // Rows through June 2022; the history read ends before August 2022: July had no row.
+    const ended = prepareSeries({ grain: 'month', gaps: 'zero', end: '2022-08-01', points: months });
+    expect(ended.ok && ended.series.points.slice(-2)).toEqual([{ period: '2022-06-01', label: 'June 2022', value: 1_000 }, { period: '2022-07-01', label: 'July 2022', value: 0 }]);
+    expect(ended.ok && ended.checks[0]!.reason).toBe('31 months from January 2020 to July 2022; 1 with no rows counted as zero');
+    // A full season with no row before the end is no data.
+    const silent = prepareSeries({ grain: 'month', gaps: 'zero', end: '2023-07-01', points: months });
+    expect(silent.ok === false && silent.refusal.message).toBe('12 months inside the series have no value (the first is July 2022)');
+    // No end (an App tile, a notebook cell, a monitor): the series ends at its last value, as before.
+    const tile = prepareSeries({ grain: 'month', gaps: 'zero', points: months });
+    expect(tile.ok && tile.series.points.length).toBe(30);
+  });
+
   it('the floors are 12 points and 2 full seasons', () => {
     expect(historyFloor(12, 1, 'year').ok).toBe(true);
     expect(historyFloor(11, 1, 'year').ok).toBe(false);

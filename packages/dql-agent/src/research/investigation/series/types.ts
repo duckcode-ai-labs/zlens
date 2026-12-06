@@ -36,6 +36,13 @@ export interface SeriesInputV1 {
    * with no rows is unknown, never zero.
    */
   gaps?: 'refuse' | 'zero';
+  /**
+   * The first period after the history, when the caller read the history up to a known end: the periods after the
+   * last value and before it are inside the series, gaps like any other (B20). Without it the series ends at its last
+   * value. Ask and Research pass it for a metric that adds up; the series they read no longer has its empty periods
+   * added as zero rows.
+   */
+  end?: string;
   /** The metric's name, for the facts and the text. */
   label?: string;
 }

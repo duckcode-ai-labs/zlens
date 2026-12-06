@@ -188,6 +188,8 @@ export function completeSeriesEnd(observedThrough: string | undefined, grain: Gr
 interface MeasuredSeries {
   ok: true;
   points: SeriesPointViewV1[];
+  /** The first period after the history read. */
+  end: string;
   queryId?: string;
   tier?: string;
   aiSql: boolean;
@@ -342,7 +344,7 @@ async function measureSeries(run: InvestigationRun, core: InvestigationFrameCore
   if (first > 0) points.splice(0, first);
   if (!points.length || first < 0) return { ok: false, message: `The data holds no ${core.metric.label} before ${lastLabel}.`, queryId: result.id };
   const record = run.queries.find((query) => query.id === result.id);
-  return { ok: true, points, queryId: result.id, ...(record?.tier ? { tier: record.tier } : {}), aiSql: result.aiSql };
+  return { ok: true, points, end, queryId: result.id, ...(record?.tier ? { tier: record.tier } : {}), aiSql: result.aiSql };
 }
 
 /**
@@ -501,7 +503,9 @@ export async function runSeriesInvestigation(input: {
     const gaps = metric.additivity === 'additive' ? 'zero' as const : 'refuse' as const;
     // The engines get the periods as the query returned them, so their checks say how many had no row (B20). The
     // history shown is the series they read: a short run of periods with no row counted as zero, as before.
-    const seriesInput = { points: measured.points.map((point) => ({ period: point.period, value: point.value })), grain: attempt.grain, gaps, label: metric.label };
+    // For a metric that adds up, the series runs to the end of the history read: a complete period with no row just
+    // before it is a gap like any other, as it was when the pipeline added it as a zero row (B20).
+    const seriesInput = { points: measured.points.map((point) => ({ period: point.period, value: point.value })), grain: attempt.grain, gaps, ...(gaps === 'zero' ? { end: measured.end } : {}), label: metric.label };
     const prepared = gaps === 'zero' ? prepareSeries(seriesInput) : undefined;
     const read = prepared?.ok ? prepared.series.points : measured.points;
     step('analyze', `Measured ${read.length} ${attempt.grain}s of ${metric.label}`, 'done', { ms: Date.now() - started, programId: 'series', detail: `${read[0]!.label} to ${read[read.length - 1]!.label}` });
