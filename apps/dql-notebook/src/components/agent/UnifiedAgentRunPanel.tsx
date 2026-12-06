@@ -99,6 +99,7 @@ import { InvestigationReport } from './InvestigationReport';
 import { analysisOf, readerTimeZone, runAnalysisOf } from './analysis-line-view';
 import { ANALYSIS_FOLLOW_UP_QUESTIONS, analysisFollowUpsOf } from './analysis-follow-ups';
 import { ForecastRecipeActions } from './ForecastRecipeActions';
+import { STORED_ANSWER_CHANGED_EVENT, storedAnswerChangedRunId } from './stored-answer-event';
 import { explainInvestigation, investigationActiveLabel, investigationReportOf, isInvestigationReceipt } from './investigation-view';
 import type { AgentConversationDqlArtifact } from '../../llm/types';
 import { addAskResultFilter, askArtifactStateKey, askResultFilterCandidates } from '../../utils/ask-runtime-parameters';
@@ -127,6 +128,25 @@ export function resolveComposerRequestedMode(input: {
   // A dedicated Research surface starts selected, but can intentionally be
   // changed back to ordinary Ask by its visible mode control.
   return input.initialMode === 'research' ? 'ask' : input.initialMode;
+}
+
+/**
+ * Take the server's stored copy of answers this conversation already shows, in place: same items, same order, same
+ * keys. An approval or a signature made under an answer is kept on the stored answer (Snowflake test 1, B3).
+ * Returns the same array when nothing changed.
+ */
+export function withStoredAnswers(items: ThreadItem[], stored: readonly AgentRun[]): ThreadItem[] {
+  if (!stored.length) return items;
+  const byId = new Map(stored.map((run) => [run.id, run]));
+  let changed = false;
+  const next = items.map((item) => {
+    if (item.kind !== 'run') return item;
+    const run = byId.get(item.run.id);
+    if (!run || run === item.run) return item;
+    changed = true;
+    return { ...item, run };
+  });
+  return changed ? next : items;
 }
 
 /** Replace only the failed presentation; the immutable source remains in the run store. */
@@ -841,6 +861,32 @@ export function UnifiedAgentRunPanel({
       });
     return () => { cancelled = true; };
   }, [threadIdProp]);
+
+  // An approval or a signature made under one of these answers is kept on the stored answer (B3). Take the server's
+  // copy, so the saved chat holds it too and the next reload draws it at once.
+  const itemsRef = useRef(items);
+  itemsRef.current = items;
+  const storedAnswerRequestRef = useRef(0);
+  useEffect(() => {
+    const takeStoredAnswer = (event: Event) => {
+      const runId = storedAnswerChangedRunId(event);
+      const threadId = threadIdRef.current;
+      if (!runId || !threadId || !itemsRef.current.some((item) => item.kind === 'run' && item.run.id === runId)) return;
+      // Approve, then sign: only the copy fetched after the last change is taken, whichever answer arrives first.
+      const request = ++storedAnswerRequestRef.current;
+      api.getAgentThread(threadId)
+        .then(({ runs }) => {
+          if (request !== storedAnswerRequestRef.current) return;
+          const stored = runs.find((run) => run.id === runId);
+          if (stored) setItems((current) => withStoredAnswers(current, [stored]));
+        })
+        .catch(() => {
+          // The click's own result stays on screen; the next reload refreshes the answer from the server.
+        });
+    };
+    window.addEventListener(STORED_ANSWER_CHANGED_EVENT, takeStoredAnswer);
+    return () => window.removeEventListener(STORED_ANSWER_CHANGED_EVENT, takeStoredAnswer);
+  }, []);
 
   // The server deliberately keeps an accepted run alive when this view unmounts.
   // Reconnect by run id rather than rerunning the question, so switching tabs,

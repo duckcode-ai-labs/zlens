@@ -23,6 +23,7 @@ import {
   type InsertDqlPayload,
   type SqlNotebookDraftMeta,
   type ThreadItem,
+  withStoredAnswers,
 } from '../agent/UnifiedAgentRunPanel';
 import { isSnowflakeApp } from '../../snowflake-app/snowflake-app-mode';
 import { useAdvancedAnalytics } from '../agent/advanced-analytics-mode';
@@ -477,8 +478,15 @@ export function applyAskItemsCallback(input: {
 }): Conversation[] {
   if (input.items.length === 0 || !isAskConversationPanelCallbackCurrent(input)) return input.conversations;
   const existing = input.conversations.find((conversation) => conversation.id === input.callbackConversationId);
-  // A re-report on mount (resuming) carries the same length — don't reorder.
-  if (existing && existing.items.length >= input.items.length) return input.conversations;
+  // A re-report on mount (resuming) carries the same length — don't reorder. It can carry the server's copy of
+  // answers the saved chat holds (an approval or a signature kept on the stored answer, B3): take those in place,
+  // without moving the chat or changing when it was last used, so the next reload draws them at once.
+  if (existing && existing.items.length >= input.items.length) {
+    const items = withStoredAnswers(existing.items, input.items.flatMap((item) => (item.kind === 'run' ? [item.run] : [])));
+    return items === existing.items
+      ? input.conversations
+      : input.conversations.map((conversation) => (conversation === existing ? { ...conversation, items } : conversation));
+  }
   const now = input.now ?? new Date().toISOString();
   const conversation: Conversation = {
     id: input.callbackConversationId,

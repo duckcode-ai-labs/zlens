@@ -12,6 +12,7 @@ import type React from 'react';
 import { api } from '../../api/client';
 import type { Theme } from '../../themes/notebook-theme';
 import { bylineDate, type AnalysisView, type ForecastRecipeView } from './analysis-line-view';
+import { announceStoredAnswerChanged } from './stored-answer-event';
 
 const GRAIN_ADVERB: Record<string, string> = { day: 'daily', week: 'weekly', month: 'monthly', quarter: 'quarterly', year: 'yearly' };
 
@@ -26,7 +27,10 @@ export function ForecastRecipeActions({ analysis, runId, metricLabel, t }: {
   metricLabel: string;
   t: Theme;
 }): JSX.Element | null {
-  const [recipe, setRecipe] = useState<ForecastRecipeView | undefined>(analysis.forecastRecipe);
+  // What this view's own click returned. Until then the forecast's own recipe is shown, and it follows the answer:
+  // after a reload the page draws the saved chat, then refreshes the answer from the server (B3).
+  const [recipeNow, setRecipeNow] = useState<ForecastRecipeView | undefined>();
+  const recipe = recipeNow ?? analysis.forecastRecipe;
   const [approvedNow, setApprovedNow] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -38,8 +42,9 @@ export function ForecastRecipeActions({ analysis, runId, metricLabel, t }: {
     setError(null);
     try {
       const result = await api.approveForecastRecipe(runId);
-      setRecipe(result.recipe);
+      setRecipeNow(result.recipe);
       setApprovedNow(true);
+      announceStoredAnswerChanged(runId);
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : String(caught));
     } finally {
