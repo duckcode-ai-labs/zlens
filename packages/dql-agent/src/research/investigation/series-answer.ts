@@ -303,21 +303,42 @@ export function metricTableNote(input: { question: string | undefined; metric: P
   return `${label} is defined on ${definedOn}, not on ${names}, which the question names, so this reads ${definedOn}.`;
 }
 
-/** The metric by `grain` over its history up to `end` (exclusive), one query through the pipeline. */
-async function measureSeries(run: InvestigationRun, core: InvestigationFrameCore, grain: Grain, end: string): Promise<MeasuredSeries | { ok: false; message: string; queryId?: string; stopped?: boolean }> {
-  const endDay = parseDay(end)!;
-  const start = formatDay(addGrains(endDay, grain, -SERIES_HISTORY_SPAN[grain]));
-  const window = { start, end };
-  const lastLabel = windowLabel({ start: formatDay(addGrains(endDay, grain, -1)), end }, grain);
-  // A period with no row stays out of the result (the pipeline would add it as 0): the series decides what it is (B20).
-  const result = await runInvestigationQuery(run, {
-    purpose: 'headline', programId: 'series', allowAiSql: true, fillGaps: false,
-    label: `${core.metric.label} by ${grain} up to ${lastLabel}`,
-    intent: investigationIntent({ ...core, grain }, { reading: `${core.metric.label} by ${grain} up to ${lastLabel}.`, window, timeGrain: grain, groupBy: [timeBucket({ ...core, grain }, grain)], shape: 'trend' }),
-  });
+/** The words for one period of `grain` starting on `period`. */
+const periodWords = (period: string, grain: Grain) => windowLabel({ start: period, end: formatDay(addGrains(parseDay(period)!, grain, 1)) }, grain);
+
+/**
+ * The metric by `grain` over its history up to `end.known` (exclusive), one query through the pipeline. Without
+ * `end.known` (the freshness check could not read how far the data runs) the query reads every period, and the latest
+ * period in its result is left out as still filling in: the history ends where the data does, never at today's date
+ * (B21). Only when every period is more than one query returns is the history read up to `end.today`, as before.
+ * Every refusal says what the query found: "the data holds no …" only when it returned no row at all.
+ */
+async function measureSeries(run: InvestigationRun, core: InvestigationFrameCore, grain: Grain, end: { known?: string; today: string }): Promise<MeasuredSeries | { ok: false; message: string; queryId?: string; stopped?: boolean }> {
+  const span = SERIES_HISTORY_SPAN[grain];
+  const windowOf = (until: string) => ({ start: formatDay(addGrains(parseDay(until)!, grain, -span)), end: until });
+  const lastBefore = (until: string) => periodWords(formatDay(addGrains(parseDay(until)!, grain, -1)), grain);
+  const measure = (window: { start: string; end: string } | undefined) => {
+    const read = window ? `up to ${lastBefore(window.end)}` : 'over all periods';
+    // A period with no row stays out of the result (the pipeline would add it as 0): the series decides what it is (B20).
+    return runInvestigationQuery(run, {
+      purpose: 'headline', programId: 'series', allowAiSql: true, fillGaps: false,
+      label: `${core.metric.label} by ${grain} ${read}`,
+      intent: investigationIntent({ ...core, grain }, { reading: `${core.metric.label} by ${grain} ${read}.`, ...(window ? { window } : {}), timeGrain: grain, groupBy: [timeBucket({ ...core, grain }, grain)], shape: 'trend' }),
+    });
+  };
+  let asked = end.known ? windowOf(end.known) : undefined;
+  let result = await measure(asked);
+  if (!asked && result.status === 'answered' && result.rows.truncated) {
+    // Every period is more than one query returns, so where the data ends is not known: the span up to today.
+    asked = windowOf(end.today);
+    result = await measure(asked);
+  }
   if (result.status === 'stopped') return { ok: false, message: 'The run stopped before the history was measured.', stopped: true };
-  if (result.status === 'no_rows') return { ok: false, message: `The data holds no ${core.metric.label} before ${lastLabel}.`, queryId: result.id };
+  // Said only when the query returned no row at all: which periods were read, never "before" a date (B21).
+  const holdsNone = (queryId: string) => ({ ok: false as const, message: asked ? `The data holds no ${core.metric.label} from ${periodWords(asked.start, grain)} to ${lastBefore(asked.end)}.` : `The data holds no ${core.metric.label}.`, queryId });
+  if (result.status === 'no_rows') return holdsNone(result.id);
   if (result.status === 'unanswered') return { ok: false, message: result.message, queryId: result.id };
+  if (!result.rows.rows.length) return holdsNone(result.id);
   if (result.rows.truncated) return { ok: false, message: `The history of ${core.metric.label} has more ${grain}s than one query returns, so it was not read in full.`, queryId: result.id };
   const picked = core.metric.ref === core.timeRef ? countedOnTimeColumns(result.rows) : resultColumns(result.rows, { ...core, grain }, run.runtime.vocabulary(), { time: true });
   if (!picked.ok) return { ok: false, message: picked.reason, queryId: result.id };
@@ -328,23 +349,32 @@ async function measureSeries(run: InvestigationRun, core: InvestigationFrameCore
     const parsed = day ? parseDay(day) : undefined;
     if (!parsed) continue;
     const bucket = formatDay(startOfGrain(parsed, grain));
-    if (bucket < start || bucket >= end) continue;
     buckets.set(bucket, [...(buckets.get(bucket) ?? []), row]);
   }
-  const points = [...buckets.entries()]
-    .map(([period, rows]) => {
-      const value = figureOf(core.metric, rows, picked.columns);
-      return value === undefined ? undefined : { period, label: windowLabel({ start: period, end: formatDay(addGrains(parseDay(period)!, grain, 1)) }, grain), value: Number(formatDecimal(value)) };
+  const returned = [...buckets.keys()].sort();
+  if (!returned.length) return { ok: false, message: `The ${grain}s the query returned for ${core.metric.label} could not be read as dates, so its history was not measured.`, queryId: result.id };
+  // The history read: up to the known end, or up to the latest period returned, left out as still filling in.
+  const history = asked ?? windowOf(returned[returned.length - 1]!);
+  const inside = returned.filter((bucket) => bucket >= history.start && bucket < history.end);
+  if (!inside.length) {
+    // Rows came back, so the data does hold some: say where they are, not that there are none (B21).
+    const found = returned.length === 1 ? periodWords(returned[0]!, grain) : `${periodWords(returned[0]!, grain)} to ${periodWords(returned[returned.length - 1]!, grain)}`;
+    return { ok: false, message: `The ${core.metric.label} the query returned (${found}) is outside the history read here, ${periodWords(history.start, grain)} to ${lastBefore(history.end)}.`, queryId: result.id };
+  }
+  const points = inside
+    .map((period) => {
+      const value = figureOf(core.metric, buckets.get(period)!, picked.columns);
+      return value === undefined ? undefined : { period, label: periodWords(period, grain), value: Number(formatDecimal(value)) };
     })
-    .filter((point): point is SeriesPointViewV1 => Boolean(point) && Number.isFinite(point!.value))
-    .sort((left, right) => left.period.localeCompare(right.period));
+    .filter((point): point is SeriesPointViewV1 => Boolean(point) && Number.isFinite(point!.value));
+  if (!points.length) return { ok: false, message: `None of the ${grain}s the query returned for ${core.metric.label} has a value.`, queryId: result.id };
   // A semantic engine can return every bucket of the window, zero-filled: the history starts at the first bucket that
   // holds a value (as the headline reads it), never at the window's start.
   const first = points.findIndex((point) => point.value !== 0);
+  if (first < 0) return { ok: false, message: `${core.metric.label.charAt(0).toUpperCase()}${core.metric.label.slice(1)} is zero in every ${grain} from ${points[0]!.label} to ${points[points.length - 1]!.label}.`, queryId: result.id };
   if (first > 0) points.splice(0, first);
-  if (!points.length || first < 0) return { ok: false, message: `The data holds no ${core.metric.label} before ${lastLabel}.`, queryId: result.id };
   const record = run.queries.find((query) => query.id === result.id);
-  return { ok: true, points, end, queryId: result.id, ...(record?.tier ? { tier: record.tier } : {}), aiSql: result.aiSql };
+  return { ok: true, points, end: history.end, queryId: result.id, ...(record?.tier ? { tier: record.tier } : {}), aiSql: result.aiSql };
 }
 
 /**
@@ -489,7 +519,8 @@ export async function runSeriesInvestigation(input: {
   let seriesQueryId: string | undefined;
   for (const attempt of attempts) {
     const started = Date.now();
-    const end = completeSeriesEnd(fresh.observedThrough, attempt.grain, now);
+    // Where the freshness check read how far the data runs; otherwise the series finds it itself, never today (B21).
+    const end = { ...(fresh.observedThrough ? { known: completeSeriesEnd(fresh.observedThrough, attempt.grain, now) } : {}), today: completeSeriesEnd(undefined, attempt.grain, now) };
     const measured = await measureSeries(run, core, attempt.grain, end);
     seriesRecord.ms = (seriesRecord.ms ?? 0) + Date.now() - started;
     if (measured.queryId) { seriesRecord.queryIds.push(measured.queryId); seriesQueryId = measured.queryId; }
