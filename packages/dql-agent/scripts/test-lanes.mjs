@@ -296,7 +296,8 @@ const EXPECTED_TEST_FILES = 231;
 // 3229 with the forecast and "unusual" fixes from the internal Snowflake test: neither end of a range for a count below
 // zero, the observed value stated as measured, "Is this unusual?" on a range checks its last period, a count of rows
 // named as one (series/flights-cancellations.test.ts +8, series/unusual.test.ts +1, series-answer.test.ts +3).
-const EXPECTED_TESTS = 3229;
+// 3232 with no forecast right after a spike when the level wanders (series/flights-cancellations.test.ts +3).
+const EXPECTED_TESTS = 3232;
 // The heavy lane's share of EXPECTED_TESTS (catalog.test.ts 77 + project-state.test.ts 4), pinned so
 // a lane run on its own (CI runs the two lanes as separate steps) is audited as exactly as both together.
 // The ordinary lane's share is the difference: 3123.

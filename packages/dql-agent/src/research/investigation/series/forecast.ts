@@ -131,8 +131,8 @@ export function planForecast(input: ForecastInputV1): { ok: true; plan: Forecast
   let historyStart = 0;
   let startsAfterShift: ForecastPlanV1['startsAfterShift'];
   const search = findLevelShifts(series.values, seasonLength);
-  // The shift test assumes independent noise: when the level wanders, a shift it finds is not claimed, a run of
-  // recent periods away from last season is the wandering itself, and the answer says what could not be checked.
+  // The shift test assumes independent noise: when the level wanders, a shift it finds is not claimed, and the answer
+  // says what could not be checked. A run of the latest periods far from last season still refuses (below).
   // Wandering is judged on the history before the tail the shift test cannot see, so a change too recent to place
   // does not read as wandering.
   const tail = Math.max(SERIES_THRESHOLDS.shiftMinSegment, Math.ceil(SERIES_THRESHOLDS.shiftTrim * series.values.length));
@@ -170,7 +170,9 @@ export function planForecast(input: ForecastInputV1): { ok: true; plan: Forecast
   const points = series.points.slice(historyStart);
   // The shift test cannot place a shift in its trimmed tail: there, the latest periods in a row all missing "same
   // period last season" well beyond its past misses, on one side, mean the level moved too recently to forecast from.
-  const run = levelWandersNote ? undefined : recentRun(values, seasonLength, level);
+  // This holds when the level wanders too: right after a spike, a range measured on the quieter periods before it is
+  // as narrow as on a quiet day, and it misses.
+  const run = recentRun(values, seasonLength, level);
   if (run) {
     const tail = points.slice(-run.length);
     const reason = `the latest ${run.length} ${grainWords(grain, run.length)} (${tail[0]!.label} to ${tail[tail.length - 1]!.label}) all fell ${run.direction} the range that ${seasonLength > 1 ? 'the same period a season earlier' : 'the period before'} missed by in the past`;

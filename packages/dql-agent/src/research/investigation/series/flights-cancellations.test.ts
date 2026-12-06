@@ -128,3 +128,49 @@ describe('B9: an observed value is stated as measured, never rounded to its rang
     expect(result.text).toMatch(/^Refunds in 2022-12-09 was 548\.19, /);
   });
 });
+
+describe('B14: no forecast right after a spike, when the level wanders', () => {
+  const wanders = { id: 'level_shift', status: 'not_run', reason: expect.stringContaining('wanders') };
+
+  it('after 23 Dec (5,281 cancelled): refused with the recent-run sentence, not a range as narrow as on a quiet day', () => {
+    const result = forecastSeries(upTo('2022-12-23'));
+    // Before: "Cancelled flights in 2022-12-24: about 6,100 (most likely between 5,800 and 6,400, an 80% range)"; the
+    // next day had 3,232.
+    if (result.status !== 'refused') throw new Error(`${result.status}: ${result.status === 'answered' ? result.text : ''}`);
+    expect(result.reason).toBe('recent_level_shift');
+    expect(result.message).toBe(
+      'The latest 3 days of cancelled flights all fell above the range expected from the same period a season earlier, so the level may have moved too recently to measure or forecast from.',
+    );
+    // The level still wanders, and the answer still says so; the run of the latest days is what refuses.
+    expect(result.checks).toContainEqual(wanders);
+    expect(result.checks).toContainEqual({ id: 'level_shift', status: 'failed', reason: expect.stringMatching(/^the latest 3 days \(2022-12-21 to 2022-12-23\) all fell above /) });
+    // So do the storm days after it, while the run lasts.
+    for (const last of ['2022-12-24', '2022-12-25', '2022-12-26', '2022-12-27', '2022-12-28']) {
+      expect(forecastSeries(upTo(last))).toMatchObject({ status: 'refused', reason: 'recent_level_shift' });
+    }
+  });
+
+  it('after 22 Dec (two days above, not yet a run): still answers, exactly as before', () => {
+    const result = forecastSeries(upTo('2022-12-22'));
+    if (result.status !== 'answered') throw new Error(result.status);
+    expect(result.text).toBe(
+      'Cancelled flights in 2022-12-23: about 300 (most likely between 0 and 600, an 80% range). This repeats the same period last season. In 27 of the last 32 days tested, the actual value fell inside a range this wide. In the test, the same period last season missed by 104.9% on average. The level of cancelled flights wanders from one day to the next, so this could not check for one clear change in level.',
+    );
+    expect(result.labelLine).toBe('baseline_forecast');
+    expect(result.backtest).toMatchObject({ origins: 36, tested: 32, held: 27 });
+    expect(result.checks).toContainEqual(wanders);
+    expect(result.checks.some((check) => check.status === 'failed' && check.id === 'level_shift')).toBe(false);
+  });
+
+  it('a wandering series with no recent run still answers as before', () => {
+    const result = forecastSeries(upTo('2022-12-18'));
+    if (result.status !== 'answered') throw new Error(result.status);
+    expect(result.text).toBe(
+      'Cancelled flights in 2022-12-19: about 100 (most likely between 0 and 300, an 80% range). In 29 of the last 32 days tested, the actual value fell inside a range this wide. This method missed by 131.8% on average, against 143.2% for the same period last season. The level of cancelled flights wanders from one day to the next, so this could not check for one clear change in level.',
+    );
+    expect(result.labelLine).toBe('forecast_backtested');
+    expect(result.backtest).toMatchObject({ origins: 36, tested: 32, held: 29 });
+    expect(result.checks).toContainEqual(wanders);
+    expect(verifyAskNarration({ text: result.text, factSet: { factSetId: 'forecast', facts: result.facts } })).toEqual({ ok: true, failures: [], unverified: [] });
+  });
+});
