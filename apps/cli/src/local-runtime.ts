@@ -1036,7 +1036,7 @@ import { PersonScopedMap } from './host/person-scoped-map.js';
 import { withRunOwnership } from './host/run-ownership.js';
 import { answerFactsFromRun, answerSql, answerValuesFromRun } from './host/answer-facts.js';
 const HOST_ICONS = new Set(['inbox', 'requests', 'review', 'work', 'health', 'admin', 'people', 'git', 'link']);
-import { isViewerToken, mintViewerToken, readViewerToken, viewerDecision, viewerLinkBlockedReason, viewerPrincipal } from './host/viewer-links.js';
+import { VIEWER_LINK_REFUSED, isViewerToken, mintViewerToken, readViewerToken, viewerDecision, viewerLinkBlockedReason, viewerPrincipal } from './host/viewer-links.js';
 import { boundAgentSchemaColumns, mergeAgentSchemaCompleteness } from './ask-schema-context.js';
 import { readEnv } from '@zlens/core';
 import { useProjectDataFolder } from './project-data-folder.js';
@@ -6015,6 +6015,24 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
       stale: snapshot.stale,
       error: snapshot.error,
     };
+  };
+  /**
+   * The saved queries one App's pages run, as absolute paths, resolved as the page run resolves a tile's block: the
+   * only saved queries whose filter values a read-only link to that App may list.
+   */
+  const savedQueryFilesOfApp = (appId: string): Set<string> => {
+    const manifest = projectSnapshot().manifest;
+    const files = new Set<string>();
+    for (const appFile of findAppDocuments(projectRoot)) {
+      if (loadAppDocument(appFile).document?.id !== appId) continue;
+      for (const pageFile of findDashboardsForApp(dirname(appFile))) {
+        for (const item of loadDashboardDocument(pageFile).document?.layout.items ?? []) {
+          const block = resolveDashboardItemBlock(item, manifest);
+          if (block?.filePath) files.add(resolve(projectRoot, block.filePath));
+        }
+      }
+    }
+    return files;
   };
   const latestDbtPreparationJob = (): DbtPreparationJob | undefined => Array.from(onboardingJobs.values())
     .reverse()
@@ -29886,6 +29904,12 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
         const blockIdParam = url.searchParams.get('block');
         const blockPath = url.searchParams.get('path')
           ?? (blockIdParam ? resolveBlockPathById(projectRoot, blockIdParam) : null);
+        // A read-only link names one App: it lists the values of a saved query that App's pages run, and of no other.
+        if (viewerAppId && (!blockPath || !savedQueryFilesOfApp(viewerAppId).has(resolve(projectRoot, blockPath)))) {
+          res.writeHead(403, { 'Content-Type': 'application/json; charset=utf-8' });
+          res.end(serializeJSON({ error: VIEWER_LINK_REFUSED, code: 'PERMISSION_DENIED' }));
+          return;
+        }
         const column = (url.searchParams.get('column') ?? '').trim();
         const limit = Math.min(Math.max(Number(url.searchParams.get('limit') ?? 50) || 50, 1), 200);
         if (!blockPath || !column || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(column)) {
