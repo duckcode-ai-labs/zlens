@@ -256,7 +256,8 @@ export function planInvestigationFrame(input: { reading: AnalyticalIntentV1; voc
   if (!timeRef) {
     // No date field, but a season or a year: the periods are its values.
     const axis = periodAxisFor(vocabulary, reading, primary, metric.ref, comparison && base ? { comparison, base } : undefined);
-    if (!axis) return { status: 'not_investigable', reason: `Research compares periods, and no date field is known for ${metric.label}.` };
+    // A saved query is named as one: its name may be a question cut short, which reads as a sentence cut mid-word (B19).
+    if (!axis) return { status: 'not_investigable', reason: `Research compares periods, and no date field is known for ${vocabulary.get(metric.ref)?.kind === 'block' ? 'this saved query' : metric.label}.` };
     const keepOffAxis = (predicate: IntentPredicate) => predicate.on !== 'aggregate' && predicate.ref !== axis.ref;
     return {
       status: 'planned',

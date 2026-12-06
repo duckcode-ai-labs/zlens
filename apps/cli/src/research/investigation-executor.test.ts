@@ -381,3 +381,29 @@ describe('Snowflake re-test: a count of one column is named as the rows it count
     expect(JSON.stringify([result.answer, artifact?.title, (artifact?.payload as { result: unknown }).result])).not.toMatch(/flight.number/i);
   });
 });
+
+describe('B19: "Is this unusual?" on a certified saved query with no date field', () => {
+  it('refuses in a whole sentence that names it as a saved query, not by its name cut short', async () => {
+    // Snowflake re-test 1: the saved query's name was the question cut at 60 characters.
+    const name = 'What was revenue by month from December 2009 to November 201';
+    const withSavedQuery = buildVocabularyIndex({
+      blocks: [{
+        name, domain: 'global', certified: true,
+        contract: {
+          version: 1, name, outputs: ['month', 'revenue'], measures: [{ output: 'revenue', aggregate: 'sum' }],
+          groupBy: ['month'], staticScope: [], allowedFilters: [], parameters: [], entities: [], relations: ['retail.transactions'], structural: true,
+        },
+      }],
+    });
+    const source = { version: 1, kind: 'analytics', reading: 'Revenue by month from December 2009 to November 2011.', measures: [{ ref: `block:global.${name}` }], groupBy: [], display: [], filters: [], expectedShape: 'trend', unresolved: [], provenance: {} } as AnalyticalIntentV1;
+    const { host, calls } = fakeHost({ vocabulary: withSavedQuery });
+    const executor = createInvestigationExecutor({
+      host, advancedAnalytics: true,
+      loadRun: async () => storedRun({ route: 'certified_answer', trustState: 'certified', artifacts: [{ id: 'answer', kind: 'answer', title: 'Certified answer', trustState: 'certified', payload: { askIntentV1: source } }] }),
+    });
+    const result = await executor(run({ question: 'Is this unusual?', workspaceContext: { researchSource: { runId: 'run-source' } } }).context);
+    expect(result).toMatchObject({ status: 'blocked', answer: 'Research compares periods, and no date field is known for this saved query.' });
+    expect(result.answer).not.toContain('November 201');
+    expect(calls.intents).toEqual([]);
+  });
+});
