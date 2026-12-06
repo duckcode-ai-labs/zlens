@@ -409,7 +409,15 @@ export function explainAskRun(input: ExplainAskRunInput): RunExplanation | undef
       if (governedRounds.length === 0 && aiLaneActivity) {
         // On a "Not in this data" answer the AI looked and wrote no SQL; step 3 says so (V2, listing retake F9).
         const declined = str(aiRefusal?.code) === 'exploration_declined' && executedTier !== 'exploratory';
-        push({ id: 'governed', kind: 'semantic', title: 'Certified saved queries and semantic layer', outcome: 'skipped', reason: declined ? 'The question is not about a certified saved query or a semantic metric, so the AI looked for it in the tables.' : 'The question is not about a certified saved query or a semantic metric, so the AI wrote the SQL.' });
+        // A semantic metric read with a table column (a calculated metric whose date is not a semantic dimension) is
+        // about a semantic metric: the step names the column that sent it to the AI (B6).
+        const ref = (value: unknown) => str(rec(value)?.ref);
+        const metricRef = arr(intent?.measures).map(ref).find((item) => item?.startsWith('metric:'));
+        const columns = [...new Set([ref(intent?.time), ...arr(intent?.groupBy).map(ref), ...arr(intent?.filters).map(ref)].filter((item): item is string => Boolean(item?.startsWith('column:'))).map((item) => item.split('.').pop()!))];
+        const why = metricRef && columns.length
+          ? `The question uses the semantic metric ${plainRefs(metricRef)}, but ${columns.join(', ')} ${columns.length === 1 ? 'is a table column' : 'are table columns'}, not a semantic dimension`
+          : 'The question is not about a certified saved query or a semantic metric';
+        push({ id: 'governed', kind: 'semantic', title: 'Certified saved queries and semantic layer', outcome: 'skipped', reason: declined ? `${why}, so the AI looked for it in the tables.` : `${why}, so the AI wrote the SQL.` });
       }
       // A question that named a retired block was answered from its replacement.
       const retiredNotes = story

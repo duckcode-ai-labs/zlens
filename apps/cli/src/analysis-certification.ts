@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { certifiedSourceSha256 } from '@zlens/core';
-import { BREAKDOWN_COMPARISON, type InvestigationFrameV1, type InvestigationReportV1 } from '@zlens/agent';
+import { BREAKDOWN_COMPARISON, dayWords, type InvestigationFrameV1, type InvestigationReportV1 } from '@zlens/agent';
 import { dump as dumpYaml, load as loadYaml } from 'js-yaml';
 import { buildCertificationReceipt, type CertificationReceipt } from './certification-receipt.js';
 
@@ -287,11 +287,30 @@ export function signedFindingFor(projectRoot: string, frame: Pick<InvestigationF
   return { path, finding, changed: sourceSha256 !== findingFingerprint(unsigned) };
 }
 
-/** "3 Dec 2026", the way a byline reads. */
-export function bylineDate(iso: string): string {
-  const at = new Date(iso);
-  if (Number.isNaN(at.getTime())) return iso;
-  return at.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' });
+/**
+ * THE STORED ANSWER KEEPS WHAT A PERSON DID FROM IT (test 1, B3). An approval or a signature made from an answer is
+ * written into that answer's stored analysis too, so a reload shows it as the click did; before, the answer offered
+ * "Approve" and "Sign" again while History had both. Only the chosen artifact's `analysis` changes.
+ */
+export function withAnalysisFields<R extends { artifacts: Array<{ payload?: unknown }> }>(
+  run: R,
+  pick: (payload: Record<string, unknown>) => boolean,
+  fields: Record<string, unknown>,
+): R {
+  return {
+    ...run,
+    artifacts: run.artifacts.map((artifact) => {
+      const payload = artifact.payload as Record<string, unknown> | undefined;
+      const analysis = payload?.analysis;
+      if (!payload || !analysis || typeof analysis !== 'object' || !pick(payload)) return artifact;
+      return { ...artifact, payload: { ...payload, analysis: { ...(analysis as Record<string, unknown>), ...fields } } };
+    }),
+  };
+}
+
+/** "3 Dec 2026", the way a byline reads: on the reader's calendar when their zone is known, else the host's (B4). */
+export function bylineDate(iso: string, timeZone?: string): string {
+  return dayWords(iso, timeZone) ?? iso;
 }
 
 /**

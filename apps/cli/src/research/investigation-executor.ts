@@ -34,6 +34,8 @@ import {
   incompletePeriodAnswerText,
   matchesCertifiedAnswer,
   signedFindingLine,
+  dayWords,
+  readerTimeZone,
   renderAskNarrationBrief,
   runInvestigation,
   verifyAskNarration,
@@ -265,7 +267,18 @@ export function createInvestigationExecutor(deps: InvestigationExecutorDeps): Ag
 
     // Advanced analytics: an approved, unchanged recipe decides which dimensions the change is broken down by.
     const records = deps.advancedAnalytics ? deps.analysisRecords : undefined;
+    // The reader's zone, for the dates an answer writes ("approved the recipe on 5 Dec 2026"); the page sends it (B4).
+    const timeZone = readerTimeZone(request.workspaceContext?.timeZone);
     let recipeApplied = false;
+    const approvedRecipe = (metricRef: string) => {
+      const recipe = records?.recipeFor(metricRef);
+      return recipe?.state === 'certified' && recipe.dimensions.length ? recipe : undefined;
+    };
+    const applyRecipe = (recipe: BreakdownRecipeRefV1): string[] => {
+      if (!recipeApplied) onStep({ version: 1, phase: 'analyze', title: `Broke the change down by the approved recipe: ${recipe.dimensions.map((dimension) => dimension.label).join(', ')}`, state: 'done', at: Date.now() });
+      recipeApplied = true;
+      return recipe.dimensions.map((dimension) => dimension.ref);
+    };
     const runtime: InvestigationRuntime = {
         read: async (question) => { reading = await scope.read(question, { guidance: RESEARCH_READING_GUIDANCE }); return reading; },
         runIntent: (intent, { allowAiSql, fillGaps }) => {
@@ -277,15 +290,16 @@ export function createInvestigationExecutor(deps: InvestigationExecutorDeps): Ag
         remainingMs,
         onStep,
         compatibleDimensionRefs: (metricRef) => {
-          const recipe = records?.recipeFor(metricRef);
-          if (recipe?.state === 'certified' && recipe.dimensions.length) {
-            recipeApplied = true;
-            onStep({ version: 1, phase: 'analyze', title: `Broke the change down by the approved recipe: ${recipe.dimensions.map((dimension) => dimension.label).join(', ')}`, state: 'done', at: Date.now() });
-            return recipe.dimensions.map((dimension) => dimension.ref);
-          }
+          const recipe = approvedRecipe(metricRef);
+          if (recipe) return applyRecipe(recipe);
           // Advanced analytics: the dimensions Snowflake lists for an imported metric are the governed list.
           const listed = deps.advancedAnalytics ? snowflakeValidDimensionRefs(scope, metricRef) : undefined;
           return listed ?? compatibleDimensionRefs(scope, metricRef);
+        },
+        // The approved recipe on every lane: a metric read from the tables (AI-written SQL) uses it too (test 1, B5).
+        approvedDimensionRefs: (metricRef) => {
+          const recipe = approvedRecipe(metricRef);
+          return recipe ? applyRecipe(recipe) : undefined;
         },
         joinableRelations: (relations) => joinableRelations(modelingRelationshipEdges(scope.manifest()), relations),
         // An approved recipe is the choice: no model picks dimensions over it.
@@ -309,7 +323,7 @@ export function createInvestigationExecutor(deps: InvestigationExecutorDeps): Ag
       const frameIntent = source.kind === 'run' ? source.intent : reading?.kind === 'reading' ? reading.intent : undefined;
       const seriesReceipt = investigationRootReceipt({ scope, reading, outcome: seriesOutcome, steps, startedAt, ...(frameIntent ? { intent: frameIntent } : {}) });
       const seriesTelemetry = investigationTelemetry(seriesReceipt, seriesOutcome, scope, startedAt);
-      return seriesOutcomeResult({ runId, outcome: seriesOutcome, receipt: seriesReceipt, telemetry: seriesTelemetry, startedAt, routeReason: routeDecision?.reason, deps, now: deps.now?.() ?? new Date() });
+      return seriesOutcomeResult({ runId, outcome: seriesOutcome, receipt: seriesReceipt, telemetry: seriesTelemetry, startedAt, routeReason: routeDecision?.reason, deps, now: deps.now?.() ?? new Date(), ...(timeZone ? { timeZone } : {}) });
     }
 
     // Advanced analytics (wave 3): "what goes with churn" is answered by the pattern scan, labelled a pattern, never
@@ -384,7 +398,7 @@ export function createInvestigationExecutor(deps: InvestigationExecutorDeps): Ag
         }
       }
     }
-    return reportResult({ runId, report: outcome.report, receipt, telemetry, routeReason: routeDecision?.reason, advancedAnalytics: deps.advancedAnalytics === true, ...(records ? { records } : {}), ...(certifiedSource ? { certifiedSource } : {}) });
+    return reportResult({ runId, report: outcome.report, receipt, telemetry, routeReason: routeDecision?.reason, advancedAnalytics: deps.advancedAnalytics === true, ...(records ? { records } : {}), ...(certifiedSource ? { certifiedSource } : {}), ...(timeZone ? { timeZone } : {}) });
   };
 }
 
@@ -569,6 +583,8 @@ function reportResult(input: {
   advancedAnalytics?: boolean;
   records?: NonNullable<InvestigationExecutorDeps['analysisRecords']>;
   certifiedSource?: { name: string; column: string };
+  /** The reader's time zone, for the dates the answer writes. */
+  timeZone?: string;
 }): AgentRouteExecutorResult {
   const { runId, report, receipt, telemetry } = input;
   // Advanced analytics only: what the answer proves, from the report's own checks.
@@ -578,7 +594,7 @@ function reportResult(input: {
   let signed: SignedFindingStatusV1 | undefined;
   if (analysis && input.records) {
     const recipe = input.records.recipeFor(report.frame.metric.ref);
-    certifiedChecks = certifiedBreakdownChecks(report, analysis, recipe, input.certifiedSource);
+    certifiedChecks = certifiedBreakdownChecks(report, analysis, recipe, input.certifiedSource, { timeZone: input.timeZone });
     analysis.recipe = breakdownRecipeStatus(analysis, recipe);
     analysis.certifiedChecks = certifiedChecks.checks;
     if (certifiedChecks.certified) analysis.trust = 'certified';
@@ -602,11 +618,21 @@ function reportResult(input: {
   // The signed line is added after any AI wording was checked and kept: a model never writes or edits it.
   // Periods that cannot be compared as they are lead the answer, with no segments (advanced analytics only).
   const shown = analysis?.periodsIncomplete ? incompletePeriodAnswerText(report, analysis) : breakdownAnswerText(worded, analysis);
-  const answer = `${shown}${signed ? `\n\n${signedFindingLine(signed)}` : ''}`;
+  const answer = `${shown}${signed ? `\n\n${signedFindingLine(signed, input.timeZone)}` : ''}`;
   const metric = report.frame.metric.label;
   const caveat = (code: string) => report.caveats.find((entry) => entry.code === code);
   const governedQueries = report.queries.filter((query) => query.outcome === 'answered' && (query.tier === 'certified' || query.tier === 'semantic'));
   const grounded = report.frame.lane === 'governed' && governedQueries.length > 0;
+  // A semantic answer is From Metrics only when every join it took is a certified relationship. Ask says which join
+  // was not; the why answer said nothing, so an imported metric used exactly read as AI-generated for no reason (B6).
+  const joinCaveats = analysis && report.frame.lane === 'governed'
+    ? [...new Set(governedQueries.filter((query) => query.trust === 'review_required').map((query) => query.trustCaveat ?? 'a join it takes is not a certified relationship'))]
+    : [];
+  // A semantic metric read with a table column (its date, a grouping) is answered with SQL the AI wrote; it still has
+  // a governed definition (B6, a calculated metric whose date is not a semantic dimension).
+  const semanticMetricOnColumns = report.frame.lane === 'ai' && report.frame.metric.ref.startsWith('metric:');
+  const columnField = [report.frame.timeRef, ...report.frame.baseFilters.map((filter) => filter.ref)].find((ref) => ref?.startsWith('column:'));
+  const columnWords = columnField ? columnField.split('.').pop()! : undefined;
   const coverageNote = caveat('coverage_gap') ?? caveat('partial_period');
   const { level, reasons } = report.confidence;
   const evaluations: AgentRunEvaluation[] = [
@@ -615,8 +641,10 @@ function reportResult(input: {
       id: 'catalog-grounding', label: 'Catalog grounding', passed: grounded, severity: grounded ? 'info' : 'warning',
       message: grounded
         ? `${capitalize(metric)} is governed; ${governedQueries.length} of the investigation's queries ran on governed definitions.`
+        : semanticMetricOnColumns ? `${capitalize(metric)} is a semantic metric, but ${columnWords ? `${columnWords} is a table column` : 'a field this question uses is a table column'}, not a semantic dimension, so its figures come from SQL the AI wrote.`
         : report.frame.lane === 'ai' ? `${capitalize(metric)} has no governed definition, so its figures come from SQL the AI wrote.` : 'No query of the investigation ran on a governed definition.',
     },
+    ...(joinCaveats.length ? [{ id: 'investigation-governed-joins', label: 'From Metrics label', passed: false, severity: 'warning' as const, message: `Computed from governed definitions, but labelled for review: ${joinCaveats.join(' ')}` }] : []),
     {
       id: 'result-executed', label: 'Executed against data', passed: report.status === 'answered', severity: report.status === 'answered' ? 'info' : 'warning',
       message: report.status === 'answered'
@@ -699,10 +727,8 @@ function reportResult(input: {
 const GRAIN_ADVERB: Record<string, string> = { day: 'daily', week: 'weekly', month: 'monthly', quarter: 'quarterly', year: 'yearly' };
 
 /** "3 Dec 2026", the way a byline reads. */
-const bylineDay = (iso: string | undefined) => {
-  const at = iso ? new Date(iso) : undefined;
-  return at && !Number.isNaN(at.getTime()) ? at.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' }) : iso ?? '';
-};
+/** The day on the reader's calendar (test 1, B4), as the breakdown's lines write it. */
+const bylineDay = (iso: string | undefined, timeZone?: string) => dayWords(iso, timeZone) ?? iso ?? '';
 
 /** An approved forecast recipe against the forecast just given: approved as it stands, or what changed. */
 export function forecastRecipeStatus(recipe: ApprovedForecastRecipe, analysis: SeriesAnswerV1): ForecastRecipeStatusV1 | undefined {
@@ -726,11 +752,11 @@ export function forecastRecipeStatus(recipe: ApprovedForecastRecipe, analysis: S
 }
 
 /** The recipe's line on the answer. A person's approval of the recipe never changes the forecast's label. */
-export function forecastRecipeLine(status: ForecastRecipeStatusV1, analysis: SeriesAnswerV1): string {
+export function forecastRecipeLine(status: ForecastRecipeStatusV1, analysis: SeriesAnswerV1, timeZone?: string): string {
   const who = status.byName ?? status.by ?? 'a person';
   const what = `${GRAIN_ADVERB[status.grain] ?? status.grain}, ${status.horizon} ahead, ${status.methodLabel ?? status.method}`;
-  if (status.state === 'approved') return `Forecast recipe approved by ${who}, ${bylineDay(status.at)} (${what}).`;
-  return `Changed since approved: ${who} approved this forecast recipe on ${bylineDay(status.at)} (${what}), but ${status.changed}.${analysis.line ? '' : ''}`;
+  if (status.state === 'approved') return `Forecast recipe approved by ${who}, ${bylineDay(status.at, timeZone)} (${what}).`;
+  return `Changed since approved: ${who} approved this forecast recipe on ${bylineDay(status.at, timeZone)} (${what}), but ${status.changed}.${analysis.line ? '' : ''}`;
 }
 
 /** The recent history and the forecast (or the period checked), as a small table every reader can render. */
@@ -789,6 +815,8 @@ export function seriesOutcomeResult(input: {
   routeReason?: string;
   deps: Pick<InvestigationExecutorDeps, 'analysisRecords' | 'forecastLedger'>;
   now: Date;
+  /** The reader's time zone, for the dates the answer writes. */
+  timeZone?: string;
 }): AgentRouteExecutorResult {
   const { runId, outcome, receipt, telemetry } = input;
   if (outcome.kind === 'reading_ended') return { ...toExecutorResult(runId, outcome.outcome, input.startedAt), askPipelineReceipt: receipt };
@@ -826,7 +854,7 @@ export function seriesOutcomeResult(input: {
     if (track) analysis.trackRecord = track;
     const approved = input.deps.analysisRecords?.forecastRecipeFor?.(analysis.metric.ref);
     const status = approved ? forecastRecipeStatus(approved, analysis) : undefined;
-    if (status) { analysis.recipe = status; recipeLine = forecastRecipeLine(status, analysis); }
+    if (status) { analysis.recipe = status; recipeLine = forecastRecipeLine(status, analysis, input.timeZone); }
     try { input.deps.forecastLedger?.record(forecastLedgerEntries(analysis, { runId, issuedAt: input.now.toISOString() })); } catch { /* the answer stands without its ledger line */ }
   }
   const answer = seriesAnswerText(analysis, recipeLine ? { recipeLine } : {});

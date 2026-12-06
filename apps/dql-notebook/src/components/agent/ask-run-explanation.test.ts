@@ -342,3 +342,23 @@ describe('config keys never reach a business reader (V11 tester)', () => {
     expect(answered?.steps.find((step) => step.kind === 'checks')?.reason).toBe('Both checks passed.');
   });
 });
+
+describe('a semantic metric read by a table column (Snowflake test 1, B6)', () => {
+  it('the governed step names the column that sent it to the AI, never "not about a semantic metric"', () => {
+    const receipt = base({
+      ...aiAnswer,
+      reading: 'Revenue by month in 2011.',
+      intent: {
+        kind: 'analytics', reading: 'Revenue by month in 2011.', unresolved: [],
+        measures: [{ ref: 'metric:revenue' }],
+        time: { ref: 'column:retail.online_retail.INVOICE_DATE', grain: 'month' },
+        groupBy: [{ ref: 'column:retail.online_retail.INVOICE_DATE', role: 'time', grain: 'month' }],
+        filters: [],
+      },
+    });
+    const explanation = explainAskRun({ receipt, payload: { kind: 'uncertified' }, status: 'completed' })!;
+    expect(explanation.steps.find((step) => step.id === 'governed')!.reason)
+      .toBe('The question uses the semantic metric revenue, but INVOICE_DATE is a table column, not a semantic dimension, so the AI wrote the SQL.');
+  });
+});
+

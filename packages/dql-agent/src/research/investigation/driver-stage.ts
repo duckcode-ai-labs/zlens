@@ -97,11 +97,14 @@ export async function investigateDrivers(run: InvestigationRun, frame: Investiga
   let reached: string[] = [];
   if (headlineRelations.length) { try { reached = runtime.joinableRelations?.(headlineRelations) ?? []; } catch { reached = []; } }
   const relations = [...headlineRelations, ...reached];
+  // An approved recipe decides the dimensions on every lane; without one, the semantic layer's list or the tables.
+  let approvedRefs: string[] | undefined;
+  try { approvedRefs = runtime.approvedDimensionRefs?.(frame.metric.ref); } catch { approvedRefs = undefined; }
   let compatibleRefs: string[] | undefined;
-  try { compatibleRefs = runtime.compatibleDimensionRefs?.(frame.metric.ratio?.numeratorRef ?? frame.metric.ref); } catch { compatibleRefs = undefined; }
+  if (!approvedRefs) { try { compatibleRefs = runtime.compatibleDimensionRefs?.(frame.metric.ratio?.numeratorRef ?? frame.metric.ref); } catch { compatibleRefs = undefined; } }
   const cap = dimensionCap(frame, runtime.remainingMs());
   const advanced = runtime.advancedAnalytics === true;
-  const ranked = candidateDimensions({ vocabulary, frame, question: run.question, ...(compatibleRefs ? { compatibleRefs } : {}), ...(relations.length ? { relations } : {}), cap, ...(advanced ? { codesAsCategories: true } : {}) });
+  const ranked = candidateDimensions({ vocabulary, frame, question: run.question, ...(approvedRefs ? { approvedRefs } : {}), ...(compatibleRefs ? { compatibleRefs } : {}), ...(relations.length ? { relations } : {}), cap, ...(advanced ? { codesAsCategories: true } : {}) });
   const everyone = [...ranked.candidates, ...ranked.overCap];
   const findings: DriverFindingsV1 = { analysed: [], drilled: [], notInvestigated: [], excluded: ranked.excluded, candidates: everyone.length, selection: 'ranked', aiSql: false };
   if (everyone.length === 0) return findings;

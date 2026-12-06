@@ -4,7 +4,7 @@ export { planInvestigationFrame, investigationWindowsFor, frameNeedsFreshness as
 export { buildInvestigationReport, MATERIAL_CHANGE_PCT as INVESTIGATION_MATERIAL_CHANGE_PCT } from './report.js';
 export {
   breakdownAnswer, breakdownAnswerText, breakdownAddsUpExactly, breakdownFiguresGoverned,
-  breakdownPeriodTotals, certifiedBreakdownChecks, matchesCertifiedAnswer, incompletePeriodAnswerText, breakdownRecipeStatus, signedFindingLine,
+  breakdownPeriodTotals, certifiedBreakdownChecks, matchesCertifiedAnswer, incompletePeriodAnswerText, breakdownRecipeStatus, signedFindingLine, dayWords, readerTimeZone,
   EXACT_BREAKDOWN_LINE, EXACT_RESIDUAL_FRACTION, SPREAD_OUT_SENTENCE, BREAKDOWN_COMPARISON,
   type BreakdownAnswerV1, type BreakdownCheckV1, type BreakdownCheckId,
   type BreakdownRecipeRefV1, type BreakdownRecipeStatusV1, type SignedFindingStatusV1,

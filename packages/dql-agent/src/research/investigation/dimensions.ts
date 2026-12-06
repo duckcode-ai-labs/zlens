@@ -58,6 +58,11 @@ export function candidateDimensions(input: {
   question: string;
   /** Dimension refs the semantic layer says the metric can be grouped by. */
   compatibleRefs?: string[];
+  /**
+   * The dimensions of an approved breakdown recipe: on any lane they are the pool, columns or dimensions alike. Before,
+   * a metric read from the tables pooled every column of its tables and the recipe was never used (test 1, B5).
+   */
+  approvedRefs?: string[];
   /** The relations the headline's figures were read from (for a metric read from the tables). */
   relations?: string[];
   cap: number;
@@ -84,7 +89,12 @@ export function candidateDimensions(input: {
 
   type Pooled = { entry: VocabularyEntry; source: CandidateDimensionV1['source'] };
   let pool: Pooled[];
-  if (columns) {
+  if (input.approvedRefs) {
+    pool = input.approvedRefs
+      .map((ref) => vocabulary.get(ref))
+      .filter((entry): entry is VocabularyEntry => Boolean(entry && (entry.kind === 'dimension' || entry.kind === 'column')))
+      .map((entry) => ({ entry, source: entry.kind === 'column' ? 'relation_columns' : 'semantic_layer' }));
+  } else if (columns) {
     const relations = input.relations?.length ? input.relations : metric?.physical?.relation ? [metric.physical.relation] : [];
     pool = vocabulary.entries
       .filter((entry) => entry.kind === 'column' && entry.physical?.relation && relations.some((relation) => samePhysicalRelation(entry.physical!.relation, relation)))

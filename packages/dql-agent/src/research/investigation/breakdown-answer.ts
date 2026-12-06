@@ -98,6 +98,11 @@ export interface BreakdownRecipeStatusV1 {
   by?: string;
   byName?: string;
   at?: string;
+  /**
+   * The recipe was approved from this answer. The stored answer keeps the approval, so a reload shows what the click
+   * showed (test 1, B3); its own breakdown may name more dimensions than the recipe kept.
+   */
+  approvedHere?: true;
 }
 
 export interface SignedFindingStatusV1 {
@@ -306,10 +311,22 @@ export function breakdownPeriodTotals(report: InvestigationReportV1, entry: Pick
   return { current, prior };
 }
 
-const dayWords = (iso: string | undefined) => {
+/** A time zone the reader's page named ("America/Chicago"), when it is a real one; anything else is no zone. */
+export function readerTimeZone(value: unknown): string | undefined {
+  if (typeof value !== 'string' || !value.trim() || value.length > 64) return undefined;
+  try { return new Intl.DateTimeFormat('en-GB', { timeZone: value.trim() }).resolvedOptions().timeZone; } catch { return undefined; }
+}
+
+/**
+ * "5 Dec 2026" on the reader's calendar: in their zone when the request named it, else in the host's own. UTC put an
+ * approval made at 18:03 on 5 Dec in Chicago on 6 Dec (test 1, B4).
+ */
+export function dayWords(iso: string | undefined, timeZone?: string): string | undefined {
   const at = iso ? new Date(iso) : undefined;
-  return at && !Number.isNaN(at.getTime()) ? at.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' }) : undefined;
-};
+  if (!at || Number.isNaN(at.getTime())) return undefined;
+  const zone = readerTimeZone(timeZone);
+  return at.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', ...(zone ? { timeZone: zone } : {}) });
+}
 
 /**
  * WHEN A BREAKDOWN MAY SAY CERTIFIED (decision D3): all three, each checked
@@ -349,7 +366,7 @@ export function matchesCertifiedAnswer(report: InvestigationReportV1, certified:
   return undefined;
 }
 
-export function certifiedBreakdownChecks(report: InvestigationReportV1, analysis: BreakdownAnswerV1, recipe: BreakdownRecipeRefV1 | undefined, certifiedSource?: { name: string; column: string }): { certified: boolean; checks: CertifiedBreakdownCheckV1[] } {
+export function certifiedBreakdownChecks(report: InvestigationReportV1, analysis: BreakdownAnswerV1, recipe: BreakdownRecipeRefV1 | undefined, certifiedSource?: { name: string; column: string }, options: { timeZone?: string } = {}): { certified: boolean; checks: CertifiedBreakdownCheckV1[] } {
   const metric = report.frame.metric.label;
   const Metric = `${metric.charAt(0).toUpperCase()}${metric.slice(1)}`;
   const headlines = report.queries.filter((query) => query.purpose === 'headline' && query.outcome === 'answered');
@@ -390,7 +407,7 @@ export function certifiedBreakdownChecks(report: InvestigationReportV1, analysis
   checks.push({
     id: 'recipe_approved', passed: approved,
     text: approved
-      ? `${by ?? 'A named person'} approved the recipe${dayWords(recipe!.certifiedAt) ? ` on ${dayWords(recipe!.certifiedAt)}` : ''}: ${metric} by ${recipe!.dimensions.map((dimension) => dimension.label).join(', ')}, compared with the period before and a year earlier.`
+      ? `${by ?? 'A named person'} approved the recipe${dayWords(recipe!.certifiedAt, options.timeZone) ? ` on ${dayWords(recipe!.certifiedAt, options.timeZone)}` : ''}: ${metric} by ${recipe!.dimensions.map((dimension) => dimension.label).join(', ')}, compared with the period before and a year earlier.`
       : !recipe || !sameRecipe ? `No one has approved a breakdown recipe for ${metric} yet.`
       : recipe.state !== 'certified' ? `The approved recipe for ${metric} was changed after it was approved.`
       : 'This breakdown used a dimension the approved recipe does not name.',
@@ -415,9 +432,9 @@ export function breakdownRecipeStatus(analysis: BreakdownAnswerV1, recipe: Break
  * by <name>, <date>." without a reason. The reason is the signer's own words,
  * quoted exactly; a model never writes or edits it.
  */
-export function signedFindingLine(signed: SignedFindingStatusV1): string {
+export function signedFindingLine(signed: SignedFindingStatusV1, timeZone?: string): string {
   const name = signed.byName ?? signed.by;
-  const when = dayWords(signed.at) ?? signed.at;
+  const when = dayWords(signed.at, timeZone) ?? signed.at;
   const line = signed.reason ? `Reason added by ${name}, ${when}: “${signed.reason}”` : `Signed by ${name}, ${when}.`;
   return signed.figuresMatch ? line : `${line} The figures have changed since it was signed.`;
 }

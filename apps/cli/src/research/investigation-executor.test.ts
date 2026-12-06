@@ -11,7 +11,7 @@ import {
   type PipelineReceipt,
 } from '@zlens/agent';
 import { toExecutorResult, type AskPipelineHost, type AskRequestScope } from '../ask-pipeline-host/host.js';
-import { compatibleDimensionRefs, createInvestigationExecutor, investigationSourceIntent } from './investigation-executor.js';
+import { compatibleDimensionRefs, createInvestigationExecutor, forecastRecipeLine, investigationSourceIntent } from './investigation-executor.js';
 
 const TIME = 'dimension:orders.ordered_at';
 const REVENUE = 'metric:orders.revenue';
@@ -62,12 +62,12 @@ const august = {
   time: { ref: TIME, grain: 'month', window: { start: '2025-08-01', end: '2025-09-01' } },
 } as AnalyticalIntentV1;
 
-function fakeHost(options: { read?: PipelineOutcome; blocked?: AgentRouteExecutorResult; dispatch?: (purpose: string, messages: Array<{ role: string; content: string }>) => Promise<string> } = {}) {
+function fakeHost(options: { read?: PipelineOutcome; blocked?: AgentRouteExecutorResult; dispatch?: (purpose: string, messages: Array<{ role: string; content: string }>) => Promise<string>; answer?: (intent: AnalyticalIntentV1) => PipelineOutcome; vocabulary?: typeof vocabulary } = {}) {
   const calls = { reads: 0, intents: [] as AnalyticalIntentV1[], readOptions: [] as unknown[], dispatches: [] as Array<{ purpose: string; messages: Array<{ role: string; content: string }> }> };
   const scope = {
     route: 'research', contextMs: 12, hasConnection: true,
     contextSteps: [{ version: 1, phase: 'context', title: 'Searched the project', state: 'done', at: 1 }] as AskStoryStepV1[],
-    vocabulary: () => vocabulary,
+    vocabulary: () => options.vocabulary ?? vocabulary,
     semanticLayer: () => undefined,
     manifest: () => undefined,
     read: async (_question: string, readOptions?: unknown) => {
@@ -76,7 +76,7 @@ function fakeHost(options: { read?: PipelineOutcome; blocked?: AgentRouteExecuto
       if (!options.read) throw new Error('an investigation started from an answer must not read the question again');
       return options.read;
     },
-    runIntent: async (intent: AnalyticalIntentV1) => { calls.intents.push(intent); return answer(intent); },
+    runIntent: async (intent: AnalyticalIntentV1) => { calls.intents.push(intent); return (options.answer ?? answer)(intent); },
     dispatch: async (purpose: string, messages: Array<{ role: string; content: string }>) => {
       calls.dispatches.push({ purpose, messages });
       return options.dispatch ? options.dispatch(purpose, messages) : '';
@@ -269,5 +269,61 @@ describe('Research runs an investigation on the Ask pipeline', () => {
     expect(investigationSourceIntent(storedRun({ artifacts: [], diagnosticReceiptV9: receipt({ intent: august }) }))).toEqual(august);
     expect(investigationSourceIntent(storedRun({ status: 'blocked' }))).toBeUndefined();
     expect(investigationSourceIntent(storedRun({ artifacts: [{ id: 'x', kind: 'answer', title: 'x', trustState: 'governed', payload: { askIntentV1: { kind: 'analytics', measures: [] } } }] }))).toBeUndefined();
+  });
+});
+
+describe('Snowflake test 1: what an answer says about its label and its dates (B4, B6)', () => {
+  const AT = '2026-12-06T00:03:00.000Z'; // 18:03 on 5 Dec 2026 in Chicago
+  const records = {
+    recipeFor: () => undefined,
+    signedFindingFor: () => ({ by: 'DATA_LEAD', at: AT, reason: 'Storms in the Midwest.', figuresMatch: true, figures: { current: '2170', prior: '3100' } }),
+  };
+
+  it('B4: the signed reason is dated on the reader\'s calendar, from the zone the page sent', async () => {
+    const executor = createInvestigationExecutor({ host: fakeHost().host, loadRun: async () => storedRun(), advancedAnalytics: true, analysisRecords: records });
+    const chicago = await executor(run({ workspaceContext: { researchSource: { runId: 'run-source' }, timeZone: 'America/Chicago' } }).context);
+    expect(chicago.answer).toContain('Reason added by DATA_LEAD, 5 Dec 2026: “Storms in the Midwest.”');
+    const tokyo = await executor(run({ workspaceContext: { researchSource: { runId: 'run-source' }, timeZone: 'Asia/Tokyo' } }).context);
+    expect(tokyo.answer).toContain('Reason added by DATA_LEAD, 6 Dec 2026: “Storms in the Midwest.”');
+  });
+
+  it('B4: the forecast recipe line is dated on the reader\'s calendar too', () => {
+    const status = { state: 'approved' as const, grain: 'month' as const, horizon: 1, method: 'seasonal_naive', methodLabel: 'Same month last year', by: 'DATA_LEAD', at: AT };
+    expect(forecastRecipeLine(status, {} as never, 'America/Chicago')).toBe('Forecast recipe approved by DATA_LEAD, 5 Dec 2026 (monthly, 1 ahead, Same month last year).');
+    expect(forecastRecipeLine(status, {} as never, 'Asia/Tokyo')).toBe('Forecast recipe approved by DATA_LEAD, 6 Dec 2026 (monthly, 1 ahead, Same month last year).');
+  });
+
+  it('B6: a metric used exactly through a join that is not certified says why it is labelled for review, as Ask does', async () => {
+    const caveat = 'The join orders → customers is not modeled as a DQL relationship. Certify the relationship in Modeling.';
+    const throughJoin = (intent: AnalyticalIntentV1): PipelineOutcome => {
+      const outcome = answer(intent) as Extract<PipelineOutcome, { kind: 'answered' }>;
+      return { ...outcome, candidate: { ...outcome.candidate, trust: 'review_required', trustCaveat: caveat } as typeof outcome.candidate };
+    };
+    const executor = createInvestigationExecutor({ host: fakeHost({ answer: throughJoin }).host, loadRun: async () => storedRun(), advancedAnalytics: true });
+    const result = await executor(run({ workspaceContext: { researchSource: { runId: 'run-source' } } }).context);
+    expect(result.trustState).toBe('review_required');
+    expect(reportOf(result).queries.find((query) => query.purpose === 'headline')).toMatchObject({ trust: 'review_required', trustCaveat: caveat });
+    expect(result.evaluations?.find((evaluation) => evaluation.id === 'investigation-governed-joins')).toMatchObject({
+      label: 'From Metrics label', passed: false, severity: 'warning', message: `Computed from governed definitions, but labelled for review: ${caveat}`,
+    });
+  });
+
+  it('B6: a semantic metric read by a table column is not said to have no governed definition', async () => {
+    const ORDERED_AT = 'column:dev.orders.ordered_at';
+    const withColumns = buildVocabularyIndex({
+      metrics: [{ name: 'revenue', model: 'orders', label: 'Revenue', aggregation: 'sum' }],
+      relations: [{ schema: 'dev', name: 'orders', columns: [{ name: 'ordered_at', dataType: 'timestamp' }, { name: 'order_total', dataType: 'decimal' }] }],
+    });
+    const byColumn = (intent: AnalyticalIntentV1): PipelineOutcome => {
+      const outcome = answer({ ...intent, ...(intent.time ? { time: { ...intent.time, ref: TIME } } : {}) }) as Extract<PipelineOutcome, { kind: 'answered' }>;
+      const columnsMeta = outcome.result.columnsMeta?.map((meta) => (meta.ref === TIME ? { ...meta, ref: ORDERED_AT } : meta));
+      return { ...outcome, intent, result: { ...outcome.result, ...(columnsMeta ? { columnsMeta } : {}) }, candidate: { ...outcome.candidate, tier: 'exploratory', trust: 'review_required' } as typeof outcome.candidate };
+    };
+    const source = { ...august, time: { ...august.time!, ref: ORDERED_AT } } as AnalyticalIntentV1;
+    const executor = createInvestigationExecutor({ host: fakeHost({ answer: byColumn, vocabulary: withColumns }).host, loadRun: async () => storedRun({ artifacts: [{ id: 'answer', kind: 'answer', title: 'Answer', trustState: 'review_required', payload: { askIntentV1: source } }] }), advancedAnalytics: true });
+    const result = await executor(run({ workspaceContext: { researchSource: { runId: 'run-source' } } }).context);
+    expect(reportOf(result).frame.lane).toBe('ai');
+    expect(result.evaluations?.find((evaluation) => evaluation.id === 'catalog-grounding')?.message)
+      .toBe('Revenue is a semantic metric, but ordered_at is a table column, not a semantic dimension, so its figures come from SQL the AI wrote.');
   });
 });

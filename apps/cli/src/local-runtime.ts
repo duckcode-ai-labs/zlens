@@ -953,7 +953,7 @@ import { powerBiWholeReportEnabled } from './bi-import/powerbi-whole-report.js';
 import { notInThisDataResult, withAnalysisFollowUps } from './advanced-analytics-ask.js';
 import { appendForecastLedger, readForecastLedger } from './forecast-ledger-store.js';
 import { handleWhatChangedRoute } from './what-changed/check.js';
-import { approveForecastRecipe, certifyRecipe, readForecastRecipe, readRecipe, signFinding, signedFindingFor } from './analysis-certification.js';
+import { approveForecastRecipe, certifyRecipe, readForecastRecipe, readRecipe, signFinding, signedFindingFor, withAnalysisFields } from './analysis-certification.js';
 import type { AnalyticalIntentV1 } from '@zlens/agent';
 import {
   getSemanticRuntimeSettings,
@@ -21440,6 +21440,11 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
     // ── Certify a term: the only way a term becomes certified. It checks the
     //    term (owner, definition, metrics that exist), then writes its status
     //    and a receipt beside its file, like Certify for a saved query. ────
+    // An approval or a signature is written into the stored answer it was made from too (B3). The plain store, not
+    // the audited one: the answer was audited when it was given. A failure here never undoes the approval.
+    const keepOnStoredAnswer = async (updated: AgentRun) => {
+      try { await baseAgentRunStore.save(updated); } catch (error) { logUnderReference('Keeping an approval on its stored answer failed', error); }
+    };
     // Advanced analytics Phase 2 (the new answers, both versions): a person approves a forecast recipe (metric, grain,
     // horizon, method, range) from a forecast this server stored. It never makes the forecast Certified.
     if (analysisAnswers && req.method === 'POST' && path === '/api/analysis/forecast-recipes/approve') {
@@ -21473,7 +21478,10 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
           },
           approvedBy: person, approvedByName: personName,
         });
-        json(200, { ok: true, recipe: { state: 'approved', grain: record.recipe.grain, horizon: record.recipe.horizon, method: record.recipe.method, methodLabel: record.recipe.methodLabel, by: record.approval!.certifiedBy, ...(record.approval!.certifiedByName ? { byName: record.approval!.certifiedByName } : {}), at: record.approval!.certifiedAt } });
+        const recipe = { state: 'approved' as const, grain: record.recipe.grain, horizon: record.recipe.horizon, method: record.recipe.method, methodLabel: record.recipe.methodLabel, by: record.approval!.certifiedBy, ...(record.approval!.certifiedByName ? { byName: record.approval!.certifiedByName } : {}), at: record.approval!.certifiedAt };
+        // The stored forecast keeps its approval, so a reload shows it (B3).
+        await keepOnStoredAnswer(withAnalysisFields(run, (payload) => (payload.analysis as { program?: unknown }).program === 'forecast', { recipe }));
+        json(200, { ok: true, recipe });
       } catch (error) {
         // The failure's own text goes to the server's log under a reference, never to the person (code scanning #733).
         json(500, { error: plainFailureMessage(logUnderReference('Approving a forecast recipe failed', error), 'ZLens could not approve this forecast recipe.') });
@@ -21517,12 +21525,18 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
             return;
           }
           const record = certifyRecipe(projectRoot, { recipe: { metric: { ref: report.frame.metric.ref, label: report.frame.metric.label }, dimensions }, certifiedBy: person, certifiedByName: personName });
-          json(200, { ok: true, recipe: { state: 'certified', dimensions: record.recipe.dimensions, by: record.certification!.certifiedBy, ...(record.certification!.certifiedByName ? { byName: record.certification!.certifiedByName } : {}), at: record.certification!.certifiedAt } });
+          const recipe = { state: 'certified' as const, dimensions: record.recipe.dimensions, by: record.certification!.certifiedBy, ...(record.certification!.certifiedByName ? { byName: record.certification!.certifiedByName } : {}), at: record.certification!.certifiedAt };
+          // The stored answer keeps the approval made from it, so a reload shows it as the click did (B3).
+          await keepOnStoredAnswer(withAnalysisFields(run, (payload) => Boolean(payload.investigation), { recipe: { ...recipe, approvedHere: true } }));
+          json(200, { ok: true, recipe });
           return;
         }
         const record = signFinding(projectRoot, { report, runId, reason: body.reason, signedBy: person, signedByName: personName });
         const { finding } = record;
-        json(200, { ok: true, signedFinding: { by: finding.signedBy, ...(finding.signedByName ? { byName: finding.signedByName } : {}), at: finding.signedAt, ...(finding.reason ? { reason: finding.reason } : {}), figuresMatch: true } });
+        const signedFinding = { by: finding.signedBy, ...(finding.signedByName ? { byName: finding.signedByName } : {}), at: finding.signedAt, ...(finding.reason ? { reason: finding.reason } : {}), figuresMatch: true };
+        // The stored answer keeps the signature and its reason (B3).
+        await keepOnStoredAnswer(withAnalysisFields(run, (payload) => Boolean(payload.investigation), { signedFinding }));
+        json(200, { ok: true, signedFinding });
       } catch (error) {
         // The failure's own text goes to the server's log under a reference, never to the person (code scanning #732).
         const signing = path === '/api/analysis/findings/sign';
