@@ -57,6 +57,7 @@ import { AdvancedDisclosure } from '../modals/AdvancedDisclosure';
 import { StagedReadCard } from './StagedReadCard';
 import { SetupStatusPanel } from './SetupStatusPanel';
 import { NotListedGrants } from './NotListedGrants';
+import { SemanticViewImportCard } from '../modals/SemanticViewImportCard';
 import { projectDbtCard, projectReadsDbt } from './project-dbt-status';
 import { AppearanceSettings } from '../settings/AppearanceSettings';
 import { connectionDetailRows } from './connection-values';
@@ -1620,7 +1621,13 @@ export function ConnectionPanel({
             ) : activeTab === 'advanced' ? (
               <ConnectionRuntimeSettings embedded section="advanced" />
             ) : activeTab === 'database' ? (
-              databaseEditor
+              // The app for Snowflake (D14, bug B15): the semantic view import stays reachable after first-run setup.
+              snowflakeApp ? (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+                  {databaseEditor}
+                  <SemanticViewImportCard t={t} />
+                </div>
+              ) : databaseEditor
             ) : activeTab === 'ai' ? (
               <ConnectionRuntimeSettings embedded section="providers" onProviderConfigured={(provider) => setProviderReadiness((current) => current.map((entry) => entry.id === provider.id ? provider : { ...entry, active: false }))} />
             ) : (

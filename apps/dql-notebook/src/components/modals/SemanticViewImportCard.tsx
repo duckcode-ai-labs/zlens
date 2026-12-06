@@ -140,6 +140,8 @@ export function SemanticViewImportView({
             <button type="button" style={button(true, importing || chosen.size === 0)} disabled={importing || chosen.size === 0} onClick={onImport}>
               {importing ? 'Importing…' : `Import ${plural(chosen.size, 'view')}`}
             </button>
+            {/* A semantic view added in Snowflake later shows up here without reloading the page (bug B15). */}
+            <button type="button" style={button(false, importing)} disabled={importing} onClick={onRefresh}>Look again</button>
             {importing ? <span role="status" style={muted}>Reading each view&apos;s definition. No table is scanned.</span> : null}
           </div>
         </>
@@ -199,7 +201,8 @@ export function SemanticViewImportCard({ t }: { t: Theme }) {
     try {
       const listed = await requestJson<SemanticViewsListResponse>('/api/snowflake-app/semantic-views');
       setList(listed);
-      setChosen(new Set(listed.views.filter((view) => view.imported).map(viewKey)));
+      // The imported views come ticked; Look again keeps what the person ticked, for views still listed.
+      setChosen((current) => new Set(listed.views.filter((view) => view.imported || current.has(viewKey(view))).map(viewKey)));
     } catch (failure) {
       setList(null);
       setError(failure instanceof Error ? failure.message : String(failure));
