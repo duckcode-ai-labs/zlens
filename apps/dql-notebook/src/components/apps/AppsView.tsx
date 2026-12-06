@@ -124,7 +124,7 @@ import { authoredDomainOptions, resolveAuthoredDomainId } from '../domains/autho
 import { useOperations } from '../../operations/OperationsProvider';
 import { BUILD_NEW_APP_EVENT, appLibraryLaunchExpanded, buildNewAppRequested, type AppLibraryLaunchPreference } from './app-library-launch';
 import { plainSourceText } from './source-names';
-import { isTrustReminderTaskId } from '@zlens/core/apps/app-trust';
+import { isTrustReminderTask } from '@zlens/core/apps/app-trust';
 import { dashboardFilterLabel, formatDashboardFilterValue } from './dashboard-filter-words';
 import { ItemHistory } from '../history/ItemHistory';
 import { openHistory } from '../history/history-navigation';
@@ -1488,8 +1488,8 @@ export function mergeDraftsIntoAppCards<D extends Pick<AppStudioBuildDraft, 'id'
 }
 
 export function AppDraftCard({ draft, onOpen }: { draft: AppStudioBuildDraft; onOpen: () => void }) {
-  // Open checks only: "needs certifying" reminders older drafts kept are not checks (T3).
-  const openChecks = draft.reviewTasks.some((task) => task.status === 'open' && !isTrustReminderTaskId(task.id));
+  // Open checks only: "needs certifying" reminders older drafts kept are not checks (T3), nor an Ask answer's saved query.
+  const openChecks = draft.reviewTasks.some((task) => task.status === 'open' && !isTrustReminderTask(task, draft.sources));
   const domain = draft.pages[0]?.metadata.domain || 'Local workspace';
   // One wording (round 3): a new App is "Not published yet"; a draft of a
   // published App has "Unpublished changes (only you can see them)".

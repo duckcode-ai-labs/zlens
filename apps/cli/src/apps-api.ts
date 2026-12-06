@@ -62,7 +62,7 @@ import {
   appSourceIdsUsedByTiles,
   appTrustAnswer,
   appsPublishSettings,
-  isTrustReminderTaskId,
+  isTrustReminderTask,
   notCertifiedTiles,
   publishedAppTileTrust,
   requireCertifiedToPublishMessage,
@@ -8444,21 +8444,11 @@ export function addAskResultToAppBuildDraft(
   } else if (options.savedQuery && (dqlSource || sql)) {
     // The answer saved as a saved query draft: an ordinary App data source,
     // read as fields with its warehouse types, shown as it is in this tile.
+    // Nobody certified it, so its tile says "Not certified yet" and the publish
+    // dialog offers to certify it; that is no publish blocker (T3), so no review
+    // task is opened for it (Snowflake test 1, B12).
     const source = options.savedQuery;
-    operations.push(
-      { type: 'upsert_source', source: appDraftSourceFromCatalog(source) },
-      {
-        type: 'set_review_task',
-        task: {
-          id: `review-ask-${identity}`,
-          message: `Validate the joins, grain, filters, and business interpretation for ${title}.`,
-          status: 'open',
-          sourceId: source.sourceId,
-          pageId: page.id,
-          tileId,
-        },
-      },
-    );
+    operations.push({ type: 'upsert_source', source: appDraftSourceFromCatalog(source) });
     tile = {
       i: tileId, x: 0, y: nextY, w: 6, h: 4,
       sourceId: source.sourceId,
@@ -9508,8 +9498,9 @@ function appBuildRequirementBlocksPublication(draft: AppBuildDraft, requirement:
 
 function appBuildReviewTaskBlocksPublication(draft: AppBuildDraft, task: AppBuildDraft['reviewTasks'][number]): boolean {
   if (task.status !== 'open') return false;
-  // "X needs certifying" reminders from older drafts: trust is per tile now (T3).
-  if (isTrustReminderTaskId(task.id)) return false;
+  // "X needs certifying" reminders from older drafts, and the review task an Ask answer saved as a saved query got:
+  // trust is per tile now (T3), and the page's publish dialog asks the same question.
+  if (isTrustReminderTask(task, draft.sources)) return false;
   if (task.sourceId && appSourceIdsUsedByTiles(draft).has(task.sourceId)) return true;
   if (task.tileId && draft.pages.some((page) => page.layout.items.some((tile) => tile.i === task.tileId))) return true;
   if (task.pageId && draft.pages.some((page) => page.id === task.pageId)) return true;

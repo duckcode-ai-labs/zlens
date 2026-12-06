@@ -317,6 +317,27 @@ export function isTrustReminderTaskId(id: string | undefined | null): boolean {
 }
 
 /**
+ * The same reminder for one stored task, judged with the draft's sources: the
+ * ids above, and the "Validate the joins, grain, filters, and business
+ * interpretation for …" task ZLens opened when an Ask answer was added to an
+ * App as a saved query (#443). That saved query is ordinary project data
+ * nobody certified yet: its tiles say "Not certified yet" and the publish
+ * dialog offers to certify it, so the task is a reminder, not a publish
+ * blocker (T3). An Ask answer kept as App-local analysis (`review_dql`) is
+ * not a saved query, and its task still blocks. The server's publish check
+ * and the publish dialog both ask this one question.
+ */
+export function isTrustReminderTask(
+  task: { id?: string | null; sourceId?: string | null },
+  sources: ReadonlyArray<{ id: string; kind?: string | null }>,
+): boolean {
+  if (isTrustReminderTaskId(task.id)) return true;
+  if (typeof task.id !== 'string' || !task.id.startsWith('review-ask-') || !task.sourceId) return false;
+  const source = sources.find((candidate) => candidate.id === task.sourceId);
+  return source?.kind === 'block' || source?.kind === 'certified_block';
+}
+
+/**
  * The trust a published App records in `dql.app.json` (and its Apps card
  * reads after a reload): how many data tiles were certified at publish.
  */

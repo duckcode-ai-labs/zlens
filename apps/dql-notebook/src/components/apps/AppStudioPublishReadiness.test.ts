@@ -545,6 +545,52 @@ describe('App Studio publication readiness (API-013, UI-022)', () => {
 });
 
 /** The reviewer's App: Orders (not certified yet) behind three tiles, as "5 fixes" opened "9 fixes". */
+/** An App made from one Ask answer: its saved query nobody certified, and the task ZLens opened for it before B12. */
+function askAnswerDraft(): AppStudioBuildDraft {
+  const draft = draftFixture();
+  draft.authoringMode = 'manual';
+  draft.requirements = [];
+  draft.coverage = [];
+  draft.sources = [{ id: 'source:ask-revenue', kind: 'block', sourceRef: 'domains/commerce/blocks/_drafts/revenue-by-day.dql', lifecycle: 'draft', trustState: 'review_required', reviewStatus: 'required' }];
+  draft.pages[0]!.layout.items = [{ i: 'ask-revenue', x: 0, y: 0, w: 6, h: 4, sourceId: 'source:ask-revenue', block: { ref: 'domains/commerce/blocks/_drafts/revenue-by-day.dql' }, sourceClass: 'exploratory_analysis', trustState: 'review_required', reviewStatus: 'review_required', viz: { type: 'line' }, title: 'Revenue by day' }];
+  draft.reviewTasks = [{ id: 'review-ask-abc', message: 'Validate the joins, grain, filters, and business interpretation for Revenue by day.', status: 'open', sourceId: 'source:ask-revenue', pageId: 'overview', tileId: 'ask-revenue' }];
+  draft.previewReceipts = [{ id: 'run-1', pageId: 'overview', revision: draft.revision, snapshotId: 'snapshot', filterFingerprint: 'filters', resultFingerprint: 'result', createdAt: draft.updatedAt }];
+  return draft;
+}
+
+describe('an App made from Ask answers can be published (Snowflake test 1, B12)', () => {
+  it('the task an Ask answer\'s saved query got is a reminder: the tile says Not certified yet, nothing blocks', () => {
+    const draft = askAnswerDraft();
+    expect(blockingPublicationReviewTasks(draft)).toEqual([]);
+    const readiness = publicationReadiness(draft);
+    expect(readiness.tasks).toEqual([]);
+    expect(readiness.notCertified.map((tile) => tile.tileId)).toEqual(['ask-revenue']);
+    expect(readiness.ready).toBe(true);
+  });
+
+  it('a task the server still refuses to publish for is listed with its words, never hidden', () => {
+    const draft = askAnswerDraft();
+    // App-local analysis keeps its review task: it blocks, and the dialog lists it even though its source is listed as not certified.
+    draft.sources[0]!.kind = 'review_dql';
+    const serverIssues = ['Review task is still open: Validate the joins, grain, filters, and business interpretation for Revenue by day.'];
+    const readiness = publicationReadiness(draft, serverIssues);
+    expect(readiness.tasks.map((task) => task.id)).toEqual(['review-ask-abc']);
+    expect(readiness.ready).toBe(false);
+    expect(readiness.fixCount).toBeGreaterThan(0);
+  });
+
+  it('a task the server names that this copy of the App does not have is a row with its words', () => {
+    const draft = askAnswerDraft();
+    draft.reviewTasks = [];
+    const readiness = publicationReadiness(draft, ['Review task is still open: Validate the joins, grain, filters, and business interpretation for Orders by day.']);
+    expect(readiness.serverIssues).toEqual([expect.objectContaining({
+      title: 'Check before publishing',
+      detail: expect.stringContaining('Orders by day'),
+    })]);
+    expect(readiness.ready).toBe(false);
+  });
+});
+
 function uncertifiedOrdersDraft(): AppStudioBuildDraft {
   const draft = draftFixture();
   const sourceId = 'app:block:general:orders';

@@ -101,6 +101,64 @@ describe('Dataset source rebind plan (APP-056)', () => {
     expect(draft.pages[0]!.datasets![0]!.sourceRevision).toBe(oldRevision);
   });
 
+  // Snowflake test 1, B12: after "Certify now", a forecast, a "why" tile and an
+  // Ask answer shown as it is stayed on the old revision and failed to run.
+  it('moves every tile on the data to the certified revision: a forecast takes no trust stamp, an as-is answer runs the current file (B12)', () => {
+    const draft = draftFixture();
+    const page = draft.pages[0]!;
+    const stale = { sourceId, sourceRevision: oldRevision, sourceClass: 'exploratory_analysis' as const };
+    page.layout.items.push(
+      { i: 'revenue-forecast', x: 6, y: 0, w: 6, h: 4, ...stale, forecast: { version: 1, measure: 'revenue', timeField: 'order_date', grain: 'month' }, viz: { type: 'line' }, title: 'Revenue: forecast' } as any,
+      { i: 'revenue-why', x: 0, y: 4, w: 12, h: 4, ...stale, trustState: 'review_required', reviewStatus: 'review_required', driver: { version: 1, measure: 'revenue', timeField: 'order_date', grain: 'month', dimensions: ['region'] }, viz: { type: 'waterfall' }, title: 'Why revenue moved' } as any,
+      { i: 'ask-answer', x: 0, y: 8, w: 6, h: 4, ...stale, block: { ref: 'domains/commerce/blocks/_drafts/order-lines.dql' }, trustState: 'review_required', reviewStatus: 'review_required', review: { status: 'required', sourceFingerprint: oldRevision }, viz: { type: 'line' }, title: 'Revenue by day (Ask)' },
+      { i: 'note', x: 6, y: 8, w: 6, h: 2, text: { markdown: 'A note' }, viz: { type: 'text' }, title: 'Note' },
+    );
+    const plan = planDatasetSourceRebind(draft, candidate('certified'));
+    expect(plan.ok).toBe(true);
+    if (!plan.ok) return;
+    const tiles = new Map(plan.operations
+      .filter((operation): operation is Extract<AppStudioDraftOperation, { type: 'upsert_page' }> => operation.type === 'upsert_page')
+      .flatMap((operation) => operation.page.layout.items)
+      .map((tile) => [tile.i, tile]));
+    expect(tiles.get('revenue-forecast')).toMatchObject({ sourceRevision: newRevision, sourceClass: 'certified_block' });
+    expect(tiles.get('revenue-forecast')).not.toHaveProperty('trustState');
+    expect(tiles.get('revenue-forecast')).not.toHaveProperty('reviewStatus');
+    expect(tiles.get('revenue-why')).toMatchObject({ sourceRevision: newRevision, sourceClass: 'certified_block', trustState: 'certified', reviewStatus: 'certified' });
+    expect(tiles.get('ask-answer')).toMatchObject({
+      sourceRevision: newRevision,
+      block: { ref: 'domains/commerce/blocks/order-lines.dql' },
+      sourceClass: 'certified_block',
+      trustState: 'certified',
+      reviewStatus: 'certified',
+      review: { status: 'not_required', sourceFingerprint: newRevision },
+    });
+    expect(tiles.get('note')).toEqual(page.layout.items.find((tile) => tile.i === 'note'));
+    expect(tiles.get('revenue-region')).toMatchObject({ sourceRevision: newRevision, trustState: 'certified' });
+  });
+
+  it('refreshes a page whose only tiles on the data are a forecast and an Ask answer, without a page link to the data (B12)', () => {
+    const draft = draftFixture();
+    draft.pages[1]!.datasets = [];
+    draft.pages[1]!.layout.items = [
+      { i: 'ask-answer', x: 0, y: 0, w: 6, h: 4, sourceId, sourceRevision: oldRevision, block: { ref: 'domains/commerce/blocks/order-lines.dql' }, trustState: 'review_required', reviewStatus: 'review_required', viz: { type: 'line' }, title: 'Revenue by day (Ask)' },
+      { i: 'revenue-forecast', x: 6, y: 0, w: 6, h: 4, sourceId, sourceRevision: oldRevision, forecast: { version: 1, measure: 'revenue', timeField: 'order_date', grain: 'month' }, viz: { type: 'line' }, title: 'Revenue: forecast' } as any,
+    ];
+    const plan = planDatasetSourceRebind(draft, candidate());
+    expect(plan.ok).toBe(true);
+    if (!plan.ok) return;
+    const details = plan.operations.find((operation): operation is Extract<AppStudioDraftOperation, { type: 'upsert_page' }> => operation.type === 'upsert_page' && operation.page.id === 'details');
+    expect(details?.page.layout.items.map((tile) => [tile.i, tile.sourceRevision, tile.trustState])).toEqual([
+      ['ask-answer', newRevision, 'review_required'],
+      ['revenue-forecast', newRevision, undefined],
+    ]);
+  });
+
+  it('still refuses a field-based tile on a page that is not linked to the data', () => {
+    const draft = draftFixture();
+    draft.pages[1]!.datasets = [];
+    expect(planDatasetSourceRebind(draft, candidate('certified'))).toMatchObject({ ok: false, code: 'SOURCE_INCOMPATIBLE' });
+  });
+
   it('does not patch if the changed definition removes a selected measure or mapped field', async () => {
     const draft = draftFixture();
     const incompatible = candidate('certified');

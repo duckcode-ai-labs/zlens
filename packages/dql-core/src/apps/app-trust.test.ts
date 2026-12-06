@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { DatasetDescriptor } from '../datasets/descriptor.js';
 import { discoverDatasetJoins, withDatasetJoins, type RelatedRelationshipEdge } from '../datasets/related-fields.js';
-import { appTileTrustFor, appTrustAnswer, appsPublishSettings, appsPublishSettingsProblems, isTrustReminderTaskId, notCertifiedTiles, publishReadyLine, publishedTileTrustText, readersWillSeeText, requireCertifiedToPublishMessage, type AppTrustPageLike, type AppTrustSourceLike } from './app-trust.js';
+import { appTileTrustFor, appTrustAnswer, appsPublishSettings, appsPublishSettingsProblems, isTrustReminderTask, isTrustReminderTaskId, notCertifiedTiles, publishReadyLine, publishedTileTrustText, readersWillSeeText, requireCertifiedToPublishMessage, type AppTrustPageLike, type AppTrustSourceLike } from './app-trust.js';
 import { certifiedByLabel, certifierDisplayName, readerTileTrust } from './reader-trust.js';
 import { validateTileQuery } from './tile-query.js';
 import { savedQueryKeepsFirstRows, savedQueryResultDescriptor } from '../datasets/result-fields.js';
@@ -128,6 +128,22 @@ describe('one trust answer for an App (B6)', () => {
     expect(message).toBe('APP_BUILD_REQUIRES_CERTIFIED: This project requires every tile to be certified before an App is published. Not certified yet: Revenue, trend.');
     expect(isTrustReminderTaskId('review-source-abc')).toBe(true);
     expect(isTrustReminderTaskId('task-1')).toBe(false);
+  });
+
+  it('an Ask answer saved as a saved query is a reminder, never a publish blocker; App-local analysis still is (T3, Snowflake test 1 B12)', () => {
+    const sources = [
+      { id: 'ask-saved-query', kind: 'block' },
+      { id: 'certified-query', kind: 'certified_block' },
+      { id: 'local-analysis', kind: 'review_dql' },
+    ];
+    const task = (sourceId?: string) => ({ id: 'review-ask-abc', sourceId });
+    expect(isTrustReminderTask(task('ask-saved-query'), sources)).toBe(true);
+    expect(isTrustReminderTask(task('certified-query'), sources)).toBe(true);
+    expect(isTrustReminderTask(task('local-analysis'), sources)).toBe(false);
+    expect(isTrustReminderTask(task('missing'), sources)).toBe(false);
+    expect(isTrustReminderTask(task(), sources)).toBe(false);
+    expect(isTrustReminderTask({ id: 'review-source-abc' }, [])).toBe(true);
+    expect(isTrustReminderTask({ id: 'task-1', sourceId: 'ask-saved-query' }, sources)).toBe(false);
   });
 
   it('says all data certified only when every tile, joins included, is certified', () => {
