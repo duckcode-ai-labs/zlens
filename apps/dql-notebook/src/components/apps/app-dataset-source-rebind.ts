@@ -43,6 +43,11 @@ export type DatasetSourceRebindActionResult =
  * PATCH boundary replaces the source card with a fresh server-owned catalog
  * record before applying these operations. This does not certify a review
  * source and it does not touch another App or draft.
+ *
+ * Every tile on the data moves to its current revision, not only the
+ * field-based ones: a forecast or "why" tile made from a chart, and an Ask
+ * answer shown as it is, are pinned to the revision too, and were left
+ * behind after "Certify now" (Snowflake test 1, B12).
  */
 export function planDatasetSourceRebind(
   draft: AppStudioBuildDraft,
@@ -130,14 +135,31 @@ export async function runDatasetSourceRebindAction(input: {
   return { ok: true, draft: result.draft, plan };
 }
 
+/** How a tile on the data follows a refresh: its fields, a forecast or "why" made from a chart, or the saved query shown as it is. */
+type RebindTileKind = 'fields' | 'forecast' | 'driver' | 'as_is';
+
+function rebindTileKind(tile: DatasetTile, sourceId: string): RebindTileKind | undefined {
+  if (tile.sourceId !== sourceId) return undefined;
+  if (tile.query) return 'fields';
+  if (tile.forecast) return 'forecast';
+  if (tile.driver) return 'driver';
+  if (tile.block?.ref && !tile.semantic && !tile.aiPin && !tile.text) return 'as_is';
+  return undefined;
+}
+
 function referencedPages(draft: AppStudioBuildDraft, sourceId: string): DatasetPage[] {
-  return draft.pages.filter((page) => page.layout.items.some((tile) => tile.query && tile.sourceId === sourceId)
+  return draft.pages.filter((page) => page.layout.items.some((tile) => rebindTileKind(tile, sourceId))
     || page.datasets?.some((binding) => binding.sourceId === sourceId));
 }
 
 function validateRebindPage(page: DatasetPage, sourceId: string, descriptor: DatasetDescriptor): string | undefined {
   const bindings = page.datasets?.filter((binding) => binding.sourceId === sourceId) ?? [];
-  if (bindings.length === 0) return `Page ${page.metadata.title} has a tile for ${sourceId} that is not linked to this data.`;
+  if (bindings.length === 0) {
+    // Only a field-based tile needs the page's link to the data; a page with
+    // only a forecast, a "why" or an as-is tile on it has nothing else to check.
+    const fieldTile = page.layout.items.some((tile) => rebindTileKind(tile, sourceId) === 'fields');
+    return fieldTile ? `Page ${page.metadata.title} has a tile for ${sourceId} that is not linked to this data.` : undefined;
+  }
   const bindingIds = new Set(bindings.map((binding) => binding.id));
   const physical = (field: string) => {
     const resolved = datasetPhysicalField(descriptor, field);
@@ -187,6 +209,38 @@ function reboundPage(
 ): DatasetPage {
   const certified = candidate.trust === 'certified' && candidate.lifecycle === 'certified';
   const sourceRevision = candidate.sourceRevision!;
+  const sourceClass: DatasetTile['sourceClass'] = candidate.capabilities?.dataset?.kind === 'semantic'
+    ? 'governed_semantic'
+    : certified ? 'certified_block' : 'exploratory_analysis';
+  const trust = {
+    trustState: certified ? 'certified' : 'review_required',
+    reviewStatus: certified ? 'certified' : 'review_required',
+  } as const;
+  const rebound = (tile: DatasetTile): DatasetTile => {
+    switch (rebindTileKind(tile, sourceId)) {
+      case 'fields':
+        return { ...tile, sourceRevision, sourceClass, ...trust, review: { status: certified ? 'not_required' : 'required', sourceFingerprint: sourceRevision } };
+      // A forecast is never certified (D4): it follows the data's revision and
+      // class, and takes no trust stamp.
+      case 'forecast':
+        return { ...tile, sourceRevision, sourceClass };
+      // A "why" tile carries its chart's trust (addDriverTile), so it follows the chart's.
+      case 'driver':
+        return { ...tile, sourceRevision, sourceClass, ...trust };
+      // An Ask answer shown as it is runs the saved query's file, at its current revision.
+      case 'as_is':
+        return {
+          ...tile,
+          sourceRevision,
+          block: { ...tile.block, ref: candidate.path || tile.block!.ref },
+          sourceClass: certified ? 'certified_block' : 'exploratory_analysis',
+          ...trust,
+          review: { ...tile.review, status: certified ? 'not_required' : 'required', sourceFingerprint: sourceRevision },
+        };
+      default:
+        return tile;
+    }
+  };
   return {
     ...page,
     datasets: page.datasets?.map((binding) => binding.sourceId === sourceId ? {
@@ -197,16 +251,7 @@ function reboundPage(
     } : binding),
     layout: {
       ...page.layout,
-      items: page.layout.items.map((tile) => !tile.query || tile.sourceId !== sourceId ? tile : {
-        ...tile,
-        sourceRevision,
-        sourceClass: candidate.capabilities?.dataset?.kind === 'semantic'
-          ? 'governed_semantic'
-          : certified ? 'certified_block' : 'exploratory_analysis',
-        trustState: certified ? 'certified' : 'review_required',
-        reviewStatus: certified ? 'certified' : 'review_required',
-        review: { status: certified ? 'not_required' : 'required', sourceFingerprint: sourceRevision },
-      }),
+      items: page.layout.items.map(rebound),
     },
   };
 }

@@ -4,7 +4,7 @@ import { type AppTileNeedingJoinReview } from '@zlens/core/apps/app-tile-join-tr
 import {
   REQUIRE_CERTIFIED_TO_PUBLISH_CODE,
   appTrustAnswer,
-  isTrustReminderTaskId,
+  isTrustReminderTask as isStoredTrustReminderTask,
   notCertifiedTiles,
   type AppTileTrust,
   type AppTrustAnswer,
@@ -101,11 +101,16 @@ export function plainReviewTaskMessage(message: string): string {
 }
 
 /**
- * Review tasks ZLens used to open for every source nobody certified. Trust is
- * shown per tile now (T3), so they are reminders, never publish blockers.
+ * Review tasks ZLens used to open for every source nobody certified, and the
+ * one an Ask answer saved as a saved query got. Trust is shown per tile now
+ * (T3), so they are reminders, never publish blockers: the server's publish
+ * check asks the same question (`@zlens/core/apps/app-trust`).
  */
-export function isTrustReminderTask(task: Pick<AppStudioBuildDraft['reviewTasks'][number], 'id'>): boolean {
-  return isTrustReminderTaskId(task.id);
+export function isTrustReminderTask(
+  task: Pick<AppStudioBuildDraft['reviewTasks'][number], 'id' | 'sourceId'>,
+  sources: ReadonlyArray<Pick<AppStudioSource, 'id' | 'kind'>>,
+): boolean {
+  return isStoredTrustReminderTask(task, sources);
 }
 
 function publicationHumanize(value: string): string {
@@ -146,7 +151,7 @@ export function blockingPublicationReviewTasks(draft: AppStudioBuildDraft): AppS
   const sourceIds = appSourceIdsUsedByTiles(draft);
   return draft.reviewTasks.filter((task) => {
     if (task.status !== 'open') return false;
-    if (isTrustReminderTask(task)) return false;
+    if (isTrustReminderTask(task, draft.sources)) return false;
     if (task.sourceId && sourceIds.has(task.sourceId)) return true;
     if (task.tileId && tileIds.has(task.tileId)) return true;
     if (task.pageId && pageIds.has(task.pageId)) return true;
@@ -621,11 +626,22 @@ export function publicationReadiness(
     const sourceId = pageId ? tileSource.get(`${pageId}/${tileId}`) : tileSourceById.get(tileId);
     return Boolean(sourceId && listedSourceIds.has(sourceId));
   };
-  const tasks = blockingPublicationReviewTasks(draft).filter((task) => {
+  const listedTasks = blockingPublicationReviewTasks(draft).filter((task) => {
     if (task.sourceId && listedSourceIds.has(task.sourceId)) return false;
     if (task.tileId && coveredTile(task.pageId, task.tileId)) return false;
     return true;
   });
+  // A task the server still refuses to publish for is always listed, with its "Mark resolved", even when the rows
+  // above seemed to cover it: its server message is hidden below (`publicationIssueSummaries`), so publishing must
+  // never fail with nothing on screen (Snowflake test 1, B12).
+  const serverOpenTasks = new Set(serverIssues.flatMap((issue) => {
+    const open = issue.match(/^Review task is still open: (.+)$/);
+    return open ? [open[1]!] : [];
+  }));
+  const tasks = [
+    ...listedTasks,
+    ...draft.reviewTasks.filter((task) => task.status === 'open' && serverOpenTasks.has(task.message) && !listedTasks.includes(task)),
+  ];
   const remainingIssues = publicationIssueSummaries(serverIssues).filter((issue) => {
     if (issue.id.startsWith('tile-review:')) return !reviewTileKeys.has(issue.id.slice('tile-review:'.length));
     const subject = publicationIssueSubject(issue.technical ?? issue.detail);
@@ -633,6 +649,11 @@ export function publicationReadiness(
     if (coveredTile(subject.pageId, subject.tileId)) return false;
     return true;
   });
+  // A task the server named that this copy of the draft no longer has: its words, and one run to reload the draft.
+  for (const message of serverOpenTasks) {
+    if (tasks.some((task) => task.message === message)) continue;
+    remainingIssues.push({ id: `review-task:${message}`, title: 'Check before publishing', detail: plainReviewTaskMessage(message), action: 'preview' });
+  }
   const fixCount = clarifications.length
     + requirements.length
     + tasks.length

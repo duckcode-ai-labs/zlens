@@ -202,7 +202,7 @@ export {
 export { appSourceIdsUsedByTiles, appSourcesNotUsedByTiles } from './app-data-sources.js';
 export type { AppDataSourceLike, AppDataTileLike, AppDataDraftLike } from './app-data-sources.js';
 export { appTilesNeedingJoinReview, tileJoinReviewSentence, tileJoinsReachable } from './app-tile-join-trust.js';
-export { DEFAULT_APPS_PUBLISH_SETTINGS, REQUIRE_CERTIFIED_TO_PUBLISH_CODE, appTileTrustFor, appTrustAnswer, appsPublishSettings, appsPublishSettingsProblems, isTrustReminderTaskId, notCertifiedTiles, publishReadyLine, publishedAppTileTrust, publishedTileTrustText, readersWillSeeText, requireCertifiedToPublishMessage, tilesNeedReviewText, tilesNotCertifiedText } from './app-trust.js';
+export { DEFAULT_APPS_PUBLISH_SETTINGS, REQUIRE_CERTIFIED_TO_PUBLISH_CODE, appTileTrustFor, appTrustAnswer, appsPublishSettings, appsPublishSettingsProblems, isTrustReminderTask, isTrustReminderTaskId, notCertifiedTiles, publishReadyLine, publishedAppTileTrust, publishedTileTrustText, readersWillSeeText, requireCertifiedToPublishMessage, tilesNeedReviewText, tilesNotCertifiedText } from './app-trust.js';
 export type { AppsPublishSettings, AppTileTrust, AppTrustAnswer, AppTrustInput, AppTrustPageLike, AppTrustSourceLike, AppTrustTileLike, PublishedAppTileTrust } from './app-trust.js';
 export type { AppTileNeedingJoinReview, JoinTrustPageLike, JoinTrustTileLike } from './app-tile-join-trust.js';
 export type {

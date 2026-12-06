@@ -1940,15 +1940,24 @@ export function AppStudioV2({
     setCatalogRefreshNonce((value) => value + 1);
     const current = latestDraftRef.current;
     if (!current) return;
-    const usedByTiles = current.pages.some((page) => page.layout.items.some((tile) => tile.query && tile.sourceId === sourceId));
+    // Tiles made from its fields, and a forecast or "why" made from one of
+    // them, refresh together, each as its kind needs (B12).
+    const usedByTiles = current.pages.some((page) => page.layout.items.some((tile) => tile.sourceId === sourceId
+      && Boolean(tile.query || tile.forecast || tile.driver)));
     if (!usedByTiles) {
       const source = current.sources.find((candidate) => candidate.id === sourceId);
       const shownAsItIs = current.pages.some((page) => page.layout.items.some((tile) => !tile.query && tile.sourceId === sourceId));
       if (source && shownAsItIs) {
-        // A saved query shown as it is (T4): its copy and its tiles move to the certified revision.
+        // A saved query shown as it is (T4): its copy and its tiles move to the certified revision,
+        // and its open review tasks are done: certifying was the review.
         try {
           const resolved = await api.resolveAppSourceCandidates(current.id, [sourceId]);
-          const operations = certifiedBlockOperations(current, [source], new Map(resolved.items.map((item) => [item.id, item])));
+          const operations: AppStudioDraftOperation[] = [
+            ...certifiedBlockOperations(current, [source], new Map(resolved.items.map((item) => [item.id, item]))),
+            ...current.reviewTasks
+              .filter((task) => task.status === 'open' && task.sourceId === sourceId)
+              .map((task) => ({ type: 'remove_review_task' as const, taskId: task.id })),
+          ];
           if (operations.length) await mutate(operations);
         } catch (cause) {
           setError(messageOf(cause));
