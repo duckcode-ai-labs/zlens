@@ -16,6 +16,8 @@
  * server checks again before it writes the metric file.
  */
 
+import { parsePhysicalIdentifier, sameTable, tableName } from '../table-names.js';
+
 /** The aggregations a calculated metric may use. */
 export type CalculatedMetricAggregation = 'sum' | 'avg' | 'min' | 'max' | 'count';
 
@@ -399,24 +401,14 @@ export interface MetricTimeDimensionDefinition {
   isTimeDimension: true;
 }
 
-const unquote = (part: string) => part.trim().replace(/^["`[]|["`\]]$/g, '').toLowerCase();
-const relationParts = (relation: string) => relation.split('.').map(unquote).filter(Boolean);
-
-function sameRelation(a: string, b: string): boolean {
-  const left = relationParts(a);
-  const right = relationParts(b);
-  if (!left.length || !right.length) return false;
-  const shorter = left.length <= right.length ? left : right;
-  const longer = shorter === left ? right : left;
-  return shorter.every((part, index) => part === longer[longer.length - shorter.length + index]);
-}
+/** The last part of a name, unquoted and in lower case: `"INVOICE_DATE"` and `lines.invoice_date` → `invoice_date`. */
+const lastPart = (name: string): string | undefined => parsePhysicalIdentifier(name).at(-1)?.value.toLowerCase();
 
 /** The column a dimension reads, when it is one column (`invoice_date`, `"INVOICE_DATE"`, `lines.invoice_date`). */
 function dimensionColumn(dimension: MetricTimeDimensionCandidate): string | undefined {
   const expression = (dimension.expr ?? dimension.sql ?? '').trim() || dimension.name;
   if (!/^[\w$"`[\]]+(\.[\w$"`[\]]+)*$/.test(expression)) return undefined;
-  const parts = relationParts(expression);
-  return parts[parts.length - 1];
+  return lastPart(expression);
 }
 
 /**
@@ -433,16 +425,15 @@ export function metricTimeDimension(input: {
   /** A name a file already uses, though no dimension in the list has it. */
   nameTaken?: (name: string) => boolean;
 }): { existing: string } | { create: MetricTimeDimensionDefinition } {
-  const column = unquote(input.column);
+  const column = lastPart(input.column);
   const dimensions = [...input.dimensions];
-  const existing = dimensions.find((dimension) => dimension.table && sameRelation(dimension.table, input.table) && dimensionColumn(dimension) === column);
+  const existing = column ? dimensions.find((dimension) => sameTable(dimension.table, input.table, 'shared') && dimensionColumn(dimension) === column) : undefined;
   if (existing) return { existing: existing.name };
   const slug = (text: string) => text.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '');
   const names = new Set(dimensions.map((dimension) => dimension.name.toLowerCase()));
   const free = (name: string) => !names.has(name) && !input.nameTaken?.(name);
   const base = slug(input.column) || 'date';
-  const parts = relationParts(input.table);
-  const tableLeaf = slug(parts[parts.length - 1] ?? '');
+  const tableLeaf = slug(tableName(input.table));
   let name = free(base) ? base : `${tableLeaf}_${base}`;
   for (let suffix = 2; !free(name); suffix += 1) name = `${tableLeaf}_${base}_${suffix}`;
   const words = base.replace(/_/g, ' ');
