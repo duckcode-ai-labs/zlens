@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { appTileQuestionsFor, driverPeriodLabel, isSemanticDatasetTile, driverProbeFor, explainablePeriod, filtersForNewDriverTile, formatDriverNumber, formatDriverShare } from './driver-probe';
+import { appTileQuestionsFor, driverPeriodLabel, isSemanticDatasetTile, driverProbeFor, explainablePeriod, filtersForNewDriverTile, formatDriverNumber, formatDriverShare, whyNotOffered } from './driver-probe';
+import { appAiStarters, appTileQuestionsOffered } from './app-ai-focus';
 
 const trend = {
   i: 'trend', x: 0, y: 0, w: 6, h: 4, sourceId: 'ds', viz: { type: 'line' },
@@ -46,6 +47,29 @@ describe('"Why did it move?" probe (RFC 0008 step 7)', () => {
     expect(appTileQuestionsFor(semantic, tile(rows))).toEqual(['unusual']);
     const split = { ...(semantic as object), query: { dimensions: [{ field: 'order_date', timeGrain: 'month' }, { field: 'region' }], measures: [{ measure: 'revenue' }] } } as never;
     expect(appTileQuestionsFor(split, tile(rows.map((row) => ({ ...row, region: 'EU' }))))).toEqual([]);
+  });
+
+  it('offers no "Why did it change?" where the page run says the tile\'s data cannot compare periods (B13)', () => {
+    // Test 1: "Cancelled Flights by day", a line built from the fields of an Ask answer added to an App (a saved query),
+    // offered "Why did it change?" and then refused: its data does not allow period comparisons.
+    const rows = [{ order_date_month: '2026-07-01' }, { order_date_month: '2026-08-01' }];
+    const reason = 'This tile is built on a saved query, which does not offer period comparisons, so ZLens cannot split its change by period.';
+    const marked = (shown: Array<Record<string, unknown>>) => ({ ...(tile(shown) as object), questionsNotOffered: { why: reason } }) as never;
+    expect(appTileQuestionsFor(trend, marked(rows))).toEqual(['unusual', 'next']);
+    expect(whyNotOffered(marked(rows))).toBe(reason);
+    const split = { ...(trend as object), query: { dimensions: [{ field: 'order_date', timeGrain: 'month' }, { field: 'region' }], measures: [{ measure: 'revenue' }] } } as never;
+    expect(appTileQuestionsFor(split, marked(rows.map((row) => ({ ...row, region: 'EU' }))))).toEqual([]);
+    // The App panel's starters follow: "Is this unusual?" and "What's next?" with the new answers on, nothing with them off.
+    const focus = { kind: 'tile' as const, tileId: 'trend', title: 'Cancelled Flights by day', source: 'dataset' as const, questions: appTileQuestionsFor(trend, marked(rows)) };
+    expect(appTileQuestionsOffered(focus, true)).toEqual(['unusual', 'next']);
+    expect(appTileQuestionsOffered(focus, false)).toEqual([]);
+    expect(appAiStarters(focus, false, true).map((starter) => starter.label)).toEqual(['Is this unusual?', "What's next?", 'How was this computed?']);
+    // Without the server's word (a Dataset that compares periods), nothing changes: "Why did it change?" in both versions.
+    expect(whyNotOffered(tile(rows))).toBeUndefined();
+    expect(appTileQuestionsFor(trend, tile(rows))).toEqual(['why', 'unusual', 'next']);
+    const unmarked = { ...focus, questions: appTileQuestionsFor(trend, tile(rows)) };
+    expect(appTileQuestionsOffered(unmarked, false)).toEqual(['why']);
+    expect(appTileQuestionsOffered(unmarked, true)).toEqual(['why', 'unusual', 'next']);
   });
 
   it('labels periods and numbers for readers', () => {

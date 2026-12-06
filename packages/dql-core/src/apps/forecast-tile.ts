@@ -166,8 +166,34 @@ interface SeriesTileBase {
   checks: SeriesTileCheck[];
 }
 
+/**
+ * Who vouches for the history a forecast read: its first label (contract section 2, settled 3 Dec 2026). The server
+ * decides it from the history's own run evidence and where its source came from; the page only shows the words.
+ * - `governed`: governed definitions. A semantic model's metric, or a certified saved query or Dataset that ran
+ *   within what it certifies. From Metrics.
+ * - `ai_generated`: SQL the AI wrote (an Ask answer added to an App, another generated draft) that nobody certified.
+ *   AI-generated.
+ * - `not_governed`: data a person made that nobody certified yet, or a certified source read beyond what it
+ *   certifies. The contract does not decide this case. Until it does, it reads AI-generated, as Ask and the App
+ *   panel's "What's next?" read the same data: never higher than the data's own label.
+ * Never Certified, and no basis name carries that word either.
+ */
+export type ForecastTileBasis = 'governed' | 'ai_generated' | 'not_governed';
+
+/** The first label each basis shows. One place to change when the undecided case is decided. */
+export const FORECAST_TILE_FIRST_LABELS: Readonly<Record<ForecastTileBasis, string>> = {
+  governed: 'From Metrics',
+  ai_generated: 'AI-generated',
+  not_governed: 'AI-generated',
+};
+
 export interface ForecastTileAnswered extends SeriesTileBase {
   status: 'answered';
+  /**
+   * Who vouches for the history, set by the server's page run. Absent on a forecast made before the server set it:
+   * read as `not_governed`, so a stored forecast never shows a label its data did not earn.
+   */
+  basis?: ForecastTileBasis;
   /** `forecast_backtested` or `baseline_forecast`, chosen by the backtest. Never Certified. */
   line: SeriesTileLine;
   level: number;
@@ -327,9 +353,12 @@ export function unusualCheckLine(check: Omit<UnusualTileChecked, 'line'>): Serie
   return resolveAnalysisLine('unusual_vs_history', unusualCheckSentence(check))!;
 }
 
-/** The trust label a forecast tile shows first: never Certified (D4). Not in this data when the engine refused. */
+/**
+ * The trust label a forecast tile shows first: never Certified (D4). From Metrics only when the server found the
+ * history came from governed definitions (`basis`); Not in this data when the engine refused.
+ */
 export function forecastTileTrustWords(view: ForecastTileV1): string {
-  if (view.status === 'answered') return 'From Metrics';
+  if (view.status === 'answered') return FORECAST_TILE_FIRST_LABELS[view.basis ?? 'not_governed'];
   if (view.status === 'refused') return 'Not in this data';
   return 'Not available here';
 }

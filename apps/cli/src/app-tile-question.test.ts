@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { checkTileUnusual, foldForecastTile, type DriverAnalysisV1, type ForecastTilePlan } from '@zlens/agent';
-import { ANALYSIS_LINES, tileQueryOutputAliases, type DashboardDocument, type DashboardGridItem, type TileQuery } from '@zlens/core';
+import { checkTileUnusual, foldForecastTile, planDriverQueries, type DriverAnalysisV1, type ForecastTilePlan } from '@zlens/agent';
+import { ANALYSIS_LINES, savedQueryResultDescriptor, tileQueryOutputAliases, type DashboardDocument, type DashboardGridItem, type DatasetDescriptor, type TileQuery } from '@zlens/core';
 import {
   APP_TILE_ANSWER_WORDS,
   appTileAnswerResponse,
@@ -11,9 +11,13 @@ import {
   appTileQuestionProblem,
   appTileQuestionResult,
   appTileSourceProblem,
+  appTileWhyDataProblem,
   couldNotAnswer,
   isSemanticDatasetTile,
+  markTileQuestionsNotOffered,
+  NO_SPLIT_WHY_PROBLEM,
   readAppTileQuestion,
+  SAVED_QUERY_WHY_PROBLEM,
   type AppTileQuestionEvidence,
 } from './app-tile-question.js';
 import type { AppViewTileV1 } from './app-view-answer.js';
@@ -223,6 +227,73 @@ describe('The App panel\'s tile questions (wave 4, layer B, both versions)', () 
     expect(appTileQuestionProblem(semantic, 'unusual')).toBeUndefined();
     expect(appTileSourceProblem(revenueByMonth, 'why')).toBeUndefined();
     expect(() => appTileNextProbeItem({ ...page, layout: { ...page.layout, items: [semantic] } } as DashboardDocument, semantic.i)).toThrow(/cannot forecast one yet/);
+  });
+
+  describe('"Why did it change?" only where the tile\'s data can compare periods (B13)', () => {
+    // Test 1: "How many flights were cancelled each day in Flights live", an Ask answer added to an App, is a saved
+    // query (#443). A line built from its fields offered "Why did it change?" and then refused.
+    const askAnswer = savedQueryResultDescriptor({
+      sourceId: 'app:block:general:ask-daily', sourceRevision: 'sha256:r1', savedQuery: 'How many flights were cancelled each day in Flights live',
+      qualifiedId: 'general::block::cancelled_by_day', lifecycle: 'draft', certified: false,
+      columns: [{ name: 'FL_DATE', type: 'DATE' }, { name: 'CANCELLED_FLIGHTS', type: 'BIGINT' }], groupBy: ['FL_DATE'], typesFrom: 'run',
+    })!;
+    const cancelledByDay = {
+      i: 'cancelled-by-day', x: 0, y: 0, w: 6, h: 4, title: 'Cancelled Flights by day', sourceId: askAnswer.id,
+      query: { dimensions: [{ field: 'FL_DATE', timeGrain: 'day' }], measures: [{ measure: 'CANCELLED_FLIGHTS' }] },
+    } as DashboardGridItem;
+    const ordersDataset = {
+      version: 1, id: 'dataset:order_lines', kind: 'block', sourceRevision: 'r1', snapshotId: 's1', label: 'Order lines',
+      contractRef: { kind: 'block_source', id: 'order_lines', fingerprint: 'c1' },
+      binding: { sourceQualifiedId: 'order_lines', sourceRevision: 'r1', contractFingerprint: 'c1', state: 'valid' },
+      lifecycle: 'certified', trust: 'certified', grain: { entityIds: ['order_line'], keyFields: ['order_line_id'] },
+      fields: [
+        { kind: 'physical', name: 'order_date', qualifiedId: 'o.order_date', type: 'date', role: 'time', status: 'approved', time: { grains: ['day', 'month'] } },
+        { kind: 'physical', name: 'region', qualifiedId: 'o.region', type: 'string', role: 'dimension', status: 'approved' },
+        { kind: 'measure', name: 'revenue', qualifiedId: 'o.revenue', aggregation: 'sum', dependsOn: [], additivity: { entities: 'additive', time: 'additive' }, allowedAggs: ['sum'], status: 'approved' },
+      ],
+      operations: ['filter', 'group', 'trend', 'compare'],
+      execution: { route: 'governed_sql' },
+    } as unknown as DatasetDescriptor;
+
+    it('reproduces the cause: a saved query\'s fields offer no period comparison, so the driver analysis refuses', () => {
+      expect(askAnswer.operations).not.toContain('compare');
+      const planned = planDriverQueries({ version: 1, measure: 'CANCELLED_FLIGHTS', timeField: 'FL_DATE', grain: 'day', anchor: '2022-12-23', comparison: 'previous_period', dimensions: ['*'] }, askAnswer);
+      expect(planned).toEqual({ status: 'blocked', reason: 'How many flights were cancelled each day in Flights live does not allow period comparisons.' });
+    });
+
+    it('marks such a tile in the page run, so the page offers no "Why did it change?"; a Dataset that compares periods is left as it is', () => {
+      const tiles: Array<{ tileId: string; status: string; [key: string]: unknown }> = [
+        { tileId: 'cancelled-by-day', status: 'ok' },
+        { tileId: 'revenue-by-month', status: 'ok' },
+        { tileId: 'revenue-by-region', status: 'ok' },
+        { tileId: 'monthly-revenue', status: 'ok' },
+      ];
+      const descriptors = new Map<string, DatasetDescriptor>([[askAnswer.id, askAnswer], [ordersDataset.id, ordersDataset]]);
+      markTileQuestionsNotOffered({ tiles, items: [cancelledByDay, revenueByMonth, byRegion, blockTile], descriptorFor: (item) => descriptors.get(item.sourceId ?? '') });
+      expect(tiles[0]).toEqual({ tileId: 'cancelled-by-day', status: 'ok', questionsNotOffered: { why: SAVED_QUERY_WHY_PROBLEM } });
+      expect(tiles.slice(1).map((tile) => tile.questionsNotOffered)).toEqual([undefined, undefined, undefined]);
+      // A tile that did not run, a probe, or a source with no current Dataset: nothing is decided for it.
+      const other: Array<{ tileId: string; status: string; [key: string]: unknown }> = [{ tileId: 'cancelled-by-day', status: 'error' }, { tileId: 'cancelled-by-day::why', status: 'ok' }];
+      markTileQuestionsNotOffered({ tiles: other, items: [cancelledByDay, { ...cancelledByDay, i: 'cancelled-by-day::why' }], descriptorFor: () => askAnswer });
+      markTileQuestionsNotOffered({ tiles: [{ tileId: 'cancelled-by-day', status: 'ok' }], items: [cancelledByDay], descriptorFor: () => undefined });
+      expect(other.map((tile) => tile.questionsNotOffered)).toEqual([undefined, undefined]);
+    });
+
+    it('a typed "why" on such a tile says plainly what its data lacks; "Is this unusual?" and "What\'s next?" are unchanged', () => {
+      expect(appTileQuestionProblem(cancelledByDay, 'why', askAnswer)).toMatch(/^This tile is built on a saved query, which does not offer period comparisons/);
+      expect(appTileQuestionProblem(cancelledByDay, 'why', askAnswer)).toBe(SAVED_QUERY_WHY_PROBLEM);
+      expect(appTileQuestionProblem(cancelledByDay, 'unusual', askAnswer)).toBeUndefined();
+      expect(appTileQuestionProblem(cancelledByDay, 'next', askAnswer)).toBeUndefined();
+      expect(appTileQuestionProblem(revenueByMonth, 'why', ordersDataset)).toBeUndefined();
+      // Certifying the saved query does not add a period comparison: still not offered.
+      expect(appTileWhyDataProblem(cancelledByDay, { ...askAnswer, lifecycle: 'certified', trust: 'certified' } as DatasetDescriptor)).toBe(SAVED_QUERY_WHY_PROBLEM);
+      // Periods it can compare, but no field to split the change by.
+      const noSplit = { ...ordersDataset, fields: ordersDataset.fields.filter((field) => field.name !== 'region') } as DatasetDescriptor;
+      expect(appTileWhyDataProblem(revenueByMonth, noSplit)).toMatch(/has no field to split its change by/);
+      expect(appTileWhyDataProblem(revenueByMonth, noSplit)).toBe(NO_SPLIT_WHY_PROBLEM);
+      // Without a descriptor (the server could not read it), the answer is today's.
+      expect(appTileQuestionProblem(cancelledByDay, 'why')).toBeUndefined();
+    });
   });
 
   it('gives a read-only link the why answer itself, with no action that needs Ask', () => {

@@ -298,10 +298,10 @@ export {
   readForecastDefinition, readUnusualMarker, seriesFigureText, forecastPointSentence, forecastHeldSentence, forecastErrorSentence,
   unusualCheckSentence, unusualCheckLine, forecastTileTrustWords, grainCountWords,
   FORECAST_TILE_MAX_HORIZON, FORECAST_TILE_LEVELS, FORECAST_TILE_DEFAULT_LEVEL, UNUSUAL_MARKER_LEVELS, UNUSUAL_MARKER_DEFAULT_LEVEL,
-  MAX_FORECAST_TILE_FILTERS, SERIES_TILE_GRAINS, FORECAST_TILE_UNAVAILABLE_TEXT,
+  MAX_FORECAST_TILE_FILTERS, SERIES_TILE_GRAINS, FORECAST_TILE_UNAVAILABLE_TEXT, FORECAST_TILE_FIRST_LABELS,
 } from './forecast-tile.js';
 export type {
-  DashboardForecastDefinition, DashboardUnusualMarker, ForecastTileV1, ForecastTileAnswered, ForecastTileRefused, ForecastTileUnavailable,
+  DashboardForecastDefinition, DashboardUnusualMarker, ForecastTileV1, ForecastTileAnswered, ForecastTileBasis, ForecastTileRefused, ForecastTileUnavailable,
   ForecastTilePoint, SeriesTileGrain, SeriesTileUnit, SeriesTileLine, SeriesTilePoint, SeriesTileCheck, SeriesTileRounded,
   UnusualTileCheckV1, UnusualTileChecked, UnusualTileNotChecked,
 } from './forecast-tile.js';

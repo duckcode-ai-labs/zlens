@@ -12,7 +12,8 @@ import type { AgentProvider } from '@zlens/agent';
 import { LocalAppStorage, defaultLocalAppsDbPath } from '@zlens/project';
 import { startLocalServer } from '../local-runtime.js';
 import { resolveRelativeDateRange } from './dashboard-dataset-filters.js';
-import { readEnv } from '@zlens/core';
+import { forecastTileTrustWords, readEnv } from '@zlens/core';
+import { SAVED_QUERY_WHY_PROBLEM } from '../app-tile-question.js';
 
 const configuredDuckDbConnectorRoot = readEnv('ZLENS_APP_DATASETS_DUCKDB_CONNECTOR_ROOT')?.trim();
 const duckDbIt = configuredDuckDbConnectorRoot ? it : it.skip;
@@ -3805,6 +3806,77 @@ describe('An Ask answer added to an App is App data (Phase 0 of advanced analyti
       rmSync(projectRoot, { recursive: true, force: true });
     }
   }, 120_000);
+
+  duckDbIt('labels a forecast over the answer AI-generated, and does not offer "Why did it change?" on its tiles (test 1, B11 and B13)', async () => {
+    const connectorRoot = requireConfiguredDuckDbConnectorRoot();
+    const projectRoot = mkdtempSync(join(tmpdir(), 'dql-app-ask-answer-labels-'));
+    const databasePath = join(projectRoot, 'app-datasets-pilot.duckdb');
+    const connection: ConnectionConfig = { driver: 'duckdb', filepath: databasePath, moduleSearchPaths: [connectorRoot] };
+    const executor = new QueryExecutor();
+    let server: Server | undefined;
+    try {
+      cpSync(fixtureRoot, projectRoot, { recursive: true });
+      const projectConnectorRoot = join(projectRoot, '.dql', 'connectors');
+      mkdirSync(projectConnectorRoot, { recursive: true });
+      symlinkSync(join(connectorRoot, 'node_modules'), join(projectConnectorRoot, 'node_modules'), 'dir');
+      const seedPath = join(projectRoot, 'seeds', 'seed.json');
+      const seed = JSON.parse(readFileSync(seedPath, 'utf8'));
+      // 900 days: 30 months, enough history for a monthly forecast (two full seasons).
+      seed.tables.order_lines.rows = Array.from({ length: 900 }, (_, index) => {
+        const id = `OL-${String(index + 1).padStart(4, '0')}`;
+        return { order_line_id: id, order_id: id.replace('OL', 'O'), customer_id: `C-${index % 9}`, region: ['US', 'CA'][index % 2], order_date: new Date(Date.UTC(2024, 0, 1 + index)).toISOString().slice(0, 10), net_amount: 10 + (index % 7) + Math.floor(index / 30), cost_amount: 5, margin_amount: 5 + (index % 7) };
+      });
+      writeFileSync(seedPath, `${JSON.stringify(seed, null, 2)}\n`);
+      execFileSync(process.execPath, [seedWarehouse, '--seed', seedPath, '--connector-root', connectorRoot, '--out', databasePath], { stdio: 'pipe' });
+      // The app for Snowflake: forecast tiles are on.
+      const port = await startLocalServer({ rootDir: projectRoot, projectRoot, executor, connection, preferredPort: 0, advancedAnalytics: true, captureServer: (created) => { server = created; } });
+      const base = `http://127.0.0.1:${port}`;
+      const created = await request(base, '/api/app-builds', 'POST', { name: 'Revenue from Ask', goal: 'Daily revenue.', domain: 'commerce', authoringMode: 'manual', sourcePolicy: 'governed_only', template: 'blank', entrypoint: 'ask' });
+      expect(created.status, created.text).toBe(201);
+      const draft = created.body.draft;
+      const added = await request(base, `/api/app-builds/${encodeURIComponent(draft.id)}/ask-results`, 'POST', {
+        expectedRevision: draft.revision, expectedProposalHash: draft.proposalHash, pageId: draft.pages[0]?.id,
+        title: 'Revenue by day', question: 'What is revenue by day?', answer: 'Revenue by day.', visualization: 'line',
+        sql: 'SELECT CAST(order_date AS DATE) AS day, SUM(net_amount) AS revenue\nFROM order_lines\nGROUP BY 1\nORDER BY 1\nLIMIT 501',
+      });
+      expect(added.status, added.text).toBe(201);
+      const next = added.body.draft;
+      const source = next.sources.find((candidate: any) => candidate.id === added.body.savedQuery.sourceId);
+      // Why the run refused in test 1: a saved query's fields offer no period comparison.
+      expect(source.capabilities.dataset.operations).not.toContain('compare');
+      const composed = await request(base, `/api/app-builds/${encodeURIComponent(next.id)}/compose`, 'POST', {
+        mode: 'manual', expectedRevision: next.revision, expectedProposalHash: next.proposalHash,
+        selections: [{ sourceId: source.id, pageId: next.pages[0].id, view: 'chart', title: 'Revenue by month', query: { dimensions: [{ field: 'day', timeGrain: 'month' }], measures: [{ measure: 'revenue' }] } }],
+      });
+      expect(composed.status, composed.text).toBe(200);
+      const page = composed.body.draft.pages[0];
+      const line = page.layout.items.find((item: any) => item.title === 'Revenue by month');
+      const withForecast = await request(base, `/api/app-builds/${encodeURIComponent(next.id)}`, 'PATCH', {
+        expectedRevision: composed.body.draft.revision, expectedProposalHash: composed.body.draft.proposalHash,
+        operations: [{ type: 'add_tile', pageId: page.id, tile: { i: 'revenue-forecast', x: 0, y: 40, w: 6, h: 6, sourceId: line.sourceId, sourceRevision: line.sourceRevision, forecast: { version: 1, measure: 'revenue', timeField: 'day', grain: 'month', horizon: 2 }, viz: { type: 'line' }, title: 'Revenue: forecast' } }],
+      });
+      expect(withForecast.status, withForecast.text).toBe(200);
+
+      const run = await request(base, `/api/app-builds/${encodeURIComponent(next.id)}/dashboards/${encodeURIComponent(page.id)}/run`, 'POST', { fullRun: true });
+      expect(run.status, run.text).toBe(200);
+      // B11: the source tile is not certified, so the forecast over it is AI-generated, never From Metrics.
+      const forecast = run.body.tiles.find((tile: any) => tile.tileId === 'revenue-forecast');
+      expect(forecast, JSON.stringify({ reason: forecast?.forecast?.reason, message: forecast?.forecast?.message })).toMatchObject({ status: 'ok', tileType: 'forecast', forecast: { status: 'answered', basis: 'ai_generated' } });
+      expect(forecastTileTrustWords(forecast.forecast)).toBe('AI-generated');
+      expect(JSON.stringify(forecast.forecast)).not.toMatch(/certified/i);
+      // B13: the page run says why its line tile cannot answer "Why did it change?", so the page does not offer it.
+      const monthly = run.body.tiles.find((tile: any) => tile.tileId === line.i);
+      expect(monthly.status, JSON.stringify(monthly).slice(0, 400)).toBe('ok');
+      expect(monthly.questionsNotOffered?.why).toMatch(/^This tile is built on a saved query, which does not offer period comparisons/);
+      expect(monthly.questionsNotOffered).toEqual({ why: SAVED_QUERY_WHY_PROBLEM });
+      // The forecast tile is not a field-built line: nothing is marked on it.
+      expect(forecast.questionsNotOffered).toBeUndefined();
+    } finally {
+      await new Promise<void>((done) => server ? server.close(() => done()) : done());
+      await executor.disconnect();
+      rmSync(projectRoot, { recursive: true, force: true });
+    }
+  }, 120_000);
 });
 
 describe('Driver tiles over a real DuckDB Dataset (RFC 0008 step 7)', () => {
@@ -4137,6 +4209,11 @@ describe('Forecast tiles and the "unusual" marker over a real DuckDB Dataset (ad
       expect(forecast.forecast.points.map((point: any) => point.period)[0]).toBe(thisMonth);
       expect(forecast.dataset).toMatchObject({ trust: 'certified' });
       expect(forecast.forecastEvidence.executedSqlFingerprint).toBeTruthy();
+      // B11: history from a certified saved query is governed, so the forecast says From Metrics.
+      expect(forecast.forecast.basis).toBe('governed');
+      expect(forecastTileTrustWords(forecast.forecast)).toBe('From Metrics');
+      // B13: a certified Dataset with a period comparison and fields to split by keeps "Why did it change?".
+      expect(trend.questionsNotOffered).toBeUndefined();
       expect(forecast.result).toBeUndefined();
       expect(JSON.stringify(forecast.forecast)).not.toMatch(/certified/i);
       // A page filter narrows the history the forecast reads, like any Dataset tile.

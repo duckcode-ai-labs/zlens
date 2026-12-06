@@ -1,14 +1,17 @@
-import { classifyAnalysisQuestion, classifySeriesQuestion, type AgentRouteExecutorResult, type AgentRunArtifact, type AgentRunEvaluation, type DriverAnalysisV1 } from '@zlens/agent';
+import { classifyAnalysisQuestion, classifySeriesQuestion, planDriverQueries, type AgentRouteExecutorResult, type AgentRunArtifact, type AgentRunEvaluation, type DriverAnalysisV1 } from '@zlens/agent';
 import {
   ANALYSIS_LINES,
+  DRIVER_ALL_DIMENSIONS,
   FORECAST_TILE_MAX_HORIZON,
   forecastErrorSentence,
   forecastHeldSentence,
   forecastPointSentence,
   tileQueryOutputAliases,
   unusualCheckSentence,
+  isSavedQueryResultDataset,
   type DashboardDocument,
   type DashboardGridItem,
+  type DatasetDescriptor,
   type ForecastTileV1,
   type TileQuery,
   type UnusualTileCheckV1,
@@ -151,11 +154,15 @@ export function isSemanticDatasetTile(item: Pick<DashboardGridItem, 'sourceId'> 
  * Why this tile cannot answer the question, in plain words, or undefined when it can. The engines give their own
  * reasons for what only the rows can show (too little history, a gap); this covers what the tile's definition shows.
  */
-export function appTileQuestionProblem(item: DashboardGridItem | undefined, kind: AppTileQuestionKind): string | undefined {
+export function appTileQuestionProblem(item: DashboardGridItem | undefined, kind: AppTileQuestionKind, descriptor?: DatasetDescriptor): string | undefined {
   const shape = tileSeriesShape(item);
   if (typeof shape === 'string') return shape;
   const sourceProblem = appTileSourceProblem(item, kind);
   if (sourceProblem) return sourceProblem;
+  if (kind === 'why' && descriptor) {
+    const dataProblem = appTileWhyDataProblem(item, descriptor);
+    if (dataProblem) return dataProblem;
+  }
   if (kind !== 'why' && shape.others.length) {
     return `This tile splits the line by ${shape.others.map(humanField).join(' and ')}, so there is no single series to ${kind === 'next' ? 'forecast' : 'check'}.`;
   }
@@ -174,6 +181,61 @@ export function appTileSourceProblem(item: Pick<DashboardGridItem, 'sourceId'> |
   // dbt Cloud are not tested yet.
   if (kind === 'next') return 'This tile is built on a semantic model, and ZLens cannot forecast one yet.';
   return undefined;
+}
+
+/** What "Why did it change?" says on a saved query's tile, which offers no period comparison (B13). */
+export const SAVED_QUERY_WHY_PROBLEM = 'This tile is built on a saved query, which does not offer period comparisons, so ZLens cannot split its change by period.';
+/** The same for any other data that offers no period comparison. */
+export const NO_COMPARISON_WHY_PROBLEM = 'This tile\'s data does not offer period comparisons, so ZLens cannot split its change by period.';
+/** The same for data with a period comparison but no field to split the change by. */
+export const NO_SPLIT_WHY_PROBLEM = 'This tile\'s data has no field to split its change by, so ZLens cannot say where it changed.';
+
+/**
+ * Any calendar day starts a period of every grain the driver analysis reads; this one starts a year, a quarter, a
+ * month and a week (a Monday). The check below never runs a query: the period itself is chosen from the tile's rows
+ * when the question is asked.
+ */
+const WHY_CHECK_ANCHOR = '2001-01-01';
+
+/**
+ * Why "Why did it change?" cannot run on this tile's data, in plain words, or undefined when it can (B13). It asks the
+ * driver analysis itself (`planDriverQueries`), over the same Dataset contract and the same definition the tile's
+ * probe sends (its first measure, its date and grain, every dimension), so the page never offers a question the
+ * analysis will refuse. An Ask answer added to an App is a saved query (#443), whose fields offer no period comparison.
+ */
+export function appTileWhyDataProblem(item: DashboardGridItem | undefined, descriptor: DatasetDescriptor | undefined): string | undefined {
+  const shape = tileSeriesShape(item);
+  if (typeof shape === 'string' || !descriptor) return undefined;
+  const semantic = appTileSourceProblem(item, 'why');
+  if (semantic) return semantic;
+  const planned = planDriverQueries({
+    version: 1, measure: shape.measure, timeField: shape.timeField, grain: shape.grain, anchor: WHY_CHECK_ANCHOR,
+    comparison: 'previous_period', dimensions: [DRIVER_ALL_DIMENSIONS],
+  }, descriptor);
+  if (planned.status === 'ready') return undefined;
+  if (!descriptor.operations.includes('compare')) return isSavedQueryResultDataset(descriptor) ? SAVED_QUERY_WHY_PROBLEM : NO_COMPARISON_WHY_PROBLEM;
+  const splits = descriptor.fields.some((field) => field.kind === 'physical' && field.role === 'dimension' && field.status === 'approved');
+  return splits ? couldNotAnswer(item?.title ?? 'This tile', planned.reason) : NO_SPLIT_WHY_PROBLEM;
+}
+
+/**
+ * The tile questions a run tile's data cannot answer, as the server tells the page (B13): on each Dataset tile of the
+ * page whose data cannot explain a change by period, `questionsNotOffered.why` holds the plain reason. The tile's ⋯
+ * menu and the App panel then offer no "Why did it change?" there. Read from the same Dataset contract the driver
+ * probe reads; a tile with no current Dataset is left as it is.
+ */
+export function markTileQuestionsNotOffered(input: {
+  tiles: Array<{ tileId: string; status: string; [key: string]: unknown }>;
+  items: ReadonlyArray<DashboardGridItem>;
+  descriptorFor: (item: DashboardGridItem) => DatasetDescriptor | undefined;
+}): void {
+  const byId = new Map(input.items.map((item) => [item.i, item]));
+  for (const tile of input.tiles) {
+    const item = byId.get(tile.tileId);
+    if (!item?.query || !item.sourceId || tile.status !== 'ok' || tile.tileId.includes('::')) continue;
+    const why = appTileWhyDataProblem(item, input.descriptorFor(item));
+    if (why) tile.questionsNotOffered = { why };
+  }
 }
 
 /** The forecast probe for "What's next?": the tile's measure, date and grain, one period ahead unless asked for more. */
