@@ -66,6 +66,7 @@ let researchVerdictSummary: typeof UnifiedAgentRunPanelModule.researchVerdictSum
 let researchVerdictSummaryForRun: typeof UnifiedAgentRunPanelModule.researchVerdictSummaryForRun;
 let authoritativeV8CompactInspectorProjection: typeof UnifiedAgentRunPanelModule.authoritativeV8CompactInspectorProjection;
 let InspectorDecisionStory: typeof UnifiedAgentRunPanelModule.InspectorDecisionStory;
+let InspectorAskPipelineStory: typeof UnifiedAgentRunPanelModule.InspectorAskPipelineStory;
 let InspectorAuthoritativeV8DecisionStory: typeof UnifiedAgentRunPanelModule.InspectorAuthoritativeV8DecisionStory;
 let ResearchPartialFailureRepair: typeof UnifiedAgentRunPanelModule.ResearchPartialFailureRepair;
 let InspectorDecisionSummaryUnavailable: typeof UnifiedAgentRunPanelModule.InspectorDecisionSummaryUnavailable;
@@ -135,6 +136,7 @@ beforeAll(async () => {
     researchVerdictSummaryForRun = module.researchVerdictSummaryForRun;
     authoritativeV8CompactInspectorProjection = module.authoritativeV8CompactInspectorProjection;
     InspectorDecisionStory = module.InspectorDecisionStory;
+    InspectorAskPipelineStory = module.InspectorAskPipelineStory;
     InspectorAuthoritativeV8DecisionStory = module.InspectorAuthoritativeV8DecisionStory;
     ResearchPartialFailureRepair = module.ResearchPartialFailureRepair;
     InspectorDecisionSummaryUnavailable = module.InspectorDecisionSummaryUnavailable;
@@ -2517,6 +2519,20 @@ describe('the Ask pipeline receipt is the authority on call counts', () => {
 });
 
 describe('the inspector plan of a pipeline run is its intent', () => {
+  it('B10: the story\'s Measures names what a measure was read as and how it was counted, as the plan does', () => {
+    const intent = {
+      reading: 'Forecast the number of rows per day in the FLIGHTS_LIVE view.', measures: [{ ref: 'column:AA_FLIGHTS.FLIGHTS_LIVE.FLIGHT_NUMBER', aggregation: 'count', alias: 'Number of rows in FLIGHTS LIVE' }],
+      groupBy: [{ ref: 'column:AA_FLIGHTS.FLIGHTS_LIVE.FLIGHT_DATE', role: 'time', grain: 'day' }], display: [], filters: [], unresolved: [], provenance: {},
+    };
+    const receipt = { version: 1, vocabularyFingerprint: 'v', intent, dispatches: [], candidates: [], refusals: [], tiers: [], timings: {} };
+    const markup = renderToStaticMarkup(createElement(InspectorAskPipelineStory, { receipt, t: themes.paper }));
+    expect(markup).toContain('column:AA_FLIGHTS.FLIGHTS_LIVE.FLIGHT_NUMBER as Number of rows in FLIGHTS LIVE (count)');
+    expect(Object.fromEntries(askPipelinePlanRows(receipt)).Measures).toBe('column:AA_FLIGHTS.FLIGHTS_LIVE.FLIGHT_NUMBER as Number of rows in FLIGHTS LIVE (count)');
+    // A measure with neither reads as before.
+    const plain = renderToStaticMarkup(createElement(InspectorAskPipelineStory, { receipt: { ...receipt, intent: { ...intent, measures: [{ ref: 'metric:orders.revenue' }] } }, t: themes.paper }));
+    expect(plain).toContain('>metric:orders.revenue<');
+  });
+
   it('renders reading, measures with a ratio formula, grain, window, population, tiers and proofs from the V9 receipt', () => {
     const rows = Object.fromEntries(askPipelinePlanRows({
       version: 1, vocabularyFingerprint: 'v', reading: 'AOV in 2025',

@@ -5010,9 +5010,10 @@ export function InspectorAskPipelineStory({ receipt, t }: { receipt: Record<stri
     const values = stringList(record.values).join('/') || (Array.isArray(record.values) ? record.values.map(displayValue).join('/') : '');
     return `${displayValue(record.ref)} ${displayValue(record.op)} ${values}`.trim();
   };
+  // As the plan shows it: the name a measure was read as, and how it was aggregated ("as Number of rows in flights (count)").
   const measures = recordList(intent?.measures).map((measure) => {
     const scope = recordList(measure.scope).map(clause).filter(Boolean);
-    return `${displayValue(measure.ref)}${scope.length ? ` where ${scope.join(' and ')}` : ''}`;
+    return `${displayValue(measure.ref)}${measure.alias ? ` as ${displayValue(measure.alias)}` : ''}${measure.aggregation ? ` (${displayValue(measure.aggregation)})` : ''}${scope.length ? ` where ${scope.join(' and ')}` : ''}`;
   });
   const groupBy = recordList(intent?.groupBy).map((group) => `${displayValue(group.ref)} (${displayValue(group.role)}${group.grain ? `, ${displayValue(group.grain)}` : ''})`);
   const display = stringList(intent?.display);
