@@ -154,6 +154,25 @@ describe('framing an investigation from a reading', () => {
     expect(tables).toMatchObject({ status: 'planned', plan: { lane: 'ai', metric: { ref: 'column:dev.orders.order_cost', aggregation: 'sum', additivity: 'additive' } } });
   });
 
+  it('names a saved query with no date field as "this saved query", never by its name, which may be a question cut short (B19)', () => {
+    // Snowflake re-test 1: the saved query's name was the question cut at 60 characters, and the refusal quoted it.
+    const name = 'What was revenue by month from December 2009 to November 201';
+    const savedQuery = buildVocabularyIndex({
+      blocks: [{
+        name, domain: 'global', certified: true,
+        contract: {
+          version: 1, name, outputs: ['month', 'revenue'], measures: [{ output: 'revenue', aggregate: 'sum' }],
+          groupBy: ['month'], staticScope: [], allowedFilters: [], parameters: [], entities: [], relations: ['dev.orders'], structural: true,
+        },
+      }],
+    });
+    const result = planInvestigationFrame({ reading: reading({ measures: [{ ref: `block:global.${name}` }], time: undefined }), vocabulary: savedQuery, lane: 'governed' });
+    expect(result).toEqual({ status: 'not_investigable', reason: 'Research compares periods, and no date field is known for this saved query.' });
+    // Any other measure is still named by its label.
+    const unnamed = planInvestigationFrame({ reading: reading({ measures: [{ ref: 'metric:orders.margin' }], time: undefined }), vocabulary: buildVocabularyIndex({ metrics: [{ name: 'margin', model: 'orders', label: 'Margin', aggregation: 'sum' }] }), lane: 'governed' });
+    expect(unnamed).toEqual({ status: 'not_investigable', reason: 'Research compares periods, and no date field is known for Margin.' });
+  });
+
   it('a numeric season is the period when no date field is known', () => {
     const SEASON = 'dimension:local_player_season_facts.season';
     const seasons = buildVocabularyIndex({

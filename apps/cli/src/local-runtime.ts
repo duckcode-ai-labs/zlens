@@ -954,7 +954,7 @@ import { advancedAnalyticsEnabled, analysisAnswersEnabled } from './advanced-ana
 import { routeCheckRelease } from './check-release/routes.js';
 import { checkReleaseEnabled } from './check-release/switch.js';
 import { powerBiWholeReportEnabled } from './bi-import/powerbi-whole-report.js';
-import { notInThisDataResult, withAnalysisFollowUps } from './advanced-analytics-ask.js';
+import { notInThisDataResult, offersAnalysisFollowUps, withAnalysisFollowUps } from './advanced-analytics-ask.js';
 import { appendForecastLedger, readForecastLedger } from './forecast-ledger-store.js';
 import { handleWhatChangedRoute } from './what-changed/check.js';
 import { approveForecastRecipe, certifyRecipe, readForecastRecipe, readRecipe, signFinding, signedFindingFor, withAnalysisFields } from './analysis-certification.js';
@@ -9778,9 +9778,18 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
     }
   };
   // The new answers (both versions): a question about a cause or a price-change "what if" is Not in this data, and an
-  // answered number with a time field offers the three follow-ups (advanced-analytics-ask.ts).
+  // answered number with a time field offers the three follow-ups (advanced-analytics-ask.ts), each only where
+  // Research can read the answer's own reading, checked on the whole inventory (B19).
   const askAnswerExecutor: AgentRouteExecutor = analysisAnswers
-    ? async (context) => notInThisDataResult(context.runId, context.request) ?? withAnalysisFollowUps(await answerRunExecutor(context), context.request)
+    ? async (context) => {
+      const notInData = notInThisDataResult(context.runId, context.request);
+      if (notInData) return notInData;
+      const result = await answerRunExecutor(context);
+      const vocabulary = offersAnalysisFollowUps(result, context.request)
+        ? await askPipelineHost.baseVocabulary(context.request).catch(() => undefined)
+        : undefined;
+      return withAnalysisFollowUps(result, context.request, vocabulary);
+    }
     : answerRunExecutor;
   const agentRunExecutors: AgentRunExecutors = {
     conversation: conversationWithKnowledge,

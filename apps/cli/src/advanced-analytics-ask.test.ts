@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import type { AgentRouteExecutorResult, AgentRunRequest } from '@zlens/agent';
-import { ANALYSIS_FOLLOW_UPS, answerHasTimeField, notInThisDataResult, routeAskPatternQuestion, routeAskSeriesQuestion, routeAskWhyToBreakdown, withAnalysisFollowUps } from './advanced-analytics-ask.js';
+import { buildVocabularyIndex, type AgentRouteExecutorResult, type AgentRunRequest } from '@zlens/agent';
+import { ANALYSIS_FOLLOW_UPS, analysisFollowUpsNotOffered, answerHasTimeField, notInThisDataResult, routeAskPatternQuestion, routeAskSeriesQuestion, routeAskWhyToBreakdown, withAnalysisFollowUps } from './advanced-analytics-ask.js';
 
 /** A question from the Ask page, which sends the stakeholder audience. */
 const request = (question: string, requestedMode?: AgentRunRequest['requestedMode'], extra: Partial<AgentRunRequest> = {}) => ({ question, audience: 'stakeholder', ...(requestedMode ? { requestedMode } : {}), ...extra }) as AgentRunRequest;
@@ -104,6 +104,74 @@ describe('the follow-ups an answered number offers', () => {
     expect(withAnalysisFollowUps(blocked)).toBe(blocked);
     const once = withAnalysisFollowUps(answered({ measures: [{ ref: 'metric:orders.revenue' }], time: { ref: 'dimension:orders.ordered_at' } }));
     expect(withAnalysisFollowUps(once).nextActions?.filter((action) => action.id === 'why-did-it-change')).toHaveLength(1);
+  });
+});
+
+describe('B19: a follow-up is offered only where Research can read the answer it follows', () => {
+  // A certified saved query, as Snowflake re-test 1 found it: revenue by month, worked out as SUM(quantity * price),
+  // so its number is no one column and no governed metric has its definition. A governed metric with a date field
+  // sits beside it, and a points metric whose only period field is a season.
+  const savedQuery = (name: string, measures: Array<{ output: string; aggregate: 'sum'; sourceColumn?: string }>) => ({
+    name, domain: 'commerce', certified: true,
+    contract: {
+      version: 1 as const, name, outputs: ['month', ...measures.map((measure) => measure.output)], measures,
+      groupBy: ['month'], staticScope: [], allowedFilters: [], parameters: [], entities: ['order'], relations: ['dev.orders'], structural: true,
+    },
+  });
+  const vocabulary = buildVocabularyIndex({
+    metrics: [
+      { name: 'order_total', model: 'orders', label: 'Order total', aggregation: 'sum', type: 'simple', expr: 'order_total', physical: { relation: 'dev.orders', column: 'order_total', aggregate: 'sum' } },
+      { name: 'total_points', model: 'player_seasons', label: 'Total points', aggregation: 'sum' },
+    ],
+    dimensions: [
+      { name: 'ordered_at', model: 'orders', dataType: 'timestamp', isTime: true, timeGrains: ['day', 'month'] },
+      { name: 'season', model: 'player_seasons', label: 'Season', dataType: 'number' },
+    ],
+    blocks: [
+      savedQuery('revenue_by_month', [{ output: 'revenue', aggregate: 'sum' }]),
+      savedQuery('order_total_by_month', [{ output: 'order_total', aggregate: 'sum', sourceColumn: 'order_total' }]),
+    ],
+  });
+  /** A certified answer from a saved query: its reading names the saved query and no date field; its rows carry months. */
+  const certified = (block: string) => answered({ reading: 'Revenue by month from December 2009 to November 2011.', measures: [{ ref: `block:commerce.${block}` }], groupBy: [], filters: [] }, {
+    resolvedRoute: 'certified_answer', trustState: 'certified',
+    result: { columns: ['month', 'revenue'], rows: [], rowCount: 24, columnsMeta: [{ name: 'month', kind: 'date' }, { name: 'revenue', kind: 'currency' }] } as never,
+  });
+  const offered = (result: AgentRouteExecutorResult) => (result.nextActions ?? []).map((action) => action.id).filter((id) => ANALYSIS_FOLLOW_UPS.some((followUp) => followUp.id === id));
+
+  it('offers none of the three on a certified saved query whose reading has no date field (the re-test answer)', () => {
+    const answer = certified('revenue_by_month');
+    // Before the check, its date column alone was enough to offer all three; each one then refused.
+    expect(offered(withAnalysisFollowUps(answer, { audience: 'stakeholder' }))).toEqual(['why-did-it-change', 'is-this-unusual', 'whats-next']);
+    const checked = withAnalysisFollowUps(answer, { audience: 'stakeholder' }, vocabulary);
+    expect(offered(checked)).toEqual([]);
+    expect(checked.nextActions?.map((action) => action.id)).toEqual(['create-block', 'research-gap']);
+  });
+
+  it('offers all three on a saved query Research measures through the governed metric with its definition', () => {
+    expect(offered(withAnalysisFollowUps(certified('order_total_by_month'), { audience: 'stakeholder' }, vocabulary))).toEqual(['why-did-it-change', 'is-this-unusual', 'whats-next']);
+  });
+
+  it('offers all three on a governed metric read by month', () => {
+    const monthly = answered({ measures: [{ ref: 'metric:orders.order_total' }], groupBy: [{ ref: 'dimension:orders.ordered_at', role: 'time', grain: 'month' }], filters: [] });
+    expect(analysisFollowUpsNotOffered(monthly, vocabulary)).toEqual(new Set());
+    expect(offered(withAnalysisFollowUps(monthly, { audience: 'stakeholder' }, vocabulary))).toEqual(['why-did-it-change', 'is-this-unusual', 'whats-next']);
+  });
+
+  it('offers only "Why did it change?" where the only period field is a season: the other two read a date field', () => {
+    const bySeason = answered(
+      { measures: [{ ref: 'metric:player_seasons.total_points' }], groupBy: [{ ref: 'dimension:player_seasons.season', role: 'categorical' }], filters: [] },
+      { result: { columns: ['season', 'total_points'], rows: [], rowCount: 6, columnsMeta: [{ name: 'season', kind: 'date' }, { name: 'total_points', kind: 'number' }] } as never },
+    );
+    expect(offered(withAnalysisFollowUps(bySeason, { audience: 'stakeholder' }, vocabulary))).toEqual(['why-did-it-change']);
+  });
+
+  it('offers all three, as before, when the check cannot be made: no vocabulary, or a field the vocabulary does not hold', () => {
+    const answer = certified('revenue_by_month');
+    expect(analysisFollowUpsNotOffered(answer, undefined)).toBeUndefined();
+    const unknown = certified('a_query_this_project_does_not_list');
+    expect(analysisFollowUpsNotOffered(unknown, vocabulary)).toBeUndefined();
+    expect(offered(withAnalysisFollowUps(unknown, { audience: 'stakeholder' }, vocabulary))).toEqual(['why-did-it-change', 'is-this-unusual', 'whats-next']);
   });
 });
 

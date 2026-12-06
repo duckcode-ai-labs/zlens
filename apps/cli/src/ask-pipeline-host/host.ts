@@ -1910,6 +1910,11 @@ export interface AskPipelineHost {
    * connection are not among the names.
    */
   catalogNames(scope?: string): Set<string>;
+  /**
+   * The whole inventory as an index (the base source on the request's connection, before a question narrows it), for
+   * a check that reads a settled answer and asks nothing: which analysis follow-ups the answer offers (B19).
+   */
+  baseVocabulary(request: AgentRunRequest): Promise<VocabularyIndex>;
 }
 
 export function createAskPipelineRouteExecutor(deps: AskPipelineHostDeps): AgentRouteExecutor {
@@ -4576,6 +4581,11 @@ export function createAskPipelineHost(deps: AskPipelineHostDeps): AskPipelineHos
   return {
     execute,
     catalogNames,
+    baseVocabulary: async (request) => {
+      let connection: ConnectionConfig | undefined;
+      try { connection = await deps.resolveConnection(request); } catch { connection = undefined; }
+      return baseIndexFor(connection);
+    },
     openScope: async (context, options) => {
       const opened = await openRequest(context, options);
       return 'blocked' in opened ? opened : { scope: opened.scope };

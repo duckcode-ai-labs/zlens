@@ -14,7 +14,8 @@
  *   "Not in this data", with one line on what the data would need. No model
  *   reads it and nothing runs.
  * - An answered number with a time field offers the follow-ups "Why did it
- *   change?", "Is this unusual?" and "What's next?".
+ *   change?", "Is this unusual?" and "What's next?", each only where Research
+ *   can read that answer's own reading over periods (B19).
  * - A pattern question ("what goes with churn?") runs as the pattern scan (wave 3, `routeAskPatternQuestion`).
  * - A forecast, "is this unusual" or "since when" question in Ask (Phase 2)
  *   runs as the series programs over the metric's own history, in the same
@@ -26,13 +27,16 @@ import {
   classifyPatternQuestion,
   classifySeriesQuestion,
   notInThisDataText,
+  planInvestigationFrame,
   type AgentRouteExecutorResult,
+  type AnalyticalIntentV1,
   type AgentRunNextAction,
   type AgentRunRequest,
   type AnalysisQuestionV1,
   type PipelineReceipt,
   type PatternQuestionV1,
   type SeriesQuestionV1,
+  type VocabularyIndex,
 } from '@zlens/agent';
 
 /** A follow-up an answered number offers, and the engine that answers it. */
@@ -185,13 +189,66 @@ export function answerHasTimeField(result: AgentRouteExecutorResult): boolean {
   return Array.isArray(meta) && meta.some((column) => recordOf(column)?.kind === 'date');
 }
 
-/** The answer with its analysis follow-ups, first among its next actions (on Ask, not the Notebook's assistant). */
-export function withAnalysisFollowUps(result: AgentRouteExecutorResult, request?: Pick<AgentRunRequest, 'audience'>): AgentRouteExecutorResult {
-  if (request && request.audience !== 'stakeholder') return result;
-  if (!answerHasTimeField(result)) return result;
+/** The follow-ups that read the answer over a date field: a check against its history and a forecast. */
+const SERIES_FOLLOW_UPS: ReadonlySet<string> = new Set(['is-this-unusual', 'whats-next']);
+
+/** Every field a reading names: its measures, what each one divides or keeps, its groupings, its filters and its date field. */
+function readingRefs(reading: AnalyticalIntentV1): string[] {
+  const refs: string[] = [];
+  for (const measure of reading.measures) {
+    refs.push(measure.ref);
+    if (measure.derived) refs.push(measure.derived.numerator, measure.derived.denominator);
+    for (const predicate of measure.scope ?? []) refs.push(predicate.ref);
+  }
+  for (const group of reading.groupBy) refs.push(group.ref);
+  for (const predicate of reading.filters) refs.push(predicate.ref);
+  if (reading.time?.ref) refs.push(reading.time.ref);
+  return refs;
+}
+
+/**
+ * The analysis follow-ups this answer's own reading cannot run (B19), by the ids of ANALYSIS_FOLLOW_UPS. Each one
+ * starts from the reading the answer settled, so the check asks Research's own frame planner
+ * (`planInvestigationFrame`) about that reading, as B13 asks the driver analysis about an App tile. Nothing runs.
+ *
+ * - The planner finds no period to read: none of the three can run. A certified saved query whose reading has no
+ *   date field is one (its rows may carry dates, but the reading does not say which field they come from).
+ * - The planner finds only a season or a year field: "Why did it change?" compares those periods, while "Is this
+ *   unusual?" and "What's next?" read a date field and cannot run.
+ *
+ * Undefined when the check cannot be made, and then all three are offered as before: no vocabulary, or a field of
+ * the reading the vocabulary does not hold.
+ */
+export function analysisFollowUpsNotOffered(result: AgentRouteExecutorResult, vocabulary: VocabularyIndex | undefined): ReadonlySet<string> | undefined {
+  const settled = answeredIntent(result);
+  if (!vocabulary || !settled) return undefined;
+  const reading = { groupBy: [], filters: [], display: [], unresolved: [], provenance: {}, ...settled } as unknown as AnalyticalIntentV1;
+  try {
+    if (readingRefs(reading).some((ref) => !(vocabulary.get(ref) ?? vocabulary.resolve(ref)))) return undefined;
+    const planned = planInvestigationFrame({ reading, vocabulary, lane: 'governed' });
+    if (planned.status === 'not_investigable') return new Set(ANALYSIS_FOLLOW_UPS.map((followUp) => followUp.id));
+    if (planned.status === 'planned' && planned.plan.periodAxis) return SERIES_FOLLOW_UPS;
+    return new Set();
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * The answer with its analysis follow-ups, first among its next actions (on Ask, not the Notebook's assistant). With
+ * the project's vocabulary, a follow-up the answer's own reading cannot run is not offered (B19).
+ */
+export function withAnalysisFollowUps(result: AgentRouteExecutorResult, request?: Pick<AgentRunRequest, 'audience'>, vocabulary?: VocabularyIndex): AgentRouteExecutorResult {
+  if (!offersAnalysisFollowUps(result, request)) return result;
+  const notOffered = analysisFollowUpsNotOffered(result, vocabulary);
   const existing = result.nextActions ?? [];
   const followUps: AgentRunNextAction[] = ANALYSIS_FOLLOW_UPS
-    .filter((followUp) => !existing.some((action) => action.id === followUp.id))
+    .filter((followUp) => !notOffered?.has(followUp.id) && !existing.some((action) => action.id === followUp.id))
     .map((followUp) => ({ id: followUp.id, label: followUp.label, route: 'research' as const }));
   return followUps.length ? { ...result, nextActions: [...followUps, ...existing] } : result;
+}
+
+/** Whether the answer is one that offers the analysis follow-ups at all: an answered number with a time field, on Ask. */
+export function offersAnalysisFollowUps(result: AgentRouteExecutorResult, request?: Pick<AgentRunRequest, 'audience'>): boolean {
+  return (!request || request.audience === 'stakeholder') && answerHasTimeField(result);
 }
