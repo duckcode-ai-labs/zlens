@@ -30,6 +30,7 @@ import { figureOf, observeFreshness } from './programs.js';
 import { addDays, addGrains, dayOf, formatDay, parseDay, startOfGrain, windowLabel } from './windows.js';
 import { checkUnusual, scanUnusualWindow, type UnusualWindowCheckedV1 } from './series/unusual.js';
 import { forecastSeries } from './series/forecast.js';
+import { prepareSeries } from './series/prepare.js';
 import { sinceWhen } from './series/level-shift.js';
 import { formatFigure, percentArticle } from './series/stats.js';
 import type { ForecastAnsweredV1, LevelShiftCheckedV1, SeriesCheckV1, SeriesRefusalReasonV1, UnusualCheckedV1 } from './series/types.js';
@@ -497,11 +498,15 @@ export async function runSeriesInvestigation(input: {
       break;
     }
     const trust: SeriesAnswerV1['trust'] = measured.tier === 'certified' || measured.tier === 'semantic' ? 'governed' : 'ai_generated';
-    step('analyze', `Measured ${measured.points.length} ${attempt.grain}s of ${metric.label}`, 'done', { ms: Date.now() - started, programId: 'series', detail: `${measured.points[0]!.label} to ${measured.points[measured.points.length - 1]!.label}` });
     const gaps = metric.additivity === 'additive' ? 'zero' as const : 'refuse' as const;
+    // The engines get the periods as the query returned them, so their checks say how many had no row (B20). The
+    // history shown is the series they read: a short run of periods with no row counted as zero, as before.
     const seriesInput = { points: measured.points.map((point) => ({ period: point.period, value: point.value })), grain: attempt.grain, gaps, label: metric.label };
-    const recent = measured.points.slice(-36);
-    const history = { from: measured.points[0]!.label, to: measured.points[measured.points.length - 1]!.label, points: measured.points.length, ...(fresh.observedThrough ? { through: fresh.observedThrough } : {}) };
+    const prepared = gaps === 'zero' ? prepareSeries(seriesInput) : undefined;
+    const read = prepared?.ok ? prepared.series.points : measured.points;
+    step('analyze', `Measured ${read.length} ${attempt.grain}s of ${metric.label}`, 'done', { ms: Date.now() - started, programId: 'series', detail: `${read[0]!.label} to ${read[read.length - 1]!.label}` });
+    const recent = read.slice(-36);
+    const history = { from: read[0]!.label, to: read[read.length - 1]!.label, points: read.length, ...(fresh.observedThrough ? { through: fresh.observedThrough } : {}) };
     const programStarted = Date.now();
     if (request.kind === 'forecast') {
       const result = forecastSeries({ ...seriesInput, horizon: attempt.horizon ?? 1, ...(request.level ? { level: request.level } : {}) });

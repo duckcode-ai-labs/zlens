@@ -51,6 +51,12 @@ describe('a series as whole, equal periods', () => {
     const short = prepareSeries({ grain: 'day', gaps: 'zero', points: [...days('2022-11-01', '2022-11-10'), ...days('2022-11-17', '2022-11-20'), ...days('2022-11-23', '2022-11-30')] });
     expect(short.ok && short.series.zeroFilled).toBe(8);
     expect(short.ok && short.checks[0]!.reason).toBe('30 days from 2022-11-01 to 2022-11-30; 8 with no rows counted as zero');
+    // Months: a run one month short of a season (11) still counts as zero; a run of a full season (12) is no data.
+    const months = (from: number, count: number) => Array.from({ length: count }, (_, index) => ({ period: new Date(Date.UTC(2015, from + index, 1)).toISOString().slice(0, 10), value: 1_000 }));
+    const elevenMonths = prepareSeries({ grain: 'month', gaps: 'zero', points: [...months(0, 24), ...months(35, 24)] });
+    expect(elevenMonths.ok && elevenMonths.series.zeroFilled).toBe(11);
+    const twelveMonths = prepareSeries({ grain: 'month', gaps: 'zero', points: [...months(0, 24), ...months(36, 24)] });
+    expect(twelveMonths.ok === false && twelveMonths.refusal.message).toBe('12 months inside the series have no value (the first is January 2017)');
   });
 
   it('the floors are 12 points and 2 full seasons', () => {

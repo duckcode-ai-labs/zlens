@@ -553,6 +553,18 @@ describe('B20: a governed count defined on another table than the one the questi
     expect(outcome.analysis.checks.map((check) => check.text).join(' ')).toContain('3 with no rows counted as zero');
   });
 
+  it('a daily count with single days with no row answers word for word as on main; only the first check says how many were counted as zero', async () => {
+    // Main read the same days as zeros the pipeline added. The answer, the history and the series shown are unchanged.
+    const lonely = ['2022-09-14', '2022-10-03', '2022-10-27', '2022-11-15', '2022-12-06'];
+    const outcome = await forecast('How many flights will there be each day over the next 7 days?', (day) => day >= '2022-09-01' && !lonely.includes(day));
+    expect(seriesAnswerText(outcome.analysis)).toBe("Flight count in 2022-12-23: about 16,000 (most likely between 15,000 and 18,000, an 80% range); 2022-12-24: about 18,000 (most likely between 17,000 and 20,000, an 80% range); 2022-12-25: about 18,000 (most likely between 17,000 and 20,000, an 80% range); 2022-12-26: about 17,000 (most likely between 16,000 and 18,000, an 80% range); 2022-12-27: about 17,000 (most likely between 15,000 and 18,000, an 80% range); 2022-12-28: about 18,000 (most likely between 16,000 and 19,000, an 80% range); 2022-12-29: about 18,000 (most likely between 16,000 and 19,000, an 80% range). In 160 of 182 past forecasts tested, the actual value fell inside a range this wide. This method missed by 10.1% on average, against 12.7% for the same period last season.\n\nAssumes recent patterns continue. It does not know about plans, prices or events that are not in the data.");
+    expect(outcome.analysis.history).toEqual({ from: '2022-09-01', to: '2022-12-22', points: 113, through: '2022-12-23' });
+    // The days shown: the last 36, where 6 Dec had no row and reads as zero, as on main.
+    expect(outcome.analysis.series).toHaveLength(36);
+    expect(outcome.analysis.series?.find((point) => point.period === '2022-12-06')?.value).toBe(0);
+    expect(outcome.analysis.checks.map((check) => check.text)).toEqual(["113 days from 2022-09-01 to 2022-12-22; 5 with no rows counted as zero", "113 days (16 full seasons of 7); needs at least 12 points and 2 full seasons, 14 days", "5 of 113 days are zero", "No level shift stands out in the 113 days", "7 days ahead from 113 days of history", "36 origins tested, each forecasting 7 days ahead from the history before it", "Holt-Winters smoothing (additive season) missed by 0.87 times the typical change from one season to the next, against 1.09 times the typical change from one season to the next for the same period last season, and less 7 days ahead too", "The 80% range of Holt-Winters smoothing (additive season) held 160 of 182 times in the test"]);
+  });
+
   it('reads a table name as words, never one found only inside a longer name the question says', () => {
     const named = (question: string) => tablesNamedByQuestion(question, warehouse).map((entry) => entry.name).sort();
     expect(named('in Flights live')).toEqual(['FLIGHTS_LIVE']);
