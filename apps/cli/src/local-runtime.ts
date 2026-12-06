@@ -769,7 +769,7 @@ import { listStoryEditions, recordStoryEdition, storyEditionScope } from './stor
 import { editionFingerprint, followsPage, homePersonKey, movedOnPage, pageFiguresFrom, readHomeState, readPublishedEdition, recordPageVisit, recordPublishedEdition, setLocalFollow } from './home/home-state.js';
 import { addPageMonitor, listPageMonitors, MonitorStoreError, removePageMonitor } from './schedule/app-monitor-store.js';
 import { loadOrCreateSnapshotKey, localSnapshotSigner, readSnapshotPublicKey, signSnapshotWith, snapshotBodyIssues, snapshotFigures, snapshotFileName, verifySnapshot } from './snapshot/app-snapshot.js';
-import { dashboardDriverProbeItem, dashboardExploreProbeItem, expandDashboardDriverItems, foldDashboardDriverTiles, withDriverFilterScopes } from './datasets/dashboard-drivers.js';
+import { DriverProbeError, dashboardDriverProbeItem, dashboardExploreProbeItem, expandDashboardDriverItems, foldDashboardDriverTiles, withDriverFilterScopes } from './datasets/dashboard-drivers.js';
 import { attachUnusualChecks, expandDashboardForecastItems, expectedRangeMonitorProblem, foldDashboardForecastTiles, measureAddsUp, readExpectedRangeRequests } from './datasets/dashboard-forecasts.js';
 import { compileDatasetTileQuery, datasetTileRowsAsTheyAre, sourceColumnReference, type CompiledDatasetTileQuery } from './datasets/tile-query-compiler.js';
 import { decorateDatasetDescriptor, joinableTables, joinRepeatsKeyMessage, joinUniquenessSql, readDbtArtifacts, relatedTablesContext, type RelatedTablesContext } from './datasets/related-tables.js';
@@ -1027,7 +1027,21 @@ import { relationsOf, relationsOfStatements, withHostQueryHooks } from './host/r
 import { SHARED_EXECUTION_SCOPE, executionScopeFor, scopedKey, setBounded } from './host/execution-scope.js';
 import { exportFile, exportFormat, type ExportFile } from './export/result-file.js';
 import { auditActor, auditModelUsage, auditRequest, otlpHeadersFromEnv, traceQuestionKey, withAnswerAudit, withTraceExport } from './host/observability.js';
-import { isProgramError, logUnderReference, plainFailureMessage } from './host/plain-errors.js';
+import { isProgramError, logFailure, logUnderReference, plainFailureMessage } from './host/plain-errors.js';
+import {
+  ALERT_NOT_ADDED,
+  ALERT_NOT_REMOVED,
+  ALERTS_UNREADABLE,
+  DATASET_RUN_FAILED,
+  FILTER_VALUES_UNREADABLE,
+  IDENTITY_UNREADABLE,
+  LINK_APP_ROUTE_FAILED,
+  LINK_TILE_FAILED,
+  PAGE_RUN_FAILED,
+  SNAPSHOT_FAILED,
+  TILE_EXPORT_FAILED,
+  tilesForLink,
+} from './host/link-route-failures.js';
 import { guardHostStore, HostStoreError, openHostStore } from './host/host-stores.js';
 import { hookDeadline, hooksWithDeadlines, hostHookTimeoutMs } from './host/hook-deadline.js';
 import { eventWithoutFigures, figuresRuleFrom, pinForReader, previewWithoutFigures, progressWithoutFigures, runForPerson, WITHHELD_ANSWER } from './host/answer-figures.js';
@@ -1036,7 +1050,7 @@ import { PersonScopedMap } from './host/person-scoped-map.js';
 import { withRunOwnership } from './host/run-ownership.js';
 import { answerFactsFromRun, answerSql, answerValuesFromRun } from './host/answer-facts.js';
 const HOST_ICONS = new Set(['inbox', 'requests', 'review', 'work', 'health', 'admin', 'people', 'git', 'link']);
-import { isViewerToken, mintViewerToken, readViewerToken, viewerDecision, viewerLinkBlockedReason, viewerPrincipal } from './host/viewer-links.js';
+import { VIEWER_LINK_REFUSED, isViewerToken, mintViewerToken, readViewerToken, viewerDecision, viewerLinkBlockedReason, viewerPrincipal } from './host/viewer-links.js';
 import { boundAgentSchemaColumns, mergeAgentSchemaCompleteness } from './ask-schema-context.js';
 import { readEnv } from '@zlens/core';
 import { useProjectDataFolder } from './project-data-folder.js';
@@ -6015,6 +6029,24 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
       stale: snapshot.stale,
       error: snapshot.error,
     };
+  };
+  /**
+   * The saved queries one App's pages run, as absolute paths, resolved as the page run resolves a tile's block: the
+   * only saved queries whose filter values a read-only link to that App may list.
+   */
+  const savedQueryFilesOfApp = (appId: string): Set<string> => {
+    const manifest = projectSnapshot().manifest;
+    const files = new Set<string>();
+    for (const appFile of findAppDocuments(projectRoot)) {
+      if (loadAppDocument(appFile).document?.id !== appId) continue;
+      for (const pageFile of findDashboardsForApp(dirname(appFile))) {
+        for (const item of loadDashboardDocument(pageFile).document?.layout.items ?? []) {
+          const block = resolveDashboardItemBlock(item, manifest);
+          if (block?.filePath) files.add(resolve(projectRoot, block.filePath));
+        }
+      }
+    }
+    return files;
   };
   const latestDbtPreparationJob = (): DbtPreparationJob | undefined => Array.from(onboardingJobs.values())
     .reverse()
@@ -20686,20 +20718,23 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
     // never born with a "Missing owner" Certifier strike.
     if (req.method === 'GET' && path === '/api/identity') {
       try {
-        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
         const principal = currentPrincipal();
         // With host hooks but nobody placed (a host without resolvePrincipal), the machine's own owner is no one's
         // identity here: a neutral answer, naming nobody. Single-user names the local owner, as before.
-        res.end(serializeJSON(principal
+        const identity = serializeJSON(principal
           ? {
             owner: hostActor() ?? principal.displayName ?? principal.id,
             principal: { id: principal.id, kind: principal.kind, displayName: principal.displayName, email: principal.email, groups: principal.groups ?? [] },
             ...(viewerAppId ? { viewer: { appId: viewerAppId } } : {}),
           }
-          : hostHooks ? { owner: '', principal: null } : { owner: resolveLocalOwner(projectRoot) }));
+          : hostHooks ? { owner: '', principal: null } : { owner: resolveLocalOwner(projectRoot) });
+        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(identity);
       } catch (error) {
+        // A read-only link can call this route: fixed words, and the failure's own text only in this server's log.
+        logFailure('Reading who is asking failed', error);
         res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8' });
-        res.end(serializeJSON({ error: error instanceof Error ? error.message : String(error) }));
+        res.end(serializeJSON({ error: IDENTITY_UNREADABLE }));
       }
       return;
     }
@@ -22980,8 +23015,10 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
           figures: signed.manifest.figures.length,
         }));
       } catch (error) {
+        // A read-only link can export: fixed words, and the failure's own text only in this server's log.
+        logFailure('A signed export failed', error);
         res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8' });
-        res.end(serializeJSON({ ok: false, error: error instanceof Error ? error.message : String(error) }));
+        res.end(serializeJSON({ ok: false, error: SNAPSHOT_FAILED }));
       }
       return;
     }
@@ -23060,7 +23097,14 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
         }
         send(405, { ok: false, error: 'Method not allowed.' });
       } catch (error) {
-        send(error instanceof MonitorStoreError ? error.status : 500, { ok: false, error: error instanceof Error ? error.message : String(error) });
+        // The alert store's own refusals are written for the person (not found, already exists, not valid). Anything
+        // else gets fixed words, since a read-only link reads this list; its own text goes only to this server's log.
+        if (error instanceof MonitorStoreError) {
+          send(error.status, { ok: false, error: error.message });
+        } else {
+          logFailure(req.method === 'GET' ? 'Reading the alerts of a page failed' : 'Changing an alert failed', error);
+          send(500, { ok: false, error: req.method === 'GET' ? ALERTS_UNREADABLE : req.method === 'DELETE' ? ALERT_NOT_REMOVED : ALERT_NOT_ADDED });
+        }
       }
       return;
     }
@@ -24226,7 +24270,8 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
           try {
             probe = dashboardDriverProbeItem(loaded.dashboard, (body as Record<string, unknown>).driverProbe);
           } catch (error) {
-            throw new DashboardRunRequestError(error instanceof Error ? error.message : String(error));
+            if (!(error instanceof DriverProbeError)) throw error;
+            throw new DashboardRunRequestError(error.message);
           }
           // Both loaders build a fresh document per request, so the probe never
           // reaches the stored App or draft.
@@ -24249,7 +24294,8 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
           try {
             probe = dashboardExploreProbeItem(loaded.dashboard, probeBody.exploreProbe);
           } catch (error) {
-            throw new DashboardRunRequestError(error instanceof Error ? error.message : String(error));
+            if (!(error instanceof DriverProbeError)) throw error;
+            throw new DashboardRunRequestError(error.message);
           }
           loaded.dashboard = { ...loaded.dashboard, layout: { ...loaded.dashboard.layout, items: [...loaded.dashboard.layout.items, probe] } };
           probeBody.tileId = probe.i;
@@ -24288,7 +24334,8 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
               try {
                 probe = appTileNextProbeItem(loaded.dashboard, tileQuestion.fromTileId, tileQuestion.horizon);
               } catch (error) {
-                throw new DashboardRunRequestError(error instanceof AppTileQuestionError ? error.message : String(error));
+                if (!(error instanceof AppTileQuestionError)) throw error;
+                throw new DashboardRunRequestError(error.message);
               }
               loaded.dashboard = { ...loaded.dashboard, layout: { ...loaded.dashboard.layout, items: [...loaded.dashboard.layout.items, probe] } };
               probeBody.tileId = probe.i;
@@ -27506,8 +27553,11 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
         if (activeDashboardRunKey && activeDashboardRun && activeDashboardRuns.get(activeDashboardRunKey) === activeDashboardRun) {
           activeDashboardRuns.delete(activeDashboardRunKey);
         }
+        // A read-only link reads a tile's own failure as fixed words (its own text goes to this server's log). Everyone
+        // else reads it as before: the person who may edit the App needs the database's message to fix the tile.
+        const answeredTiles = viewerAppId ? tilesForLink(tilesWithFilters) : tilesWithFilters;
         if (mcpRequest && datasetFieldValuesRun) {
-          const tile = tilesWithFilters.find((candidate) => candidate.tileId === mcpRequest.tileId);
+          const tile = answeredTiles.find((candidate) => candidate.tileId === mcpRequest.tileId);
           const field = mcpRequest.query.dimensions[0]?.field ?? '';
           const result = tile?.status === 'ok' && !staleRun ? tile.result as { rows?: Array<Record<string, unknown>>; rowCount?: number; truncated?: boolean } | undefined : undefined;
           const values = Array.from(new Set((result?.rows ?? [])
@@ -27543,7 +27593,7 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
           return;
         }
         if (mcpRequest) {
-          const tile = tilesWithFilters.find((candidate) => candidate.tileId === mcpRequest.tileId);
+          const tile = answeredTiles.find((candidate) => candidate.tileId === mcpRequest.tileId);
           const dataset = tile?.dataset && typeof tile.dataset === 'object'
             ? tile.dataset as Record<string, unknown>
             : undefined;
@@ -27597,7 +27647,7 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
           return;
         }
         if (tileExport) {
-          const tile = tilesWithFilters.find((candidate) => candidate.tileId === (body as Record<string, unknown>).tileId);
+          const tile = answeredTiles.find((candidate) => candidate.tileId === (body as Record<string, unknown>).tileId);
           const result = tile?.status === 'ok' && !staleRun ? tile.result as { columns?: unknown; rows?: unknown } | undefined : undefined;
           if (!result || !Array.isArray(result.rows)) {
             res.writeHead(422, { 'Content-Type': 'application/json; charset=utf-8' });
@@ -27628,7 +27678,7 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
           resultFingerprint,
           personaFingerprint,
           filterOptions,
-          tiles: tilesWithFilters,
+          tiles: answeredTiles,
           facts: storyResult.facts,
           story: storyResult.story,
           ...(partialRun ? { partial: true, executedTileIds: itemsToRun.map((item) => item.i) } : {}),
@@ -27656,8 +27706,12 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
         if (activeDashboardRunKey && activeDashboardRun && activeDashboardRuns.get(activeDashboardRunKey) === activeDashboardRun) {
           activeDashboardRuns.delete(activeDashboardRunKey);
         }
-        const status = err instanceof DashboardRunRequestError ? 400 : 500;
-        const errorBody = serializeJSON({ error: err instanceof Error ? err.message : String(err) });
+        // A request ZLens refuses in words written for the person keeps them (DashboardRunRequestError). Anything else
+        // gets fixed words, since a read-only link runs and exports pages; its own text goes only to this server's log.
+        const refused = err instanceof DashboardRunRequestError;
+        if (!refused) logFailure(appDashExport ? 'A tile export failed' : mcpDatasetRun ? 'A Dataset run failed' : 'A page run failed', err);
+        const status = refused ? 400 : 500;
+        const errorBody = serializeJSON({ error: refused ? err.message : appDashExport ? TILE_EXPORT_FAILED : mcpDatasetRun ? DATASET_RUN_FAILED : PAGE_RUN_FAILED });
         activeDashboardRun?.shared.settle({ status, body: errorBody });
         res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
         res.end(errorBody);
@@ -28028,8 +28082,11 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
         if (handled) return;
       } catch (err) {
         if (!res.headersSent) {
+          // A read-only link reads fixed words for an App route that failed without an answer of its own; the
+          // failure's own text goes only to this server's log.
+          if (viewerAppId) logFailure('An App route failed for a read-only link', err);
           res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8' });
-          res.end(serializeJSON({ error: (err as Error).message }));
+          res.end(serializeJSON({ error: viewerAppId ? LINK_APP_ROUTE_FAILED : (err as Error).message }));
         }
         return;
       }
@@ -29886,6 +29943,12 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
         const blockIdParam = url.searchParams.get('block');
         const blockPath = url.searchParams.get('path')
           ?? (blockIdParam ? resolveBlockPathById(projectRoot, blockIdParam) : null);
+        // A read-only link names one App: it lists the values of a saved query that App's pages run, and of no other.
+        if (viewerAppId && (!blockPath || !savedQueryFilesOfApp(viewerAppId).has(resolve(projectRoot, blockPath)))) {
+          res.writeHead(403, { 'Content-Type': 'application/json; charset=utf-8' });
+          res.end(serializeJSON({ error: VIEWER_LINK_REFUSED, code: 'PERMISSION_DENIED' }));
+          return;
+        }
         const column = (url.searchParams.get('column') ?? '').trim();
         const limit = Math.min(Math.max(Number(url.searchParams.get('limit') ?? 50) || 50, 1), 200);
         if (!blockPath || !column || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(column)) {
@@ -29985,8 +30048,11 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
           ...(valueCountCapped ? { valueCountCapped: true } : {}),
         }));
       } catch (error) {
+        // A read-only link can call this route: fixed words, and the failure's own text (often the database's
+        // message) only in this server's log. The page shows no list either way.
+        logFailure('Reading filter values failed', error);
         res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8' });
-        res.end(serializeJSON({ error: error instanceof Error ? error.message : String(error) }));
+        res.end(serializeJSON({ error: FILTER_VALUES_UNREADABLE }));
       }
       return;
     }

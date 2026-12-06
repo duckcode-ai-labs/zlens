@@ -76,6 +76,9 @@ export function viewerLinkBlockedReason(app: { rlsBindings?: unknown[] } | null)
  */
 const VIEWER_READS = new Set(['/api/identity', '/api/dashboard/filter-options']);
 
+/** The refusal a read-only link reads for anything beyond its one App. */
+export const VIEWER_LINK_REFUSED = 'This link opens one App to read. Ask its owner for access to anything else.';
+
 /**
  * What a viewer link may do: view, run and export its own App's pages, run
  * that App's Dataset tiles and filter lists, and nothing else — no other App,
@@ -87,5 +90,5 @@ export function viewerDecision(appId: string, route: DqlRouteAction, method: str
   if (ownApp && (route.action === 'app.view' || route.action === 'export')) return { allow: true };
   if (route.resource.type === 'project' && route.action === 'app.view') return { allow: true };
   if (route.action === 'project.read' && (method ?? 'GET').toUpperCase() === 'GET' && VIEWER_READS.has(path)) return { allow: true };
-  return { allow: false, reason: 'This link opens one App to read. Ask its owner for access to anything else.' };
+  return { allow: false, reason: VIEWER_LINK_REFUSED };
 }

@@ -14,6 +14,14 @@ import { hostActor, hostActorDisplayName } from './host/request-context.js';
 import { blockCertificationByline, blockPreviousCertificationByline, bylineForViewer, gitUserName, localPersonAliases, localPersonIdentity, localPersonSelf, personDisplayName, type CertificationByline } from './certification-receipt.js';
 import { currentRecordOwner, ownedBy } from './host/record-owner.js';
 import { pinForReader, previewWithoutFigures, WITHHELD_ANSWER } from './host/answer-figures.js';
+import {
+  APP_CONVERSATION_NOT_SAVED,
+  APP_CONVERSATIONS_UNREADABLE,
+  APP_INVESTIGATION_NOT_STARTED,
+  APP_INVESTIGATIONS_UNREADABLE,
+  APP_QUESTION_UNREADABLE,
+} from './host/link-route-failures.js';
+import { logFailure } from './host/plain-errors.js';
 import type {
   AgentAnswer,
   AgentResultPayload,
@@ -1454,7 +1462,9 @@ export async function handleAppsApi(ctx: Ctx): Promise<boolean> {
       const question = typeof body?.question === 'string' ? body.question.slice(0, 2000) : '';
       sendJson(res, 200, { question: appTileQuestionKindOf(question) });
     } catch (err) {
-      sendJson(res, 400, { error: (err as Error).message });
+      // A read-only link can ask: fixed words, and the failure's own text only in this server's log.
+      logFailure('Reading a tile question failed', err);
+      sendJson(res, 400, { error: APP_QUESTION_UNREADABLE });
     }
     return true;
   }
@@ -1689,7 +1699,9 @@ export async function handleAppsApi(ctx: Ctx): Promise<boolean> {
         return true;
       }
     } catch (err) {
-      sendJson(res, 500, { error: (err as Error).message });
+      // A read-only link reads this list: fixed words, and the failure's own text only in this server's log.
+      logFailure(req.method === 'GET' ? 'Reading the conversations of an App failed' : 'Saving a conversation failed', err);
+      sendJson(res, 500, { error: req.method === 'GET' ? APP_CONVERSATIONS_UNREADABLE : APP_CONVERSATION_NOT_SAVED });
       return true;
     } finally {
       storage.close();
@@ -1734,7 +1746,9 @@ export async function handleAppsApi(ctx: Ctx): Promise<boolean> {
         return true;
       }
     } catch (err) {
-      sendJson(res, 500, { error: (err as Error).message });
+      // A read-only link reads a conversation: fixed words, and the failure's own text only in this server's log.
+      logFailure(req.method === 'GET' ? 'Reading a conversation failed' : 'Saving a conversation failed', err);
+      sendJson(res, 500, { error: req.method === 'GET' ? APP_CONVERSATIONS_UNREADABLE : APP_CONVERSATION_NOT_SAVED });
       return true;
     } finally {
       storage.close();
@@ -1787,7 +1801,9 @@ export async function handleAppsApi(ctx: Ctx): Promise<boolean> {
         return true;
       }
     } catch (err) {
-      sendJson(res, 500, { error: err instanceof Error ? err.message : String(err) });
+      // A read-only link reads this list: fixed words, and the failure's own text only in this server's log.
+      logFailure(req.method === 'GET' ? 'Reading the investigations of an App failed' : 'Starting an investigation failed', err);
+      sendJson(res, 500, { error: req.method === 'GET' ? APP_INVESTIGATIONS_UNREADABLE : APP_INVESTIGATION_NOT_STARTED });
       return true;
     } finally {
       storage.close();
@@ -1810,7 +1826,9 @@ export async function handleAppsApi(ctx: Ctx): Promise<boolean> {
         return true;
       }
     } catch (err) {
-      sendJson(res, 500, { error: err instanceof Error ? err.message : String(err) });
+      // A read-only link reads an investigation: fixed words, and the failure's own text only in this server's log.
+      logFailure('Reading an investigation failed', err);
+      sendJson(res, 500, { error: APP_INVESTIGATIONS_UNREADABLE });
       return true;
     } finally {
       storage.close();
