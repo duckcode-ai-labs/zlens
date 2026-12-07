@@ -306,7 +306,9 @@ const EXPECTED_TEST_FILES = 232;
 // governed metric is defined on said when the question names another (series-answer.test.ts +10, series/prepare.test.ts +2).
 // 3269 with the history ending where the data does when its freshness is not known, and a refusal that never says the
 // data holds none when rows came back (series-answer.test.ts +7).
-const EXPECTED_TESTS = 3269;
+// 3278 with a series question that names another table holding the governed metric's column read from that table
+// (series-answer.test.ts +9, B24).
+const EXPECTED_TESTS = 3278;
 // The heavy lane's share of EXPECTED_TESTS (catalog.test.ts 77 + project-state.test.ts 4), pinned so
 // a lane run on its own (CI runs the two lanes as separate steps) is audited as exactly as both together.
 // The ordinary lane's share is the difference: 3123.
