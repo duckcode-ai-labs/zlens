@@ -176,49 +176,113 @@ describe('B14: no forecast right after a spike, when the level wanders', () => {
   });
 });
 
-describe('B23: a full season with no row is refused only when it is inside what the check reads', () => {
+describe('the long-gap rule: a series is read from after its last full season with no row, and says so', () => {
   // The Flight table of the Snowflake re-tests: December 2021, then no row until November 2022.
   const december2021 = Array.from({ length: 31 }, (_, index) => ({ period: new Date(Date.parse('2021-12-01T00:00:00Z') + index * DAY).toISOString().slice(0, 10), value: 60 + (index % 7) * 9 }));
   const table: SeriesInputV1 = { points: [...december2021, ...points], grain: 'day', gaps: 'zero', label: 'cancelled flights', end: '2023-01-01' };
-  const GAP = '304 days inside the series have no value (the first is 2022-01-01)';
+  /** November and December 2022 alone, as if the table held nothing else. */
+  const alone: SeriesInputV1 = { ...table, points };
+  const SENTENCE = 'The history starts on 2022-11-01: the 304 days before it have no rows.';
+  const FIRST_CHECK = (span: string) => `${span}, none missing; the history starts on 2022-11-01: the 304 days before it have no rows, and the 31 days before those are not read`;
+  const cut = (input: SeriesInputV1, last: string): SeriesInputV1 => ({ ...input, points: input.points.filter((point) => String(point.period) <= last), end: undefined });
+  /** A result as the two months alone give it, with the sentence: the same words, figures and checks but the first. */
+  type Result = { status: string; text?: string; message?: string; checks: Array<{ reason: string }>; facts: unknown[]; history?: Record<string, unknown> };
+  const expectAloneWithSentence = (result: Result, fromAlone: Result) => {
+    const { startsAfterGap, ...history } = (result.history ?? {}) as Record<string, unknown>;
+    expect(startsAfterGap ?? (result.history ? 'missing' : undefined)).toEqual(result.history ? { period: '2022-11-01', label: '2022-11-01', noRow: 304, notRead: 31, sentence: SENTENCE } : undefined);
+    expect(result.status).toBe(fromAlone.status);
+    if (result.text !== undefined) expect(result.text).toBe(`${fromAlone.text} ${SENTENCE}`);
+    if (result.message !== undefined) expect(result.message).toBe(`${fromAlone.message} ${SENTENCE}`);
+    expect(result.history ? history : undefined).toEqual(fromAlone.history);
+    expect(result.checks.slice(1)).toEqual(fromAlone.checks.slice(1));
+    expect(result.checks[0]!.reason).toBe(FIRST_CHECK(fromAlone.checks[0]!.reason.replace(/, none missing$/, '')));
+    expect(result.facts).toEqual([...fromAlone.facts, { factId: 'f-history-start', kind: 'series_history_start', values: { noRowPeriods: 304, notReadPeriods: 31 }, details: { start: '2022-11-01', grain: 'day' } }]);
+    // The sentence is built from its own computed fact, so the narration check accepts it; an answer whose own words
+    // pass the check still passes with it.
+    const verify = (text: string, facts: unknown[]) => verifyAskNarration({ text, factSet: { factSetId: 'series', facts: facts as never } });
+    expect(verify(SENTENCE, result.facts.slice(-1))).toEqual({ ok: true, failures: [], unverified: [] });
+    if (result.text !== undefined && fromAlone.text !== undefined && verify(fromAlone.text, fromAlone.facts).ok) expect(verify(result.text, result.facts).ok).toBe(true);
+  };
 
-  it('27 December 2022 is checked against the 56 days before it, all with rows; nothing before the ten months with no row is read', () => {
+  it('a forecast reads November and December 2022 and says where its history starts', () => {
+    // Up to 18 December the history answers: the same forecast as from the two months alone, plus the sentence.
+    const before = forecastSeries(cut(table, '2022-12-18'));
+    if (before.status !== 'answered') throw new Error(before.message);
+    expect(before.text).toBe('Cancelled flights in 2022-12-19: about 100 (most likely between 0 and 300, an 80% range). In 29 of the last 32 days tested, the actual value fell inside a range this wide. This method missed by 131.8% on average, against 143.2% for the same period last season. The level of cancelled flights wanders from one day to the next, so this could not check for one clear change in level. The history starts on 2022-11-01: the 304 days before it have no rows.');
+    expect(before.history).toMatchObject({ from: '2022-11-01', to: '2022-12-18', points: 48 });
+    expectAloneWithSentence(before, forecastSeries(cut(alone, '2022-12-18')) as Result);
+    // Through December the storm is too recent to forecast from: refused as the two months alone are, with the sentence.
+    const december = forecastSeries({ ...table, horizon: 7 });
+    expect(december).toMatchObject({ status: 'refused', reason: 'recent_level_shift' });
+    expectAloneWithSentence(december as Result, forecastSeries({ ...alone, horizon: 7 }) as Result);
+  });
+
+  it('"since when" reads the same stretch', () => {
+    const result = sinceWhen(table);
+    expect(result).toMatchObject({ status: 'refused', reason: 'noisy' });
+    expectAloneWithSentence(result as Result, sinceWhen(alone) as Result);
+  });
+
+  it('27 December 2022 "unusual": answered as from the two months alone, plus the sentence', () => {
     const result = checkUnusual({ ...table, target: '2022-12-27' });
     if (result.status !== 'checked') throw new Error(result.message);
     expect(result.text).toMatch(/^Cancelled flights in 2022-12-27 was 3,147, above the range expected from the last 56 days \(0 to 2,000, a 99% range\)\. A range built this way held for 35 of the 42 earlier days checked\./);
-    expect(result.history).toEqual({ from: '2022-11-01', to: '2022-12-26', points: 56, seasonLength: 7, tested: 42, held: 35 });
-    expect(result.checks[0]!.reason).toBe('396 days from 2021-12-01 to 2022-12-31; the 304 days with no rows before 2022-11-01 are not read');
-    // The same answer as from November and December alone: no test read the days with no row as zeros.
-    const alone = checkUnusual(upTo('2022-12-27'));
-    expect(alone.status === 'checked' && [alone.text, alone.history]).toEqual([result.text, result.history]);
-    expect(verifyAskNarration({ text: result.text, factSet: { factSetId: 'unusual', facts: result.facts } })).toEqual({ ok: true, failures: [], unverified: [] });
+    expect(result.history).toMatchObject({ from: '2022-11-01', to: '2022-12-26', points: 56, tested: 42, held: 35 });
+    expectAloneWithSentence(result, checkUnusual({ ...alone, target: '2022-12-27' }) as Result);
+    // A history start before the stretch read is where the stretch starts.
+    const asked = checkUnusual({ ...table, target: '2022-12-27', historyFrom: '2021-12-01' });
+    expect(asked.status === 'checked' && asked.text).toBe(result.text);
   });
 
-  it('a window of days is checked day by day; "since when" reads the whole history, so it adds nothing', () => {
+  it('the December window scan checks the same days as the two months alone: 28, with the storm days found', () => {
     const scan = scanUnusualWindow({ ...table, from: '2022-12-01', to: '2023-01-01' });
     if (scan.status !== 'checked') throw new Error(scan.message);
-    // A day whose 56 days before it reach into the ten months with no row is not checked, and the answer says why.
-    expect(scan.text).toBe('Checked 2 days of cancelled flights, 2022-12-01 to 2022-12-31, each against the 99% range its own history expects, correcting for the 2 checks. One stands out: 2022-12-27 (3,147, above 0 to 2,000). 29 days could not be checked: 304 days inside the series have no value (the first is 2022-01-01)');
-    expect(scan.checks[0]!.reason).toBe('396 days from 2021-12-01 to 2022-12-31; 304 with no rows in a full season or more are no data (the first is 2022-01-01)');
-    expect(sinceWhen(table)).toMatchObject({ status: 'refused', message: GAP });
+    expect([scan.scanned, scan.notChecked, scan.standOut.map((point) => point.period)]).toEqual([28, 3, ['2022-12-22', '2022-12-23', '2022-12-24', '2022-12-25', '2022-12-26', '2022-12-27']]);
+    expect(scan.history).toMatchObject({ from: '2022-11-01', to: '2022-12-31', points: 61 });
+    expectAloneWithSentence(scan, scanUnusualWindow({ ...alone, from: '2022-12-01', to: '2023-01-01' }) as Result);
   });
 
-  it('B20 still holds where the gap is inside what is read: a forecast over the whole history refuses with the gap sentence', () => {
-    expect(forecastSeries({ ...table, horizon: 7 })).toMatchObject({ status: 'refused', reason: 'invalid_series', message: GAP });
+  it('a long gap that runs to the end of the history still refuses: there is no row after it to read', () => {
+    expect(forecastSeries({ ...table, points: december2021 })).toMatchObject({ status: 'refused', reason: 'invalid_series', message: '365 days inside the series have no value (the first is 2022-01-01)' });
+    expect(checkUnusual({ ...table, points: december2021 })).toMatchObject({ status: 'refused', message: '365 days inside the series have no value (the first is 2022-01-01)' });
   });
 
-  it('a full season with no row inside the 56 days before the day checked refuses, counting the days with no row from that season on', () => {
-    const holed = { ...table, points: table.points.filter((point) => !(point.period >= '2022-12-05' && point.period < '2022-12-12')) };
-    expect(checkUnusual({ ...holed, target: '2022-12-27' })).toMatchObject({ status: 'refused', reason: 'invalid_series', message: '7 days inside the series have no value (the first is 2022-12-05)' });
-    // A season that ends inside those 56 days: the days with no row are counted from its start.
-    const reaching = checkUnusual({ ...table, points: table.points.filter((point) => point.period >= '2022-11-03' || point.period < '2022-01-01'), target: '2022-12-27' });
-    expect(reaching).toMatchObject({ status: 'refused', message: '306 days inside the series have no value (the first is 2022-01-01)' });
-    // Six days with no row inside them are still counted as zero.
-    const six = checkUnusual({ ...table, points: table.points.filter((point) => !(point.period >= '2022-12-05' && point.period < '2022-12-11')), target: '2022-12-27' });
-    expect(six.status).toBe('checked');
+  it('too little after the gap: the floor\'s refusal, and where the history starts', () => {
+    const short = { ...table, points: [...december2021, ...points.filter((point) => point.period >= '2022-12-25')] };
+    expect(forecastSeries(short)).toMatchObject({
+      status: 'refused', reason: 'short_history',
+      message: 'The history holds 7 days (1 full season of 7); this needs at least 12 points and 2 full seasons, 14 days. The history starts on 2022-12-25: the 358 days before it have no rows.',
+    });
+    expect(sinceWhen(short)).toMatchObject({ status: 'refused', reason: 'short_history', message: expect.stringMatching(/ The history starts on 2022-12-25: the 358 days before it have no rows\.$/) });
   });
 
-  it('a history with no full season with no row gives exactly the answer main gives: nothing moves for ordinary data', () => {
+  it('a metric that does not add up starts after the gap too; a day with no row after it still refuses', () => {
+    const ratio = { ...table, gaps: 'refuse' as const };
+    const result = checkUnusual({ ...ratio, target: '2022-12-27' });
+    if (result.status !== 'checked') throw new Error(result.message);
+    expectAloneWithSentence(result, checkUnusual({ ...alone, gaps: 'refuse', target: '2022-12-27' }) as Result);
+    expect(checkUnusual({ ...ratio, points: ratio.points.filter((point) => point.period !== '2022-12-05'), target: '2022-12-27' })).toMatchObject({
+      status: 'refused', reason: 'invalid_series', message: '1 day inside the series have no value (the first is 2022-12-05). The history starts on 2022-11-01: the 304 days before it have no rows.',
+    });
+  });
+
+  it('"since when" answers from the stretch after a long gap, on months', () => {
+    const month = (index: number) => new Date(Date.UTC(2015, index, 1)).toISOString().slice(0, 10);
+    const level = (index: number) => (index >= 66 ? 1_400 : 1_000) + [40, -30, 20, 10, 50, -60, 30, -20, 0, 25, -15, 5][index % 12]! + ((index * 7919) % 23) - 11;
+    // 2015 and 2016, no row in 2017, then 2018 to 2021, with the level up from July 2020.
+    const kept = [...Array.from({ length: 24 }, (_, index) => index), ...Array.from({ length: 48 }, (_, index) => 36 + index)];
+    const series = (indexes: number[]): SeriesInputV1 => ({ grain: 'month', gaps: 'zero', label: 'orders', points: indexes.map((index) => ({ period: month(index), value: level(index) })) });
+    const result = sinceWhen(series(kept));
+    if (result.status !== 'checked') throw new Error(result.message);
+    expect(result.shift?.label).toBe('July 2020');
+    expect(result.text.endsWith(' The history starts in January 2018: the 12 months before it have no rows.')).toBe(true);
+    expect(result.history).toMatchObject({ from: '2018-01-01', points: 48 });
+    const fromAlone = sinceWhen(series(kept.slice(24)));
+    expect(fromAlone.status === 'checked' && `${fromAlone.text} The history starts in January 2018: the 12 months before it have no rows.`).toBe(result.text);
+    expect(verifyAskNarration({ text: result.text, factSet: { factSetId: 'since', facts: result.facts } })).toEqual({ ok: true, failures: [], unverified: [] });
+  });
+
+  it('a history with no full season with no row gives exactly the answer main gives (forecast, since when, one period, a window)', () => {
     // Main's output on the same data, captured by running main's code (4a0749bba): the words, the counts and every check.
     const days = { points, grain: 'day' as const, gaps: 'zero' as const, label: 'cancelled flights', end: '2023-01-01' };
     const pick = (result: ReturnType<typeof checkUnusual>) => result.status === 'checked' ? [result.text, result.history, result.checks.map((check) => check.reason)] : result.message;
@@ -226,6 +290,13 @@ describe('B23: a full season with no row is refused only when it is inside what 
     // Six days with no row inside the 56 days: counted as zero, as on main.
     const six = { ...days, points: points.filter((point) => !(point.period >= '2022-12-05' && point.period < '2022-12-11')) };
     expect(pick(checkUnusual({ ...six, target: '2022-12-27' }))).toEqual(["Cancelled flights in 2022-12-27 was 3,147, above the range expected from the last 56 days (0 to 2,000, a 99% range). A range built this way held for 35 of the 42 earlier days checked. The level of cancelled flights wanders from one day to the next, so this could not check for one clear change in level.", {"from": "2022-11-01", "to": "2022-12-26", "points": 56, "seasonLength": 7, "tested": 42, "held": 35}, ["61 days from 2022-11-01 to 2022-12-31; 6 with no rows counted as zero", "56 days (8 full seasons of 7); needs at least 12 points and 2 full seasons, 14 days", "6 of 56 days are zero", "the level wanders from one day to the next (its changes do not pull back as steady noise does: -0.17, where steady noise gives about -0.5), so a test for one clear change in level does not apply", "the history's typical spread is measured from 56 days", "a range built this way held for 35 of 42 earlier days"]]);
+    // Forecast and "since when" on the same days: main's words and checks.
+    const said = (result: { status: string; message?: string; text?: string; checks: Array<{ reason: string }> }) => [result.status === 'refused' ? result.message : result.text, result.checks.map((check) => check.reason)];
+    expect([
+      said(forecastSeries({ ...days, horizon: 7 })),
+      said(forecastSeries({ ...days, points: points.filter((point) => point.period <= '2022-12-18'), end: undefined })),
+      said(sinceWhen(days)),
+    ]).toEqual([["The level of cancelled flights shifted around 2022-12-22, and the 10 days since are too few to forecast from. The history holds 10 days (1 full season of 7); this needs at least 12 points and 2 full seasons, 14 days.",["61 days from 2022-11-01 to 2022-12-31, none missing","61 days (8 full seasons of 7); needs at least 12 points and 2 full seasons, 14 days","no days are zero","the level shifted around 2022-12-22, leaving 10 days since"]],["Cancelled flights in 2022-12-19: about 100 (most likely between 0 and 300, an 80% range). In 29 of the last 32 days tested, the actual value fell inside a range this wide. This method missed by 131.8% on average, against 143.2% for the same period last season. The level of cancelled flights wanders from one day to the next, so this could not check for one clear change in level.",["48 days from 2022-11-01 to 2022-12-18, none missing","48 days (6 full seasons of 7); needs at least 12 points and 2 full seasons, 14 days","no days are zero","the level wanders from one day to the next (its changes do not pull back as steady noise does: 0.1, where steady noise gives about -0.5), so a test for one clear change in level does not apply","1 day ahead from 48 days of history","36 origins tested, each forecasting 1 day ahead from the history before it","Holt-Winters smoothing (additive season) missed by 0.71 times the typical change from one season to the next, against 0.77 times the typical change from one season to the next for the same period last season","the 80% range of Holt-Winters smoothing (additive season) held 29 of 32 times in the test"]],["Cancelled flights moves so much from one day to the next (113% of its typical level) that a shift in its level cannot be told from noise.",["61 days from 2022-11-01 to 2022-12-31, none missing","61 days (8 full seasons of 7); needs at least 12 points and 2 full seasons, 14 days","the typical move from one day to the next is 113% of the typical level (more than 50%)"]]]);
     const scan = scanUnusualWindow({ ...days, from: '2022-12-01', to: '2023-01-01' });
     expect(scan.status === 'checked' && [scan.text, scan.scanned, scan.notChecked, scan.checks.map((check) => check.reason)]).toEqual(["Checked 28 days of cancelled flights, 2022-12-01 to 2022-12-31, each against the 99% range its own history expects, correcting for the 28 checks. 6 stand out: 2022-12-22 (2,492, above 0 to 600); 2022-12-23 (5,281, above 0 to 500); 2022-12-24 (3,232, above 0 to 700); 2022-12-25 (3,171, above 0 to 600); 2022-12-26 (4,014, above 0 to 600); 2022-12-27 (3,147, above 0 to 2,000). 3 days could not be checked: The level of cancelled flights shifted around 2022-12-22, so the history before it no longer describes the series. Start the history on 2022-12-22 to compare with the days since.", 28, 3, ["61 days from 2022-11-01 to 2022-12-31, none missing", "28 days in the window checked against their own history at a 99% range, corrected for 28 checks (Benjamini-Hochberg, 1% false findings); 3 could not be checked (The level of cancelled flights shifted around 2022-12-22, so the history before it no longer describes the series. Start the history on 2022-12-22 to compare with the days since.)"]]);
   });

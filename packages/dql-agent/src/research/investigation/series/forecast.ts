@@ -25,7 +25,7 @@ import {
 } from './backtest.js';
 import { FORECAST_LINE_SENTENCES } from './label-lines.js';
 import { findLevelShifts, levelWanders, recentRun, wanderingReason } from './level-shift.js';
-import { grainWords, historyFloor, intermittency, periodAfter, periodLabel, prepareSeries, refused } from './prepare.js';
+import { grainWords, historyFloor, intermittency, periodAfter, periodLabel, prepareSeries, refused, withStartsAfterGap, type PreparedSeriesResult } from './prepare.js';
 import { fitSmoothing, seasonalNaiveForecast, seasonalNaiveScale, smoothingForecast } from './smoothing.js';
 import { atLeastZero, fixed, formatFigure, minErrorsForLevel, neverBelowZero, percentArticle, roundTo, roundingStep } from './stats.js';
 import { SERIES_THRESHOLDS } from './thresholds.js';
@@ -117,6 +117,12 @@ export function planForecast(input: ForecastInputV1): { ok: true; plan: Forecast
   }
   const prepared = prepareSeries(input);
   if (!prepared.ok) return { ok: false, refusal: prepared.refusal };
+  // Read after the last long gap: a refusal from what is left says where the history starts.
+  const planned = planPrepared(input, prepared, horizon, level);
+  return planned.ok ? planned : { ok: false, refusal: withStartsAfterGap(planned.refusal, prepared.series) };
+}
+
+function planPrepared(input: ForecastInputV1, prepared: Extract<PreparedSeriesResult, { ok: true }>, horizon: number, level: number): { ok: true; plan: ForecastPlanV1 } | { ok: false; refusal: SeriesRefusedV1 } {
   const { series } = prepared;
   const { grain, seasonLength, label } = series;
   const checks: SeriesCheckV1[] = [...prepared.checks];
@@ -212,7 +218,11 @@ export function planForecast(input: ForecastInputV1): { ok: true; plan: Forecast
 export function forecastSeries(input: ForecastInputV1): ForecastResultV1 {
   const planned = planForecast(input);
   if (!planned.ok) return planned.refusal;
-  const { plan } = planned;
+  // Read after the last long gap: the answer, or a refusal from the backtest, says where the history starts.
+  return withStartsAfterGap(forecastPlanned(input, planned.plan), planned.plan.series);
+}
+
+function forecastPlanned(input: ForecastInputV1, plan: ForecastPlanV1): ForecastResultV1 {
   const { series, values, periods, horizon, level } = plan;
   const { grain, seasonLength, label } = series;
   const checks = [...plan.checks];

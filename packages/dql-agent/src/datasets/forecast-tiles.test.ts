@@ -136,6 +136,54 @@ describe('the "unusual" marker on a line tile', () => {
   });
 });
 
+describe('the long-gap rule on tiles: a history with a full season or more with no row is read from after it, and says so', () => {
+  // 60 months to November 2026 with no row for the 14 months from October 2022: 10 months, the gap, then 36 months.
+  const withGap = (rows: Array<Record<string, unknown>>) => rows.filter((_, index) => index < 10 || index >= 24);
+  const SENTENCE = 'The history starts in December 2023: the 14 months before it have no rows.';
+
+  it('a forecast tile forecasts from the 36 months after the gap, as from those months alone, and says where they start', () => {
+    const planned = planForecastTile(definition, descriptor);
+    if (planned.status !== 'ready') throw new Error(planned.reason);
+    const rows = monthlyRows(60);
+    const forecast = foldForecastTile({ plan: planned.plan, rows: withGap(rows), today });
+    // Main refused it: "14 months inside the series have no value (the first is December 2022)".
+    if (forecast.status !== 'answered') throw new Error(forecast.status === 'refused' ? forecast.message : forecast.status);
+    expect(forecast.startsAfterGap).toEqual({ period: '2023-12-01', label: 'December 2023', sentence: SENTENCE });
+    expect(forecast.history).toHaveLength(36);
+    expect(forecast.history[0]).toMatchObject({ period: '2023-12-01', label: 'December 2023' });
+    const alone = foldForecastTile({ plan: planned.plan, rows: rows.slice(24), today });
+    if (alone.status !== 'answered') throw new Error(alone.status);
+    const { startsAfterGap, checks, ...rest } = forecast;
+    const { checks: aloneChecks, ...aloneRest } = alone;
+    expect(rest).toEqual(aloneRest);
+    expect(checks.slice(1)).toEqual(aloneChecks.slice(1));
+    expect(startsAfterGap?.sentence).toBe(SENTENCE);
+  });
+
+  it('a forecast tile whose history after the gap is too short is Not in this data, with both facts', () => {
+    const planned = planForecastTile(definition, descriptor);
+    if (planned.status !== 'ready') throw new Error(planned.reason);
+    const forecast = foldForecastTile({ plan: planned.plan, rows: monthlyRows(60).filter((_, index) => index < 10 || index >= 45), today });
+    expect(forecast).toMatchObject({ status: 'refused', reason: 'short_history' });
+    expect(forecast.status === 'refused' && forecast.message).toMatch(/needs at least 12 points and 2 full seasons, 24 months\. The history starts in September 2025: the 35 months before it have no rows\.$/);
+  });
+
+  it('the "unusual" marker checks the latest month against the months after the gap, and its sentence says where they start', () => {
+    const rows = monthlyRows(60, '2026-12-01', 'order_date_month', 'revenue').map((row, index, all) => (index === all.length - 1 ? { ...row, revenue: Number(row.revenue) * 0.6 } : row));
+    for (const additive of [true, false]) {
+      const check = checkTileUnusual({ query: lineQuery, rows: withGap(rows), additive, today });
+      // Main did not check it ("14 months inside the series have no value (the first is December 2022)"): no marker.
+      if (check.status !== 'checked') throw new Error(check.message);
+      expect(check).toMatchObject({ unusual: true, direction: 'below', target: { period: '2026-11-01' }, startsAfterGap: { period: '2023-12-01', sentence: SENTENCE } });
+      expect(check.line.sentence.endsWith(` ${SENTENCE}`)).toBe(true);
+      const alone = checkTileUnusual({ query: lineQuery, rows: rows.slice(24), additive, today });
+      if (alone.status !== 'checked') throw new Error(alone.message);
+      expect(check.line.sentence).toBe(`${alone.line.sentence} ${SENTENCE}`);
+      expect([check.expected, check.low, check.high, check.historyPoints, check.tested, check.held]).toEqual([alone.expected, alone.low, alone.high, alone.historyPoints, alone.tested, alone.held]);
+    }
+  });
+});
+
 describe('series helpers', () => {
   it('reads one value per complete period and the unit from the column metadata', () => {
     const series = completeSeriesPoints([

@@ -1,16 +1,19 @@
 /**
  * A SERIES AS WHOLE, EQUAL PERIODS. The pipeline's rows become one value per
  * period, oldest first, each period the first day of its bucket and exactly
- * one bucket after the one before. A gap is refused, or counted as zero only
- * when the caller says the metric adds up and no run of gaps lasts a full
- * season: that long without a row is no data, not zero (B20). The floors every program shares
+ * one bucket after the one before. A run of periods with no row a full season
+ * long or more is no data, never zeros (B20): the series is read from the
+ * first period after the last such run, and nothing before it is read (the
+ * long-gap rule). In what is read, a gap is refused, or counted as zero when
+ * the caller says the metric adds up. The floors every program shares
  * (12 points, 2 seasons) and the intermittency check live here too.
  */
 import { formatDecimal, type ExactDecimal } from '../../../analytical-execution-graph.js';
 import type { Grain } from '../../../ask-pipeline/intent.js';
 import { addGrains, formatDay, parseDay, startOfGrain, windowLabel } from '../windows.js';
 import { DEFAULT_SEASON_LENGTH, SERIES_THRESHOLDS } from './thresholds.js';
-import type { PreparedSeriesV1, SeriesCheckV1, SeriesInputV1, SeriesRefusalReasonV1, SeriesRefusedV1 } from './types.js';
+import type { AskNarrationFactV1 } from '../../../ask-result-narration.js';
+import type { PreparedSeriesV1, SeriesCheckV1, SeriesInputV1, SeriesRefusalReasonV1, SeriesRefusedV1, SeriesStartsAfterGapV1 } from './types.js';
 
 /** A span longer than this many periods is not a series these programs read. */
 const MAX_PERIODS = 20_000;
@@ -65,15 +68,6 @@ export function periodAfter(period: string, grain: Grain, steps: number): string
 
 export type PreparedSeriesResult = { ok: true; series: PreparedSeriesV1; checks: SeriesCheckV1[] } | { ok: false; refusal: SeriesRefusedV1 };
 
-export interface PrepareSeriesOptionsV1 {
-  /**
-   * A run of periods with no row a full season long: `refuse` the series (the default), or `report` it in
-   * `noDataRuns`, counted as zero, for a program that reads only part of the series to judge against what it reads
-   * (B23). Only for `gaps: 'zero'`; any gap still refuses otherwise.
-   */
-  noDataRuns?: 'refuse' | 'report';
-}
-
 /** The sentence for periods with no row that are no data: how many, and the first. */
 export function noValueMessage(gaps: readonly string[], grain: Grain): string {
   return `${gaps.length} ${grainWords(grain, gaps.length)} inside the series have no value (the first is ${periodLabel(gaps[0]!, grain)})`;
@@ -85,7 +79,54 @@ export function noValueRefusal(gaps: readonly string[], grain: Grain): SeriesRef
   return refused('invalid_series', message, [{ id: 'series_shape', status: 'failed', reason: message }]);
 }
 
-export function prepareSeries(input: SeriesInputV1, options: PrepareSeriesOptionsV1 = {}): PreparedSeriesResult {
+/** "on 2022-11-01", "with the week of 2022-10-31", "in November 2022": where a period of `grain` is placed in words. */
+function atPeriod(label: string, grain: Grain): string {
+  return grain === 'day' ? `on ${label}` : grain === 'week' ? `with ${label}` : `in ${label}`;
+}
+
+/** The first period read after the last long gap, and the sentence every answer from it says. */
+function startsAfterGap(first: { period: string; label: string }, noRow: number, notRead: number, grain: Grain): SeriesStartsAfterGapV1 {
+  return {
+    period: first.period, label: first.label, noRow, notRead,
+    sentence: `The history starts ${atPeriod(first.label, grain)}: the ${noRow} ${grainWords(grain, noRow)} before it have no rows.`,
+  };
+}
+
+/** The computed fact behind the sentence, so a narration of it is checked like every other figure. */
+function startsAfterGapFact(start: SeriesStartsAfterGapV1, grain: Grain): AskNarrationFactV1 {
+  return {
+    factId: 'f-history-start', kind: 'series_history_start',
+    values: { noRowPeriods: start.noRow, notReadPeriods: start.notRead },
+    details: { start: start.label, grain },
+  };
+}
+
+/** A sentence after a message that may end without a full stop. */
+function joinSentence(message: string, sentence: string): string {
+  return `${message}${/[.!?]$/.test(message.trim()) ? '' : '.'} ${sentence}`;
+}
+
+/**
+ * An answer, or a refusal, from a series read after its last long gap says so in its own text, with the fact behind
+ * it; its history carries where it starts. Anything else is returned as it is.
+ */
+export function withStartsAfterGap<T extends { status: string; facts: AskNarrationFactV1[] }>(result: T, series: PreparedSeriesV1): T {
+  const start = series.startsAfterGap;
+  if (!start) return result;
+  const facts = [...result.facts, startsAfterGapFact(start, series.grain)];
+  if (result.status === 'refused') {
+    const refusal = result as unknown as SeriesRefusedV1;
+    return { ...result, message: joinSentence(refusal.message, start.sentence), facts };
+  }
+  const answer = result as unknown as { text: string; history?: Record<string, unknown> };
+  return {
+    ...result, facts,
+    text: joinSentence(answer.text, start.sentence),
+    ...(answer.history ? { history: { ...answer.history, startsAfterGap: start } } : {}),
+  };
+}
+
+export function prepareSeries(input: SeriesInputV1): PreparedSeriesResult {
   const grain = input.grain;
   const seasonLength = input.seasonLength ?? DEFAULT_SEASON_LENGTH[grain];
   const label = input.label?.trim() || 'the metric';
@@ -126,28 +167,35 @@ export function prepareSeries(input: SeriesInputV1, options: PrepareSeriesOption
     points.push({ period: cursor, label: periodLabel(cursor, grain), value: value ?? 0 });
     cursor = periodAfter(cursor, grain, 1);
   }
-  // Periods with no row at all count as zero only for a metric that adds up, and only in runs shorter than a season: a
-  // full season with no row is no data (a table that skips ten months), never a season of zeros (B20). A program that
-  // reads only part of the series asks for those runs instead, and refuses only when one is inside what it reads (B23).
-  const runs = input.gaps === 'zero' ? gapRuns(gaps, grain).filter((run) => run.length >= seasonLength) : [];
-  if (gaps.length && (input.gaps !== 'zero' || (runs.length && options.noDataRuns !== 'report'))) return { ok: false, refusal: noValueRefusal(gaps, grain) };
-  const indexOf = new Map(points.map((point, index) => [point.period, index]));
-  const noDataRuns = runs.map((run) => ({ from: indexOf.get(run.first)!, to: indexOf.get(run.first)! + run.length - 1 }));
-  const span = `${points.length} ${grainWords(grain, points.length)} from ${points[0]!.label} to ${points[points.length - 1]!.label}`;
-  // Reported runs a season long are no data, not zeros: the program that reads around them says what it read (B23).
-  const noData = runs.reduce((total, run) => total + run.length, 0);
-  const counted = gaps.length - noData;
+  // A run of periods with no row a full season long or more is no data (a table that skips ten months), never a season
+  // of zeros (B20). The series is read from the first period after the last such run; nothing before it is read. A run
+  // that reaches the end of the history leaves nothing to read after it, so the series is refused, as before.
+  const runs = gapRuns(gaps, grain).filter((run) => run.length >= seasonLength);
+  const lastRun = runs[runs.length - 1];
+  let from = 0;
+  let start: SeriesStartsAfterGapV1 | undefined;
+  if (lastRun) {
+    const runEnd = points.findIndex((point) => point.period === lastRun.first) + lastRun.length - 1;
+    if (runEnd >= points.length - 1) return { ok: false, refusal: noValueRefusal(gaps, grain) };
+    from = runEnd + 1;
+    start = startsAfterGap(points[from]!, lastRun.length, from - lastRun.length, grain);
+  }
+  const read = points.slice(from);
+  const left = gaps.filter((gap) => gap >= read[0]!.period);
+  // In what is read, a period with no row counts as zero only for a metric that adds up (runs shorter than a season).
+  if (left.length && input.gaps !== 'zero') {
+    const refusal = noValueRefusal(left, grain);
+    return { ok: false, refusal: start ? { ...refusal, message: joinSentence(refusal.message, start.sentence), facts: [...refusal.facts, startsAfterGapFact(start, grain)] } : refusal };
+  }
+  const span = `${read.length} ${grainWords(grain, read.length)} from ${read[0]!.label} to ${read[read.length - 1]!.label}`;
+  const notRead = start ? `; ${start.sentence.charAt(0).toLowerCase()}${start.sentence.slice(1, -1)}, and the ${start.notRead} ${grainWords(grain, start.notRead)} before those are not read` : '';
   const checks: SeriesCheckV1[] = [{
     id: 'series_shape', status: 'passed',
-    reason: !gaps.length
-      ? `${span}, none missing`
-      : noData
-        ? `${span}; ${noData} with no rows in a full season or more are no data (the first is ${periodLabel(runs[0]!.first, grain)})${counted ? `; ${counted} other${counted === 1 ? '' : 's'} with no rows counted as zero` : ''}`
-        : `${span}; ${gaps.length} with no rows counted as zero`,
+    reason: `${span}${left.length ? `; ${left.length} with no rows counted as zero` : ', none missing'}${notRead}`,
   }];
   return {
     ok: true,
-    series: { grain, seasonLength, label, points, values: points.map((point) => point.value), zeroFilled: gaps.length, noDataRuns, noRow: gaps.map((gap) => indexOf.get(gap)!) },
+    series: { grain, seasonLength, label, points: read, values: read.map((point) => point.value), zeroFilled: left.length, ...(start ? { startsAfterGap: start } : {}) },
     checks,
   };
 }

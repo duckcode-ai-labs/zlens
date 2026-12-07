@@ -13,12 +13,11 @@
 import type { AskNarrationFactV1 } from '../../../ask-result-narration.js';
 import { formatDay, parseDay } from '../windows.js';
 import { findLevelShifts, levelWanders, sinceWhen, wanderingReason } from './level-shift.js';
-import { grainWords, historyFloor, intermittency, noValueRefusal, prepareSeries, refused } from './prepare.js';
+import { grainWords, historyFloor, intermittency, prepareSeries, refused, withStartsAfterGap, type PreparedSeriesResult } from './prepare.js';
 import { designColumns, designRow, leastSquares, predictRow } from './regression.js';
 import { MAD_TO_SD, atLeastZero, benjaminiHochberg, fixed, formatFigure, median, medianAbsoluteDeviation, neverBelowZero, normalTwoSidedP, observedFigure, roundTo, roundingStep, percentArticle } from './stats.js';
 import { SERIES_THRESHOLDS, TWO_SIDED_NORMAL_Z } from './thresholds.js';
-import type { LevelShiftV1, PreparedSeriesV1, SeriesCheckV1, SeriesInputV1, SeriesRefusedV1, UnusualCheckedV1, UnusualResultV1 } from './types.js';
-
+import type { LevelShiftV1, SeriesCheckV1, SeriesInputV1, SeriesRefusedV1, SeriesStartsAfterGapV1, UnusualCheckedV1, UnusualResultV1 } from './types.js';
 
 export interface UnusualInputV1 extends SeriesInputV1 {
   /** The period to check; the latest when absent. The history is every period before it. */
@@ -74,30 +73,6 @@ export function unusualBaseline(history: readonly number[], seasonLength: number
   return { expected: prediction.value, halfWidth: z * scale * Math.sqrt(1 + prediction.leverage), scale, points: n };
 }
 
-/**
- * Where a check of the period at `targetIndex` starts reading, given the runs of periods with no row a full season long
- * (B23). A run that reaches into the history the baseline reads (`historyStart` up to the target) is no data inside what
- * is read: refused, counting the periods with no row from the run's start to the target. A run wholly before that
- * history moves the start of the history to the period after it, as a history start a person sets (`historyFrom`)
- * does: the earlier periods' tests then read no period with no row as a zero, and the baseline is unchanged.
- */
-function readStretch(series: PreparedSeriesV1, startIndex: number, historyStart: number, targetIndex: number): { refusal?: SeriesRefusedV1; note?: string; startIndex: number } {
-  const { points, grain, noDataRuns, noRow } = series;
-  const inside = noDataRuns.find((run) => run.to >= historyStart && run.from <= targetIndex);
-  if (inside) {
-    const gaps = noRow.filter((index) => index >= inside.from && index <= targetIndex).map((index) => points[index]!.period);
-    return { refusal: noValueRefusal(gaps, grain), startIndex };
-  }
-  const before = noDataRuns.filter((run) => run.to < historyStart && run.to >= startIndex);
-  if (!before.length) return { startIndex };
-  const from = before[before.length - 1]!.to + 1;
-  const skipped = noRow.filter((index) => index < from).length;
-  const counted = noRow.length - skipped;
-  const span = `${points.length} ${grainWords(grain, points.length)} from ${points[0]!.label} to ${points[points.length - 1]!.label}`;
-  const note = `${span}; the ${skipped} ${grainWords(grain, skipped)} with no rows before ${points[from]!.label} are not read${counted ? `; ${counted} with no rows after it counted as zero` : ''}`;
-  return { startIndex: from, note };
-}
-
 function capitalize(text: string): string {
   return text.charAt(0).toUpperCase() + text.slice(1);
 }
@@ -110,9 +85,14 @@ export function checkUnusual(input: UnusualInputV1): UnusualResultV1 {
     const offered = Object.keys(TWO_SIDED_NORMAL_Z).map((key) => `${fixed(Number(key) * 100, 1)}%`).join(', ');
     return refused('invalid_series', `A ${fixed(level * 100, 1)}% range is not offered; the levels are ${offered}.`);
   }
-  // A full season with no row is no data only where this check reads: the target and the history before it (B23).
-  const prepared = prepareSeries(input, { noDataRuns: 'report' });
+  const prepared = prepareSeries(input);
   if (!prepared.ok) return prepared.refusal;
+  // Read after the last long gap: the answer says where its history starts.
+  return withStartsAfterGap(checkPrepared(input, prepared, level, z), prepared.series);
+}
+
+/** The check of one period on a prepared series, in words that do not yet say where the series starts. */
+function checkPrepared(input: UnusualInputV1, prepared: Extract<PreparedSeriesResult, { ok: true }>, level: number, z: number): UnusualResultV1 {
   const { series } = prepared;
   const { points, values, seasonLength, grain, label } = series;
   const checks: SeriesCheckV1[] = [...prepared.checks];
@@ -123,16 +103,13 @@ export function checkUnusual(input: UnusualInputV1): UnusualResultV1 {
   };
   const targetIndex = input.target === undefined ? points.length - 1 : indexOf(input.target, 'target');
   if (typeof targetIndex === 'string') return refused('invalid_series', `${capitalize(targetIndex)}.`, checks);
-  const askedStart = input.historyFrom === undefined ? 0 : indexOf(input.historyFrom, 'history start');
-  if (typeof askedStart === 'string') return refused('invalid_series', `${capitalize(askedStart)}.`, checks);
-  if (askedStart >= targetIndex) return refused('short_history', `The history starts on or after ${points[targetIndex]!.label}, so there is nothing to compare it with.`, checks);
+  // A history start before the series read (it starts after a long gap) is where the series starts.
+  const startIndex = input.historyFrom === undefined || (series.startsAfterGap && input.historyFrom.slice(0, 10) < series.startsAfterGap.period) ? 0 : indexOf(input.historyFrom, 'history start');
+  if (typeof startIndex === 'string') return refused('invalid_series', `${capitalize(startIndex)}.`, checks);
+  if (startIndex >= targetIndex) return refused('short_history', `The history starts on or after ${points[targetIndex]!.label}, so there is nothing to compare it with.`, checks);
 
   const window = unusualWindow(seasonLength);
-  const historyStart = Math.max(askedStart, targetIndex - window);
-  const read = readStretch(series, askedStart, historyStart, targetIndex);
-  if (read.refusal) return read.refusal;
-  if (read.note) checks[0] = { ...checks[0]!, reason: read.note };
-  const { startIndex } = read;
+  const historyStart = Math.max(startIndex, targetIndex - window);
   const history = values.slice(historyStart, targetIndex);
   const floor = historyFloor(history.length, seasonLength, grain);
   checks.push(floor.check);
@@ -275,7 +252,7 @@ export interface UnusualWindowCheckedV1 {
   shift?: LevelShiftV1;
   /** The level wanders, so no single shift was looked for. */
   levelWanders?: boolean;
-  history: { from: string; to: string; points: number };
+  history: { from: string; to: string; points: number; startsAfterGap?: SeriesStartsAfterGapV1 };
   checks: SeriesCheckV1[];
   facts: AskNarrationFactV1[];
   text: string;
@@ -294,9 +271,13 @@ export function scanUnusualWindow(input: UnusualWindowInputV1): UnusualWindowRes
   const level = input.level ?? SERIES_THRESHOLDS.unusualLevel;
   const z = TWO_SIDED_NORMAL_Z[String(level)];
   if (z === undefined) return checkUnusual({ ...input, level }) as SeriesRefusedV1;
-  // Each period's check judges a full season with no row against what it reads (B23).
-  const prepared = prepareSeries(input, { noDataRuns: 'report' });
+  const prepared = prepareSeries(input);
   if (!prepared.ok) return prepared.refusal;
+  // Every period is checked on the series read after the last long gap; the answer says where it starts, once.
+  return withStartsAfterGap(scanPrepared(input, prepared, level, z), prepared.series);
+}
+
+function scanPrepared(input: UnusualWindowInputV1, prepared: Extract<PreparedSeriesResult, { ok: true }>, level: number, z: number): UnusualWindowResultV1 {
   const { series } = prepared;
   const { points, grain, label } = series;
   const inWindow = points.filter((point) => point.period >= input.from && point.period < input.to);
@@ -307,7 +288,7 @@ export function scanUnusualWindow(input: UnusualWindowInputV1): UnusualWindowRes
   let lastRefusal: SeriesRefusedV1 | undefined;
   let notChecked = 0;
   for (const point of inWindow) {
-    const result = checkUnusual({ ...input, level, target: point.period });
+    const result = checkPrepared({ ...input, level, target: point.period }, prepared, level, z);
     if (result.status === 'refused') { notChecked += 1; firstRefusal ??= result; lastRefusal = result; continue; }
     // The measured half-width: a range floored at zero is not narrower for the test.
     const halfWidth = result.halfWidth ?? (result.range.high - result.range.low) / 2;

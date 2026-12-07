@@ -678,6 +678,8 @@ function nextResult(input: Parameters<typeof appTileQuestionResult>[0], forecast
     ...forecast.points.map((point) => forecastPointSentence(point, forecast.measure.label, forecast.level, forecast.unit)),
     forecastHeldSentence(forecast),
     ...(forecastErrorSentence(forecast) ? [forecastErrorSentence(forecast)!] : []),
+    // The long-gap rule: a history read from after a full season with no row says where it starts.
+    ...(forecast.startsAfterGap ? [forecast.startsAfterGap.sentence] : []),
   ];
   const line = matches.passed ? forecast.line : undefined;
   const text = line?.sentence ? `${sentences.join(' ')}\n\n${line.sentence}` : sentences.join(' ');

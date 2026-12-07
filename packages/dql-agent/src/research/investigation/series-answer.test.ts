@@ -537,15 +537,20 @@ describe('B20: a governed count defined on another table than the one the questi
     }
   });
 
-  it('a table that skips ten months: the days with no row are no data, never "304 of 396 days are zero"', async () => {
+  it('a table that skips ten months: the days with no row are no data, never "304 of 396 days are zero"; the forecast reads the days after them', async () => {
     // The Flight table of the re-test holds December 2021 and November to December 2022 only.
     const outcome = await forecast(ASKED, (day) => day < '2022-01-01' || day >= '2022-11-01');
     // The series reads only the days that have rows; the series decides what the others are.
     expect(outcome.filled.at(-1)).toBe(false);
-    expect(outcome.analysis.refused?.message).toBe('304 days inside the series have no value (the first is 2022-01-01)');
+    // The long-gap rule: answered from November and December 2022 (main refused), and it says where the history starts.
+    expect(outcome.analysis.refused).toBeUndefined();
     const text = seriesAnswerText(outcome.analysis);
-    expect(text).toBe(`304 days inside the series have no value (the first is 2022-01-01)\n\n${NOTE}`);
-    expect(text).not.toMatch(/are zero/);
+    expect(text).toMatch(/^Flight count in 2022-12-23: about /);
+    expect(text).toContain(' The history starts on 2022-11-01: the 304 days before it have no rows.\n\n');
+    expect(text).toContain(`\n\n${NOTE}\n\n`);
+    expect(text).not.toMatch(/are zero|inside the series have no value/);
+    expect(outcome.analysis.history).toEqual({ from: '2022-11-01', to: '2022-12-22', points: 52, through: '2022-12-23' });
+    expect(outcome.analysis.checks[0]!.text).toBe('52 days from 2022-11-01 to 2022-12-22, none missing; the history starts on 2022-11-01: the 304 days before it have no rows, and the 31 days before those are not read');
   });
 
   it('a few days with no row in a row still count as zero days, as before', async () => {
@@ -969,10 +974,10 @@ describe('B24: the table a series question names holds the measure, so it is rea
   });
 });
 
-describe('B23: a full season with no row refuses only when it is inside what the answer reads', () => {
+describe('the long-gap rule in Ask: the series is read from after its last full season with no row, and the answer says so', () => {
   // Snowflake re-test 2: the Flight table holds December 2021 and November to December 2022 only. "Were cancellations
-  // on December 27, 2022 unusual?" reads the 56 days before it, all with rows, yet was refused for the ten months with
-  // no row before them. Re-test 1 answered it.
+  // on December 27, 2022 unusual?" was refused for the ten months with no row (B20). Every program now reads the days
+  // after the last such run, and says so.
   const flights = buildVocabularyIndex({
     relations: [{ schema: 'AA_FLIGHTS', name: 'FLIGHTS', columns: [{ name: 'FLIGHT_DATE', dataType: 'DATE' }, { name: 'CANCELLED', dataType: 'NUMBER' }] }],
     metrics: [{ name: 'cancelled_flights', model: 'flight_ops_flights', label: 'Cancelled flights', aggregation: 'sum', type: 'simple', expr: 'cancelled', physical: { relation: 'ANALYTICS.AA_FLIGHTS.FLIGHTS', column: 'CANCELLED', aggregate: 'sum' } }],
@@ -991,7 +996,7 @@ describe('B23: a full season with no row refuses only when it is inside what the
     ...LATE_2022.map((value, index) => [dayAfter('2022-11-01', index), value] as [string, number]),
   ]);
   /** The question as the reading carries it: one day stated, or none (a forecast). */
-  async function ask(question: string, request: SeriesRequestV1, stated?: { start: string; end: string }, rows: Map<string, number> = TABLE) {
+  async function ask(question: string, request: SeriesRequestV1, stated?: { start: string; end: string }, rows: Map<string, number> = TABLE, steps: string[] = []) {
     const reading = {
       version: 1, kind: 'analytics', reading: 'Daily cancelled flights.', measures: [{ ref: METRIC }], groupBy: [{ ref: DATE, role: 'time', grain: 'day' }],
       display: [], filters: [], expectedShape: 'trend', unresolved: [], provenance: {}, time: { ref: DATE, grain: 'day', ...(stated ? { window: stated } : {}) },
@@ -1025,34 +1030,47 @@ describe('B23: a full season with no row refuses only when it is inside what the
       },
       vocabulary: () => flights,
       remainingMs: () => 180_000,
-      onStep: () => {},
+      onStep: (step) => { steps.push(step.title); },
     };
     const outcome = await runSeriesInvestigation({ question, request, source: { kind: 'question' }, runtime, now: () => new Date('2026-12-06T12:00:00Z') });
     if (outcome.kind !== 'series') throw new Error(outcome.kind);
     return outcome.analysis;
   }
   const DEC_27 = { start: '2022-12-27', end: '2022-12-28' };
-  const GAP = '304 days inside the series have no value (the first is 2022-01-01)';
+  const SENTENCE = 'The history starts on 2022-11-01: the 304 days before it have no rows.';
+  const LATE_ONLY = new Map([...TABLE].filter(([day]) => day >= '2022-11-01'));
 
-  it('"Were cancellations on December 27, 2022 unusual?" is answered from the 56 days before it, as in re-test 1', async () => {
-    const analysis = await ask('In the Flight table, were cancellations on December 27, 2022 unusual?', { kind: 'unusual' }, DEC_27);
+  it('"Were cancellations on December 27, 2022 unusual?" is answered from November and December 2022, and says where its history starts', async () => {
+    const steps: string[] = [];
+    const analysis = await ask('In the Flight table, were cancellations on December 27, 2022 unusual?', { kind: 'unusual' }, DEC_27, TABLE, steps);
     expect(analysis.refused).toBeUndefined();
-    // Re-test 1's first sentence, word for word; the earlier days tested start after the ten months with no row.
-    expect(seriesAnswerText(analysis)).toBe('Cancelled flights in 2022-12-27 was 3,147, above the range expected from the last 56 days (0 to 2,000, a 99% range). A range built this way held for 35 of the 42 earlier days checked. The level of Cancelled flights wanders from one day to the next, so this could not check for one clear change in level.');
-    expect(analysis.history).toMatchObject({ from: '2021-12-01', to: '2022-12-31', points: 396 });
+    expect(seriesAnswerText(analysis)).toBe(`Cancelled flights in 2022-12-27 was 3,147, above the range expected from the last 56 days (0 to 2,000, a 99% range). A range built this way held for 35 of the 42 earlier days checked. The level of Cancelled flights wanders from one day to the next, so this could not check for one clear change in level. ${SENTENCE}`);
+    // The history shown is the stretch read: 61 days, not 396.
+    expect(analysis.history).toMatchObject({ from: '2022-11-01', to: '2022-12-31', points: 61 });
+    expect(steps).toContain('Measured 61 days of Cancelled flights');
     expect(analysis.series?.map((point) => point.period)).toEqual(Array.from({ length: 36 }, (_, index) => dayAfter('2022-11-26', index)));
-    expect(analysis.checks[0]!.text).toBe('396 days from 2021-12-01 to 2022-12-31; the 304 days with no rows before 2022-11-01 are not read');
+    expect(analysis.checks[0]!.text).toBe('61 days from 2022-11-01 to 2022-12-31, none missing; the history starts on 2022-11-01: the 304 days before it have no rows, and the 31 days before those are not read');
+    // Apart from the sentence and the first check, the answer from those two months alone.
+    const alone = await ask('In the Flight table, were cancellations on December 27, 2022 unusual?', { kind: 'unusual' }, DEC_27, LATE_ONLY);
+    expect(seriesAnswerText(analysis)).toBe(`${seriesAnswerText(alone)} ${SENTENCE}`);
+    expect([analysis.history, analysis.series, analysis.checks.slice(1)]).toEqual([alone.history, alone.series, alone.checks.slice(1)]);
   });
 
-  it('B20 still holds where the gap is inside what is read: a forecast over the whole history refuses with the gap sentence', async () => {
+  it('a forecast over the Flight table reads the same stretch: refused only for what is in it, and says where it starts', async () => {
     const analysis = await ask('Forecast daily cancelled flights in the Flight table for the next 7 days.', { kind: 'forecast', grain: 'day', horizon: 7 });
-    expect(analysis.refused?.message).toBe(GAP);
-    expect(seriesAnswerText(analysis)).not.toMatch(/are zero/);
+    const alone = await ask('Forecast daily cancelled flights in the Flight table for the next 7 days.', { kind: 'forecast', grain: 'day', horizon: 7 }, undefined, LATE_ONLY);
+    expect(analysis.refused?.reason).toBe(alone.refused?.reason);
+    expect(analysis.refused?.message).toBe(`${alone.refused?.message} ${SENTENCE}`);
+    expect(seriesAnswerText(analysis)).not.toMatch(/inside the series have no value|are zero/);
+    expect(analysis.history).toEqual(alone.history);
   });
 
-  it('a full season with no row inside the 56 days before the day asked about still refuses with the gap sentence', async () => {
+  it('a full season with no row inside the 56 days before the day asked about: the history starts after it, and the floors judge the rest', async () => {
     const holed = new Map([...TABLE].filter(([day]) => !(day >= '2022-12-05' && day < '2022-12-12')));
     const analysis = await ask('In the Flight table, were cancellations on December 27, 2022 unusual?', { kind: 'unusual' }, DEC_27, holed);
-    expect(analysis.refused?.message).toMatch(/^7 days inside the series have no value \(the first is 2022-12-05\)$/);
+    // 15 days before the day asked about clear the floors (12 points, 2 full seasons), so it is answered, with the
+    // range and the one earlier day those 15 days can test said plainly.
+    expect(seriesAnswerText(analysis)).toBe('Cancelled flights in 2022-12-27 was 3,147, inside the range expected from the last 15 days (0 to 10,000, a 99% range). A range built this way held for 1 of the 1 earlier day checked. The history starts on 2022-12-12: the 7 days before it have no rows.');
+    expect(analysis.history).toMatchObject({ from: '2022-12-12', to: '2022-12-31', points: 20 });
   });
 });

@@ -130,6 +130,9 @@ function labelledHistory(points: Array<{ period: string; value: number | null }>
     .map((point) => ({ period: point.period, label: point.period, value: point.value }));
 }
 
+/** Where the history read starts after a long gap, as a tile carries it. */
+const tileStart = (start: { period: string; label: string; sentence: string }) => ({ period: start.period, label: start.label, sentence: start.sentence });
+
 const partialLabel = (period: string | undefined, grain: SeriesTileGrain) => {
   if (!period) return undefined;
   const prepared = prepareSeries({ points: [{ period, value: 0 }], grain });
@@ -195,6 +198,7 @@ export function foldForecastTile(input: {
       ...(result.backtest.baselineScore.errorPct !== undefined ? { baselineErrorPct: result.backtest.baselineScore.errorPct } : {}),
     },
     ...(result.history.startsAfterShift ? { startsAfterShift: result.history.startsAfterShift } : {}),
+    ...(result.history.startsAfterGap ? { startsAfterGap: tileStart(result.history.startsAfterGap) } : {}),
     checks: checksOf(result.checks),
   };
 }
@@ -270,6 +274,7 @@ export function checkTileUnusual(input: {
     tested: result.history.tested,
     held: result.history.held,
     ...(droppedPartial ? { droppedPartial } : {}),
+    ...(result.history.startsAfterGap ? { startsAfterGap: tileStart(result.history.startsAfterGap) } : {}),
   };
   return { ...check, line: unusualCheckLine(check) };
 }

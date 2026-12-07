@@ -301,7 +301,7 @@ export {
   MAX_FORECAST_TILE_FILTERS, SERIES_TILE_GRAINS, FORECAST_TILE_UNAVAILABLE_TEXT, FORECAST_TILE_FIRST_LABELS,
 } from './forecast-tile.js';
 export type {
-  DashboardForecastDefinition, DashboardUnusualMarker, ForecastTileV1, ForecastTileAnswered, ForecastTileBasis, ForecastTileRefused, ForecastTileUnavailable,
+  DashboardForecastDefinition, DashboardUnusualMarker, ForecastTileV1, ForecastTileAnswered, SeriesTileStartsAfterGap, ForecastTileBasis, ForecastTileRefused, ForecastTileUnavailable,
   ForecastTilePoint, SeriesTileGrain, SeriesTileUnit, SeriesTileLine, SeriesTilePoint, SeriesTileCheck, SeriesTileRounded,
   UnusualTileCheckV1, UnusualTileChecked, UnusualTileNotChecked,
 } from './forecast-tile.js';
