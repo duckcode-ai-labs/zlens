@@ -1,17 +1,17 @@
 /**
  * A SERIES AS WHOLE, EQUAL PERIODS. The pipeline's rows become one value per
  * period, oldest first, each period the first day of its bucket and exactly
- * one bucket after the one before. A run of periods with no row a full season
- * long or more is no data, never zeros (B20): the series is read from the
- * first period after the last such run, and nothing before it is read (the
- * long-gap rule). In what is read, a gap is refused, or counted as zero when
- * the caller says the metric adds up. The floors every program shares
+ * one bucket after the one before. A long run of periods with no row (a full
+ * season, or four weeks of days) is no data, never zeros (B20): the series is
+ * read from the first period after the last such run, and nothing before it is
+ * read (the long-gap rule). In what is read, a gap is refused, or counted as
+ * zero when the caller says the metric adds up. The floors every program shares
  * (12 points, 2 seasons) and the intermittency check live here too.
  */
 import { formatDecimal, type ExactDecimal } from '../../../analytical-execution-graph.js';
 import type { Grain } from '../../../ask-pipeline/intent.js';
 import { addGrains, formatDay, parseDay, startOfGrain, windowLabel } from '../windows.js';
-import { DEFAULT_SEASON_LENGTH, SERIES_THRESHOLDS } from './thresholds.js';
+import { DEFAULT_SEASON_LENGTH, LONG_GAP_PERIODS, SERIES_THRESHOLDS } from './thresholds.js';
 import type { AskNarrationFactV1 } from '../../../ask-result-narration.js';
 import type { PreparedSeriesV1, SeriesCheckV1, SeriesInputV1, SeriesRefusalReasonV1, SeriesRefusedV1, SeriesStartsAfterGapV1 } from './types.js';
 
@@ -167,10 +167,11 @@ export function prepareSeries(input: SeriesInputV1): PreparedSeriesResult {
     points.push({ period: cursor, label: periodLabel(cursor, grain), value: value ?? 0 });
     cursor = periodAfter(cursor, grain, 1);
   }
-  // A run of periods with no row a full season long or more is no data (a table that skips ten months), never a season
-  // of zeros (B20). The series is read from the first period after the last such run; nothing before it is read. A run
-  // that reaches the end of the history leaves nothing to read after it, so the series is refused, as before.
-  const runs = gapRuns(gaps, grain).filter((run) => run.length >= seasonLength);
+  // A long run of periods with no row (`LONG_GAP_PERIODS`: a full season, or four weeks of days) is no data (a table
+  // that skips ten months), never a run of zeros (B20). The series is read from the first period after the last such
+  // run; nothing before it is read. A run that reaches the end of the history leaves nothing to read after it, so the
+  // series is refused, as before.
+  const runs = gapRuns(gaps, grain).filter((run) => run.length >= LONG_GAP_PERIODS[grain]);
   const lastRun = runs[runs.length - 1];
   let from = 0;
   let start: SeriesStartsAfterGapV1 | undefined;

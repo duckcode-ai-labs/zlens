@@ -91,7 +91,6 @@ export function checkUnusual(input: UnusualInputV1): UnusualResultV1 {
   return withStartsAfterGap(checkPrepared(input, prepared, level, z), prepared.series);
 }
 
-/** The check of one period on a prepared series, in words that do not yet say where the series starts. */
 /**
  * The long-gap rule: a period, or a window, wholly before the history read (the series starts after its last long gap)
  * is said plainly: "2010-11-15 is before the history read here." Undefined when the series has no long gap, or the
@@ -112,6 +111,7 @@ function beforeHistory(series: Extract<PreparedSeriesResult, { ok: true }>['seri
     : `The ${grainWords(grain, 2)} from ${periodLabel(firstPeriod, grain)} to ${periodLabel(lastPeriod, grain)} are before the history read here.`;
 }
 
+/** The check of one period on a prepared series, in words that do not yet say where the series starts. */
 function checkPrepared(input: UnusualInputV1, prepared: Extract<PreparedSeriesResult, { ok: true }>, level: number, z: number): UnusualResultV1 {
   const { series } = prepared;
   const { points, values, seasonLength, grain, label } = series;

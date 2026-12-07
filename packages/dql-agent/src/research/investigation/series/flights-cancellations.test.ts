@@ -295,6 +295,20 @@ describe('the long-gap rule: a series is read from after its last full season wi
     expect(verifyAskNarration({ text: result.text, factSet: { factSetId: 'since', facts: result.facts } })).toEqual({ ok: true, failures: [], unverified: [] });
   });
 
+  it('a week with no row inside the 56 days counts as seven zero days, as before #482: shorter than four weeks, so not a long gap', () => {
+    const days = { points, grain: 'day' as const, gaps: 'zero' as const, label: 'cancelled flights', end: '2023-01-01' };
+    const week = { ...days, points: points.filter((point) => !(point.period >= '2022-12-05' && point.period < '2022-12-12')) };
+    const result = checkUnusual({ ...week, target: '2022-12-27' });
+    if (result.status !== 'checked') throw new Error(result.message);
+    expect([result.text, result.history, result.checks.map((check) => check.reason)]).toEqual([
+      'Cancelled flights in 2022-12-27 was 3,147, above the range expected from the last 56 days (0 to 2,000, a 99% range). A range built this way held for 35 of the 42 earlier days checked. The level of cancelled flights wanders from one day to the next, so this could not check for one clear change in level.',
+      { from: '2022-11-01', to: '2022-12-26', points: 56, seasonLength: 7, tested: 42, held: 35 },
+      ['61 days from 2022-11-01 to 2022-12-31; 7 with no rows counted as zero', '56 days (8 full seasons of 7); needs at least 12 points and 2 full seasons, 14 days', '7 of 56 days are zero', 'the level wanders from one day to the next (its changes do not pull back as steady noise does: -0.16, where steady noise gives about -0.5), so a test for one clear change in level does not apply', "the history's typical spread is measured from 56 days", 'a range built this way held for 35 of 42 earlier days'],
+    ]);
+    // A metric that does not add up still refuses the week.
+    expect(checkUnusual({ ...week, gaps: 'refuse', target: '2022-12-27' })).toMatchObject({ status: 'refused', reason: 'invalid_series', message: '7 days inside the series have no value (the first is 2022-12-05)' });
+  });
+
   it('a history with no full season with no row gives exactly the answer main gives (forecast, since when, one period, a window)', () => {
     // Main's output on the same data, captured by running main's code (4a0749bba): the words, the counts and every check.
     const days = { points, grain: 'day' as const, gaps: 'zero' as const, label: 'cancelled flights', end: '2023-01-01' };

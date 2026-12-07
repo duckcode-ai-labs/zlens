@@ -1073,12 +1073,22 @@ describe('the long-gap rule in Ask: the series is read from after its last full 
     expect(month.refused?.message).toBe(`The days from 2021-12-01 to 2021-12-31 are before the history read here. ${SENTENCE}`);
   });
 
-  it('a full season with no row inside the 56 days before the day asked about: the history starts after it, and the floors judge the rest', async () => {
+  it('a week with no row inside the 56 days before the day asked about counts as seven zero days, as before #482', async () => {
+    // On daily data a long gap is four full weeks: a week with no row is read as zeros.
     const holed = new Map([...TABLE].filter(([day]) => !(day >= '2022-12-05' && day < '2022-12-12')));
+    const analysis = await ask('In the Flight table, were cancellations on December 27, 2022 unusual?', { kind: 'unusual' }, DEC_27, holed);
+    expect(seriesAnswerText(analysis)).toBe(`Cancelled flights in 2022-12-27 was 3,147, above the range expected from the last 56 days (0 to 2,000, a 99% range). A range built this way held for 35 of the 42 earlier days checked. The level of Cancelled flights wanders from one day to the next, so this could not check for one clear change in level. ${SENTENCE}`);
+    expect(analysis.history).toMatchObject({ from: '2022-11-01', to: '2022-12-31', points: 61 });
+    expect(analysis.checks[0]!.text).toBe('61 days from 2022-11-01 to 2022-12-31; 7 with no rows counted as zero; the history starts on 2022-11-01: the 304 days before it have no rows, and the 31 days before those are not read');
+  });
+
+  it('four weeks with no row before the day asked about: the history starts after them, and the floors judge the rest', async () => {
+    const holed = new Map([...TABLE].filter(([day]) => !(day >= '2022-11-14' && day < '2022-12-12')));
     const analysis = await ask('In the Flight table, were cancellations on December 27, 2022 unusual?', { kind: 'unusual' }, DEC_27, holed);
     // 15 days before the day asked about clear the floors (12 points, 2 full seasons), so it is answered, with the
     // range and the one earlier day those 15 days can test said plainly.
-    expect(seriesAnswerText(analysis)).toBe('Cancelled flights in 2022-12-27 was 3,147, inside the range expected from the last 15 days (0 to 10,000, a 99% range). A range built this way held for 1 of the 1 earlier day checked. The history starts on 2022-12-12: the 7 days before it have no rows.');
+    expect(seriesAnswerText(analysis)).toBe('Cancelled flights in 2022-12-27 was 3,147, inside the range expected from the last 15 days (0 to 10,000, a 99% range). A range built this way held for 1 of the 1 earlier day checked. The history starts on 2022-12-12: the 28 days before it have no rows.');
     expect(analysis.history).toMatchObject({ from: '2022-12-12', to: '2022-12-31', points: 20 });
+    expect(analysis.checks[0]!.text).toBe('20 days from 2022-12-12 to 2022-12-31, none missing; the history starts on 2022-12-12: the 28 days before it have no rows, and the 348 days before those are not read');
   });
 });
