@@ -320,6 +320,20 @@ function plainColumnOf(entry: VocabularyEntry): { relation: string; column: stri
   return { relation: physical.relation, column, aggregation };
 }
 
+// B24: a column of the same name on the named table must hold the same kind of value, where its type is known.
+const DATE_TYPE = /date|timestamp/i;
+const NUMBER_TYPE = /^\s*(?:u?(?:tiny|small|big|huge)?int(?:eger)?\d*|byteint|(?:big)?(?:numeric|decimal)|number|double|float\d*|real|money)\b/i;
+const NUMBER_AGGREGATES = new Set<string>(['sum', 'avg', 'min', 'max', 'median']);
+
+/** Whether a column's known type suits its use: a date or timestamp for the date, a number for a sum, average, minimum,
+ * maximum or median. A column with no known type passes; a count takes any type. */
+function typeFits(entry: VocabularyEntry, use: 'date' | NonNullable<InvestigationMetric['aggregation']>): boolean {
+  const type = entry.dataType?.trim();
+  if (!type) return true;
+  if (use === 'date') return DATE_TYPE.test(type);
+  return !NUMBER_AGGREGATES.has(use) || NUMBER_TYPE.test(type);
+}
+
 /** A column of `relation` by its name, in any case. */
 function columnOn(vocabulary: VocabularyIndex, relation: string, name: string): VocabularyEntry | undefined {
   const wanted = name.replace(/"/g, '').toLowerCase();
@@ -336,7 +350,8 @@ function columnOn(vocabulary: VocabularyIndex, relation: string, name: string): 
  * the view. The series is that column on that table, named after the column, on the AI-written lane; the answer says
  * both facts. Undefined, so the metric is read as before (with B20's sentence), for a filtered, derived, ratio or
  * count-of-a-constant metric, a series with filters, a question that names no other table, or a named table without
- * the column or the date; and when two named tables would do.
+ * the column or the date; when a known type does not fit (the date not a date or timestamp, the column not a number
+ * for a sum, average, minimum, maximum or median); and when two named tables would do.
  */
 export function namedTableMeasure(input: {
   question: string | undefined;
@@ -355,7 +370,9 @@ export function namedTableMeasure(input: {
     .map((named) => named.physical?.relation ?? named.model ?? named.name)
     .filter((relation) => !samePhysicalRelation(relation, plain.relation))
     .map((relation) => ({ relation, column: columnOn(vocabulary, relation, plain.column), date: columnOn(vocabulary, relation, dateName) }))
-    .filter((candidate): candidate is { relation: string; column: VocabularyEntry; date: VocabularyEntry } => Boolean(candidate.column && candidate.date));
+    .filter((candidate): candidate is { relation: string; column: VocabularyEntry; date: VocabularyEntry } => Boolean(
+      candidate.column && candidate.date && typeFits(candidate.date, 'date') && typeFits(candidate.column, plain.aggregation),
+    ));
   if (candidates.length !== 1) return undefined;
   const [chosen] = candidates as [{ relation: string; column: VocabularyEntry; date: VocabularyEntry }];
   const label = entryLabel(vocabulary, chosen.column.ref);

@@ -805,6 +805,9 @@ describe('B24: the table a series question names holds the measure, so it is rea
       relation('FLIGHTS_ARCHIVE', ['SNAPSHOT_ON', 'CANCELLED']),
       // ORDERS has the orders metric's column and date, so only the question's words decide (B24, addition 1).
       relation('ORDERS', ['FLIGHT_DATE', 'FLIGHT_NUMBER']),
+      // Columns of the same names that hold other values: a star schema's integer date key, and a text flag.
+      { schema: 'AA_FLIGHTS', name: 'FLIGHT_FACTS', columns: [{ name: 'FLIGHT_DATE', dataType: 'NUMBER(38,0)' }, { name: 'CANCELLED', dataType: 'NUMBER(38,0)' }] },
+      { schema: 'AA_FLIGHTS', name: 'FLIGHTS_RAW', columns: [{ name: 'FLIGHT_DATE', dataType: 'TIMESTAMP_NTZ' }, { name: 'CANCELLED', dataType: 'VARCHAR(1)' }] },
     ],
     metrics: [
       { name: 'cancelled_flights', model: 'flight_ops_flights', label: 'Cancelled flights', aggregation: 'sum', type: 'simple', expr: 'cancelled', physical: { relation: FLIGHTS, expr: '"AA_FLIGHTS"."FLIGHTS"."CANCELLED"', aggregate: 'sum' } },
@@ -937,6 +940,22 @@ describe('B24: the table a series question names holds the measure, so it is rea
     for (const intent of noDate.ran) expect(intent.measures.map((measure) => measure.ref)).toEqual([METRIC('cancelled_flights')]);
     expect(noDate.analysis.trust).toBe('governed');
     expect(noDate.analysis.tableNote).toMatch(/^Cancelled flights is defined on FLIGHTS, not on FLIGHTS ARCHIVE/);
+  });
+
+  it('a named table whose column of the date\'s name is not a date keeps the governed metric, with B20\'s sentence', async () => {
+    // FLIGHT_FACTS.FLIGHT_DATE is an integer key (20221223): grouping a series by it would not be by day.
+    const keyed = await ask('Forecast daily cancelled flights in Flight facts for the next 7 days.', 'cancelled_flights');
+    for (const intent of keyed.ran) expect(intent.measures.map((measure) => measure.ref)).toEqual([METRIC('cancelled_flights')]);
+    expect(keyed.analysis.trust).toBe('governed');
+    expect(keyed.analysis.tableNote).toBe('Cancelled flights is defined on FLIGHTS, not on FLIGHT FACTS, which the question names, so this reads FLIGHTS.');
+  });
+
+  it('a named table whose column is text keeps a governed sum; a timestamp date fits', async () => {
+    // FLIGHTS_RAW.CANCELLED is a text flag ('Y' or 'N'): it cannot be summed. Its date, a timestamp, would fit.
+    const text = await ask('Forecast daily cancelled flights in Flights raw for the next 7 days.', 'cancelled_flights');
+    for (const intent of text.ran) expect(intent.measures.map((measure) => measure.ref)).toEqual([METRIC('cancelled_flights')]);
+    expect(text.analysis.trust).toBe('governed');
+    expect(text.analysis.tableNote).toBe('Cancelled flights is defined on FLIGHTS, not on FLIGHTS RAW, which the question names, so this reads FLIGHTS.');
   });
 
   it('pin: a question that names no table, or the metric\'s own table, reads the governed metric as before', async () => {
