@@ -11,9 +11,9 @@
  * It says a value is outside the range expected from history, never why.
  */
 import type { AskNarrationFactV1 } from '../../../ask-result-narration.js';
-import { formatDay, parseDay } from '../windows.js';
+import { addGrains, formatDay, parseDay, startOfGrain } from '../windows.js';
 import { findLevelShifts, levelWanders, sinceWhen, wanderingReason } from './level-shift.js';
-import { grainWords, historyFloor, intermittency, prepareSeries, refused, withStartsAfterGap, type PreparedSeriesResult } from './prepare.js';
+import { grainWords, historyFloor, intermittency, periodLabel, prepareSeries, refused, withStartsAfterGap, type PreparedSeriesResult } from './prepare.js';
 import { designColumns, designRow, leastSquares, predictRow } from './regression.js';
 import { MAD_TO_SD, atLeastZero, benjaminiHochberg, fixed, formatFigure, median, medianAbsoluteDeviation, neverBelowZero, normalTwoSidedP, observedFigure, roundTo, roundingStep, percentArticle } from './stats.js';
 import { SERIES_THRESHOLDS, TWO_SIDED_NORMAL_Z } from './thresholds.js';
@@ -92,10 +92,32 @@ export function checkUnusual(input: UnusualInputV1): UnusualResultV1 {
 }
 
 /** The check of one period on a prepared series, in words that do not yet say where the series starts. */
+/**
+ * The long-gap rule: a period, or a window, wholly before the history read (the series starts after its last long gap)
+ * is said plainly: "2010-11-15 is before the history read here." Undefined when the series has no long gap, or the
+ * period or window reaches into the history read.
+ */
+function beforeHistory(series: Extract<PreparedSeriesResult, { ok: true }>['series'], from: string, to?: string): string | undefined {
+  const start = series.startsAfterGap;
+  const first = parseDay(from);
+  if (!start || !first) return undefined;
+  const { grain } = series;
+  const firstPeriod = formatDay(startOfGrain(first, grain));
+  if (to === undefined) return firstPeriod < start.period ? `${periodLabel(firstPeriod, grain)} is before the history read here.` : undefined;
+  const end = parseDay(to);
+  if (!end || formatDay(end) > start.period) return undefined;
+  const lastPeriod = formatDay(startOfGrain(addGrains(end, 'day', -1), grain));
+  return lastPeriod === firstPeriod
+    ? `${periodLabel(firstPeriod, grain)} is before the history read here.`
+    : `The ${grainWords(grain, 2)} from ${periodLabel(firstPeriod, grain)} to ${periodLabel(lastPeriod, grain)} are before the history read here.`;
+}
+
 function checkPrepared(input: UnusualInputV1, prepared: Extract<PreparedSeriesResult, { ok: true }>, level: number, z: number): UnusualResultV1 {
   const { series } = prepared;
   const { points, values, seasonLength, grain, label } = series;
   const checks: SeriesCheckV1[] = [...prepared.checks];
+  const before = input.target === undefined ? undefined : beforeHistory(series, input.target);
+  if (before) return refused('invalid_series', before, checks);
   const indexOf = (period: string | undefined, what: string): number | string => {
     const day = period === undefined ? undefined : parseDay(period);
     const index = day ? points.findIndex((point) => point.period === formatDay(day)) : -1;
@@ -280,6 +302,8 @@ export function scanUnusualWindow(input: UnusualWindowInputV1): UnusualWindowRes
 function scanPrepared(input: UnusualWindowInputV1, prepared: Extract<PreparedSeriesResult, { ok: true }>, level: number, z: number): UnusualWindowResultV1 {
   const { series } = prepared;
   const { points, grain, label } = series;
+  const before = beforeHistory(series, input.from, input.to);
+  if (before) return refused('invalid_series', before, prepared.checks);
   const inWindow = points.filter((point) => point.period >= input.from && point.period < input.to);
   if (!inWindow.length) return refused('invalid_series', `The series has no period from ${input.from} to before ${input.to}.`, prepared.checks);
   const rate = Math.round((1 - level) * 1e9) / 1e9;

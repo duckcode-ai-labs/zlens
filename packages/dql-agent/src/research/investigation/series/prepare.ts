@@ -88,7 +88,7 @@ function atPeriod(label: string, grain: Grain): string {
 function startsAfterGap(first: { period: string; label: string }, noRow: number, notRead: number, grain: Grain): SeriesStartsAfterGapV1 {
   return {
     period: first.period, label: first.label, noRow, notRead,
-    sentence: `The history starts ${atPeriod(first.label, grain)}: the ${noRow} ${grainWords(grain, noRow)} before it have no rows.`,
+    sentence: `The history starts ${atPeriod(first.label, grain)}: the ${noRow} ${grainWords(grain, noRow)} before it ${noRow === 1 ? 'has' : 'have'} no rows.`,
   };
 }
 
@@ -188,7 +188,7 @@ export function prepareSeries(input: SeriesInputV1): PreparedSeriesResult {
     return { ok: false, refusal: start ? { ...refusal, message: joinSentence(refusal.message, start.sentence), facts: [...refusal.facts, startsAfterGapFact(start, grain)] } : refusal };
   }
   const span = `${read.length} ${grainWords(grain, read.length)} from ${read[0]!.label} to ${read[read.length - 1]!.label}`;
-  const notRead = start ? `; ${start.sentence.charAt(0).toLowerCase()}${start.sentence.slice(1, -1)}, and the ${start.notRead} ${grainWords(grain, start.notRead)} before those are not read` : '';
+  const notRead = start ? `; ${start.sentence.charAt(0).toLowerCase()}${start.sentence.slice(1, -1)}, and the ${start.notRead} ${grainWords(grain, start.notRead)} before those ${start.notRead === 1 ? 'is' : 'are'} not read` : '';
   const checks: SeriesCheckV1[] = [{
     id: 'series_shape', status: 'passed',
     reason: `${span}${left.length ? `; ${left.length} with no rows counted as zero` : ', none missing'}${notRead}`,

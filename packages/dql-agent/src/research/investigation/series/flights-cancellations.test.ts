@@ -247,6 +247,19 @@ describe('the long-gap rule: a series is read from after its last full season wi
     expect(checkUnusual({ ...table, points: december2021 })).toMatchObject({ status: 'refused', message: '365 days inside the series have no value (the first is 2022-01-01)' });
   });
 
+  it('a day, or a window, wholly before the history read is said plainly, never as a period the series lacks', () => {
+    // Main never let this reach a person: Ask passed only a day the series held. The days before the gap are not read.
+    const day = checkUnusual({ ...table, target: '2021-12-15' });
+    expect(day).toMatchObject({ status: 'refused', reason: 'invalid_series', message: `2021-12-15 is before the history read here. ${SENTENCE}` });
+    const december = scanUnusualWindow({ ...table, from: '2021-12-01', to: '2022-01-01' });
+    expect(december).toMatchObject({ status: 'refused', reason: 'invalid_series', message: `The days from 2021-12-01 to 2021-12-31 are before the history read here. ${SENTENCE}` });
+    expect(scanUnusualWindow({ ...table, from: '2021-12-15', to: '2021-12-16' })).toMatchObject({ status: 'refused', message: `2021-12-15 is before the history read here. ${SENTENCE}` });
+    // A window that reaches into the history read checks its days there: as the two months alone, plus the sentence.
+    const reaching = scanUnusualWindow({ ...table, from: '2022-10-01', to: '2023-01-01' });
+    expect(reaching).toMatchObject({ status: 'checked', scanned: 44 });
+    expectAloneWithSentence(reaching as never, scanUnusualWindow({ ...alone, from: '2022-10-01', to: '2023-01-01' }) as never);
+  });
+
   it('too little after the gap: the floor\'s refusal, and where the history starts', () => {
     const short = { ...table, points: [...december2021, ...points.filter((point) => point.period >= '2022-12-25')] };
     expect(forecastSeries(short)).toMatchObject({

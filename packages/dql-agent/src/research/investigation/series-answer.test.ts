@@ -1065,6 +1065,14 @@ describe('the long-gap rule in Ask: the series is read from after its last full 
     expect(analysis.history).toEqual(alone.history);
   });
 
+  it('a day, or a month, before the history read: said plainly, with where the history starts', async () => {
+    const day = await ask('In the Flight table, were cancellations on December 15, 2021 unusual?', { kind: 'unusual' }, { start: '2021-12-15', end: '2021-12-16' });
+    expect(day.refused?.message).toBe(`2021-12-15 is before the history read here. ${SENTENCE}`);
+    expect(seriesAnswerText(day)).not.toMatch(/has no target period/);
+    const month = await ask('In the Flight table, was anything unusual in December 2021?', { kind: 'unusual' }, { start: '2021-12-01', end: '2022-01-01' });
+    expect(month.refused?.message).toBe(`The days from 2021-12-01 to 2021-12-31 are before the history read here. ${SENTENCE}`);
+  });
+
   it('a full season with no row inside the 56 days before the day asked about: the history starts after it, and the floors judge the rest', async () => {
     const holed = new Map([...TABLE].filter(([day]) => !(day >= '2022-12-05' && day < '2022-12-12')));
     const analysis = await ask('In the Flight table, were cancellations on December 27, 2022 unusual?', { kind: 'unusual' }, DEC_27, holed);

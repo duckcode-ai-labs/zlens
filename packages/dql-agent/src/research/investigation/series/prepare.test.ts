@@ -66,6 +66,13 @@ describe('a series as whole, equal periods', () => {
     expect(elevenMonths.ok && elevenMonths.series.zeroFilled).toBe(11);
     const twelveMonths = prepareSeries({ grain: 'month', gaps: 'zero', points: [...months(0, 24), ...months(36, 24)] });
     expect(twelveMonths.ok && [twelveMonths.series.points.length, twelveMonths.series.startsAfterGap?.sentence]).toEqual([24, 'The history starts in January 2018: the 12 months before it have no rows.']);
+    // Years: a season is one year, so one year with no row is a long gap, said in the singular.
+    const years = (from: number, count: number) => Array.from({ length: count }, (_, index) => ({ period: `${from + index}-01-01`, value: 1_000 + index }));
+    const oneYear = prepareSeries({ grain: 'year', gaps: 'zero', points: [...years(2000, 1), ...years(2002, 14)] });
+    expect(oneYear.ok && [oneYear.series.startsAfterGap?.sentence, oneYear.checks[0]!.reason]).toEqual([
+      'The history starts in 2002: the 1 year before it has no rows.',
+      '14 years from 2002 to 2015, none missing; the history starts in 2002: the 1 year before it has no rows, and the 1 year before those is not read',
+    ]);
   });
 
   it('B20: with a known end, a period with no row before it is a gap like any other; without one, the series ends at its last value', () => {
