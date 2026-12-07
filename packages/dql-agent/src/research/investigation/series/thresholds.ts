@@ -91,6 +91,19 @@ export const DEFAULT_SEASON_LENGTH: Record<Grain, number> = {
 };
 
 /**
+ * A long gap, by grain: this many periods with no row in a row are no data, and a series is read from after the last
+ * such run (the long-gap rule). A full season for every grain but the day, where it is four full weeks: a shop closed
+ * for a week or two still counts those days as zero. Not moved by a season the caller sets.
+ */
+export const LONG_GAP_PERIODS: Record<Grain, number> = {
+  day: 28,
+  week: 52,
+  month: 12,
+  quarter: 4,
+  year: 1,
+};
+
+/**
  * Two-sided standard normal quantiles for the levels an "unusual" range may
  * be asked at: the range is the expected value plus or minus this many
  * robust standard deviations.

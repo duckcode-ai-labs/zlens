@@ -308,7 +308,11 @@ const EXPECTED_TEST_FILES = 232;
 // data holds none when rows came back (series-answer.test.ts +7).
 // 3278 with a series question that names another table holding the governed metric's column read from that table
 // (series-answer.test.ts +9, B24).
-const EXPECTED_TESTS = 3278;
+// 3299 with every series read from after its last long run of periods with no row (a full season; four weeks of days),
+// saying so in one sentence, and a period before it said to be before the history read (series-answer.test.ts +5,
+// series/flights-cancellations.test.ts +11, series/prepare.test.ts +2, datasets/forecast-tiles.test.ts +3).
+// 3300 with B24's named table and the long-gap rule on one answer (series-answer.test.ts +1).
+const EXPECTED_TESTS = 3300;
 // The heavy lane's share of EXPECTED_TESTS (catalog.test.ts 77 + project-state.test.ts 4), pinned so
 // a lane run on its own (CI runs the two lanes as separate steps) is audited as exactly as both together.
 // The ordinary lane's share is the difference: 3123.

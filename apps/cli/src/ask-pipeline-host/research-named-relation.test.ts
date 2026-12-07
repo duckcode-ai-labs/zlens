@@ -533,7 +533,7 @@ describe('B24 end to end: an imported governed metric on another table does not 
    * The rows for a statement, by day or month, within its window: the view's for the AI's statement, the Flight
    * table's for the governed metric's compiled one (its columns named as compiled: the date by its grain, the metric).
    */
-  const rowsFor = (sql: string): Array<Record<string, unknown>> => {
+  const rowsFor = (viewDays: Array<[number, number]>) => (sql: string): Array<Record<string, unknown>> => {
     const onView = /\bFROM aa_flights\.flights_live\b/.test(sql);
     if (!onView && !/\baa_flights\.flight_history\b/.test(sql)) return [];
     const monthly = /DATE_TRUNC\('month'/i.test(sql);
@@ -542,7 +542,7 @@ describe('B24 end to end: an imported governed metric on another table does not 
     const periodKey = onView ? 'period' : /\bAS\s+(flight_date_\w+)/i.exec(sql)?.[1] ?? 'period';
     const valueKey = onView ? 'cancelled' : /\bAS\s+(cancelled_flights|flight_count)\b/i.exec(sql)?.[1] ?? 'cancelled';
     const totals = new Map<string, number>();
-    for (const [start, end] of onView ? VIEW_DAYS : TABLE_DAYS) {
+    for (const [start, end] of onView ? viewDays : TABLE_DAYS) {
       for (let at = start; at < end; at += 86_400_000) {
         const day = new Date(at).toISOString().slice(0, 10);
         if ((from && day < from) || (until && day >= until)) continue;
@@ -569,10 +569,10 @@ describe('B24 end to end: an imported governed metric on another table does not 
     } as AnalyticalIntentV1;
   };
 
-  async function forecast(question: string, metric: string) {
+  async function forecast(question: string, metric: string, viewDays: Array<[number, number]> = VIEW_DAYS) {
     let vocabulary: VocabularyIndex | undefined;
     let prompts: string[] = [];
-    const opened = fixture(() => statementFor(prompts.at(-1)!), () => JSON.stringify(onTheMetric(metric)(vocabulary!)), { ...project(), probe: rowsFor });
+    const opened = fixture(() => statementFor(prompts.at(-1)!), () => JSON.stringify(onTheMetric(metric)(vocabulary!)), { ...project(), probe: rowsFor(viewDays) });
     prompts = opened.draftPrompts;
     const scoped = await opened.host.openScope(context(question));
     if (!('scope' in scoped)) throw new Error('the scope should open');
@@ -611,9 +611,37 @@ describe('B24 end to end: an imported governed metric on another table does not 
     expect(JSON.stringify(reading)).not.toContain('cancelled_flights');
   });
 
-  it('flight_count, the sum of a constant 1, keeps the governed metric and B20\'s sentence', async () => {
+  /** How many times a sentence is said in an answer. */
+  const times = (text: string | undefined, sentence: string) => (text ?? '').split(sentence).length - 1;
+  const HISTORY_START = 'The history starts on 2022-11-01: the 304 days before it have no rows.';
+
+  it('flight_count, the sum of a constant 1, keeps the governed metric and B20\'s sentence, and forecasts from after the Flight table\'s long gap', async () => {
     const { result, reads } = await forecast('How many flights will there be each day over the next 7 days in Flights live?', 'flight_count');
     expect(reads.some((sql) => /\bflights_live\b/.test(sql))).toBe(false);
-    expect(result.answer).toContain('Flight count is defined on flight history, not on flights live, which the question names, so this reads flight history.');
+    // The Flight table skips January to October 2022: the forecast reads 1 November onwards and says so (main refused
+    // it: "304 days inside the series have no value"). B20's sentence and the history start are each said once.
+    expect(result.answer).toBe([
+      'Flight count in 2022-12-23: about 2,740 (most likely between 2,730 and 2,750, an 80% range); 2022-12-24: about 2,830 (most likely between 2,820 and 2,850, an 80% range); 2022-12-25: about 2,840 (most likely between 2,830 and 2,850, an 80% range); 2022-12-26: about 2,770 (most likely between 2,760 and 2,790, an 80% range); 2022-12-27: about 2,820 (most likely between 2,800 and 2,830, an 80% range); 2022-12-28: about 2,810 (most likely between 2,800 and 2,830, an 80% range); 2022-12-29: about 2,850 (most likely between 2,840 and 2,860, an 80% range). In 149 of 182 past forecasts tested, the actual value fell inside a range this wide. This method missed by 0.3% on average, against 0.5% for the same period last season. The history starts on 2022-11-01: the 304 days before it have no rows.',
+      'Flight count is defined on flight history, not on flights live, which the question names, so this reads flight history.',
+      'Assumes recent patterns continue. It does not know about plans, prices or events that are not in the data.',
+    ].join('\n\n'));
+    expect(times(result.answer, 'Flight count is defined on flight history')).toBe(1);
+    expect(times(result.answer, HISTORY_START)).toBe(1);
+  });
+
+  it('B24 and the long-gap rule together: the view the question names, with a long gap of its own, is read after it, and both facts are said once each', async () => {
+    // The view as the Flight table is: December 2021, then November and December 2022.
+    const { result, reads } = await forecast(QUESTION, 'cancelled_flights', TABLE_DAYS);
+    expect(reads.length).toBeGreaterThan(0);
+    for (const sql of reads) expect(sql).toMatch(/\bFROM aa_flights\.flights_live\b/);
+    expect(result.trustState).toBe('review_required');
+    expect(result.answer).toBe([
+      'Cancelled in 2022-12-23: about 240 (most likely between 230 and 250, an 80% range); 2022-12-24: about 330 (most likely between 320 and 350, an 80% range); 2022-12-25: about 340 (most likely between 330 and 350, an 80% range); 2022-12-26: about 270 (most likely between 260 and 290, an 80% range); 2022-12-27: about 320 (most likely between 300 and 330, an 80% range); 2022-12-28: about 310 (most likely between 300 and 330, an 80% range); 2022-12-29: about 350 (most likely between 340 and 360, an 80% range). In 149 of 182 past forecasts tested, the actual value fell inside a range this wide. This method missed by 3% on average, against 4.8% for the same period last season. The history starts on 2022-11-01: the 304 days before it have no rows.',
+      'This reads cancelled in flights live, the table the question names. The governed metric Cancelled flights is defined on flight history.',
+      'Assumes recent patterns continue. It does not know about plans, prices or events that are not in the data.',
+    ].join('\n\n'));
+    expect(times(result.answer, 'This reads cancelled in flights live, the table the question names.')).toBe(1);
+    expect(times(result.answer, 'The governed metric Cancelled flights is defined on flight history.')).toBe(1);
+    expect(times(result.answer, HISTORY_START)).toBe(1);
   });
 });

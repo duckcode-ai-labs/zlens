@@ -58,6 +58,24 @@ export interface PreparedSeriesV1 {
   values: number[];
   /** Periods inside the span that had no value and were counted as zero. */
   zeroFilled: number;
+  /** The series is read from after its last full season or more with no row (the long-gap rule). */
+  startsAfterGap?: SeriesStartsAfterGapV1;
+}
+
+/**
+ * Where a series is read from when a run of periods with no row at least a full season long came before it: the first
+ * period after the last such run. Nothing before it is read, and every answer says so in its own text.
+ */
+export interface SeriesStartsAfterGapV1 {
+  /** The first period read, and its words. */
+  period: string;
+  label: string;
+  /** Periods with no row just before it: the last run a full season or more long. */
+  noRow: number;
+  /** Periods before that run, which are not read either (with rows or not). */
+  notRead: number;
+  /** "The history starts on 2022-11-01: the 304 days before it have no rows." */
+  sentence: string;
 }
 
 export type SeriesCheckIdV1 =
@@ -199,6 +217,8 @@ export interface ForecastAnsweredV1 {
     seasonLength: number;
     /** History starts after a level shift on this period. */
     startsAfterShift?: string;
+    /** The series is read from after its last long gap. */
+    startsAfterGap?: SeriesStartsAfterGapV1;
   };
   checks: SeriesCheckV1[];
   facts: AskNarrationFactV1[];
@@ -230,6 +250,8 @@ export interface UnusualCheckedV1 {
     /** Past periods checked the same way, each against the history before it, and how often the range held. */
     tested: number;
     held: number;
+    /** The series is read from after its last long gap. */
+    startsAfterGap?: SeriesStartsAfterGapV1;
   };
   checks: SeriesCheckV1[];
   facts: AskNarrationFactV1[];
@@ -266,7 +288,7 @@ export interface LevelShiftCheckedV1 {
    * before the strongest is not looked for).
    */
   shifts: LevelShiftV1[];
-  history: { from: string; to: string; points: number; seasonLength: number };
+  history: { from: string; to: string; points: number; seasonLength: number; startsAfterGap?: SeriesStartsAfterGapV1 };
   checks: SeriesCheckV1[];
   facts: AskNarrationFactV1[];
   text: string;

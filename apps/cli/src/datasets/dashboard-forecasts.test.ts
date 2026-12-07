@@ -310,6 +310,24 @@ describe('monitor "outside the expected range" in a scheduled run', () => {
     expect(digest.firing[0]!.message).toMatch(/^Revenue in November 2026 is \$?[\d,.]+, below its expected range/);
   });
 
+  it('the long-gap rule: a series with 14 months with no row is checked on the months after them, and the monitor fires', () => {
+    // 60 months to November 2026, no row for the 14 months from October 2022, the latest month far below its range.
+    const oldestFirst = seriesRows(60, 'order_date_month', 'revenue').reverse();
+    const rows = oldestFirst.filter((_, index) => index < 10 || index >= 24).map((row, index, all) => (index === all.length - 1 ? { ...row, revenue: Number(row.revenue) * 0.6 } : row)).reverse();
+    const tiles: any[] = [{ tileId: 'trend', status: 'ok', result: { rows, rowCount: rows.length } }];
+    attachUnusualChecks({ tiles, items: [trend], enabled: true, requested: expectedRangeRequestsFor(monitors, ['trend']), additiveFor: () => true, today });
+    const expected = expectedRangesFromTiles(monitors, tiles.map((tile) => ({ tileId: tile.tileId, raw: tile })));
+    // Main did not check it ("14 months inside the series have no value (the first is December 2022)"), so it never fired.
+    expect(expected['trend.revenue']).toMatchObject({ status: 'checked', unusual: true, startsAfterGap: { period: '2023-12-01' } });
+    const digest = buildAppDigest({
+      appTitle: 'Commerce', pageTitle: 'Overview', items: [{ i: 'trend', title: 'Revenue by month' }],
+      tiles: [{ tileId: 'trend', status: 'ok', columns: [], rows: [], rowCount: rows.length, raw: tiles[0] }],
+      catalog: {}, monitors: [monitors[0]!], expectedRanges: expected, previous: null, runAt: '2026-12-02T08:00:00.000Z',
+    });
+    expect(digest.firing).toHaveLength(1);
+    expect(digest.firing[0]!.message).toMatch(/^Revenue in November 2026 is \$?[\d,.]+, below its expected range \(.*\)\. The history starts in December 2023: the 14 months before it have no rows\.$/);
+  });
+
   it('switch off (standard OSS): the runtime returned no check, so the monitor says it was not checked and the digest stays quiet', () => {
     const tiles = [{ tileId: 'trend', raw: { tileId: 'trend', status: 'ok' } }];
     const expected = expectedRangesFromTiles(monitors, tiles);

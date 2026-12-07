@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { parseExactDecimal } from '../../../analytical-execution-graph.js';
 import { historyFloor, intermittency, prepareSeries } from './prepare.js';
+import { checkUnusual } from './unusual.js';
 import { conformalHalfWidth, formatFigure, minErrorsForLevel, roundTo, roundingStep } from './stats.js';
 
 describe('a series as whole, equal periods', () => {
@@ -35,18 +36,35 @@ describe('a series as whole, equal periods', () => {
     expect(result.ok && result.series.points.map((point) => point.label)).toEqual(['Q2 2025', 'Q3 2025', 'Q4 2025']);
   });
 
-  it('B20: a full season with no row is no data, never a season of zeros; a shorter run still counts as zero', () => {
+  it('B20 and the long-gap rule: a long run with no row (a full season; four weeks of days) is no data, never zeros; a shorter run still counts as zero', () => {
     // A table with December 2021 and November to December 2022 only (Snowflake re-test 1): ten months with no row.
     const days = (from: string, to: string) => {
       const out: Array<{ period: string; value: number }> = [];
       for (let at = Date.parse(`${from}T00:00:00Z`); at <= Date.parse(`${to}T00:00:00Z`); at += 86_400_000) out.push({ period: new Date(at).toISOString().slice(0, 10), value: 18_000 });
       return out;
     };
+    // The long-gap rule: the series is read from the first period after the run, and nothing before it is read.
     const skipped = prepareSeries({ grain: 'day', gaps: 'zero', label: 'flight count', points: [...days('2021-12-01', '2021-12-31'), ...days('2022-11-01', '2022-12-22')] });
-    expect(skipped).toMatchObject({ ok: false, refusal: { reason: 'invalid_series', message: '304 days inside the series have no value (the first is 2022-01-01)' } });
-    // A week is a full season of days: 7 days with no row in a row is no data.
+    if (!skipped.ok) throw new Error(skipped.refusal.message);
+    expect(skipped.series.points.length).toBe(52);
+    expect(skipped.series.points[0]!.period).toBe('2022-11-01');
+    expect(skipped.series.zeroFilled).toBe(0);
+    expect(skipped.series.startsAfterGap).toEqual({ period: '2022-11-01', label: '2022-11-01', noRow: 304, notRead: 31, sentence: 'The history starts on 2022-11-01: the 304 days before it have no rows.' });
+    expect(skipped.checks[0]!.reason).toBe('52 days from 2022-11-01 to 2022-12-22, none missing; the history starts on 2022-11-01: the 304 days before it have no rows, and the 31 days before those are not read');
+    // A week with no row (a shop closed for it) counts as seven zero days, as before #482: a long gap on daily data is four
+    // full weeks.
     const week = prepareSeries({ grain: 'day', gaps: 'zero', points: [...days('2022-11-01', '2022-11-10'), ...days('2022-11-18', '2022-11-30')] });
-    expect(week.ok === false && week.refusal.message).toBe('7 days inside the series have no value (the first is 2022-11-11)');
+    expect(week.ok && [week.series.points.length, week.series.zeroFilled, week.series.startsAfterGap, week.checks[0]!.reason])
+      .toEqual([30, 7, undefined, '30 days from 2022-11-01 to 2022-11-30; 7 with no rows counted as zero']);
+    // The boundary: 27 days with no row in a row count as zero; 28 are a long gap, and the series starts after them.
+    const twentySeven = prepareSeries({ grain: 'day', gaps: 'zero', points: [...days('2022-09-01', '2022-09-30'), ...days('2022-10-28', '2022-11-30')] });
+    expect(twentySeven.ok && [twentySeven.series.points.length, twentySeven.series.zeroFilled, twentySeven.series.startsAfterGap]).toEqual([91, 27, undefined]);
+    const twentyEight = prepareSeries({ grain: 'day', gaps: 'zero', points: [...days('2022-09-01', '2022-09-30'), ...days('2022-10-29', '2022-11-30')] });
+    expect(twentyEight.ok && [twentyEight.series.points.length, twentyEight.series.zeroFilled, twentyEight.series.startsAfterGap])
+      .toEqual([33, 0, { period: '2022-10-29', label: '2022-10-29', noRow: 28, notRead: 30, sentence: 'The history starts on 2022-10-29: the 28 days before it have no rows.' }]);
+    // Two long runs: the series starts after the last; a short run after it still counts as zero.
+    const twice = prepareSeries({ grain: 'day', gaps: 'zero', points: [...days('2022-06-01', '2022-06-05'), ...days('2022-07-10', '2022-08-31'), ...days('2022-10-01', '2022-11-20'), ...days('2022-11-23', '2022-11-30')] });
+    expect(twice.ok && [twice.series.points[0]!.period, twice.series.zeroFilled, twice.series.startsAfterGap?.noRow, twice.series.startsAfterGap?.notRead]).toEqual(['2022-10-01', 2, 30, 92]);
     // Six days, and two short runs: counted as zero, as before.
     const short = prepareSeries({ grain: 'day', gaps: 'zero', points: [...days('2022-11-01', '2022-11-10'), ...days('2022-11-17', '2022-11-20'), ...days('2022-11-23', '2022-11-30')] });
     expect(short.ok && short.series.zeroFilled).toBe(8);
@@ -56,7 +74,42 @@ describe('a series as whole, equal periods', () => {
     const elevenMonths = prepareSeries({ grain: 'month', gaps: 'zero', points: [...months(0, 24), ...months(35, 24)] });
     expect(elevenMonths.ok && elevenMonths.series.zeroFilled).toBe(11);
     const twelveMonths = prepareSeries({ grain: 'month', gaps: 'zero', points: [...months(0, 24), ...months(36, 24)] });
-    expect(twelveMonths.ok === false && twelveMonths.refusal.message).toBe('12 months inside the series have no value (the first is January 2017)');
+    expect(twelveMonths.ok && [twelveMonths.series.points.length, twelveMonths.series.startsAfterGap?.sentence]).toEqual([24, 'The history starts in January 2018: the 12 months before it have no rows.']);
+    // Years: a season is one year, so one year with no row is a long gap, said in the singular.
+    const years = (from: number, count: number) => Array.from({ length: count }, (_, index) => ({ period: `${from + index}-01-01`, value: 1_000 + index }));
+    const oneYear = prepareSeries({ grain: 'year', gaps: 'zero', points: [...years(2000, 1), ...years(2002, 14)] });
+    expect(oneYear.ok && [oneYear.series.startsAfterGap?.sentence, oneYear.checks[0]!.reason]).toEqual([
+      'The history starts in 2002: the 1 year before it has no rows.',
+      '14 years from 2002 to 2015, none missing; the history starts in 2002: the 1 year before it has no rows, and the 1 year before those is not read',
+    ]);
+  });
+
+  it('a shop closed one weekday and eleven days each late December: the whole history is read, the closed days are zeros, and no sentence', () => {
+    // Synthetic daily sales, shaped like a retailer's: about two years, no row on Saturdays, none from 23 December to
+    // 2 January. No run with no row reaches four weeks, so none is a long gap.
+    const points: Array<{ period: string; value: number }> = [];
+    for (let at = Date.parse('2009-12-01T00:00:00Z'), index = 0; at <= Date.parse('2011-12-09T00:00:00Z'); at += 86_400_000, index += 1) {
+      const day = new Date(at);
+      const period = day.toISOString().slice(0, 10);
+      if (day.getUTCDay() === 6 || period.slice(5) >= '12-23' || period.slice(5) <= '01-02') continue;
+      points.push({ period, value: 1_000 + [-200, 150, 100, 80, 120, 60][day.getUTCDay()]! + ((index * 7919) % 97) - 48 });
+    }
+    const shop = { grain: 'day' as const, gaps: 'zero' as const, label: 'sales', points };
+    const prepared = prepareSeries(shop);
+    if (!prepared.ok) throw new Error(prepared.refusal.message);
+    expect([points.length, prepared.series.points.length, prepared.series.points[0]!.period, prepared.series.points.at(-1)!.period, prepared.series.zeroFilled, prepared.series.startsAfterGap])
+      .toEqual([616, 739, '2009-12-01', '2011-12-09', 123, undefined]);
+    expect(prepared.checks[0]!.reason).toBe('739 days from 2009-12-01 to 2011-12-09; 123 with no rows counted as zero');
+    const value = (period: string) => prepared.series.points.find((point) => point.period === period)?.value;
+    expect([value('2009-12-25'), value('2010-01-02'), value('2010-12-28'), value('2010-06-12'), value('2010-01-04')]).toEqual([0, 0, 0, 0, points.find((point) => point.period === '2010-01-04')!.value]);
+    // A day in the first year is checked; the history check reaches back into the first December's closed days, as zeros.
+    const march = checkUnusual({ ...shop, target: '2010-03-02' });
+    if (march.status !== 'checked') throw new Error(march.message);
+    expect([march.text, march.history, march.checks.map((check) => check.reason)]).toEqual([
+      'Sales in 2010-03-02 was 1,068, inside the range expected from the last 56 days (1,030 to 1,190, a 99% range). A range built this way held for 50 of the 52 earlier days checked.',
+      { from: '2010-01-05', to: '2010-03-01', points: 56, seasonLength: 7, tested: 52, held: 50 },
+      ['739 days from 2009-12-01 to 2011-12-09; 123 with no rows counted as zero', '56 days (8 full seasons of 7); needs at least 12 points and 2 full seasons, 14 days', '8 of 56 days are zero', 'no level shift stands out in the 56 days of history', "the history's typical spread is measured from 56 days", 'a range built this way held for 50 of 52 earlier days'],
+    ]);
   });
 
   it('B20: with a known end, a period with no row before it is a gap like any other; without one, the series ends at its last value', () => {
@@ -71,6 +124,21 @@ describe('a series as whole, equal periods', () => {
     // No end (an App tile, a notebook cell, a monitor): the series ends at its last value, as before.
     const tile = prepareSeries({ grain: 'month', gaps: 'zero', points: months });
     expect(tile.ok && tile.series.points.length).toBe(30);
+  });
+
+  it('the long-gap rule for a metric that does not add up: the same start; a gap after it still refuses, and says where the history starts', () => {
+    const days = (from: string, to: string) => {
+      const out: Array<{ period: string; value: number }> = [];
+      for (let at = Date.parse(`${from}T00:00:00Z`); at <= Date.parse(`${to}T00:00:00Z`); at += 86_400_000) out.push({ period: new Date(at).toISOString().slice(0, 10), value: 18_000 });
+      return out;
+    };
+    const after = prepareSeries({ grain: 'day', gaps: 'refuse', points: [...days('2021-12-01', '2021-12-31'), ...days('2022-11-01', '2022-12-22')] });
+    expect(after.ok && [after.series.points.length, after.series.startsAfterGap?.sentence]).toEqual([52, 'The history starts on 2022-11-01: the 304 days before it have no rows.']);
+    const holed = prepareSeries({ grain: 'day', gaps: 'refuse', points: [...days('2021-12-01', '2021-12-31'), ...days('2022-11-01', '2022-11-10'), ...days('2022-11-13', '2022-12-22')] });
+    expect(holed).toMatchObject({ ok: false, refusal: { reason: 'invalid_series', message: '2 days inside the series have no value (the first is 2022-11-11). The history starts on 2022-11-01: the 304 days before it have no rows.' } });
+    expect(holed.ok === false && holed.refusal.facts.map((fact) => fact.kind)).toEqual(['series_refusal', 'series_history_start']);
+    // With no long gap, any gap still refuses with main's sentence alone.
+    expect(prepareSeries({ grain: 'day', gaps: 'refuse', points: [...days('2022-11-01', '2022-11-10'), ...days('2022-11-13', '2022-12-22')] })).toMatchObject({ ok: false, refusal: { message: '2 days inside the series have no value (the first is 2022-11-11)' } });
   });
 
   it('the floors are 12 points and 2 full seasons', () => {

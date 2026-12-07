@@ -179,6 +179,39 @@ describe('The App panel\'s tile questions (wave 4, layer B, both versions)', () 
     expect(emptyReply.answer).toBe('“Revenue by month” could not answer this: the series has no values.');
   });
 
+  it('the long-gap rule: a tile whose history skips a full season or more answers from the months after it, and both answers say where they start', () => {
+    const SENTENCE = 'The history starts in December 2023: the 14 months before it have no rows.';
+    const monthOf = (year: number, month: number) => new Date(Date.UTC(year, month, 1)).toISOString().slice(0, 10);
+    // June to September 2022, then no row for 14 months (October 2022 to November 2023), then 36 months to November 2026.
+    const before = Array.from({ length: 4 }, (_, index) => ({ period: monthOf(2022, 5 + index), value: 900 + index }));
+    const after = Array.from({ length: 36 }, (_, index) => ({ period: monthOf(2023, 11 + index), value: 1000 + index * 10 + (index % 3) * 5 }));
+    const shown = (points: Array<{ period: string; value: number }>) => points.map((point) => ({ [timeAlias]: point.period, [measureAlias]: point.value }));
+    const plan: ForecastTilePlan = { query, measure: { field: 'revenue', label: 'Revenue' }, grain: 'month', horizon: 1, level: 0.8, gaps: 'zero' };
+
+    // "What's next?": main refused it ("14 months inside the series have no value (the first is October 2022)").
+    const forecast = foldForecastTile({ plan, rows: [...before, ...after], today });
+    expect(forecast).toMatchObject({ status: 'answered', startsAfterGap: { period: '2023-12-01', sentence: SENTENCE } });
+    const next = answer({ evidence: evidence('next', [{ tileId: 'revenue-by-month::next', status: 'ok', tileType: 'forecast', forecast }]), tile: tileOnScreen(shown([...before, ...after])) });
+    const nextAlone = answer({
+      evidence: evidence('next', [{ tileId: 'revenue-by-month::next', status: 'ok', tileType: 'forecast', forecast: foldForecastTile({ plan, rows: after, today }) }]),
+      tile: tileOnScreen(shown(after)),
+    });
+    const [head, line] = String(nextAlone.answer).split('\n\n');
+    expect(line).toBeTruthy();
+    expect(next.answer).toBe(`${head} ${SENTENCE}\n\n${line}`);
+
+    // "Is this unusual?": the same start, said after the check's sentence (on months that vary, so a spread is measured).
+    const varied = after.map((point, index) => ({ period: point.period, value: 1000 + ((index * 37) % 23) * 4 }));
+    const check = checkTileUnusual({ query, rows: shown([...before, ...varied]), level: 0.99, additive: true, measureLabel: 'Revenue', today });
+    expect(check).toMatchObject({ status: 'checked', startsAfterGap: { period: '2023-12-01', sentence: SENTENCE } });
+    const unusual = answer({ evidence: evidence('unusual', [{ tileId: 'revenue-by-month', status: 'ok', expectedRangeChecks: [check] }]), tile: tileOnScreen(shown([...before, ...varied])) });
+    const unusualAlone = answer({
+      evidence: evidence('unusual', [{ tileId: 'revenue-by-month', status: 'ok', expectedRangeChecks: [checkTileUnusual({ query, rows: shown(varied), level: 0.99, additive: true, measureLabel: 'Revenue', today })] }]),
+      tile: tileOnScreen(shown(varied)),
+    });
+    expect(unusual.answer).toBe(`${unusualAlone.answer} ${SENTENCE}`);
+  });
+
   it('keeps an engine\'s own sentence and frames a short reason with the tile\'s name', () => {
     expect(couldNotAnswer('Revenue by month', 'The forecast could not say what its test proves, so it is not shown.'))
       .toBe('The forecast could not say what its test proves, so it is not shown.');

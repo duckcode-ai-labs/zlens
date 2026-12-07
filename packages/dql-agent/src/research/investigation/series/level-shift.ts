@@ -12,7 +12,7 @@
  * It names a date and a size against the noise, never a reason.
  */
 import type { AskNarrationFactV1 } from '../../../ask-result-narration.js';
-import { grainWords, historyFloor, prepareSeries, refused } from './prepare.js';
+import { grainWords, historyFloor, prepareSeries, refused, withStartsAfterGap, type PreparedSeriesResult } from './prepare.js';
 import { designColumns, leastSquares } from './regression.js';
 import { MAD_TO_SD, conformalHalfWidth, fixed, formatFigure, median, medianAbsoluteDeviation, roundTo, roundingStep } from './stats.js';
 import { SERIES_THRESHOLDS } from './thresholds.js';
@@ -246,6 +246,11 @@ function shiftView(scan: BreakScanV1, points: ReadonlyArray<{ period: string; la
 export function sinceWhen(input: SeriesInputV1): LevelShiftResultV1 {
   const prepared = prepareSeries(input);
   if (!prepared.ok) return prepared.refusal;
+  // Read after the last long gap: the answer says where its history starts.
+  return withStartsAfterGap(sinceWhenPrepared(prepared), prepared.series);
+}
+
+function sinceWhenPrepared(prepared: Extract<PreparedSeriesResult, { ok: true }>): LevelShiftResultV1 {
   const { series } = prepared;
   const checks: SeriesCheckV1[] = [...prepared.checks];
   const { values, points, seasonLength, grain, label } = series;

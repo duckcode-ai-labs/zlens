@@ -62,6 +62,7 @@ export function ForecastView({ forecast, compact = false }: { forecast: Forecast
       {!compact ? <ForecastChart forecast={forecast} /> : null}
       <p className="dql-forecast-note">{forecastHeldSentence(forecast)}{error ? ` ${error}` : ''}</p>
       <p className="dql-forecast-note">{forecast.line.sentence}</p>
+      {forecast.startsAfterGap ? <p className="dql-forecast-note">{forecast.startsAfterGap.sentence}</p> : null}
       {!compact ? (
         <details className="dql-forecast-details">
           <summary>How this was checked</summary>

@@ -212,6 +212,16 @@ export interface ForecastTileAnswered extends SeriesTileBase {
   };
   /** The history starts after a level shift on this period. */
   startsAfterShift?: string;
+  /** The history is read from after its last full season or more with no row, and says so (the long-gap rule). */
+  startsAfterGap?: SeriesTileStartsAfterGap;
+}
+
+/** Where a tile's history is read from when a full season or more with no row came before it, with its sentence. */
+export interface SeriesTileStartsAfterGap {
+  period: string;
+  label: string;
+  /** "The history starts on 2022-11-01: the 304 days before it have no rows." */
+  sentence: string;
 }
 
 /** Not in this data: the engine refused, with its plain reason. No second line. */
@@ -256,6 +266,8 @@ export interface UnusualTileChecked {
   /** `unusual_vs_history` with its computed sentence. */
   line: SeriesTileLine;
   droppedPartial?: { period: string; label: string };
+  /** The history is read from after its last full season or more with no row; the sentence says so. */
+  startsAfterGap?: SeriesTileStartsAfterGap;
 }
 
 /** No marker: the tile is not one series, or the history cannot set a range (with the engine's reason). */
@@ -345,7 +357,8 @@ export function unusualCheckSentence(check: Omit<UnusualTileChecked, 'line'>): s
   const held = check.tested > 0
     ? ` A range built this way held for ${check.held} of the ${grainCountWords(check.grain, check.tested)} checked before it.`
     : '';
-  return `${check.measure.label} in ${check.target.label} was ${value}, ${where} the range expected from the last ${grainCountWords(check.grain, check.historyPoints)} (${range}).${held}`;
+  const start = check.startsAfterGap ? ` ${check.startsAfterGap.sentence}` : '';
+  return `${check.measure.label} in ${check.target.label} was ${value}, ${where} the range expected from the last ${grainCountWords(check.grain, check.historyPoints)} (${range}).${held}${start}`;
 }
 
 /** The `unusual_vs_history` line for a check, with its computed sentence. */

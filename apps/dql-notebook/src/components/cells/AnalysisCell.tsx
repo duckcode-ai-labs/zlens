@@ -493,6 +493,7 @@ function ForecastView({ result, t }: { result: ForecastTileAnswered | ForecastTi
       <ForecastChart forecast={result} t={t} />
       <p style={{ margin: 0, fontSize: 12, color: t.textSecondary }}>{forecastHeldSentence(result)}{error ? ` ${error}` : ''}</p>
       <p style={{ margin: 0, fontSize: 12, color: t.textSecondary }}>{result.line.sentence}</p>
+      {result.startsAfterGap ? <p style={{ margin: 0, fontSize: 12, color: t.textSecondary }}>{result.startsAfterGap.sentence}</p> : null}
       {result.droppedPartial ? <p style={{ margin: 0, fontSize: 12, color: t.textMuted }}>{result.droppedPartial.label} is still running, so it was left out.</p> : null}
       <details>
         <summary style={{ fontSize: 12, color: t.textSecondary, cursor: 'pointer' }}>How this was checked</summary>

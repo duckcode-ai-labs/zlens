@@ -148,14 +148,16 @@ function evaluateExpectedRange(monitor: AppMonitor, check: UnusualTileCheckV1 | 
   const figure = (value: number) => seriesFigureText(value, check.unit, check.rounded.step);
   const current = seriesFigureText(check.target.value, check.unit);
   const range = `${figure(check.rounded.low)} to ${figure(check.rounded.high)}, a ${levelWords(check.level)} range from the last ${grainCountWords(check.grain, check.historyPoints)}`;
+  // A history read from after a full season or more with no row says where it starts (the long-gap rule).
+  const start = check.startsAfterGap ? ` ${check.startsAfterGap.sentence}` : '';
   return {
     monitor,
     label,
     current,
     status: check.unusual ? 'breached' : 'ok',
     message: check.unusual
-      ? `${label} in ${check.target.label} is ${current}, ${check.direction} its expected range (${range}).`
-      : `${label} in ${check.target.label} is ${current}, inside its expected range (${range}).`,
+      ? `${label} in ${check.target.label} is ${current}, ${check.direction} its expected range (${range}).${start}`
+      : `${label} in ${check.target.label} is ${current}, inside its expected range (${range}).${start}`,
   };
 }
 

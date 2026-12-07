@@ -652,8 +652,10 @@ export async function runSeriesInvestigation(input: {
     // For a metric that adds up, the series runs to the end of the history read: a complete period with no row just
     // before it is a gap like any other, as it was when the pipeline added it as a zero row (B20).
     const seriesInput = { points: measured.points.map((point) => ({ period: point.period, value: point.value })), grain: attempt.grain, gaps, ...(gaps === 'zero' ? { end: measured.end } : {}), label: metric.label };
-    const prepared = gaps === 'zero' ? prepareSeries(seriesInput) : undefined;
-    const read = prepared?.ok ? prepared.series.points : measured.points;
+    // Every program reads the series after its last long run with no row (the long-gap rule), so that stretch is the
+    // history shown, for a metric that does not add up too.
+    const prepared = prepareSeries(seriesInput);
+    const read = prepared.ok && (gaps === 'zero' || prepared.series.startsAfterGap) ? prepared.series.points : measured.points;
     step('analyze', `Measured ${read.length} ${attempt.grain}s of ${metric.label}`, 'done', { ms: Date.now() - started, programId: 'series', detail: `${read[0]!.label} to ${read[read.length - 1]!.label}` });
     const recent = read.slice(-36);
     const history = { from: read[0]!.label, to: read[read.length - 1]!.label, points: read.length, ...(fresh.observedThrough ? { through: fresh.observedThrough } : {}) };
