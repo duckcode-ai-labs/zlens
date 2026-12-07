@@ -840,7 +840,8 @@ describe('B24: the table a series question names holds the measure, so it is rea
   } as AnalyticalIntentV1);
   const NOTE = 'This reads CANCELLED in FLIGHTS LIVE, the table the question names. The governed metric Cancelled flights is defined on FLIGHTS.';
 
-  async function ask(question: string, metric: string, request: SeriesRequestV1 = { kind: 'forecast', grain: 'day', horizon: 7 }) {
+  /** The days with rows, as [first, after last]: by default 1 September to 22 December 2022, on every table. */
+  async function ask(question: string, metric: string, request: SeriesRequestV1 = { kind: 'forecast', grain: 'day', horizon: 7 }, spans: Array<[string, string]> = [['2022-09-01', '2022-12-23']]) {
     const ran: AnalyticalIntentV1[] = [];
     const runtime: InvestigationRuntime = {
       read: async () => ({ kind: 'reading', intent: reading(metric), lane: 'governed', text: '', receipt: receipt() } as PipelineOutcome),
@@ -850,11 +851,13 @@ describe('B24: the table a series question names holds the measure, so it is rea
         const time = intent.groupBy.find((group) => group.role === 'time');
         const grain = time?.grain ?? 'day';
         const totals = new Map<string, number>();
-        for (let at = Date.parse('2022-09-01T00:00:00Z'); at < Date.parse('2022-12-23T00:00:00Z'); at += 86_400_000) {
-          const day = new Date(at).toISOString().slice(0, 10);
-          if (window && (day < window.start || day >= window.end)) continue;
-          const key = grain === 'day' ? day : `${day.slice(0, 7)}-01`;
-          totals.set(key, (totals.get(key) ?? 0) + 300 + [40, -30, 20, 10, 50, -60, 30][new Date(at).getUTCDay()]! + Math.round(12 * Math.sin((at / 86_400_000) * 2.3)));
+        for (const [first, after] of spans) {
+          for (let at = Date.parse(`${first}T00:00:00Z`); at < Date.parse(`${after}T00:00:00Z`); at += 86_400_000) {
+            const day = new Date(at).toISOString().slice(0, 10);
+            if (window && (day < window.start || day >= window.end)) continue;
+            const key = grain === 'day' ? day : `${day.slice(0, 7)}-01`;
+            totals.set(key, (totals.get(key) ?? 0) + 300 + [40, -30, 20, 10, 50, -60, 30][new Date(at).getUTCDay()]! + Math.round(12 * Math.sin((at / 86_400_000) * 2.3)));
+          }
         }
         const rows = [...totals.entries()].map(([key, value]) => ({ FLIGHT_DATE: key, VALUE: value }));
         const governed = intent.measures[0]!.ref.startsWith('metric:');
@@ -961,6 +964,23 @@ describe('B24: the table a series question names holds the measure, so it is rea
     for (const intent of text.ran) expect(intent.measures.map((measure) => measure.ref)).toEqual([METRIC('cancelled_flights')]);
     expect(text.analysis.trust).toBe('governed');
     expect(text.analysis.tableNote).toBe('Cancelled flights is defined on FLIGHTS, not on FLIGHTS RAW, which the question names, so this reads FLIGHTS.');
+  });
+
+  it('B24 and the long-gap rule together: the named table, with 304 days with no row, is read from 2022-11-01, and each fact is said once', async () => {
+    // The view the question names holds December 2021, then November and December 2022, as the Flight table does.
+    const outcome = await ask('Forecast daily cancelled flights in Flights live for the next 7 days.', 'cancelled_flights', undefined, [['2021-12-01', '2022-01-01'], ['2022-11-01', '2022-12-23']]);
+    for (const intent of outcome.ran) expect(intent.measures.map((measure) => measure.ref)).toEqual([column('FLIGHTS_LIVE', 'CANCELLED')]);
+    expect(outcome.analysis.refused).toBeUndefined();
+    expect(outcome.analysis.trust).toBe('ai_generated');
+    const HISTORY_START = 'The history starts on 2022-11-01: the 304 days before it have no rows.';
+    expect(outcome.analysis.text).toBe(`CANCELLED in 2022-12-23: about 240 (most likely between 230 and 250, an 80% range); 2022-12-24: about 330 (most likely between 320 and 350, an 80% range); 2022-12-25: about 340 (most likely between 330 and 350, an 80% range); 2022-12-26: about 270 (most likely between 260 and 290, an 80% range); 2022-12-27: about 320 (most likely between 300 and 330, an 80% range); 2022-12-28: about 310 (most likely between 300 and 330, an 80% range); 2022-12-29: about 350 (most likely between 340 and 360, an 80% range). In 149 of 182 past forecasts tested, the actual value fell inside a range this wide. This method missed by 3% on average, against 4.8% for the same period last season. ${HISTORY_START}`);
+    expect(outcome.analysis.tableNote).toBe(NOTE);
+    expect(outcome.analysis.history).toMatchObject({ from: '2022-11-01', to: '2022-12-22', points: 52 });
+    expect(outcome.analysis.checks[0]!.text).toBe('52 days from 2022-11-01 to 2022-12-22, none missing; the history starts on 2022-11-01: the 304 days before it have no rows, and the 31 days before those are not read');
+    // Neither fact is dropped, and neither is said twice.
+    const said = seriesAnswerText(outcome.analysis);
+    expect(said.split('\n\n').slice(0, 2)).toEqual([outcome.analysis.text, NOTE]);
+    expect([said.split(HISTORY_START).length - 1, said.split(NOTE).length - 1]).toEqual([1, 1]);
   });
 
   it('pin: a question that names no table, or the metric\'s own table, reads the governed metric as before', async () => {
