@@ -1155,11 +1155,6 @@ export function modelColumnLineage(manifest: DQLManifest | undefined): Record<st
 }
 
 /**
- * The dbt model inventory names a column dimension `<model>.<column>`; the
- * vocabulary names the column once (`dimension:<model>.<column>`, physical
- * column `<column>`), never `<model>.<model>.<column>`.
- */
-/**
  * The period a certified semantic block's own date parameters fix. A saved
  * From Metrics answer for "the first quarter of 2025" has one parameter
  * `order_date gte 2025-01-01` and one `order_date lt 2025-04-01`; Ask runs it
@@ -1183,6 +1178,11 @@ function withSemanticBlockPeriods(contract: NonNullable<VocabularyEntry['contrac
   return periods.length ? { ...contract, periods } : contract;
 }
 
+/**
+ * The dbt model inventory names a column dimension `<model>.<column>`; the
+ * vocabulary names the column once (`dimension:<model>.<column>`, physical
+ * column `<column>`), never `<model>.<model>.<column>`.
+ */
 export function leafName(cube: string, name: string): string {
   return name.startsWith(`${cube}.`) ? name.slice(cube.length + 1) : name;
 }
