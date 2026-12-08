@@ -728,3 +728,86 @@ describe('B24 end to end: an imported governed metric on another table does not 
     ].join('\n\n'));
   });
 });
+
+/**
+ * B28 end to end: a public ERP sample holds orders every day from 30 May 2022 to 29 June 2025. "Since when have orders
+ * per day been higher?" and "Forecast orders per day for the next 7 days" were refused: "The history of Orders has more
+ * days than one query returns, so it was not read in full." The history's reading said "by day up to 2025-06-29", and
+ * the AI-written statement bounded only the end. The drafter here writes its statement from the words it is given, as
+ * the AI did; the stated-values check, the row cap and the series are the app's own.
+ */
+describe('B28 end to end: about three years of days answer from the last 400, read bounded on both sides', () => {
+  const TODAY = new Date('2026-12-08T12:00:00Z');
+  const ERP_COLUMNS = { order_date: { name: 'order_date', type: 'date' }, sales_order_id: { name: 'sales_order_id', type: 'integer' } };
+  const erpSource = { name: 'sales_lines', origin: 'dbt', referencedBy: [], dbtModel: { uniqueId: 'model.sales_lines', schema: 'erp', columns: ERP_COLUMNS } };
+  const project: Project = { manifest: { sources: { sales_lines: erpSource } }, tables: ['sales_lines'], schema: 'erp', columns: { sales_lines: ERP_COLUMNS } };
+  /** Orders a day: about 18 until 28 June 2024, about 45 from 29 June 2024. */
+  const ordersOn = (day: string) => {
+    const at = Date.parse(`${day}T00:00:00Z`);
+    return (day >= '2024-06-29' ? 45 : 18) + [3, -4, 1, 5, -2, 0, -3][new Date(at).getUTCDay()]! + Math.round(4 * Math.sin((at / 86_400_000) * 2.3));
+  };
+  /** The statement for the words the drafter is given, bounded as they say: "from A to B", "up to B", or not at all. */
+  const fromTheWords = (prompt: string): string => {
+    const question = /^QUESTION: (.*)$/m.exec(prompt)![1]!;
+    const monthly = / by month /.test(question);
+    const both = / from (\d{4}-\d{2}-\d{2}) to (\d{4}-\d{2}-\d{2})\.$/.exec(question);
+    const end = / up to (\d{4}-\d{2}-\d{2})\.$/.exec(question);
+    const where = both ? ` WHERE order_date >= '${both[1]}' AND order_date <= '${both[2]}'` : end ? ` WHERE order_date <= '${end[1]}'` : '';
+    return `SELECT ${monthly ? "DATE_TRUNC('month', order_date)" : 'order_date'} AS period, COUNT(DISTINCT sales_order_id) AS orders FROM erp.sales_lines${where} GROUP BY 1 ORDER BY 1`;
+  };
+  /** The warehouse: the statement's days, oldest first, by day or month. */
+  const rowsOf = (sql: string): Array<Record<string, unknown>> => {
+    if (!/\bFROM erp\.sales_lines\b/.test(sql)) return [];
+    const from = /order_date >= '(\d{4}-\d{2}-\d{2})'/.exec(sql)?.[1];
+    const through = /order_date <= '(\d{4}-\d{2}-\d{2})'/.exec(sql)?.[1];
+    const monthly = /DATE_TRUNC\('month'/.test(sql);
+    const totals = new Map<string, number>();
+    for (let at = Date.UTC(2022, 4, 30); at < Date.UTC(2025, 5, 30); at += 86_400_000) {
+      const day = new Date(at).toISOString().slice(0, 10);
+      if ((from && day < from) || (through && day > through)) continue;
+      const key = monthly ? `${day.slice(0, 7)}-01` : day;
+      totals.set(key, (totals.get(key) ?? 0) + ordersOn(day));
+    }
+    return [...totals.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([period, orders]) => ({ period, orders }));
+  };
+  const daily = (vocabulary: VocabularyIndex): AnalyticalIntentV1 => ({
+    version: 1, kind: 'analytics', reading: 'Orders per day.',
+    measures: [{ ref: fieldOf(vocabulary, 'sales_order_id', 'sales_lines'), aggregation: 'count_distinct', alias: 'Orders' }],
+    groupBy: [{ ref: fieldOf(vocabulary, 'order_date', 'sales_lines'), role: 'time', grain: 'day' }],
+    display: [], filters: [], unresolved: [], provenance: {}, expectedShape: 'trend',
+  } as AnalyticalIntentV1);
+
+  async function ask(question: string) {
+    let vocabulary: VocabularyIndex | undefined;
+    let prompts: string[] = [];
+    const opened = fixture(() => fromTheWords(prompts.at(-1)!), () => JSON.stringify(daily(vocabulary!)), { ...project, probe: rowsOf });
+    prompts = opened.draftPrompts;
+    const scoped = await opened.host.openScope(context(question));
+    if (!('scope' in scoped)) throw new Error('the scope should open');
+    vocabulary = scoped.scope.vocabulary();
+    const executor = createInvestigationExecutor({ host: opened.host, loadRun: async () => undefined, advancedAnalytics: true, now: () => TODAY });
+    const result = await executor({ ...context(question), request: { question, requestedMode: 'ask' } as AgentRunRequest });
+    const reads = opened.statements.filter((sql) => !sql.includes('information_schema'));
+    return { result, reads, prompts };
+  }
+
+  it('since when and forecast read the 400 days from 2024-05-26 to 2025-06-29, and answer', async () => {
+    const answers: Record<string, string> = {
+      'Since when have orders per day been higher?': [
+        'The level of sales order id shifted up around 2024-07-05, by about 23: 5.4 times the typical noise of about 4.',
+        'A step this size stands out from the period-to-period noise; the test is set so that pure noise shows a step about once in 100 series.',
+      ].join('\n\n'),
+      'Forecast orders per day for the next 7 days.': [
+        'Sales order id in 2025-06-30: about 41 (most likely between 37 and 46, an 80% range); 2025-07-01: about 46 (most likely between 42 and 50, an 80% range); 2025-07-02: about 50 (most likely between 46 and 54, an 80% range); 2025-07-03: about 43 (most likely between 39 and 48, an 80% range); 2025-07-04: about 45 (most likely between 41 and 49, an 80% range); 2025-07-05: about 42 (most likely between 38 and 46, an 80% range); 2025-07-06: about 48 (most likely between 44 and 53, an 80% range). In 164 of 182 past forecasts tested, the actual value fell inside a range this wide. This method missed by 6% on average, against 11.2% for the same period last season.',
+        'Assumes recent patterns continue. It does not know about plans, prices or events that are not in the data.',
+      ].join('\n\n'),
+    };
+    for (const [question, said] of Object.entries(answers)) {
+      const { result, reads, prompts } = await ask(question);
+      // The history's words name both ends, so the statement bounds both: 400 rows, under the cap of one query.
+      expect(prompts.map((prompt) => /^QUESTION: (.*)$/m.exec(prompt)?.[1]).at(-1)).toBe('sales order id by day from 2024-05-26 to 2025-06-29.');
+      expect(reads.at(-1)!.replace(/\s+/g, ' ')).toBe("SELECT order_date AS period, COUNT(DISTINCT sales_order_id) AS orders FROM erp.sales_lines WHERE order_date >= '2024-05-26' AND order_date <= '2025-06-29' GROUP BY 1 ORDER BY 1 LIMIT 501");
+      expect(result.answer).toBe(said);
+    }
+  });
+});
