@@ -97,7 +97,8 @@ const REQUIRED_TEST_FILES = [
 // 227 with the notebook's breakdown and forecast cells, advanced analytics wave 3 (notebook-cells/analysis-cells.test.ts, +1 file, +9 tests).
 // 231 with the forecast and "unusual" fixes from the internal Snowflake test (research/investigation/series/flights-cancellations.test.ts, +1 file).
 // 232 with a semantic answer by period in date order (ask-pipeline/prepare/semantic-time-order.test.ts, +1 file, B18).
-const EXPECTED_TEST_FILES = 232;
+// 233 with a certified query fixed to the question's period (ask-pipeline/prepare/certified-fixed-period.test.ts, +1 file, B26).
+const EXPECTED_TEST_FILES = 233;
 // Keep the aggregate receipt exact. The Ask pipeline suites (intent contract,
 // vocabulary, governed defaults and host proofs, prepare tiers), the engine,
 // observability, retrieval, semantic-proof, research-ledger, conversation and
@@ -315,7 +316,8 @@ const EXPECTED_TEST_FILES = 232;
 // 3302 with a semantic view's metric over a fact that is one column matched by that column on the named table, and a
 // fact that is not one plain column keeping the governed metric (series-answer.test.ts +2, B24).
 // 3303 with a daily history longer than one query returns read bounded on both sides (series-answer.test.ts +1, B28).
-const EXPECTED_TESTS = 3303;
+// 3307 with a certified query fixed to the question's period, and a named one that cannot be prepared (certified-fixed-period.test.ts +4, B26).
+const EXPECTED_TESTS = 3307;
 // The heavy lane's share of EXPECTED_TESTS (catalog.test.ts 77 + project-state.test.ts 4), pinned so
 // a lane run on its own (CI runs the two lanes as separate steps) is audited as exactly as both together.
 // The ordinary lane's share is the difference: 3123.

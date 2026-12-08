@@ -8159,6 +8159,23 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
         ...(joinPath ? { joinPath } : {}),
       };
     },
+    // A certified saved query made from a From Metrics answer is composed as its
+    // page composes it, on the tables this Ask request admitted.
+    composeSemanticBlock: (source, parameters, connection, askContext) => {
+      if (!semanticLayer) return { error: 'no semantic layer is loaded' };
+      const tableMapping = buildSemanticTableMapping(semanticLayer, semanticTableRowsFromBindings(askContext));
+      const composed = composeSemanticBlockSql(source, semanticLayer, {
+        driver: connection.driver,
+        tableMapping,
+        projectRoot,
+        projectConfig,
+        detectedProvider: semanticDetectedProvider,
+        parameters,
+      });
+      return composed.sql
+        ? { sql: composed.sql }
+        : { error: composed.diagnostics.find((diagnostic) => diagnostic.severity === 'error')?.message ?? 'the semantic block composed no SQL' };
+    },
     dispatchOptions: askDispatchOptions,
     priorIntent: async (request) => {
       const store = getConversationStore();

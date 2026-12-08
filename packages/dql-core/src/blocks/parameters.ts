@@ -4,7 +4,7 @@ export type BlockParameterPolicy = 'dynamic' | 'static' | 'business' | 'derived'
 
 export type BlockParameterBinding =
   | { kind: 'sql_value' }
-  | { kind: 'semantic_filter'; field: string; operator: 'equals' | 'in' | 'gte' | 'lte' }
+  | { kind: 'semantic_filter'; field: string; operator: 'equals' | 'in' | 'gt' | 'gte' | 'lt' | 'lte' }
   | { kind: 'limit' };
 
 export interface BlockParameterDefinition {
@@ -51,7 +51,7 @@ export function blockParameterDefinitions(block: BlockDeclNode): BlockParameterD
     const defaultValue = entry.initializer ? evaluateBlockParameterExpression(entry.initializer) : undefined;
     const type = entry.paramType ?? inferBlockParameterType(defaultValue);
     const policy = policies.get(entry.name) ?? (entry.initializer ? 'dynamic' : 'dynamic');
-    const binding = inferBinding({ entry, interpolationNames, filterBinding: bindings.get(entry.name), blockType: block.blockType });
+    const binding = inferBinding({ entry, interpolationNames, filterBinding: bindings.get(entry.name), blockType: block.blockType, requestedFilters: block.requestedFilters, defaultValue });
     return [{
       name: entry.name,
       type,
@@ -158,13 +158,40 @@ function inferBinding(input: {
   interpolationNames: Set<string>;
   filterBinding?: string;
   blockType: BlockDeclNode['blockType'];
+  requestedFilters?: string[];
+  defaultValue?: unknown;
 }): BlockParameterBinding | undefined {
   if (input.interpolationNames.has(input.entry.name)) return { kind: 'sql_value' };
   if (input.entry.name === 'top_n' || input.filterBinding?.toLowerCase() === 'limit') return { kind: 'limit' };
   if (input.blockType === 'semantic' && input.filterBinding) {
-    return { kind: 'semantic_filter', field: input.filterBinding, operator: input.entry.name.endsWith('_set') ? 'in' : 'equals' };
+    const operator = input.entry.name.endsWith('_set')
+      ? 'in'
+      : requestedComparison(input.requestedFilters, input.filterBinding, input.defaultValue) ?? 'equals';
+    return { kind: 'semantic_filter', field: input.filterBinding, operator };
   }
   return undefined;
+}
+
+/**
+ * The comparison a semantic block's own requested filter declares for a
+ * parameter. A saved From Metrics answer for "the first quarter of 2025"
+ * declares `order_date gte 2025-01-01` and `order_date lt 2025-04-01`, with one
+ * parameter for each bound whose default is that bound. Read as `equals`, the
+ * two bounds ask for a day that is both dates, and the block returns nothing.
+ * Only a filter on the same field with the parameter's own default value is
+ * read, and only when it names exactly one comparison.
+ */
+function requestedComparison(requestedFilters: string[] | undefined, field: string, defaultValue: unknown): 'gt' | 'gte' | 'lt' | 'lte' | undefined {
+  if (defaultValue === undefined || defaultValue === null || Array.isArray(defaultValue)) return undefined;
+  const value = String(defaultValue).trim();
+  const found = new Set<'gt' | 'gte' | 'lt' | 'lte'>();
+  for (const filter of requestedFilters ?? []) {
+    const match = /^(.+?)\s+(gte|gt|lte|lt)\s+(.+)$/i.exec(filter.trim());
+    if (!match || match[1]!.trim().toLowerCase() !== field.trim().toLowerCase()) continue;
+    if (match[3]!.trim().replace(/^(['"])(.*)\1$/, '$2') !== value) continue;
+    found.add(match[2]!.toLowerCase() as 'gt' | 'gte' | 'lt' | 'lte');
+  }
+  return found.size === 1 ? [...found][0] : undefined;
 }
 
 function normalizePolicy(value: string): BlockParameterPolicy {
