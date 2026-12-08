@@ -296,16 +296,39 @@ const PLAIN_AGGREGATES: Record<string, NonNullable<InvestigationMetric['aggregat
   sum: 'sum', count: 'count', count_distinct: 'count_distinct', min: 'min', max: 'max', avg: 'avg', average: 'avg', mean: 'avg', median: 'median',
 };
 
-/** A column reference with nothing else (`cancelled`, `"AA"."FLIGHTS"."CANCELLED"`): its last part, else undefined. */
+/** The text inside one pair of brackets that encloses all of it (`(CANCELLED)`), else the text as it is. */
+function withoutEnclosingBrackets(text: string): string {
+  let inner = text.trim();
+  while (inner.startsWith('(') && inner.endsWith(')')) {
+    // The first bracket must close at the end: `(A) + (B)` is not enclosed.
+    let depth = 0;
+    let closes = -1;
+    for (let index = 0; index < inner.length && closes < 0; index += 1) {
+      if (inner[index] === '(') depth += 1;
+      else if (inner[index] === ')' && --depth === 0) closes = index;
+    }
+    if (closes !== inner.length - 1) break;
+    inner = inner.slice(1, -1).trim();
+  }
+  return inner;
+}
+
+/**
+ * A column reference with nothing else (`cancelled`, `"AA"."FLIGHTS"."CANCELLED"`, `(AA.FLIGHTS.CANCELLED)`): its last
+ * part, else undefined.
+ */
 function bareColumn(text: string | undefined): string | undefined {
-  const match = /^\s*(?:"?[A-Za-z_][\w$]*"?\s*\.\s*)*"?([A-Za-z_][\w$]*)"?\s*$/.exec(text ?? '');
+  const match = /^\s*(?:"?[A-Za-z_][\w$]*"?\s*\.\s*)*"?([A-Za-z_][\w$]*)"?\s*$/.exec(withoutEnclosingBrackets(text ?? ''));
   return match?.[1];
 }
 
 /**
  * The one column and plain aggregate a governed metric reads, by its physical binding: `SUM(cancelled)`, or the column
- * with its aggregate. Undefined for anything else: a filter folded into the expression, a constant (a count of 1), a
- * formula, a derived, ratio or engine-only metric.
+ * with its aggregate. A Snowflake semantic view's metric over a fact that is one column reads that column: the import
+ * writes the fact's expression in brackets (`SUM(flights.cancelled_flag)` with the fact `CANCELLED` is the sum of
+ * `(CANCELLED)`), so the brackets are read through (B24). Undefined for anything else: a filter folded into the
+ * expression, a constant (a count of 1), a formula (a fact that is a CASE, an expression or two columns), a derived,
+ * ratio or engine-only metric.
  */
 function plainColumnOf(entry: VocabularyEntry): { relation: string; column: string; aggregation: NonNullable<InvestigationMetric['aggregation']> } | undefined {
   if ((entry.kind !== 'metric' && entry.kind !== 'measure') || entry.inventory || entry.derived || entry.engineOnly) return undefined;

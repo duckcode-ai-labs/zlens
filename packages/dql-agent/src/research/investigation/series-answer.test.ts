@@ -824,6 +824,13 @@ describe('B24: the table a series question names holds the measure, so it is rea
       { name: 'flights_flown', model: 'flight_ops_flights', label: 'Flights flown', aggregation: 'count', type: 'simple', expr: 'flight_number', physical: { relation: FLIGHTS, column: 'FLIGHT_NUMBER', aggregate: 'count' } },
       // A metric named as a table: orders, counted on the Flight table's numbers.
       { name: 'orders', model: 'flight_ops_flights', label: 'Orders', aggregation: 'count', type: 'simple', expr: 'order_id', physical: { relation: FLIGHTS, expr: '"AA_FLIGHTS"."FLIGHTS"."FLIGHT_NUMBER"', aggregate: 'count' } },
+      // Snowflake re-test 3: a semantic view's metric over a fact (`SUM(flights.cancelled_flag)`, the fact being
+      // `CANCELLED`). The import writes the fact's expression in brackets, and the binding has no aggregate call.
+      { name: 'sv_cancelled_flights', model: 'flight_ops_flights', label: 'Cancelled flights', aggregation: 'sum', type: 'simple', expr: '(CANCELLED)', physical: { relation: FLIGHTS, expr: `(${FLIGHTS}.CANCELLED)`, aggregate: 'sum' } },
+      // Facts that are not one plain column: a CASE, an expression, and two columns.
+      { name: 'sv_cancelled_case', model: 'flight_ops_flights', label: 'Cancelled flights', aggregation: 'sum', type: 'simple', expr: '(CASE WHEN CANCELLED = 1 THEN 1 ELSE 0 END)', physical: { relation: FLIGHTS, expr: `(CASE WHEN ${FLIGHTS}.CANCELLED = 1 THEN 1 ELSE 0 END)`, aggregate: 'sum' } },
+      { name: 'sv_cancelled_coalesced', model: 'flight_ops_flights', label: 'Cancelled flights', aggregation: 'sum', type: 'simple', expr: '(COALESCE(CANCELLED, 0))', physical: { relation: FLIGHTS, expr: `(COALESCE(${FLIGHTS}.CANCELLED, 0))`, aggregate: 'sum' } },
+      { name: 'sv_two_columns', model: 'flight_ops_flights', label: 'Cancelled flights', aggregation: 'sum', type: 'simple', expr: '(CANCELLED) + (FLIGHT_NUMBER)', physical: { relation: FLIGHTS, expr: `(${FLIGHTS}.CANCELLED) + (${FLIGHTS}.FLIGHT_NUMBER)`, aggregate: 'sum' } },
     ],
     dimensions: [{ name: 'flight_date', model: 'flight_ops_flights', dataType: 'date', isTime: true, timeGrains: ['day', 'month'], physical: { relation: FLIGHTS, column: 'FLIGHT_DATE' } }],
   });
@@ -902,6 +909,37 @@ describe('B24: the table a series question names holds the measure, so it is rea
     expect(outcome.measuredReading?.reading).toBe('CANCELLED in FLIGHTS LIVE by day.');
     expect(outcome.frame.reading).toBe('CANCELLED in FLIGHTS LIVE by day.');
     expect(JSON.stringify(outcome.analysis.metric) + JSON.stringify(outcome.frame) + JSON.stringify(outcome.measuredReading)).not.toContain('cancelled_flights');
+  });
+
+  it('re-test 3: a semantic view\'s metric over a fact that is one column is matched by that column, for each series question', async () => {
+    // The fact CANCELLED_FLAG is the column CANCELLED: the view has CANCELLED, so the view is read, as for a metric
+    // defined straight on the column (main kept the Flight table, with B20's sentence).
+    const outcome = await ask('Forecast daily cancelled flights in Flights live for the next 7 days.', 'sv_cancelled_flights');
+    expect(outcome.ran.length).toBeGreaterThan(0);
+    for (const intent of outcome.ran) {
+      expect(intent.measures.map(({ ref, aggregation }) => ({ ref, aggregation }))).toEqual([{ ref: column('FLIGHTS_LIVE', 'CANCELLED'), aggregation: 'sum' }]);
+      expect(intent.time?.ref).toBe(column('FLIGHTS_LIVE', 'FLIGHT_DATE'));
+    }
+    expect(outcome.analysis.refused).toBeUndefined();
+    expect(outcome.analysis.trust).toBe('ai_generated');
+    expect(outcome.analysis.text).toMatch(/^CANCELLED in 2022-12-23: about /);
+    expect(outcome.analysis.tableNote).toBe(NOTE);
+    expect(seriesAnswerText(outcome.analysis).split('\n\n').slice(0, 2)).toEqual([outcome.analysis.text, NOTE]);
+    for (const request of [{ kind: 'unusual' }, { kind: 'since_when' }] as SeriesRequestV1[]) {
+      const other = await ask('Were cancelled flights in Flights live unusual lately?', 'sv_cancelled_flights', request);
+      expect(other.ran.every((intent) => intent.measures[0]!.ref === column('FLIGHTS_LIVE', 'CANCELLED'))).toBe(true);
+      expect(other.analysis.trust).toBe('ai_generated');
+      expect(other.analysis.tableNote).toBe(NOTE);
+    }
+  });
+
+  it('a fact that is not one plain column (a CASE, an expression, two columns) keeps the governed metric and B20\'s sentence', async () => {
+    for (const metric of ['sv_cancelled_case', 'sv_cancelled_coalesced', 'sv_two_columns']) {
+      const outcome = await ask('Forecast daily cancelled flights in Flights live for the next 7 days.', metric);
+      for (const intent of outcome.ran) expect(intent.measures.map((measure) => measure.ref)).toEqual([METRIC(metric)]);
+      expect(outcome.analysis.trust).toBe('governed');
+      expect(outcome.analysis.tableNote).toBe('Cancelled flights is defined on FLIGHTS, not on FLIGHTS LIVE, which the question names, so this reads FLIGHTS.');
+    }
   });
 
   it('"Is this unusual?" and "since when" read the named table too', async () => {

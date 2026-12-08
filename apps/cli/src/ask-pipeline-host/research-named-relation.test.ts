@@ -7,6 +7,7 @@ import { resolveSemanticLayer } from '@zlens/core';
 import type { AgentMessage, AgentProvider, AgentRunRequest, AnalyticalIntentV1, ForecastLedgerEntryV1, VocabularyIndex } from '@zlens/agent';
 import { createAskPipelineHost, type AskPipelineHostDeps } from './host.js';
 import { createInvestigationExecutor } from '../research/investigation-executor.js';
+import { importSemanticViews } from '../snowflake-semantic-views.js';
 
 /**
  * Snowflake test 1, B17: "Why did cancellations in Flights live change?" measured its headline on the Flight table
@@ -37,6 +38,8 @@ type Project = {
   /** A project folder and its semantic layer (imported governed metrics), when the test has one. */
   root?: string;
   semanticLayer?: ReturnType<typeof resolveSemanticLayer>;
+  /** The thread's earlier turn, when the question is not the first of its chat. */
+  prior?: { intent: AnalyticalIntentV1; executed: boolean };
 };
 function fixture(draft: () => string, reading?: () => string, project: Project = { manifest, tables: ['flights', 'flights_live'] }) {
   const statements: string[] = [];
@@ -73,7 +76,7 @@ function fixture(draft: () => string, reading?: () => string, project: Project =
       if (!composed) throw new Error('no semantic layer');
       return { sql: composed.sql, engine: 'native' } as never;
     },
-    priorIntent: () => undefined,
+    priorIntent: () => project.prior,
   };
   return { host: createAskPipelineHost(deps), statements, draftPrompts };
 }
@@ -535,7 +538,8 @@ describe('B24 end to end: an imported governed metric on another table does not 
    */
   const rowsFor = (viewDays: Array<[number, number]>) => (sql: string): Array<Record<string, unknown>> => {
     const onView = /\bFROM aa_flights\.flights_live\b/.test(sql);
-    if (!onView && !/\baa_flights\.flight_history\b/.test(sql)) return [];
+    // The Flight table, as the imported metric compiles it too (ANALYTICS.AA_FLIGHTS.FLIGHT_HISTORY).
+    if (!onView && !/\baa_flights\.flight_history\b/i.test(sql)) return [];
     const monthly = /DATE_TRUNC\('month'/i.test(sql);
     const from = /flight_date\s*>=\s*(?:DATE\s*)?'(\d{4}-\d{2}-\d{2})/i.exec(sql)?.[1];
     const until = /flight_date\s*<\s*(?:DATE\s*)?'(\d{4}-\d{2}-\d{2})/i.exec(sql)?.[1];
@@ -569,14 +573,59 @@ describe('B24 end to end: an imported governed metric on another table does not 
     } as AnalyticalIntentV1;
   };
 
-  async function forecast(question: string, metric: string, viewDays: Array<[number, number]> = VIEW_DAYS) {
+  /**
+   * Snowflake re-test 3: the governed metric comes from the semantic view FLIGHT_OPS, imported as the app imports it.
+   * Its metric sums a fact (`SUM(flights.cancelled_flag)`), and the fact is `factExpression` on the Flight table.
+   */
+  async function importedProject(factExpression: string): Promise<Project> {
+    const root = mkdtempSync(join(tmpdir(), 'zlens-named-table-view-'));
+    roots.push(root);
+    const row = (object_kind: string, object_name: string, parent_entity: string | null, property: string, property_value: string) => ({ object_kind, object_name, parent_entity, property, property_value });
+    const DESC = [
+      row('TABLE', 'FLIGHTS', null, 'BASE_TABLE_DATABASE_NAME', 'ANALYTICS'),
+      row('TABLE', 'FLIGHTS', null, 'BASE_TABLE_SCHEMA_NAME', 'AA_FLIGHTS'),
+      row('TABLE', 'FLIGHTS', null, 'BASE_TABLE_NAME', 'FLIGHT_HISTORY'),
+      row('TABLE', 'FLIGHTS', null, 'PRIMARY_KEY', '["FLIGHT_ID"]'),
+      row('FACT', 'CANCELLED_FLAG', 'FLIGHTS', 'TABLE', 'FLIGHTS'),
+      row('FACT', 'CANCELLED_FLAG', 'FLIGHTS', 'EXPRESSION', factExpression),
+      row('FACT', 'CANCELLED_FLAG', 'FLIGHTS', 'DATA_TYPE', 'NUMBER(3,0)'),
+      row('DIMENSION', 'FLIGHT_DATE', 'FLIGHTS', 'EXPRESSION', 'FLIGHT_DATE'),
+      row('DIMENSION', 'FLIGHT_DATE', 'FLIGHTS', 'DATA_TYPE', 'DATE'),
+      row('METRIC', 'CANCELLED_FLIGHTS', 'FLIGHTS', 'EXPRESSION', 'SUM(flights.cancelled_flag)'),
+      row('METRIC', 'CANCELLED_FLIGHTS', 'FLIGHTS', 'SYNONYMS', '["cancellations"]'),
+    ];
+    await importSemanticViews({
+      projectRoot: root, views: [{ database: 'ANALYTICS', schema: 'AA_FLIGHTS', name: 'FLIGHT_OPS' }],
+      executeQuery: async (sql) => {
+        if (sql.startsWith('DESC SEMANTIC VIEW')) return { rows: DESC };
+        if (sql.startsWith('SELECT SYSTEM$READ_YAML')) return { rows: [{ VIEW_YAML: 'name: FLIGHT_OPS\ntables: []\n' }] };
+        if (sql.startsWith('SHOW SEMANTIC DIMENSIONS')) return { rows: [] };
+        throw new Error(`unexpected: ${sql}`);
+      },
+    });
+    // The same tables as `project()`, with the imported semantic layer in place of the modeled one.
+    return { ...project(), root, semanticLayer: resolveSemanticLayer({ provider: 'dql', path: 'semantic-layer' } as never, root) };
+  }
+
+  async function forecast(question: string, metric: string, viewDays: Array<[number, number]> = VIEW_DAYS, setup: { project?: Project; prior?: (vocabulary: VocabularyIndex) => AnalyticalIntentV1 } = {}) {
     let vocabulary: VocabularyIndex | undefined;
     let prompts: string[] = [];
-    const opened = fixture(() => statementFor(prompts.at(-1)!), () => JSON.stringify(onTheMetric(metric)(vocabulary!)), { ...project(), probe: rowsFor(viewDays) });
+    const chosen: Project = { ...(setup.project ?? project()), probe: rowsFor(viewDays) };
+    const read = () => {
+      const intent = onTheMetric(metric)(vocabulary!);
+      // A new question in the chat: the reading lets go of the earlier one's fields, and says so, as the AI does.
+      for (const ref of [...(chosen.prior?.intent.measures.map((measure) => measure.ref) ?? []), ...(chosen.prior?.intent.groupBy.map((group) => group.ref) ?? [])]) {
+        intent.provenance[ref] = 'removed:a new question about another measure';
+      }
+      return JSON.stringify(intent);
+    };
+    const opened = fixture(() => statementFor(prompts.at(-1)!), read, chosen);
     prompts = opened.draftPrompts;
     const scoped = await opened.host.openScope(context(question));
     if (!('scope' in scoped)) throw new Error('the scope should open');
     vocabulary = scoped.scope.vocabulary();
+    // The second question of a chat: the thread's earlier turn is there for the reading (B21).
+    if (setup.prior) chosen.prior = { intent: setup.prior(vocabulary), executed: true };
     const ledger: ForecastLedgerEntryV1[] = [];
     const recipesAskedFor: string[] = [];
     const executor = createInvestigationExecutor({
@@ -584,7 +633,7 @@ describe('B24 end to end: an imported governed metric on another table does not 
       forecastLedger: { entries: () => [], record: (entries) => { ledger.push(...entries); } },
       analysisRecords: { recipeFor: () => undefined, signedFindingFor: () => undefined, forecastRecipeFor: (ref) => { recipesAskedFor.push(ref); return undefined; } },
     });
-    const result = await executor({ ...context(question), request: { question, requestedMode: 'ask' } as AgentRunRequest });
+    const result = await executor({ ...context(question), request: { question, requestedMode: 'ask', ...(setup.prior ? { threadId: 'thread:named-table' } : {}) } as AgentRunRequest });
     const reads = opened.statements.filter((sql) => !sql.includes('information_schema'));
     return { result, reads, ledger, recipesAskedFor, vocabulary };
   }
@@ -643,5 +692,39 @@ describe('B24 end to end: an imported governed metric on another table does not 
     expect(times(result.answer, 'This reads cancelled in flights live, the table the question names.')).toBe(1);
     expect(times(result.answer, 'The governed metric Cancelled flights is defined on flight history.')).toBe(1);
     expect(times(result.answer, HISTORY_START)).toBe(1);
+  });
+
+  /** The chat's earlier question: a daily forecast of another measure (re-test 3 asked a daily retail forecast first). */
+  const earlierAnswer = (vocabulary: VocabularyIndex): AnalyticalIntentV1 => ({
+    version: 1, kind: 'analytics', reading: 'Flights by day.', measures: [{ ref: fieldOf(vocabulary, 'airline_code', 'flight_history'), aggregation: 'count' }],
+    groupBy: [{ ref: fieldOf(vocabulary, 'flight_date', 'flight_history'), role: 'time', grain: 'day' }], display: [], filters: [], unresolved: [], provenance: {}, expectedShape: 'trend',
+    time: { ref: fieldOf(vocabulary, 'flight_date', 'flight_history'), grain: 'day' },
+  } as AnalyticalIntentV1);
+
+  it('re-test 3: a metric imported from a Snowflake semantic view, over a fact that is the column CANCELLED, reads the view the question names, also as the second question of a chat (B21)', async () => {
+    // The import binds the metric as the sum of "(CANCELLED)": the fact, in brackets. Main read the Flight table here.
+    const said = [
+      'Cancelled in 2022-12-23: about 240 (most likely between 230 and 250, an 80% range); 2022-12-24: about 330 (most likely between 320 and 340, an 80% range); 2022-12-25: about 340 (most likely between 330 and 350, an 80% range); 2022-12-26: about 270 (most likely between 260 and 280, an 80% range); 2022-12-27: about 320 (most likely between 310 and 330, an 80% range); 2022-12-28: about 310 (most likely between 300 and 320, an 80% range); 2022-12-29: about 350 (most likely between 340 and 360, an 80% range). In 159 of 182 past forecasts tested, the actual value fell inside a range this wide. This method missed by 2.8% on average, against 4.8% for the same period last season.',
+      'This reads cancelled in flights live, the table the question names. The governed metric Cancelled flights is defined on flight history.',
+      'Assumes recent patterns continue. It does not know about plans, prices or events that are not in the data.',
+    ].join('\n\n');
+    for (const prior of [undefined, earlierAnswer]) {
+      const { result, reads } = await forecast(QUESTION, 'cancelled_flights', VIEW_DAYS, { project: await importedProject('CANCELLED'), ...(prior ? { prior } : {}) });
+      expect(reads.length).toBeGreaterThan(0);
+      for (const sql of reads) expect(sql).toMatch(/\bFROM aa_flights\.flights_live\b/);
+      expect(result.trustState).toBe('review_required');
+      expect(result.answer).toBe(said);
+    }
+  });
+
+  it('a metric imported over a fact that is not one plain column keeps the governed metric, with B20\'s sentence', async () => {
+    const { result, reads } = await forecast(QUESTION, 'cancelled_flights', VIEW_DAYS, { project: await importedProject('CASE WHEN CANCELLED = 1 THEN 1 ELSE 0 END') });
+    expect(reads.some((sql) => /\bflights_live\b/.test(sql))).toBe(false);
+    // As main reads the Flight table for every imported metric over a fact: from after its long gap, with B20's sentence.
+    expect(result.answer).toBe([
+      'Cancelled flights in 2022-12-23: about 240 (most likely between 230 and 250, an 80% range); 2022-12-24: about 330 (most likely between 320 and 350, an 80% range); 2022-12-25: about 340 (most likely between 330 and 350, an 80% range); 2022-12-26: about 270 (most likely between 260 and 290, an 80% range); 2022-12-27: about 320 (most likely between 300 and 330, an 80% range); 2022-12-28: about 310 (most likely between 300 and 330, an 80% range); 2022-12-29: about 350 (most likely between 340 and 360, an 80% range). In 149 of 182 past forecasts tested, the actual value fell inside a range this wide. This method missed by 3% on average, against 4.8% for the same period last season. The history starts on 2022-11-01: the 304 days before it have no rows.',
+      'Cancelled flights is defined on flight history, not on flights live, which the question names, so this reads flight history.',
+      'Assumes recent patterns continue. It does not know about plans, prices or events that are not in the data.',
+    ].join('\n\n'));
   });
 });
