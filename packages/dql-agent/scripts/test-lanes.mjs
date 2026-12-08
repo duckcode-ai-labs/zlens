@@ -312,7 +312,9 @@ const EXPECTED_TEST_FILES = 232;
 // saying so in one sentence, and a period before it said to be before the history read (series-answer.test.ts +5,
 // series/flights-cancellations.test.ts +11, series/prepare.test.ts +2, datasets/forecast-tiles.test.ts +3).
 // 3300 with B24's named table and the long-gap rule on one answer (series-answer.test.ts +1).
-const EXPECTED_TESTS = 3300;
+// 3302 with a semantic view's metric over a fact that is one column matched by that column on the named table, and a
+// fact that is not one plain column keeping the governed metric (series-answer.test.ts +2, B24).
+const EXPECTED_TESTS = 3302;
 // The heavy lane's share of EXPECTED_TESTS (catalog.test.ts 77 + project-state.test.ts 4), pinned so
 // a lane run on its own (CI runs the two lanes as separate steps) is audited as exactly as both together.
 // The ordinary lane's share is the difference: 3123.
