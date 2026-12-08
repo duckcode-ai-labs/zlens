@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { SemanticLayer } from '@zlens/core';
-import { composeSemanticQueryForQuestion, composeSemanticQueryForQuestionWithCoverage, composeSemanticQueryFromMembers } from './compose.js';
+import { blockParameterDefinitions, blockSemanticRuntimeBindings, NodeKind, Parser, SemanticLayer } from '@zlens/core';
+import { composeSemanticQueryForQuestion, composeSemanticQueryForQuestionWithCoverage, composeSemanticQueryFromMembers, renderSemanticDqlArtifact } from './compose.js';
 import { buildAnalysisQuestionPlan } from '../metadata/analysis-planner.js';
 
 function layer(): SemanticLayer {
@@ -690,5 +690,35 @@ describe('composeSemanticQueryForQuestion — every breakdown and filter the que
   it('does not read a lower-case word as a member value', () => {
     // "new" and "returning" are customer_type values the dimension already groups by.
     expect(coverage('What is revenue for new versus returning customers?').unexpressed).toEqual([]);
+  });
+});
+
+describe('a From Metrics answer for a period, as it is saved (B26)', () => {
+  it('names each bound for its comparison, so it keeps that comparison when its value is changed', () => {
+    const source = renderSemanticDqlArtifact({
+      question: 'What was net sales in the first quarter of 2025?',
+      name: 'Net sales, first quarter of 2025',
+      metrics: ['net_sales'],
+      dimensions: [],
+      filters: [
+        { dimension: 'sales_lines.order_date', operator: 'gte', values: ['2025-01-01'] },
+        { dimension: 'sales_lines.order_date', operator: 'lt', values: ['2025-04-01'] },
+        { dimension: 'sales_lines.channel', operator: 'equals', values: ['Online'] },
+      ],
+    });
+    // A person moves the period to February on the saved query's page.
+    const edited = source.replace('= "2025-01-01"', '= "2025-02-01"').replace('= "2025-04-01"', '= "2025-03-01"');
+    expect(edited).not.toBe(source);
+    const block = new Parser(edited, 'saved.dql').parse().statements.find((statement) => statement.kind === NodeKind.BlockDecl);
+    if (!block || block.kind !== NodeKind.BlockDecl) throw new Error('no block');
+    expect(blockParameterDefinitions(block).map((definition) => [definition.name, definition.binding?.kind === 'semantic_filter' ? definition.binding.operator : undefined])).toEqual([
+      ['order_date_gte', 'gte'],
+      ['order_date_lt', 'lt'],
+      ['channel', 'equals'],
+    ]);
+    expect(blockSemanticRuntimeBindings(block, { order_date_gte: '2025-02-01', order_date_lt: '2025-03-01' }).filters).toEqual([
+      { dimension: 'sales_lines.order_date', operator: 'gte', values: ['2025-02-01'] },
+      { dimension: 'sales_lines.order_date', operator: 'lt', values: ['2025-03-01'] },
+    ]);
   });
 });

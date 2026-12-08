@@ -171,6 +171,22 @@ describe('a certified query saved from a From Metrics answer (B26)', () => {
     expect(body.result.rows).toEqual([{ net_sales: Q1_NET_SALES }]);
   });
 
+  it('runs the period a person set on its page, for a query saved with its bounds named for their comparison', async () => {
+    // Saved after this fix for the last quarter of 2024, then moved to the first quarter of 2025 on the page:
+    // the requested filters still name the old dates, the bounds' names keep their comparison.
+    const moved = SAVED
+      .replace(/order_date = "sales_lines.order_date"\n    order_date_2 = "sales_lines.order_date"/, 'order_date_gte = "sales_lines.order_date"\n    order_date_lt = "sales_lines.order_date"')
+      .replace(/order_date = "dynamic"\n    order_date_2 = "dynamic"/, 'order_date_gte = "dynamic"\n    order_date_lt = "dynamic"')
+      .replace('requested_filters = ["sales_lines.order_date gte 2025-01-01", "sales_lines.order_date lt 2025-04-01"]', 'requested_filters = ["sales_lines.order_date gte 2024-10-01", "sales_lines.order_date lt 2025-01-01"]')
+      .replace('order_date: string = "2025-01-01"\n    order_date_2: string = "2025-04-01"', 'order_date_gte: string = "2025-01-01"\n    order_date_lt: string = "2025-04-01"');
+    expect(moved).toContain('order_date_lt: string = "2025-04-01"');
+    expect(moved).toContain('gte 2024-10-01');
+    const { status, body } = await post(harness, '/api/block-studio/run', { source: moved });
+    expect(status, JSON.stringify(body).slice(0, 600)).toBe(200);
+    expect(body.sql).toMatch(FIRST_QUARTER);
+    expect(body.result.rows).toEqual([{ net_sales: Q1_NET_SALES }]);
+  });
+
   it('answers the question in a new chat, certified from the saved query, with one model call', async () => {
     const run = await ask(harness, 'What was net sales in the first quarter of 2025?');
     expect(run.route, evidence(run)).toBe('certified_answer');

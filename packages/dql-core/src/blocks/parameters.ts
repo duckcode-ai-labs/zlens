@@ -166,15 +166,30 @@ function inferBinding(input: {
   if (input.blockType === 'semantic' && input.filterBinding) {
     const operator = input.entry.name.endsWith('_set')
       ? 'in'
-      : requestedComparison(input.requestedFilters, input.filterBinding, input.defaultValue) ?? 'equals';
+      : nameComparison(input.entry.name)
+        ?? requestedComparison(input.requestedFilters, input.filterBinding, input.defaultValue)
+        ?? 'equals';
     return { kind: 'semantic_filter', field: input.filterBinding, operator };
   }
   return undefined;
 }
 
 /**
- * The comparison a semantic block's own requested filter declares for a
- * parameter. A saved From Metrics answer for "the first quarter of 2025"
+ * The comparison a parameter's name carries, as `_set` carries `in`. A From
+ * Metrics answer for a period is saved with one parameter per bound, named for
+ * its comparison (`order_date_gte`, `order_date_lt`), so each bound keeps its
+ * comparison when a person changes its value on the page, or when the block's
+ * source is written again from its parameters.
+ */
+function nameComparison(name: string): 'gt' | 'gte' | 'lt' | 'lte' | undefined {
+  const suffix = /_(gte|gt|lte|lt)$/i.exec(name)?.[1]?.toLowerCase();
+  return suffix === 'gt' || suffix === 'gte' || suffix === 'lt' || suffix === 'lte' ? suffix : undefined;
+}
+
+/**
+ * Queries saved before their parameters were named for their comparison
+ * (`order_date`, `order_date_2`): the comparison a semantic block's own
+ * requested filter declares for a parameter. A saved From Metrics answer for "the first quarter of 2025"
  * declares `order_date gte 2025-01-01` and `order_date lt 2025-04-01`, with one
  * parameter for each bound whose default is that bound. Read as `equals`, the
  * two bounds ask for a day that is both dates, and the block returns nothing.

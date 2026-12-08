@@ -56,6 +56,21 @@ describe('normalizeDqlArtifactReference', () => {
     });
   });
 
+  it('keeps each bound of a period with its own comparison (B26)', () => {
+    const bound = (name: string, operator: string, value: string) => ({ name, type: 'string', required: false, default: value, policy: 'dynamic', binding: { kind: 'semantic_filter', field: 'sales_lines.order_date', operator } });
+    const artifact = normalizeDqlArtifactReference({
+      kind: 'semantic_block',
+      source: 'block "net_sales" { type = "semantic" }',
+      parameters: [bound('order_date_gte', 'gte', '2025-01-01'), bound('order_date_lt', 'lt', '2025-04-01'), bound('order_date_gt', 'gt', '2024-12-31'), bound('order_date_lte', 'lte', '2025-03-31')],
+    });
+    expect(artifact?.parameters?.map((parameter) => parameter.binding)).toEqual([
+      { kind: 'semantic_filter', field: 'sales_lines.order_date', operator: 'gte' },
+      { kind: 'semantic_filter', field: 'sales_lines.order_date', operator: 'lt' },
+      { kind: 'semantic_filter', field: 'sales_lines.order_date', operator: 'gt' },
+      { kind: 'semantic_filter', field: 'sales_lines.order_date', operator: 'lte' },
+    ]);
+  });
+
   it('rejects artifacts without a supported kind or source', () => {
     expect(normalizeDqlArtifactReference({ kind: 'semantic_block', source: ' ' })).toBeUndefined();
     expect(normalizeDqlArtifactReference({ kind: 'unknown', source: 'block "x" {}' })).toBeUndefined();

@@ -1649,8 +1649,12 @@ function semanticArtifactRuntimeContract(input: {
   };
   for (const [index, filter] of input.filters.entries()) {
     if (filter.values.length === 0) continue;
-    const name = uniqueName(leafName(filter.dimension), `filter_${index + 1}`);
     const multiple = filter.values.length > 1;
+    // A bound of a period keeps its comparison in its name (`order_date_gte`,
+    // `order_date_lt`), which is where the block's source can carry it: the
+    // source's filterBindings name only the field, and core reads the name.
+    const comparison = multiple ? undefined : comparisonOf(filter.operator);
+    const name = uniqueName(comparison ? `${leafName(filter.dimension)}_${comparison}` : leafName(filter.dimension), `filter_${index + 1}`);
     const value = multiple ? [...filter.values] : filter.values[0];
     parameters.push({
       name,
@@ -1661,7 +1665,7 @@ function semanticArtifactRuntimeContract(input: {
       binding: {
         kind: 'semantic_filter',
         field: filter.dimension,
-        operator: multiple || filter.operator === 'in' ? 'in' : 'equals',
+        operator: multiple || filter.operator === 'in' ? 'in' : comparison ?? 'equals',
       },
     });
     values[name] = value;
@@ -1673,6 +1677,13 @@ function semanticArtifactRuntimeContract(input: {
     values[name] = value;
   }
   return { parameters, values };
+}
+
+/** `gte`, `gt`, `lt` or `lte` (or `>=`, `>`, `<`, `<=`): a filter that bounds a range. */
+function comparisonOf(operator: string): 'gt' | 'gte' | 'lt' | 'lte' | undefined {
+  const value = operator.trim().toLowerCase();
+  const word = value === '>=' ? 'gte' : value === '>' ? 'gt' : value === '<=' ? 'lte' : value === '<' ? 'lt' : value;
+  return word === 'gt' || word === 'gte' || word === 'lt' || word === 'lte' ? word : undefined;
 }
 
 export function semanticDqlArtifactName(input: SemanticDqlArtifactInput): string {

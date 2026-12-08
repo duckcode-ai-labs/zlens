@@ -317,7 +317,8 @@ const EXPECTED_TEST_FILES = 233;
 // fact that is not one plain column keeping the governed metric (series-answer.test.ts +2, B24).
 // 3303 with a daily history longer than one query returns read bounded on both sides (series-answer.test.ts +1, B28).
 // 3307 with a certified query fixed to the question's period, and a named one that cannot be prepared (certified-fixed-period.test.ts +4, B26).
-const EXPECTED_TESTS = 3307;
+// 3308 with a period's bounds saved under names that keep their comparison (compose.test.ts +1, B26).
+const EXPECTED_TESTS = 3308;
 // The heavy lane's share of EXPECTED_TESTS (catalog.test.ts 77 + project-state.test.ts 4), pinned so
 // a lane run on its own (CI runs the two lanes as separate steps) is audited as exactly as both together.
 // The ordinary lane's share is the difference: 3123.
