@@ -13,14 +13,17 @@ import { activateClaudeCode, askAndWait, baseUrl, expect, openRail, openWorkbenc
 
 const QUESTION = 'Which store locations had the most revenue in 2025?';
 
+/** Draft saved queries anywhere under blocks/: Save as saved query writes `status = "draft"` beside the others. */
 function draftBlocks(): string[] {
-  const dir = join(projectDir(), 'blocks', '_drafts');
+  const dir = join(projectDir(), 'blocks');
   if (!existsSync(dir)) return [];
   const found: string[] = [];
   const walk = (folder: string) => {
     for (const entry of readdirSync(folder, { withFileTypes: true })) {
       if (entry.isDirectory()) walk(join(folder, entry.name));
-      else if (entry.name.endsWith('.dql')) found.push(join(folder, entry.name));
+      else if (entry.name.endsWith('.dql') && /\bstatus\s*=\s*"draft"/.test(readFileSync(join(folder, entry.name), 'utf8'))) {
+        found.push(join(folder, entry.name));
+      }
     }
   };
   walk(dir);
