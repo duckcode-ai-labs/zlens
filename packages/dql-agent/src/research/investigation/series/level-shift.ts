@@ -58,6 +58,15 @@ export interface BreakScanV1 {
 
 export type BreakScanResult = { tested: false; reason: string } | { tested: true; best?: BreakScanV1 };
 
+/**
+ * The positions a step may start at in `n` points: never in the first or last tenth (`shiftTrim`), and never closer to
+ * an end than `shiftMinSegment`. A step starting before `first` or after `last` cannot be placed by the test.
+ */
+export function shiftPositions(n: number): { first: number; last: number } {
+  const edge = Math.max(SERIES_THRESHOLDS.shiftMinSegment, Math.ceil(SERIES_THRESHOLDS.shiftTrim * n));
+  return { first: edge, last: n - edge };
+}
+
 /** The single most likely break in `values`, tested. */
 export function scanForBreak(values: readonly number[], seasonLength: number): BreakScanResult {
   const n = values.length;
@@ -70,7 +79,7 @@ export function scanForBreak(values: readonly number[], seasonLength: number): B
   if (degreesOfFreedom < SERIES_THRESHOLDS.shiftMinDegreesOfFreedom) {
     return { tested: false, reason: `${n} points leave too few to test for a shift once the level, trend and season are fitted` };
   }
-  const edge = Math.max(SERIES_THRESHOLDS.shiftMinSegment, Math.ceil(SERIES_THRESHOLDS.shiftTrim * n));
+  const edge = shiftPositions(n).first;
   if (edge > n - edge) return { tested: false, reason: `${n} points are too few to place a shift with ${edge} on each side` };
   // A series the level, trend and season fit exactly has no step in it.
   const scaleOfValues = values.reduce((total, value) => total + value * value, 0);
@@ -242,6 +251,25 @@ function shiftView(scan: BreakScanV1, points: ReadonlyArray<{ period: string; la
   };
 }
 
+/** A shift in words: its direction, where it starts, and its size against the noise. */
+export function shiftSentence(label: string, shift: LevelShiftV1): string {
+  const { step } = shift.rounded;
+  return `The level of ${label} shifted ${shift.size > 0 ? 'up' : 'down'} around ${shift.label}, by about ${formatFigure(Math.abs(shift.rounded.size), step)}: ${fixed(shift.sizeInNoise, 1)} times the typical noise of about ${formatFigure(shift.rounded.noise, step)}.`;
+}
+
+/**
+ * WHERE A STEP FOUND OVER LONGER PERIODS STARTS (B35). A test over weeks found a step; the days read around it place
+ * the day it starts: the single strongest break in `points`, when it passes the same test and starts inside `within`
+ * (period starts, `to` exclusive). It names where the step starts; whether there is one was the longer periods' test.
+ * Undefined when the days cannot place it.
+ */
+export function placeShift(points: ReadonlyArray<{ period: string; label: string; value: number }>, seasonLength: number, within: { from: string; to: string }): LevelShiftV1 | undefined {
+  const scan = scanForBreak(points.map((point) => point.value), seasonLength);
+  if (!scan.tested || !scan.best?.significant) return undefined;
+  const period = points[scan.best.index]!.period;
+  return period >= within.from && period < within.to ? shiftView(scan.best, points) : undefined;
+}
+
 /** "Since when did the level shift": the latest level shift in the series, or that none stands out. */
 export function sinceWhen(input: SeriesInputV1): LevelShiftResultV1 {
   const prepared = prepareSeries(input);
@@ -308,8 +336,7 @@ function sinceWhenPrepared(prepared: Extract<PreparedSeriesResult, { ok: true }>
         details: { period: shift.label, direction: shift.size > 0 ? 'up' : 'down', latest: index === shifts.length - 1 ? 'yes' : 'no' },
       });
     });
-    const { step } = latest.rounded;
-    text = `The level of ${label} shifted ${latest.size > 0 ? 'up' : 'down'} around ${latest.label}, by about ${formatFigure(Math.abs(latest.rounded.size), step)}: ${fixed(latest.sizeInNoise, 1)} times the typical noise of about ${formatFigure(latest.rounded.noise, step)}.`;
+    text = shiftSentence(label, latest);
     if (shifts.length > 1) text += ` An earlier shift stood out around ${shifts[shifts.length - 2]!.label}.`;
   } else {
     const scan = search.lastScan;
