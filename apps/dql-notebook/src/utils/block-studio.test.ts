@@ -63,6 +63,31 @@ describe('visual block parameters', () => {
     expect(parseVisualBlockParameters(removeVisualBlockParameter(withParameter, 'region_set'))).toEqual([]);
   });
 
+  it('reads a semantic bound named for its comparison with that comparison, as core does (B26)', () => {
+    const semantic = `block "Net sales, first quarter of 2025" {
+  type = "semantic"
+  filterBindings {
+    order_date_gte = "sales_lines.order_date"
+    order_date_lt = "sales_lines.order_date"
+    region_set = "sales_lines.region"
+    region = "sales_lines.region"
+  }
+  metrics = ["net_sales"]
+  params {
+    order_date_gte: string = "2025-02-01"
+    order_date_lt: string = "2025-03-01"
+    region_set: string[] = ["West"]
+    region: string = "West"
+  }
+}`;
+    expect(parseVisualBlockParameters(semantic).map((parameter) => parameter.binding)).toEqual([
+      { kind: 'semantic_filter', field: 'sales_lines.order_date', operator: 'gte' },
+      { kind: 'semantic_filter', field: 'sales_lines.order_date', operator: 'lt' },
+      { kind: 'semantic_filter', field: 'sales_lines.region', operator: 'in' },
+      { kind: 'semantic_filter', field: 'sales_lines.region', operator: 'equals' },
+    ]);
+  });
+
   it('creates a minimal draft block only when notebook parameter authoring needs one', () => {
     expect(ensureNotebookDqlBlockSource(SOURCE)).toBe(SOURCE);
     const source = ensureNotebookDqlBlockSource('SELECT * FROM orders');

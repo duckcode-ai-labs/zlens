@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { SemanticLayer } from '@zlens/core';
-import { composeSemanticQueryForQuestion, composeSemanticQueryForQuestionWithCoverage, composeSemanticQueryFromMembers } from './compose.js';
+import { blockParameterDefinitions, blockSemanticRuntimeBindings, NodeKind, Parser, SemanticLayer } from '@zlens/core';
+import { composeSemanticQueryForQuestion, composeSemanticQueryForQuestionWithCoverage, composeSemanticQueryFromMembers, renderSemanticDqlArtifact } from './compose.js';
 import { buildAnalysisQuestionPlan } from '../metadata/analysis-planner.js';
 
 function layer(): SemanticLayer {
@@ -690,5 +690,85 @@ describe('composeSemanticQueryForQuestion — every breakdown and filter the que
   it('does not read a lower-case word as a member value', () => {
     // "new" and "returning" are customer_type values the dimension already groups by.
     expect(coverage('What is revenue for new versus returning customers?').unexpressed).toEqual([]);
+  });
+});
+
+describe('a From Metrics answer for a period, as it is saved (B26)', () => {
+  it('names each bound for its comparison, so it keeps that comparison when its value is changed', () => {
+    const source = renderSemanticDqlArtifact({
+      question: 'What was net sales in the first quarter of 2025?',
+      name: 'Net sales, first quarter of 2025',
+      metrics: ['net_sales'],
+      dimensions: [],
+      filters: [
+        { dimension: 'sales_lines.order_date', operator: 'gte', values: ['2025-01-01'] },
+        { dimension: 'sales_lines.order_date', operator: 'lt', values: ['2025-04-01'] },
+        { dimension: 'sales_lines.channel', operator: 'equals', values: ['Online'] },
+      ],
+    });
+    // A person moves the period to February on the saved query's page.
+    const edited = source.replace('= "2025-01-01"', '= "2025-02-01"').replace('= "2025-04-01"', '= "2025-03-01"');
+    expect(edited).not.toBe(source);
+    const block = new Parser(edited, 'saved.dql').parse().statements.find((statement) => statement.kind === NodeKind.BlockDecl);
+    if (!block || block.kind !== NodeKind.BlockDecl) throw new Error('no block');
+    expect(blockParameterDefinitions(block).map((definition) => [definition.name, definition.binding?.kind === 'semantic_filter' ? definition.binding.operator : undefined])).toEqual([
+      ['order_date_gte', 'gte'],
+      ['order_date_lt', 'lt'],
+      ['channel', 'equals'],
+    ]);
+    expect(blockSemanticRuntimeBindings(block, { order_date_gte: '2025-02-01', order_date_lt: '2025-03-01' }).filters).toEqual([
+      { dimension: 'sales_lines.order_date', operator: 'gte', values: ['2025-02-01'] },
+      { dimension: 'sales_lines.order_date', operator: 'lt', values: ['2025-03-01'] },
+    ]);
+  });
+
+  it('never names a parameter for a comparison its filter does not have', () => {
+    // Columns whose own names end like a comparison: a lead time `supplier_lt`, a `skill_set`, a `lead_gte`.
+    const source = renderSemanticDqlArtifact({
+      question: 'Headcount by supplier lead time',
+      name: 'Guarded names',
+      metrics: ['headcount'],
+      dimensions: [],
+      filters: [
+        { dimension: 'suppliers.supplier_lt', operator: 'equals', values: ['14'] },
+        { dimension: 'people.skill_set', operator: 'equals', values: ['Python'] },
+        { dimension: 'suppliers.lead_gte', operator: 'in', values: ['3', '5'] },
+        { dimension: 'suppliers.supplier_lt', operator: 'gte', values: ['7'] },
+        { dimension: 'people.team_set', operator: 'in', values: ['Data', 'Ops'] },
+      ],
+    });
+    const block = new Parser(source, 'saved.dql').parse().statements.find((statement) => statement.kind === NodeKind.BlockDecl);
+    if (!block || block.kind !== NodeKind.BlockDecl) throw new Error('no block');
+    expect(blockParameterDefinitions(block).map((definition) => [definition.name, definition.binding?.kind === 'semantic_filter' ? definition.binding.operator : undefined])).toEqual([
+      ['supplier_lt_value', 'equals'],
+      ['skill_set_value', 'equals'],
+      ['lead_gte_value', 'equals'],
+      ['supplier_lt_gte', 'gte'],
+      ['team_set', 'in'],
+    ]);
+    expect(blockSemanticRuntimeBindings(block, { supplier_lt_value: '14', skill_set_value: 'Python', lead_gte_value: ['3', '5'], supplier_lt_gte: '7', team_set: ['Data', 'Ops'] }).filters).toEqual([
+      { dimension: 'suppliers.supplier_lt', operator: 'equals', values: ['14'] },
+      { dimension: 'people.skill_set', operator: 'equals', values: ['Python'] },
+      { dimension: 'suppliers.lead_gte', operator: 'equals', values: ['3', '5'] },
+      { dimension: 'suppliers.supplier_lt', operator: 'gte', values: ['7'] },
+      { dimension: 'people.team_set', operator: 'in', values: ['Data', 'Ops'] },
+    ]);
+  });
+
+  it('trims a column name\'s leading and trailing underscores from its parameter name', () => {
+    const source = renderSemanticDqlArtifact({
+      question: 'Net sales by region',
+      name: 'Trimmed names',
+      metrics: ['net_sales'],
+      dimensions: [],
+      filters: [
+        { dimension: 'sales._region_', operator: 'equals', values: ['West'] },
+        { dimension: 'sales.__order date__', operator: 'gte', values: ['2025-01-01'] },
+        { dimension: '___', operator: 'equals', values: ['x'] },
+      ],
+    });
+    const block = new Parser(source, 'saved.dql').parse().statements.find((statement) => statement.kind === NodeKind.BlockDecl);
+    if (!block || block.kind !== NodeKind.BlockDecl) throw new Error('no block');
+    expect(blockParameterDefinitions(block).map((definition) => definition.name)).toEqual(['region', 'order_date_gte', 'filter_3']);
   });
 });

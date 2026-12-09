@@ -92,3 +92,72 @@ describe('block parameter contract', () => {
     });
   });
 });
+
+describe('a semantic block saved from a From Metrics answer for a period (B26)', () => {
+  const saved = (requested: string[], params = ['order_date: string = "2025-01-01"', 'order_date_2: string = "2025-04-01"']) => {
+    const program = new Parser(`block "Net sales, first quarter of 2025" {
+  type = "semantic"
+  filterBindings {
+    order_date = "sales_lines.order_date"
+    order_date_2 = "sales_lines.order_date"
+  }
+  metrics = ["net_sales"]
+  requested_filters = [${requested.map((filter) => `"${filter}"`).join(', ')}]
+  params {
+    ${params.join('\n    ')}
+  }
+}`, 'saved.dql').parse();
+    const block = program.statements.find((statement) => statement.kind === NodeKind.BlockDecl);
+    if (!block || block.kind !== NodeKind.BlockDecl) throw new Error('no block');
+    return block;
+  };
+
+  it('reads each date parameter with the comparison its own requested filter declares', () => {
+    const block = saved(['sales_lines.order_date gte 2025-01-01', 'sales_lines.order_date lt 2025-04-01']);
+    expect(blockParameterDefinitions(block).map((definition) => definition.binding)).toEqual([
+      { kind: 'semantic_filter', field: 'sales_lines.order_date', operator: 'gte' },
+      { kind: 'semantic_filter', field: 'sales_lines.order_date', operator: 'lt' },
+    ]);
+    expect(blockSemanticRuntimeBindings(block, { order_date: '2025-01-01', order_date_2: '2025-04-01' }).filters).toEqual([
+      { dimension: 'sales_lines.order_date', operator: 'gte', values: ['2025-01-01'] },
+      { dimension: 'sales_lines.order_date', operator: 'lt', values: ['2025-04-01'] },
+    ]);
+  });
+
+  it('keeps equals where no requested filter on that field and value declares one comparison', () => {
+    // Another field, another value, and one value declared two ways are all read as before.
+    expect(blockParameterDefinitions(saved(['sales_lines.ship_date gte 2025-01-01', 'sales_lines.order_date lt 2025-05-01'])).map((definition) => definition.binding?.kind === 'semantic_filter' && definition.binding.operator)).toEqual(['equals', 'equals']);
+    expect(blockParameterDefinitions(saved(['sales_lines.order_date gte 2025-01-01', 'sales_lines.order_date lte 2025-01-01'], ['order_date: string = "2025-01-01"'])).map((definition) => definition.binding?.kind === 'semantic_filter' && definition.binding.operator)).toEqual(['equals']);
+    expect(blockParameterDefinitions(saved(['sales_lines.order_date=2025-01-01'], ['order_date: string = "2025-01-01"'])).map((definition) => definition.binding?.kind === 'semantic_filter' && definition.binding.operator)).toEqual(['equals']);
+  });
+
+  it('reads a bound named for its comparison with that comparison, also after its value is changed on the page', () => {
+    // Saved after the fix: each bound is named for its comparison. A person then moved the period to February.
+    const program = new Parser(`block "Net sales, first quarter of 2025" {
+  type = "semantic"
+  filterBindings {
+    order_date_gte = "sales_lines.order_date"
+    order_date_lt = "sales_lines.order_date"
+    region_set = "sales_lines.region"
+    amount_gt = "sales_lines.amount"
+    amount_lte = "sales_lines.amount"
+  }
+  metrics = ["net_sales"]
+  requested_filters = ["sales_lines.order_date gte 2025-01-01", "sales_lines.order_date lt 2025-04-01"]
+  params {
+    order_date_gte: string = "2025-02-01"
+    order_date_lt: string = "2025-03-01"
+    region_set: string[] = ["West"]
+    amount_gt: number = 10
+    amount_lte: number = 99
+  }
+}`, 'saved.dql').parse();
+    const block = program.statements.find((statement) => statement.kind === NodeKind.BlockDecl);
+    if (!block || block.kind !== NodeKind.BlockDecl) throw new Error('no block');
+    expect(blockParameterDefinitions(block).map((definition) => definition.binding?.kind === 'semantic_filter' && definition.binding.operator)).toEqual(['gte', 'lt', 'in', 'gt', 'lte']);
+    expect(blockSemanticRuntimeBindings(block, { order_date_gte: '2025-02-01', order_date_lt: '2025-03-01' }).filters).toEqual([
+      { dimension: 'sales_lines.order_date', operator: 'gte', values: ['2025-02-01'] },
+      { dimension: 'sales_lines.order_date', operator: 'lt', values: ['2025-03-01'] },
+    ]);
+  });
+});

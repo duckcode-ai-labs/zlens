@@ -5,7 +5,7 @@ import { buildExecutionPlan } from '@zlens/notebook';
 import { prepareBlockInvocation } from '../block-invocation.js';
 import { writeFileSync } from 'node:fs';
 import type { ConnectionConfig, QueryExecutor } from '@zlens/connectors';
-import { getDialect, meaningFilesHaveWords, readMeaningFiles, withNullsLastWhenDescending, type DQLManifest, type SemanticLayer } from '@zlens/core';
+import { getDialect, meaningFilesHaveWords, NodeKind, Parser, readMeaningFiles, withNullsLastWhenDescending, type BlockDeclNode, type DQLManifest, type SemanticLayer } from '@zlens/core';
 import {
   type ProjectionScope,
   type PreparedRefusal,
@@ -168,6 +168,13 @@ export interface AskPipelineHostDeps {
   compileSemantic(request: SemanticCompileRequest, connection: ConnectionConfig, context?: AskSemanticCompileContext): Promise<SemanticCompileOutput>;
   /** The engine `compileSemantic` will use, known before preparation so the binder can speak its dialect. */
   semanticEngine?(): Promise<'native' | 'metricflow-cli' | 'dbt-cloud'>;
+  /**
+   * A certified semantic block's SQL, composed the way its saved-query page
+   * composes it (the same semantic layer, parameters and native composer), on
+   * the tables this request admitted (the bindings `compileSemantic` gets).
+   * Absent: Ask cannot prepare a semantic block, and says so.
+   */
+  composeSemanticBlock?(source: string, parameters: Record<string, unknown>, connection: ConnectionConfig, context: AskSemanticCompileContext): { sql: string } | { error: string };
   /** Wrap one physical provider call in the run's dispatch ledger. */
   dispatchOptions?(purpose: 'resolve' | 'correct' | 'repair' | 'draft' | 'research_select' | 'research_narrate' | 'knowledge', request: AgentRunRequest): { options: ProviderRunOptions; settle(outcome: 'ok' | 'error' | 'cancelled', error?: unknown): void };
   /** The executed intent of the last usable turn in this thread, when there is one. */
@@ -2415,7 +2422,11 @@ export function createAskPipelineHost(deps: AskPipelineHostDeps): AskPipelineHos
       // in its context); no tier here composes, proves or authorizes a join.
       dialect: { quoteIdentifier: (name) => dialect.quoteIdentifier(name), quotePhysical, qualifyRelation: quoteRelation, dateTrunc: (grain, expr) => dialect.dateTrunc(grain, expr), limitClause: (limit) => dialect.limitClause(limit) },
       blockSql: (ref) => currentVocabulary().get(ref)?.sql,
-      prepareBlock: (ref, context) => prepareBlockForAsk(deps.projectRoot, currentVocabulary().get(ref), context, connection?.driver),
+      prepareBlock: (ref, context) => prepareBlockForAsk(deps.projectRoot, currentVocabulary().get(ref), context, connection?.driver, layer && deps.composeSemanticBlock ? {
+        layer,
+        // A certified semantic block runs on the tables this request admitted, as a From Metrics answer does.
+        compose: (source, parameters, request) => deps.composeSemanticBlock!(source, parameters, connection, semanticCompileContext(request)),
+      } : undefined),
       ...(engine ? { engine } : {}),
     };
   };
@@ -4821,7 +4832,13 @@ export function gapPresentation(gap: Extract<PipelineOutcome, { kind: 'gap' }>['
  * lowered by the DQL compiler to positional placeholders, and the bound
  * values in placeholder order. No template placeholder survives.
  */
-export function prepareBlockForAsk(projectRoot: string, entry: VocabularyEntry | undefined, context: { question?: string; parameters?: Record<string, unknown> }, driver?: string): PreparedBlock | undefined {
+export function prepareBlockForAsk(
+  projectRoot: string,
+  entry: VocabularyEntry | undefined,
+  context: { question?: string; parameters?: Record<string, unknown> },
+  driver?: string,
+  semantic?: { layer: SemanticLayer; compose(source: string, parameters: Record<string, unknown>, request: SemanticCompileRequest): { sql: string } | { error: string } },
+): PreparedBlock | undefined {
   if (!entry || entry.kind !== 'block') return undefined;
   if (!entry.sourcePath) {
     // No declaration on disk: the raw query is only usable without parameters.
@@ -4836,9 +4853,19 @@ export function prepareBlockForAsk(projectRoot: string, entry: VocabularyEntry |
   const invocation = prepareBlockInvocation({ block: entry.name, source, question: context.question, surface: 'ask_ai', ...(context.parameters ? { parameters: context.parameters, parameterSources: Object.fromEntries(Object.keys(context.parameters).map((name) => [name, 'question' as const])) } : {}) });
   if (invocation.errors.length) return { error: invocation.errors.join(' '), unresolved: invocation.unresolvedParameters };
   if (invocation.unresolvedParameters.length) return { error: `it still needs values for ${invocation.unresolvedParameters.join(', ')}`, unresolved: invocation.unresolvedParameters };
+  // A semantic block (a saved From Metrics answer) has no SQL of its own: it
+  // is composed from the semantic layer with its parameters, as its page runs
+  // it. Without a layer the plan below refuses with the notebook's words.
+  const declared = semantic ? semanticBlockRequest(source) : undefined;
+  let semanticSql: string | undefined;
+  if (semantic && declared) {
+    const composed = semantic.compose(source, invocation.values, declared);
+    if ('error' in composed) return { error: composed.error };
+    semanticSql = composed.sql;
+  }
   let plan: ReturnType<typeof buildExecutionPlan>;
   try {
-    plan = buildExecutionPlan({ id: `ask-${entry.name}`, type: 'dql', source, title: entry.name }, { ...(driver ? { driver } : {}), parameters: invocation.values });
+    plan = buildExecutionPlan({ id: `ask-${entry.name}`, type: 'dql', source, title: entry.name }, { ...(driver ? { driver } : {}), parameters: invocation.values, ...(semantic && semanticSql !== undefined ? { semanticLayer: semantic.layer, semanticSql } : {}) });
   } catch (error) {
     return { error: error instanceof Error ? error.message : String(error) };
   }
@@ -4857,6 +4884,25 @@ export function prepareBlockForAsk(projectRoot: string, entry: VocabularyEntry |
     ...(entry.contract?.outputs?.length ? { outputs: entry.contract.outputs } : {}),
     source,
     sourcePath: entry.sourcePath,
+  };
+}
+
+/** The metrics and fields a semantic block declares, for choosing the tables it compiles on; undefined for any other block. */
+function semanticBlockRequest(source: string): SemanticCompileRequest | undefined {
+  let block: BlockDeclNode | undefined;
+  try {
+    block = new Parser(source, '<ask-block>').parse().statements.find((statement): statement is BlockDeclNode => statement.kind === NodeKind.BlockDecl);
+  } catch {
+    return undefined;
+  }
+  if (!block || block.blockType !== 'semantic') return undefined;
+  const metrics = block.metricsRef?.length ? block.metricsRef : block.metricRef ? [block.metricRef] : [];
+  const filters = (block.filterBindings ?? []).map((binding) => ({ dimension: binding.binding }));
+  return {
+    metrics,
+    dimensions: block.dimensionsRef ?? [],
+    ...(filters.length ? { filters } : {}),
+    ...(block.timeDimension ? { timeDimension: { name: block.timeDimension, granularity: block.granularity ?? 'day' } } : {}),
   };
 }
 

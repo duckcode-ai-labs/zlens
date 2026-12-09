@@ -1186,7 +1186,7 @@ export type BlockParameterDefinition = {
   required: boolean;
   default?: unknown;
   policy: 'dynamic' | 'static' | 'business' | 'derived' | 'optional' | 'ambiguous_review_required';
-  binding?: { kind: 'sql_value' | 'semantic_filter' | 'limit'; field?: string; operator?: 'equals' | 'in' | 'gte' | 'lte' };
+  binding?: { kind: 'sql_value' | 'semantic_filter' | 'limit'; field?: string; operator?: 'equals' | 'in' | 'gt' | 'gte' | 'lt' | 'lte' };
 };
 
 export interface BlockStudioPreview {

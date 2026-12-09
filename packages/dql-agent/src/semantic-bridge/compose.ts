@@ -1639,18 +1639,32 @@ function semanticArtifactRuntimeContract(input: {
   const parameters: BlockParameterDefinition[] = [];
   const values: Record<string, unknown> = {};
   const used = new Set<string>();
-  const uniqueName = (preferred: string, fallback: string): string => {
-    const base = preferred.toLowerCase().replace(/[^a-z0-9_]+/g, '_').replace(/^_+|_+$/g, '') || fallback;
-    let name = base;
+  const cleanName = (text: string): string => trimUnderscores(text.toLowerCase().replace(/[^a-z0-9_]+/g, '_'));
+  /** `<base><ending>`, or `<base>_2<ending>` when taken: a number never comes after the ending. */
+  const uniqueName = (preferred: string, fallback: string, ending = ''): string => {
+    const base = cleanName(preferred) || fallback;
+    let name = `${base}${ending}`;
     let suffix = 2;
-    while (used.has(name)) name = `${base}_${suffix++}`;
+    while (used.has(name)) name = `${base}_${suffix++}${ending}`;
     used.add(name);
     return name;
   };
   for (const [index, filter] of input.filters.entries()) {
     if (filter.values.length === 0) continue;
-    const name = uniqueName(leafName(filter.dimension), `filter_${index + 1}`);
     const multiple = filter.values.length > 1;
+    // A bound of a period keeps its comparison in its name (`order_date_gte`,
+    // `order_date_lt`), which is where the block's source can carry it: the
+    // source's filterBindings name only the field, and core reads the name.
+    const comparison = multiple ? undefined : comparisonOf(filter.operator);
+    const operator = multiple || filter.operator === 'in' ? 'in' : comparison ?? 'equals';
+    const ending = comparison ? `_${comparison}` : '';
+    // The name never carries a comparison the filter does not have: an equals
+    // filter on a lead-time column `supplier_lt` (core would read "less than"),
+    // or on `skill_set` (read as "in"), is saved as `supplier_lt_value`.
+    let base = cleanName(leafName(filter.dimension)) || `filter_${index + 1}`;
+    const carried = nameOperator(`${base}${ending}`);
+    if (carried !== undefined && carried !== operator) base = `${base}_value`;
+    const name = uniqueName(base, `filter_${index + 1}`, ending);
     const value = multiple ? [...filter.values] : filter.values[0];
     parameters.push({
       name,
@@ -1661,7 +1675,7 @@ function semanticArtifactRuntimeContract(input: {
       binding: {
         kind: 'semantic_filter',
         field: filter.dimension,
-        operator: multiple || filter.operator === 'in' ? 'in' : 'equals',
+        operator,
       },
     });
     values[name] = value;
@@ -1673,6 +1687,28 @@ function semanticArtifactRuntimeContract(input: {
     values[name] = value;
   }
   return { parameters, values };
+}
+
+/** The text without its leading and trailing underscores, in one pass (no backtracking expression). */
+function trimUnderscores(text: string): string {
+  let start = 0;
+  let end = text.length;
+  while (start < end && text[start] === '_') start += 1;
+  while (end > start && text[end - 1] === '_') end -= 1;
+  return text.slice(start, end);
+}
+
+/** What core reads from a semantic filter parameter's name: `_set` is `in`; `_gte`, `_gt`, `_lt`, `_lte` are those comparisons. */
+function nameOperator(name: string): 'in' | 'gt' | 'gte' | 'lt' | 'lte' | undefined {
+  const suffix = /_(set|gte|gt|lte|lt)$/i.exec(name)?.[1]?.toLowerCase();
+  return suffix === 'set' ? 'in' : suffix === 'gt' || suffix === 'gte' || suffix === 'lt' || suffix === 'lte' ? suffix : undefined;
+}
+
+/** `gte`, `gt`, `lt` or `lte` (or `>=`, `>`, `<`, `<=`): a filter that bounds a range. */
+function comparisonOf(operator: string): 'gt' | 'gte' | 'lt' | 'lte' | undefined {
+  const value = operator.trim().toLowerCase();
+  const word = value === '>=' ? 'gte' : value === '>' ? 'gt' : value === '<=' ? 'lte' : value === '<' ? 'lt' : value;
+  return word === 'gt' || word === 'gte' || word === 'lt' || word === 'lte' ? word : undefined;
 }
 
 export function semanticDqlArtifactName(input: SemanticDqlArtifactInput): string {

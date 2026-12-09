@@ -9,7 +9,7 @@ export interface VisualBlockParameter {
   required: boolean;
   default?: unknown;
   policy: 'dynamic' | 'static' | 'business' | 'derived' | 'optional' | 'ambiguous_review_required';
-  binding?: { kind: 'sql_value' | 'semantic_filter' | 'limit'; field?: string; operator?: 'equals' | 'in' | 'gte' | 'lte' };
+  binding?: { kind: 'sql_value' | 'semantic_filter' | 'limit'; field?: string; operator?: 'equals' | 'in' | 'gt' | 'gte' | 'lt' | 'lte' };
 }
 
 export interface BlockFields {
@@ -134,6 +134,12 @@ export function setSemanticArray(content: string, key: string, values: string[])
  * authoritative for validation and execution; this only keeps the visual form
  * synchronized while the author types.
  */
+/** The comparison a semantic parameter's name carries (`order_date_gte`, `order_date_lt`), as core reads it. */
+function visualNameComparison(name: string): 'gt' | 'gte' | 'lt' | 'lte' | undefined {
+  const suffix = /_(gte|gt|lte|lt)$/i.exec(name)?.[1]?.toLowerCase();
+  return suffix === 'gt' || suffix === 'gte' || suffix === 'lt' || suffix === 'lte' ? suffix : undefined;
+}
+
 export function parseVisualBlockParameters(content: string): VisualBlockParameter[] {
   const policies = parseSectionAssignments(content, 'parameterPolicy');
   const filters = parseSectionAssignments(content, 'filterBindings');
@@ -155,7 +161,7 @@ export function parseVisualBlockParameters(content: string): VisualBlockParamete
       : name === 'top_n' || name === 'limit'
         ? { kind: 'limit' as const }
         : semantic && filterField
-          ? { kind: 'semantic_filter' as const, field: filterField, operator: name.endsWith('_set') ? 'in' as const : 'equals' as const }
+          ? { kind: 'semantic_filter' as const, field: filterField, operator: name.endsWith('_set') ? 'in' as const : visualNameComparison(name) ?? 'equals' as const }
           : undefined;
     return [{
       name,

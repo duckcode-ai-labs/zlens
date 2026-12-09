@@ -121,6 +121,15 @@ export function entails(block: VocabularyEntry, intent: AnalyticalIntentV1, voca
       missing.push(`the block has no output for the time window ${window.start}..${window.end} (${wanted.join('/')}), so it cannot bound the period; the answer is composed from its measures instead`);
     }
   }
+  // A block that is not named but is fixed to exactly the question's window
+  // (`order_date >= '2025-01-01' AND order_date < '2025-04-01'` for the first
+  // quarter of 2025) has those two bounds asked for by the window itself, when
+  // the question's time axis reads the block's own table. Only those exact
+  // bounds; every other predicate of its scope is compared as before.
+  const axisRelation = intent.time?.ref ? vocabulary.get(intent.time.ref)?.physical?.relation : undefined;
+  const windowBounds = !namesBlock && fixedWindow && axisRelation && contract.source && sameTable(contract.source, axisRelation, 'shared') ? fixedWindow : undefined;
+  const boundOfWindow = (scope: BlockContractPredicate) => Boolean(windowBounds) && norm(scope.column) === norm(windowBounds!.column) && scope.values.length === 1
+    && ((scope.op === 'gte' && atMidnightOf(scope.values[0]!, windowBounds!.start)) || (scope.op === 'lt' && atMidnightOf(scope.values[0]!, windowBounds!.end)));
   // Every grouping and display column must be an output.
   for (const group of intent.groupBy) {
     const entry = vocabulary.get(group.ref);
@@ -154,7 +163,7 @@ export function entails(block: VocabularyEntry, intent: AnalyticalIntentV1, voca
   for (const scope of namesBlock ? [] : contract.staticScope) {
     const asked = intentPredicates.some((predicate) => filtersColumn(predicate, scope.column) && scopeMatches(scope.op, scope.values, predicate.op, predicate.values))
       || impliedScope.some((implied) => norm(implied.column) === norm(scope.column) && scopeMatches(scope.op, scope.values, implied.op, implied.values));
-    if (!asked) missing.push(`the block only counts rows where ${describePredicate(scope)}, which the question did not ask for`);
+    if (!asked && !boundOfWindow(scope)) missing.push(`the block only counts rows where ${describePredicate(scope)}, which the question did not ask for`);
   }
   // Every filter a block's measure declares must be one the question asked for.
   for (const implied of namesBlock ? [] : impliedScope) {
@@ -302,6 +311,12 @@ function scopeMatches(op: string, values: string[], intentOp: string, intentValu
   return op === intentOp && values.join('|').toLowerCase() === intentValues.map(String).join('|').toLowerCase();
 }
 
+/** `2025-04-01` or `2025-04-01 00:00:00`: the start of that day and nothing later. */
+function atMidnightOf(value: string, day: string): boolean {
+  const text = value.trim();
+  return text.slice(0, 10) === day && /^(?:[ T]00:00(?::00(?:\.0+)?)?)?$/.test(text.slice(10));
+}
+
 export interface CertifiedPreparation {
   candidates: PreparedCandidate[];
   refusals: PreparedRefusal[];
@@ -330,7 +345,12 @@ export function prepareCertified(intent: AnalyticalIntentV1, vocabulary: Vocabul
     // raw-text path survives only for blocks without template parameters.
     const prepared = deps.prepareBlock?.(block.ref, { question: intent.reading, ...(intent.limit !== undefined && block.contract?.limitParameter ? { parameters: { [block.contract.limitParameter]: intent.limit } } : {}) });
     if (prepared && 'error' in prepared) {
-      refusals.push({ tier: 'certified', code: 'block_not_applicable', message: `${block.ref}: its parameters could not be bound: ${prepared.error}`, repairable: false, detail: { unresolved: prepared.unresolved ?? [] } });
+      // A named block that cannot be prepared does not end the certified tier
+      // while the project has other certified blocks: the one bounded re-read
+      // expresses the question without it, and every certified block is then
+      // compared with that reading by the same rules.
+      const others = named.includes(block.ref) && blocks.some((other) => !named.includes(other.ref));
+      refusals.push({ tier: 'certified', code: 'block_not_applicable', message: `${block.ref}: its parameters could not be bound: ${prepared.error}`, repairable: others, detail: { unresolved: prepared.unresolved ?? [] } });
       notUsed.push(`${block.ref}: its parameters could not be bound: ${prepared.error}`);
       continue;
     }

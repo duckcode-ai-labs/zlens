@@ -279,7 +279,7 @@ function normalizeParameterBinding(value: unknown): BlockParameterBinding | unde
   if (record.kind === 'limit') return { kind: 'limit' };
   const field = cleanString(record.field);
   if (record.kind === 'semantic_filter' && field
-    && (record.operator === 'equals' || record.operator === 'in' || record.operator === 'gte' || record.operator === 'lte')) {
+    && (record.operator === 'equals' || record.operator === 'in' || record.operator === 'gt' || record.operator === 'gte' || record.operator === 'lt' || record.operator === 'lte')) {
     return { kind: 'semantic_filter', field, operator: record.operator };
   }
   return undefined;

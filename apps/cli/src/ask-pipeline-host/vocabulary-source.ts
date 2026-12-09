@@ -990,11 +990,11 @@ export function buildVocabularySource(input: VocabularySourceInput): VocabularyS
       name: block.name, ...(block.domain ? { domain: block.domain } : {}), ...(block.description ? { description: block.description } : {}), certified, status: block.status,
       ...(block.filePath ? { sourcePath: block.filePath } : {}),
       ...(block.owner?.trim() ? { owner: block.owner.trim() } : {}),
-      contract: extractBlockContract({
+      contract: withSemanticBlockPeriods(extractBlockContract({
         name: block.name, domain: block.domain, sql: block.sql, declaredOutputs: block.declaredOutputs, dimensions: block.dimensions, allowedFilters: block.allowedFilters,
         parameters: block.parameters?.map((parameter) => parameter.name), grain: block.grain, entities: block.entities, tableDependencies: block.tableDependencies, rawTableRefs: block.rawTableRefs,
         metricMappings: block.metricMappings,
-      }),
+      }), block),
       ...(block.examples?.length ? { examples: block.examples.map((example) => example.question) } : {}),
       ...(block.tags?.length ? { tags: block.tags } : {}), sql: block.sql,
       ...(supersededBy.get(block.name)?.length ? { supersedes: supersededBy.get(block.name) } : {}),
@@ -1152,6 +1152,30 @@ export function modelColumnLineage(manifest: DQLManifest | undefined): Record<st
     if (relation) out[relation] = node.lineage;
   }
   return out;
+}
+
+/**
+ * The period a certified semantic block's own date parameters fix. A saved
+ * From Metrics answer for "the first quarter of 2025" has one parameter
+ * `order_date gte 2025-01-01` and one `order_date lt 2025-04-01`; Ask runs it
+ * with those values, so a question that names the block for another period is
+ * compared with this one and refused, as a SQL block whose WHERE fixes its
+ * period is. Only one `gte` and one `lt` date on the same field make a period.
+ */
+function withSemanticBlockPeriods(contract: NonNullable<VocabularyEntry['contract']>, block: NonNullable<DQLManifest['blocks']>[string]): NonNullable<VocabularyEntry['contract']> {
+  if (block.blockType !== 'semantic' || contract.periods?.length) return contract;
+  const byField = new Map<string, Array<{ operator: string; value?: string }>>();
+  for (const parameter of block.parameters ?? []) {
+    if (parameter.binding?.kind !== 'semantic_filter') continue;
+    const value = typeof parameter.default === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(parameter.default) ? parameter.default : undefined;
+    byField.set(parameter.binding.field, [...(byField.get(parameter.binding.field) ?? []), { operator: parameter.binding.operator, ...(value ? { value } : {}) }]);
+  }
+  const periods = [...byField].flatMap(([field, bounds]) => {
+    const start = bounds.find((bound) => bound.operator === 'gte')?.value;
+    const end = bounds.find((bound) => bound.operator === 'lt')?.value;
+    return bounds.length === 2 && start && end && start < end ? [{ column: field.split('.').pop()!, start, end }] : [];
+  });
+  return periods.length ? { ...contract, periods } : contract;
 }
 
 /**
