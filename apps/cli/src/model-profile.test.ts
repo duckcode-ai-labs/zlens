@@ -149,3 +149,29 @@ describe('names, concepts and rules drafted from measured facts (RFC 0012, P3 an
     expect(again.concepts).toBeUndefined();
   });
 });
+
+describe('a running number is not a code (B31)', () => {
+  it('drafts no first-character rule for an order or customer number that counts on past a digit, and keeps it for a code', async () => {
+    const db = new Database(':memory:');
+    db.exec('CREATE TABLE sales_lines (sales_order_id INTEGER, customer_id INTEGER, product_id INTEGER, order_date DATE, net_sales REAL)');
+    const insert = db.prepare('INSERT INTO sales_lines VALUES (?, ?, ?, ?, ?)');
+    for (let line = 0; line < 120; line += 1) {
+      // Orders 4970 to 5029, two lines each; customers 1980 to 2039. Products are coded: 1… is a bike, 3… a part.
+      const product = line % 2 === 0 ? 1001 + (line % 30) : 3001 + (line % 30);
+      insert.run(4970 + Math.floor(line / 2), 1980 + (line % 60), product, `2025-0${1 + (line % 3)}-1${line % 10}`, 10 + line);
+    }
+    const snapshot = normalizeWarehouseCatalog({
+      version: 1, driver: 'sqlite', connectionId: 'default', scopes: [{ catalogOrDatabase: 'main', schemas: ['main'] }], capturedAt: '2026-12-08T00:00:00.000Z',
+      relations: [relation('sales_lines', { sales_order_id: 'INTEGER', customer_id: 'INTEGER', product_id: 'INTEGER', order_date: 'DATE', net_sales: 'REAL' })],
+    });
+    const run = async (sql: string) => ({ rows: db.prepare(sql).all() as Array<Record<string, unknown>> });
+    let report = await validateWarehouseDiscovery(discoverWarehouseModel({ snapshot, projectName: 'Shop' }), snapshot, run, quote, { dialect: 'sqlite' });
+    report = await draftTablePicks(report, snapshot, run, quote);
+    report = await draftIdentityJoins(report, snapshot, run, quote, { dialect: 'sqlite' });
+    report = await draftWordsAndRules(report, snapshot, run, quote, { checkedAt: new Date('2026-12-08T12:00:00.000Z') });
+    const firstCharacter = (report.rules ?? []).filter((rule) => rule.id.endsWith('_first_character')).map((rule) => rule.id);
+    expect(firstCharacter).toEqual(['product_id_first_character']);
+    expect(report.rules!.find((rule) => rule.id === 'product_id_first_character')!.expression).toMatch(/^Every product_id in sales_lines has 4 characters, and the first one takes 2 values: 1 \(60 rows\), 3 \(60 rows\)\./);
+  });
+});
+

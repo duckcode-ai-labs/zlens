@@ -412,13 +412,16 @@ async function codeRules(picked: Picked[], snapshot: WarehouseCatalogSnapshotV1,
       if (seen.has(canonical)) continue;
       seen.add(canonical);
       const text = `CAST(${quote(column.name)} AS VARCHAR)`;
-      const query = `SELECT SUBSTR(${text}, 1, 1) AS first_char, COUNT(*) AS n, COUNT(DISTINCT ${quote(column.name)}) AS keys, MIN(LENGTH(${text})) AS lo, MAX(LENGTH(${text})) AS hi FROM ${tableOf(item, quote)} WHERE ${quote(column.name)} IS NOT NULL GROUP BY SUBSTR(${text}, 1, 1) ORDER BY 1`;
+      const query = `SELECT SUBSTR(${text}, 1, 1) AS first_char, COUNT(*) AS n, COUNT(DISTINCT ${quote(column.name)}) AS keys, MIN(LENGTH(${text})) AS lo, MAX(LENGTH(${text})) AS hi, MIN(${text}) AS min_key, MAX(${text}) AS max_key FROM ${tableOf(item, quote)} WHERE ${quote(column.name)} IS NOT NULL GROUP BY SUBSTR(${text}, 1, 1) ORDER BY 1`;
       const rows = (await run(query)).rows;
       if (rows.length < 2 || rows.length > MAX_CODE_GROUPS) continue;
       const length = num(rows[0]!, 'lo');
       if (!rows.every((row) => num(row, 'lo') === length && num(row, 'hi') === length && num(row, 'n') >= MIN_SHARED_ROWS)) continue;
       const distinct = rows.reduce((sum, row) => sum + num(row, 'keys'), 0);
       if (distinct < 20) continue;
+      // An order or customer number (43659 to 75123) has a few first digits too: they say how far it had
+      // counted, not what kind of row it is.
+      if (runsOn(rows, length)) continue;
       const groups = rows.map((row) => ({ first: String(value(row, 'first_char')), rows: num(row, 'n') }));
       const largest = [...groups].sort((a, b) => b.rows - a.rows)[0]!;
       codes.push({ canonical, largest: largest.first, groups });
@@ -433,6 +436,25 @@ async function codeRules(picked: Picked[], snapshot: WarehouseCatalogSnapshotV1,
       });
     }
   }
+}
+
+/**
+ * A key that is one running number, not a code: every value is digits, each first digit is one more than the
+ * one before, and each starts where the one before ended (49999, then 50000), give or take 1% of a digit's span.
+ * A code keeps its kinds apart: game 1 0030001 to 1 0100005, then game 2 0030006 on, then 4.
+ */
+function runsOn(rows: Array<Record<string, unknown>>, length: number): boolean {
+  const groups = rows
+    .map((row) => ({ first: String(value(row, 'first_char') ?? ''), from: String(value(row, 'min_key') ?? ''), to: String(value(row, 'max_key') ?? '') }))
+    .sort((a, b) => a.first.localeCompare(b.first));
+  const digits = new RegExp(`^\\d{${length}}$`);
+  if (!groups.every((group) => digits.test(group.from) && digits.test(group.to))) return false;
+  const allowance = BigInt(10) ** BigInt(Math.max(0, length - 1)) / BigInt(100);
+  return groups.every((group, index) => {
+    if (index === 0) return true;
+    const before = groups[index - 1]!;
+    return Number(group.first) === Number(before.first) + 1 && BigInt(group.from) - BigInt(before.to) - BigInt(1) <= allowance;
+  });
 }
 
 /**
