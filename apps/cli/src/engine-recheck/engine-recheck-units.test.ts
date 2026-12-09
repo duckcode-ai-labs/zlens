@@ -127,6 +127,18 @@ describe('one line per block', () => {
     expect(broken.text).toBe('broken: could not run on the DuckDB engine: Table not found: example_orders.');
     expect(recheckSummary([differs, matches, none, broken])).toBe('4 certified blocks re-checked: 1 matches, 1 differs, 1 with no earlier result, 1 could not run.');
   });
+
+  it('says how many rows it compared when it kept fewer than the result had', async () => {
+    // 600 rows on both engines; 500 were kept on engine v3, and the fingerprints differ.
+    const rows = Array.from({ length: 500 }, (_, index) => ({ failed_share: index }));
+    const kept = { trino: { ...v3(rows), rowCount: 600, truncated: true, resultFingerprint: 'fp-v3' } };
+    const line = await recheckCertifiedBlock({
+      target: 'connection:sales', previousEngine: 'trino', currentEngine: 'duckdb', block: { name: 'big' }, records: kept,
+      run: async () => ({ engine: 'duckdb', result: { columns: ['failed_share'], rows: [...rows, ...rows.slice(0, 100)], rowCount: 600, resultFingerprint: 'fp-duckdb' }, tests }),
+    });
+    expect(line.status).toBe('matches');
+    expect(line.text).toBe('big: its first 500 of 600 rows match its last result on engine v3.');
+  });
 });
 
 describe('what a person is shown', () => {

@@ -112,10 +112,15 @@ export async function recheckCertifiedBlock(input: {
     };
   }
   const how = comparison.how === 'values_other_order' ? ' (the same rows, in another order)' : '';
+  // Compared by value on the rows kept, when the result had more: say so rather than claim the whole result matches.
+  const partial = comparison.how !== 'fingerprint' && comparison.comparedRows < comparison.ofRows;
+  const matches = partial
+    ? `its first ${comparison.comparedRows} of ${comparison.ofRows} rows match its last result on ${was}${how}`
+    : `matches its last result on ${was}${how}`;
   if (tests.failed > 0) {
-    return { ...base, status: 'tests_failed', engine, comparedWith: before.engine, comparison, tests, text: `${block.name}: matches its last result on ${was}${how}, but ${testWords}.` };
+    return { ...base, status: 'tests_failed', engine, comparedWith: before.engine, comparison, tests, text: `${block.name}: ${matches}, but ${testWords}.` };
   }
-  return { ...base, status: 'matches', engine, comparedWith: before.engine, comparison, tests, text: `${block.name}: matches its last result on ${was}${how}.` };
+  return { ...base, status: 'matches', engine, comparedWith: before.engine, comparison, tests, text: `${block.name}: ${matches}.` };
 }
 
 /** "3 match, 1 differs, 1 could not run": the re-check's last line. */

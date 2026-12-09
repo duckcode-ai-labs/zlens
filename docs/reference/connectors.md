@@ -809,9 +809,10 @@ ZLens shows no prices.
 - **`outputLocation`** is not needed on a workgroup with managed query
   results.
 - **Cap the DPUs.** Set `max-dpu-count` on a DuckDB-engine workgroup. In our
-  test, a 4-DPU cap cut the cost of large scans by 78–94% compared with
-  engine v3, while small queries used 16–60 DPU with no cap. These are the
-  preview's prices and behaviour, and they may change.
+  test with no cap, even small queries used 16–60 DPU and cost far more than
+  on engine v3. With a 4-DPU cap, scans of 13–29 GB cost 78–94% less than on
+  engine v3 but took 1.6–12 times as long. These are the preview's prices and
+  behaviour, and they may change.
 - **The preview's limits:** no Lake Formation tables, no Delta tables, and
   queries stop at 60 minutes.
 - **The same SQL can give another number.** Integer division is the main

@@ -59,9 +59,9 @@ const HELP = `
                                     Enforce enterprise reusable-block requirements
     zlens certify --from-draft <path> Promote a Tier-2 draft block to certified
     zlens certify --from-import [id] Check every draft of an SQL import (latest by default); --apply certifies the ones that pass
-    zlens certify --recheck-engine  Re-check certified blocks after an Athena workgroup changes engine
                                     (auto-flips status, sets datalex_contract,
                                      surfaces datalex-manifest.json patch)
+    zlens certify --recheck-engine  Re-check certified blocks after an Athena workgroup changes engine
     zlens info <file.dql>           Show block metadata
     zlens migrate assess <folder>   Read Tableau, Power BI and SQL files and report what moves to ZLens
     zlens migrate compare <file>    Compare an old report's export with ZLens's own numbers
