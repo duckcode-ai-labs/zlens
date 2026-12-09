@@ -127,7 +127,9 @@ export interface LevelShiftSearchOptions {
    * its strongest break may land on the last position the search can use, and the search after it then finds the real
    * step. When a break sits on that last position and the next break steps the same way, they are one step: the later
    * one is kept and the one at the limit is dropped. A break at the limit with nothing after it is kept, as before.
-   * Off by default: on only where since-when tests a long daily history over its weeks and the days after a step.
+   * The latest shift never changes; only which earlier one is named (and fitted for the wandering check).
+   * Off by default. On for every since-when answer (B39): its own test at every grain, and, on a long daily history,
+   * the weeks and the days after a step (B35). Forecast, unusual and the wandering check's own search keep it off.
    */
   joinAtLimit?: boolean;
 }
