@@ -78,6 +78,7 @@ import { PowerBiTablesSection } from './PowerBiTables';
 import { POWERBI_MIGRATION_EVENT, POWERBI_MIGRATION_WORDS, powerBiMigrationRequested } from './migration-start';
 import { ReportComparePanel, verdictTone } from './ReportComparePanel';
 import { CertificationReportLines, certificationReportView, DiffersSinceCertifiedBadge, reportMatchReceipt, SavedQueryReportCheck, useQueryReportMatch } from './SavedQueryReportCheck';
+import { EngineBlockNote } from '../engine/EngineChangeNotice';
 import { isSnowflakeApp, useSnowflakeApp } from '../../snowflake-app/snowflake-app-mode';
 import { importableUpload, importUploadAccept, uploadAsBase64, usePowerBiWholeReport } from './powerbi-whole-report-mode';
 import { builderQueryWords, editedSavedQueryTags, importAddSqlStep, importContextHint, importDraftWords, importEmptyMessage, importHelpLine, importSourceModes, noDomainLabel, savedQueryDomainWords, savedQueryFolderWords, savedQueryTagsShown, sourceEditorWords, sqlConvertHint, sqlPlaceholder } from '../../snowflake-app/snowflake-app-words';
@@ -3304,6 +3305,7 @@ export function BlockDetailView({
               <span style={{ fontSize: 17, fontWeight: 700, color: t.textPrimary, fontFamily: t.fontMono, letterSpacing: '-0.01em', overflowWrap: 'anywhere', minWidth: 0 }}>{name}</span>
               {metadata?.reviewStatus ? <BlockStatusBadge status={certified && metadata.certificationSourceChanged ? 'pending_recertification' : proposed ? 'proposed' : metadata.reviewStatus} t={t} /> : null}
               <DiffersSinceCertifiedBadge since={comparedSince} />
+              {certified && !proposed ? <EngineBlockNote name={name} /> : null}
               {metadata?.reviewStatus === 'deprecated' ? (
                 <BlockReplacementLink info={{ status: metadata.reviewStatus, replacedBy: metadata.replacedBy, deprecatedOn: metadata.deprecatedOn, replacement: metadata.replacement }} t={t} onOpen={onOpenReplacement} />
               ) : null}

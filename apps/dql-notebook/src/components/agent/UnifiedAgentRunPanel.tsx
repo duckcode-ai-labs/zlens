@@ -75,6 +75,7 @@ import { themes, type Theme, type ThemeMode } from '../../themes/notebook-theme'
 import { controlStyle } from '../../themes/control-tokens';
 import { AskComposerOptions } from './AskComposerOptions';
 import { AskReadinessStrip } from './AskReadinessStrip';
+import { EngineChangeNotice } from '../engine/EngineChangeNotice';
 import { ASK_NEEDS_AI_PROVIDER_HEADING, answerCardTrustTitle, answerSourceOf, answerSourceOfPayload, answerTrustBadge, answerTrustHeading, askNeedsAiProvider } from './answer-trust';
 import { StructuredAnswerText } from './AgentAnswerCard';
 import { AppBuildProposalPanel, OPEN_IN_APP_STUDIO_LABEL, defaultProposalSelection, type AppBuildBriefEdits } from '../apps/AppBuildProposalPanel';
@@ -1479,6 +1480,8 @@ export function UnifiedAgentRunPanel({
             <div data-testid="ask-composer-dock" style={{ flexShrink: 0, width: 'min(720px, 100% - 48px)', margin: '0 auto', padding: '10px 0 16px', background: 'var(--bg-canvas)' }}>
               {/* Ask's Snowflake Cortex is not set up: said before anyone asks, with the line an admin runs. */}
               <AskReadinessStrip t={t} />
+              {/* An Athena workgroup now runs on another engine: its certified blocks wait to be re-checked (AW2). */}
+              <EngineChangeNotice />
               {error ? <div style={{ color: t.error, fontSize: 12, marginBottom: 8 }}>{error}</div> : null}
               {scopeControl ? <div style={{ marginBottom: 7 }}>{scopeControl}</div> : onClearScope ? (
                 <div style={{ width: 'fit-content', maxWidth: '100%', marginBottom: 7, padding: '4px 7px 4px 9px', border: '1px solid var(--border-default)', borderRadius: 999, background: 'var(--bg-2)', color: t.textMuted, fontSize: 11, display: 'flex', alignItems: 'center', gap: 5 }}>
@@ -1666,6 +1669,7 @@ export function UnifiedAgentRunPanel({
       </div>
 
       {askRefusal ? null : <AskReadinessStrip t={t} style={{ margin: '0 16px 8px' }} />}
+      {askRefusal ? null : <EngineChangeNotice style={{ margin: '0 16px 8px' }} />}
       {error ? <div style={{ margin: '0 16px 8px', color: t.error, fontSize: 12 }}>{error}</div> : null}
 
       {composerReplacement ? (

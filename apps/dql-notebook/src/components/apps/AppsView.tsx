@@ -72,6 +72,7 @@ import { AiPinsPanel, DraftsPanel, EmptyPanel, NotebookListPanel, PanelCard, Set
 import { FollowPageButton } from './FollowPageButton';
 import { AskAboutApp } from './AskAboutApp';
 import { AppLinkWhyPanel } from './AppLinkWhyPanel';
+import { EngineChangeNotice } from '../engine/EngineChangeNotice';
 import { AppAiPanel } from './AppAiPanel';
 import { APP_TILE_OPEN_EVIDENCE_EVENT, APP_TILE_QUESTION_WORDS, appAiPanelMemoryKey, readAppAiPanelOpen, writeAppAiPanelOpen, type AppAiFocus, type AppAiTileFocus, type AppTileQuestionKind, type AppTileQuestionRunner } from './app-ai-focus';
 import { useAnalysisAnswers } from '../agent/advanced-analytics-mode';
@@ -1402,6 +1403,9 @@ function AppLibrarySurface({
           ) : <span><strong>{counts.shared}</strong> shared App{counts.shared === 1 ? '' : 's'}</span>}
         </div>
       </section>
+
+      {/* An Athena workgroup now runs on another engine: its certified blocks wait to be re-checked (AW2). */}
+      <EngineChangeNotice />
 
       <div className="dql-apps-libbar">
         <div className="dql-apps-filter-tabs">
