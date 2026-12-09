@@ -754,4 +754,21 @@ describe('a From Metrics answer for a period, as it is saved (B26)', () => {
       { dimension: 'people.team_set', operator: 'in', values: ['Data', 'Ops'] },
     ]);
   });
+
+  it('trims a column name\'s leading and trailing underscores from its parameter name', () => {
+    const source = renderSemanticDqlArtifact({
+      question: 'Net sales by region',
+      name: 'Trimmed names',
+      metrics: ['net_sales'],
+      dimensions: [],
+      filters: [
+        { dimension: 'sales._region_', operator: 'equals', values: ['West'] },
+        { dimension: 'sales.__order date__', operator: 'gte', values: ['2025-01-01'] },
+        { dimension: '___', operator: 'equals', values: ['x'] },
+      ],
+    });
+    const block = new Parser(source, 'saved.dql').parse().statements.find((statement) => statement.kind === NodeKind.BlockDecl);
+    if (!block || block.kind !== NodeKind.BlockDecl) throw new Error('no block');
+    expect(blockParameterDefinitions(block).map((definition) => definition.name)).toEqual(['region', 'order_date_gte', 'filter_3']);
+  });
 });

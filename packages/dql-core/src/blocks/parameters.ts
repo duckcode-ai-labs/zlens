@@ -201,12 +201,52 @@ function requestedComparison(requestedFilters: string[] | undefined, field: stri
   const value = String(defaultValue).trim();
   const found = new Set<'gt' | 'gte' | 'lt' | 'lte'>();
   for (const filter of requestedFilters ?? []) {
-    const match = /^(.+?)\s+(gte|gt|lte|lt)\s+(.+)$/i.exec(filter.trim());
-    if (!match || match[1]!.trim().toLowerCase() !== field.trim().toLowerCase()) continue;
-    if (match[3]!.trim().replace(/^(['"])(.*)\1$/, '$2') !== value) continue;
-    found.add(match[2]!.toLowerCase() as 'gt' | 'gte' | 'lt' | 'lte');
+    const parsed = comparisonFilter(filter.trim());
+    if (!parsed || parsed.field.trim().toLowerCase() !== field.trim().toLowerCase()) continue;
+    if (parsed.value.trim().replace(/^(['"])(.*)\1$/, '$2') !== value) continue;
+    found.add(parsed.operator);
   }
   return found.size === 1 ? [...found][0] : undefined;
+}
+
+/**
+ * `<field> <gte|gt|lte|lt> <value>`, read in one pass. It reads what
+ * `/^(.+?)\s+(gte|gt|lte|lt)\s+(.+)$/i` reads, without that expression's
+ * backtracking on a long run of spaces: the first comparison word with
+ * whitespace on both sides, a field before it and a value after it, neither
+ * of which crosses a line end.
+ */
+function comparisonFilter(text: string): { field: string; operator: 'gt' | 'gte' | 'lt' | 'lte'; value: string } | undefined {
+  const isSpace = (char: string | undefined): boolean => char !== undefined && /\s/.test(char);
+  const isLineEnd = (char: string): boolean => char === '\n' || char === '\r' || char === '\u2028' || char === '\u2029';
+  let firstLineEnd = text.length;
+  let lastLineEnd = -1;
+  for (let index = 0; index < text.length; index += 1) {
+    if (!isLineEnd(text[index]!)) continue;
+    if (firstLineEnd === text.length) firstLineEnd = index;
+    lastLineEnd = index;
+  }
+  let runStart = 0;
+  for (let at = 1; at < text.length; at += 1) {
+    if (isSpace(text[at])) {
+      if (!isSpace(text[at - 1])) runStart = at;
+      continue;
+    }
+    // A word that follows whitespace, and a field before that whitespace with no line end in it.
+    if (!isSpace(text[at - 1]) || runStart < 1 || firstLineEnd < runStart) continue;
+    const word = text.slice(at, at + 3).toLowerCase();
+    const operator = word === 'gte' && isSpace(text[at + 3]) ? 'gte'
+      : word.startsWith('gt') && isSpace(text[at + 2]) ? 'gt'
+        : word === 'lte' && isSpace(text[at + 3]) ? 'lte'
+          : word.startsWith('lt') && isSpace(text[at + 2]) ? 'lt'
+            : undefined;
+    if (!operator) continue;
+    let valueStart = at + operator.length;
+    while (valueStart < text.length && isSpace(text[valueStart])) valueStart += 1;
+    if (valueStart >= text.length || valueStart <= lastLineEnd) continue;
+    return { field: text.slice(0, runStart), operator, value: text.slice(valueStart) };
+  }
+  return undefined;
 }
 
 function normalizePolicy(value: string): BlockParameterPolicy {

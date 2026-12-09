@@ -1639,7 +1639,7 @@ function semanticArtifactRuntimeContract(input: {
   const parameters: BlockParameterDefinition[] = [];
   const values: Record<string, unknown> = {};
   const used = new Set<string>();
-  const cleanName = (text: string): string => text.toLowerCase().replace(/[^a-z0-9_]+/g, '_').replace(/^_+|_+$/g, '');
+  const cleanName = (text: string): string => trimUnderscores(text.toLowerCase().replace(/[^a-z0-9_]+/g, '_'));
   /** `<base><ending>`, or `<base>_2<ending>` when taken: a number never comes after the ending. */
   const uniqueName = (preferred: string, fallback: string, ending = ''): string => {
     const base = cleanName(preferred) || fallback;
@@ -1687,6 +1687,15 @@ function semanticArtifactRuntimeContract(input: {
     values[name] = value;
   }
   return { parameters, values };
+}
+
+/** The text without its leading and trailing underscores, in one pass (no backtracking expression). */
+function trimUnderscores(text: string): string {
+  let start = 0;
+  let end = text.length;
+  while (start < end && text[start] === '_') start += 1;
+  while (end > start && text[end - 1] === '_') end -= 1;
+  return text.slice(start, end);
 }
 
 /** What core reads from a semantic filter parameter's name: `_set` is `in`; `_gte`, `_gt`, `_lt`, `_lte` are those comparisons. */
