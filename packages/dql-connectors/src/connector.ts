@@ -1,4 +1,4 @@
-import type { QueryBatch, QueryExecutionOptions, QueryResult } from './result-types.js';
+import type { QueryBatch, QueryExecutionOptions, QueryResult, WarehouseStats } from './result-types.js';
 
 /** A named table of a file connection, read where it is: a file, a folder of files, a Delta or Iceberg table, an Excel sheet. */
 export interface LakeSourceConfig {
@@ -371,4 +371,14 @@ export interface DatabaseConnector {
   listTables?(): Promise<TableInfo[]>;
   /** DuckDB also takes `catalog.schema` for a table in an attached database. */
   listColumns?(schema?: string, table?: string): Promise<ColumnInfo[]>;
+  /**
+   * The SQL engine behind this connection as the warehouse last reported it, for a warehouse that can run more
+   * than one (Athena: `duckdb` or `trino`); undefined before the first statement and for other warehouses.
+   */
+  readonly sqlEngine?: string;
+  /**
+   * Read a finished statement's figures again, by its `queryId`: some arrive after the result (Athena's DPU
+   * count). Undefined when the warehouse no longer knows the statement.
+   */
+  warehouseStats?(queryId: string): Promise<WarehouseStats | undefined>;
 }

@@ -25,6 +25,7 @@
  * - reach git: it is a cache (`.dql/cache/value-profile.json`), rebuilt at
  *   every schema sync and ignored when it describes another catalog.
  */
+import { connectionSqlFlavor } from './sql-flavor.js';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { getDialect, type WarehouseCatalogSnapshotV1 } from '@zlens/core';
@@ -188,7 +189,7 @@ export async function profileWarehouseValues(input: {
 }): Promise<ValueProfileV1> {
   const now = input.now ?? Date.now;
   const deadline = now() + (input.budgetMs ?? 120_000);
-  const dialect = getDialect(input.connection.driver);
+  const dialect = getDialect(connectionSqlFlavor(input.connection));
   const quote = (name: string) => dialect.quoteIdentifier(name);
   const options = { maxRows: 5, maxBytes: 1024 * 1024, deadlineMs: 10_000 };
   const relations: ValueProfileV1['relations'] = {};

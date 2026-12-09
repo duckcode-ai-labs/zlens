@@ -30,6 +30,8 @@ class GetQueryExecutionCommand extends Command {}
 class GetQueryResultsCommand extends Command {}
 class StopQueryExecutionCommand extends Command {}
 let polls = 0;
+// What the stand-in workgroup reports: its engine, the statement's figures, and the result's column types.
+const state = { engine: undefined, statistics: undefined, lateDpu: undefined, info: undefined, values: undefined };
 class AthenaClient {
   constructor(config) { log.push({ client: config }); }
   async send(command) {
@@ -42,9 +44,19 @@ class AthenaClient {
     if (command.name === 'GetQueryExecutionCommand') {
       if (command.input.QueryExecutionId === 'slow') return { QueryExecution: { Status: { State: 'RUNNING' }, StatementType: 'DML' } };
       polls += 1;
-      return { QueryExecution: { Status: { State: polls < 2 ? 'RUNNING' : 'SUCCEEDED' }, StatementType: 'DML' } };
+      const done = polls >= 2;
+      const statistics = state.statistics ? { ...state.statistics, ...(polls > 2 && state.lateDpu ? { DpuCount: state.lateDpu } : {}) } : undefined;
+      return { QueryExecution: {
+        Status: { State: done ? 'SUCCEEDED' : 'RUNNING' },
+        StatementType: 'DML',
+        ...(state.engine ? { EngineVersion: { SelectedEngineVersion: state.engine, EffectiveEngineVersion: state.engine } } : {}),
+        ...(statistics ? { Statistics: statistics } : {}),
+      } };
     }
     if (command.name === 'GetQueryResultsCommand') {
+      if (state.info) {
+        return { ResultSet: { ResultSetMetadata: { ColumnInfo: state.info }, Rows: [{ Data: state.info.map((c) => ({ VarCharValue: c.Name })) }, { Data: state.values.map((v) => ({ VarCharValue: v })) }] } };
+      }
       const info = [{ Name: 'id', Type: 'bigint' }, { Name: 'amount', Type: 'decimal' }, { Name: 'day', Type: 'date' }, { Name: 'paid', Type: 'boolean' }];
       const row = (n) => ({ Data: [{ VarCharValue: String(n) }, { VarCharValue: (n * 1.5).toFixed(2) }, { VarCharValue: '2024-01-31' }, { VarCharValue: n % 2 ? 'true' : 'false' }] });
       if (!command.input.NextToken) {
@@ -55,12 +67,13 @@ class AthenaClient {
     return {};
   }
 }
-module.exports = { AthenaClient, StartQueryExecutionCommand, GetQueryExecutionCommand, GetQueryResultsCommand, StopQueryExecutionCommand, log };
+module.exports = { AthenaClient, StartQueryExecutionCommand, GetQueryExecutionCommand, GetQueryResultsCommand, StopQueryExecutionCommand, log, state };
 `;
 
 describe('Athena connector (stub SDK)', () => {
   const root = stubModule('@aws-sdk/client-athena', ATHENA_STUB);
-  const stub = () => require(join(root, 'node_modules', '@aws-sdk', 'client-athena', 'index.js')) as { log: Array<Record<string, any>> };
+  const stub = () => require(join(root, 'node_modules', '@aws-sdk', 'client-athena', 'index.js')) as { log: Array<Record<string, any>>; state: Record<string, any> };
+  const resetState = () => Object.assign(stub().state, { engine: undefined, statistics: undefined, lateDpu: undefined, info: undefined, values: undefined });
 
   it('signs in with a named profile, skips the header row and restores types', async () => {
     const connector = new AthenaConnector();
@@ -94,6 +107,93 @@ describe('Athena connector (stub SDK)', () => {
     await connector.connect({ driver: 'athena', region: 'us-east-1', moduleSearchPaths: [root] });
     await expect(connector.execute('SELECT slow', undefined, { deadlineMs: 300 })).rejects.toThrow(/deadline/);
     expect(stub().log.some((entry) => entry.command === 'StopQueryExecutionCommand' && entry.input.QueryExecutionId === 'slow')).toBe(true);
+  });
+
+  it('reads the engine the workgroup ran each statement on, with no extra statement, and follows a switch', async () => {
+    resetState();
+    stub().state.engine = 'Athena engine version 3';
+    const connector = new AthenaConnector();
+    const before = stub().log.filter((entry) => entry.command === 'StartQueryExecutionCommand').length;
+    await connector.connect({ driver: 'athena', region: 'us-east-1', workgroup: 'example-wg', moduleSearchPaths: [root] });
+    // connect() runs its own SELECT 1 and nothing more.
+    expect(stub().log.filter((entry) => entry.command === 'StartQueryExecutionCommand').length - before).toBe(1);
+    expect(connector.sqlEngine).toBe('trino');
+    stub().state.engine = 'DuckDB';
+    const result = await connector.execute('SELECT 1 AS one');
+    expect(connector.sqlEngine).toBe('duckdb');
+    expect(result.warehouseStats?.engine).toBe('duckdb');
+    stub().state.engine = 'Athena engine version 3';
+    expect((await connector.execute('SELECT 1 AS one')).warehouseStats?.engine).toBe('trino');
+    expect(connector.sqlEngine).toBe('trino');
+    resetState();
+  });
+
+  it('reads DuckDB-engine column types: wide and unsigned whole numbers, lists, structs, maps and intervals', async () => {
+    resetState();
+    stub().state.engine = 'DuckDB';
+    stub().state.info = [
+      { Name: 'total', Type: 'HUGEINT' },
+      { Name: 'huge', Type: 'HUGEINT' },
+      { Name: 'n', Type: 'UBIGINT' },
+      { Name: 'small', Type: 'UTINYINT' },
+      { Name: 'price', Type: 'DECIMAL(18,2)' },
+      { Name: 'ids', Type: 'INTEGER[]' },
+      { Name: 'point', Type: 'STRUCT(x INTEGER, y INTEGER)' },
+      { Name: 'tags', Type: 'MAP(VARCHAR, INTEGER)' },
+      { Name: 'gap', Type: 'INTERVAL' },
+      { Name: 'at', Type: 'TIMESTAMP WITH TIME ZONE' },
+      { Name: 'name', Type: 'VARCHAR' },
+      { Name: 'v3_list', Type: 'array(integer)' },
+    ];
+    stub().state.values = ['12345678', '170141183460469231731687303715884105727', '42', '7', '12.50', '[1, 2]', "{'x': 1, 'y': 2}", '{a=1}', '1 day', '2026-12-01 10:00:00+00', 'north', '[1, 2]'];
+    const connector = new AthenaConnector();
+    await connector.connect({ driver: 'athena', region: 'us-east-1', moduleSearchPaths: [root] });
+    const result = await connector.execute('SELECT * FROM t');
+    expect(result.columns.map((column) => [column.name, column.type])).toEqual([
+      ['total', 'number'], ['huge', 'number'], ['n', 'number'], ['small', 'number'], ['price', 'number'],
+      ['ids', 'unknown'], ['point', 'unknown'], ['tags', 'unknown'], ['gap', 'unknown'],
+      ['at', 'datetime'], ['name', 'string'], ['v3_list', 'unknown'],
+    ]);
+    expect(result.rows[0]).toEqual({
+      total: 12345678,
+      // Past 2^53 a whole number stays as text rather than lose digits.
+      huge: '170141183460469231731687303715884105727',
+      n: 42,
+      small: 7,
+      price: 12.5,
+      ids: '[1, 2]',
+      point: "{'x': 1, 'y': 2}",
+      tags: '{a=1}',
+      gap: '1 day',
+      at: '2026-12-01 10:00:00+00',
+      name: 'north',
+      v3_list: '[1, 2]',
+    });
+    resetState();
+  });
+
+  it('reports what Athena says a statement used, and reads the late DPU count again', async () => {
+    resetState();
+    stub().state.engine = 'DuckDB';
+    stub().state.statistics = { DataScannedInBytes: 2048, EngineExecutionTimeInMillis: 7100, QueryQueueTimeInMillis: 120, TotalExecutionTimeInMillis: 7300 };
+    stub().state.lateDpu = 60;
+    const connector = new AthenaConnector();
+    await connector.connect({ driver: 'athena', region: 'us-east-1', moduleSearchPaths: [root] });
+    const result = await connector.execute('SELECT 1 AS one');
+    // The DPU count is not there yet when the statement succeeds; the answer does not wait for it.
+    expect(result.warehouseStats).toEqual({ engine: 'duckdb', scannedBytes: 2048, engineMs: 7100, queueMs: 120 });
+    const later = await connector.warehouseStats(result.queryId!);
+    expect(later).toEqual({ engine: 'duckdb', scannedBytes: 2048, engineMs: 7100, queueMs: 120, dpuCount: 60 });
+    resetState();
+  });
+
+  it('reports no engine when Athena does not say one', async () => {
+    resetState();
+    const connector = new AthenaConnector();
+    await connector.connect({ driver: 'athena', region: 'us-east-1', moduleSearchPaths: [root] });
+    const result = await connector.execute('SELECT 1 AS one');
+    expect(connector.sqlEngine).toBeUndefined();
+    expect(result.warehouseStats).toBeUndefined();
   });
 
   it('refuses an access-key sign-in with no secret', async () => {

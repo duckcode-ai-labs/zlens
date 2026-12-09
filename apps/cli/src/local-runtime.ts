@@ -1,3 +1,4 @@
+import { connectionSqlFlavor } from './sql-flavor.js';
 import type { WarehouseCatalogSnapshotV1, DatasetCacheDeliveryReceiptV1, DatasetTileProvenanceV1, ProviderDispatchPhaseV1, ProviderEgressPurpose, SemanticAggregationCompilerReceiptV1, SemanticDisplayFormat, SemanticTileConversionProvenanceV1 } from '@zlens/core';
 import {
   terminalTitle,
@@ -1056,7 +1057,7 @@ import { answerFactsFromRun, answerSql, answerValuesFromRun } from './host/answe
 const HOST_ICONS = new Set(['inbox', 'requests', 'review', 'work', 'health', 'admin', 'people', 'git', 'link']);
 import { VIEWER_LINK_REFUSED, isViewerToken, mintViewerToken, readViewerToken, viewerDecision, viewerLinkBlockedReason, viewerPrincipal } from './host/viewer-links.js';
 import { boundAgentSchemaColumns, mergeAgentSchemaCompleteness } from './ask-schema-context.js';
-import { readEnv } from '@zlens/core';
+import { readEnv, sqlFlavorForModel } from '@zlens/core';
 import { useProjectDataFolder } from './project-data-folder.js';
 
 export const APP_SOURCE_REUSABLE_TAG = 'app-source';
@@ -8297,7 +8298,7 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
       return [...candidates].some((reference) => policy.searchSafeColumns.has(normalizeAgentSafeColumnReference(reference)));
     },
     probeLiteral: async (relation, column, value, connection) => {
-      const dialect = getDialect(connection.driver);
+      const dialect = getDialect(connectionSqlFlavor(connection));
       const quotedRelation = parsePhysicalIdentifier(relation).map((part) => part.quoted ? `"${part.value.replace(/"/g, '""')}"` : dialect.quoteIdentifier(part.value)).join('.');
       const quotedColumn = dialect.quoteIdentifier(column);
       // The value is a bound parameter, never part of the statement's text.
@@ -8328,7 +8329,7 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
     // The keys behind a label, under the same allowlist and the same bounded
     // equality shape: which members a singular name actually denotes.
     probeLabelKeys: async (relation, keyColumn, labelColumn, value, connection) => {
-      const dialect = getDialect(connection.driver);
+      const dialect = getDialect(connectionSqlFlavor(connection));
       const quotedRelation = parsePhysicalIdentifier(relation).map((part) => part.quoted ? `"${part.value.replace(/"/g, '""')}"` : dialect.quoteIdentifier(part.value)).join('.');
       const quotedKey = dialect.quoteIdentifier(keyColumn);
       const quotedLabel = dialect.quoteIdentifier(labelColumn);
@@ -9381,7 +9382,7 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
     const evidence = await validateRelationshipOnWarehouse(
       { ...spec, keyTypes: catalogKeyTypes(manifest, spec, undefined, projectRoot) },
       (sql) => executor.executeQuery(sql, [], {}, connection),
-      (identifier) => getDialect(connection.driver).quoteIdentifier(identifier),
+      (identifier) => getDialect(connectionSqlFlavor(connection)).quoteIdentifier(identifier),
       new Date(),
       connection.driver,
     );
@@ -11183,7 +11184,7 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
 
     if (metadata.askV2Closure) {
       const closureValidation = validateAuthorizedSqlReferences(executableSql, metadata.askV2Closure.contextPack, {
-        ...(activeConnection.driver ? { dialect: activeConnection.driver } : {}),
+        ...(activeConnection.driver ? { dialect: connectionSqlFlavor(activeConnection) } : {}),
         runtimeSchema: metadata.qualifiedSchemaContext,
         // The plan is frozen and host-authorized by the time it reaches here.
         // Re-asking "should we have clarified first?" can only refuse a query
@@ -12355,7 +12356,8 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
       );
       const repairPayload = {
         question: input.question,
-        driver: input.targetConnection.driver,
+        // The engine the repair writes for, in words for the model (AW2).
+        driver: sqlFlavorForModel(connectionSqlFlavor(input.targetConnection)),
         failure: firstFailure.redactedMessage,
         sql: sourceSql,
         parameters: input.sqlParams ? markProviderMetadataArray(input.sqlParams.map((parameter) => ({
@@ -12561,7 +12563,8 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
           role: 'user',
           content: JSON.stringify({
             question: input.question,
-            driver: input.targetConnection.driver,
+            // The engine the repair writes for, in words for the model (AW2).
+            driver: sqlFlavorForModel(connectionSqlFlavor(input.targetConnection)),
             failure: input.failure.slice(0, 2_000),
             dql: input.source.slice(0, 40_000),
             parameters: input.parameters ?? {},
@@ -14925,7 +14928,7 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
           { id: relationship.id, domain: relationship.ownerDomain ?? '', from: relationship.from, to: relationship.to, keys: relationship.keys, cardinality: relationship.cardinality, fanout: relationship.fanout },
           manifest,
           (sql) => executor.executeQuery(sql, [], {}, connection),
-          (identifier) => getDialect(connection.driver).quoteIdentifier(identifier),
+          (identifier) => getDialect(connectionSqlFlavor(connection)).quoteIdentifier(identifier),
           projectRoot,
           connection.driver,
         );
@@ -15440,7 +15443,7 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
           snapshotFingerprint: latestSnapshot.snapshotId,
           targetFingerprint: latestTarget.identityFingerprint,
           personaPolicyFingerprint: latestPersona,
-          dialect: latestConnection.driver,
+          dialect: connectionSqlFlavor(latestConnection),
           adapterFingerprint: `dataset_tile_to_review_block:${blockSourceRevision}`,
           compilerFingerprint: fingerprintDashboardRuntimeState({ datasetSql: execution.sql, candidateSql }),
           rowBoundFingerprint: 'unbounded_complete_result_v1',
@@ -15695,7 +15698,7 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
         snapshotFingerprint: latestSnapshot.snapshotId,
         targetFingerprint: latestTarget.identityFingerprint,
         personaPolicyFingerprint: latestPersona,
-        dialect: latestConnection.driver,
+        dialect: connectionSqlFlavor(latestConnection),
         adapterFingerprint: 'legacy_semantic_to_dataset_native_v1',
         compilerFingerprint: sourceFingerprint,
         rowBoundFingerprint: String(legacySemantic.limit ?? 'scalar_complete'),
@@ -18194,7 +18197,7 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
           body.relationship,
           manifest,
           (sql) => executor.executeQuery(sql, [], {}, activeConnection),
-          (identifier) => getDialect(activeConnection.driver).quoteIdentifier(identifier),
+          (identifier) => getDialect(connectionSqlFlavor(activeConnection)).quoteIdentifier(identifier),
           projectRoot,
           activeConnection.driver,
         );
@@ -18226,7 +18229,7 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
         const profile = await profileRelationshipOnWarehouse(
           { ...spec, keyTypes: catalogKeyTypes(snapshot.manifest, spec, undefined, projectRoot) },
           (sql) => executor.executeQuery(sql, [], {}, activeConnection),
-          (identifier) => getDialect(activeConnection.driver).quoteIdentifier(identifier),
+          (identifier) => getDialect(connectionSqlFlavor(activeConnection)).quoteIdentifier(identifier),
           new Date(),
           activeConnection.driver,
         );
@@ -18686,7 +18689,7 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
         ...(run?.askAgentRuntimeMode ? { runtimeMode: run.askAgentRuntimeMode } : {}),
       };
       // RFC 0010: a reviewer reading someone else's trace gets it rebuilt from an allowlist: how it was answered, no value.
-      res.end(serializeJSON(ownsRun ? detail : traceDetailForReviewer(detail, { secret: traceReviewSecret(), dialect: connection?.driver, run, catalog: askPipelineHost.catalogNames(await executionScopeFor(executor, connection ?? undefined)) })));
+      res.end(serializeJSON(ownsRun ? detail : traceDetailForReviewer(detail, { secret: traceReviewSecret(), dialect: connectionSqlFlavor(connection), run, catalog: askPipelineHost.catalogNames(await executionScopeFor(executor, connection ?? undefined)) })));
       return;
     }
 
@@ -18781,7 +18784,7 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
         ...(run?.askAgentRuntimeMode ? { runtimeMode: run.askAgentRuntimeMode } : {}),
       };
       // RFC 0010: a reviewer reading someone else's trace gets it rebuilt from an allowlist: how it was answered, no value.
-      res.end(serializeJSON(ownsRun ? detail : traceDetailForReviewer(detail, { secret: traceReviewSecret(), dialect: connection?.driver, run, catalog: askPipelineHost.catalogNames(await executionScopeFor(executor, connection ?? undefined)) })));
+      res.end(serializeJSON(ownsRun ? detail : traceDetailForReviewer(detail, { secret: traceReviewSecret(), dialect: connectionSqlFlavor(connection), run, catalog: askPipelineHost.catalogNames(await executionScopeFor(executor, connection ?? undefined)) })));
       return;
     }
 
@@ -23661,7 +23664,7 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
         const blockName = (typeof body.name === 'string' ? body.name : '').replace(/["\\\n\r]/g, '').trim().slice(0, 80) || proposal.name;
         const domain = (typeof body.domain === 'string' ? body.domain : '').trim().toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '') || 'general';
         const owner = hostActor() ?? resolveLocalOwner(projectRoot) ?? 'local';
-        const dialect = getDialect(active.driver);
+        const dialect = getDialect(connectionSqlFlavor(active));
         const source = renderTableDatasetBlock({ proposal, blockName, domain, owner, columnSql: (name) => dialect.quoteIdentifier(name) });
         const created = createBlockArtifacts(projectRoot, {
           name: blockName,
@@ -26090,7 +26093,7 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
                           crossFilters: datasetCrossFilters,
                           hierarchy: requestedHierarchyDrill?.steps ?? [],
                         })}`,
-                        dialect: datasetTargetConnection.driver,
+                        dialect: connectionSqlFlavor(datasetTargetConnection),
                         adapterFingerprint: 'dataset_block_runtime_v1',
                         // A joined tile's result also depends on the joins it read.
                         compilerFingerprint: tileJoins.length
@@ -26780,7 +26783,7 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
                 sql: blockBaseSql,
                 declaredDimensions: block.dimensions ?? [],
                 filters: viewerFilters,
-                dialect: blockTargetConnection.driver,
+                dialect: connectionSqlFlavor(blockTargetConnection),
               })
               : [];
             blockFilterApplication = applyDashboardFiltersToBlockExecution({
@@ -33554,7 +33557,7 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
             if (isFile && hostedRequest()) throw new Error('not a table');
             const safePath = tablePath.replace(/'/g, "''");
             if (!activeConnection) throw new Error('No active connection');
-            const dialect = getDialect(activeConnection.driver);
+            const dialect = getDialect(connectionSqlFlavor(activeConnection));
             const qualifiedIdentifier = relationParts.map((part) => dialect.quoteIdentifier(part)).join('.');
             const sql = isFile
               ? `DESCRIBE SELECT * FROM read_csv_auto('${safePath}') LIMIT 0`
@@ -41759,15 +41762,15 @@ async function checkDraftOnWarehouse(
   const bounded = boundedReads({
     run: counted,
     snapshot,
-    ...(setup ? { warehouseSample: { dialect: connection.driver, rowBudget: setup.rowBudget } } : {}),
+    ...(setup ? { warehouseSample: { dialect: connectionSqlFlavor(connection), rowBudget: setup.rowBudget } } : {}),
   });
   const run = bounded.run;
-  const quote = (identifier: string) => getDialect(connection.driver).quoteIdentifier(identifier);
+  const quote = (identifier: string) => getDialect(connectionSqlFlavor(connection)).quoteIdentifier(identifier);
   const allViews = options.readViews === true || /^(duckdb|sqlite|motherduck)$/i.test(connection.driver);
   // A view that joins or aggregates is read on a cloud warehouse too when the tables under it are small.
   const readable = (relation: Parameters<typeof cheapToRead>[0]) => allViews || cheapToRead(relation) || viewOverSmallTables(relation, snapshot.relations);
   const validated = await validateWarehouseDiscovery(report, snapshot, run, quote, {
-    dialect: connection.driver,
+    dialect: connectionSqlFlavor(connection),
     readable,
     ...(setup ? { smallFirst: true, ...(setup.onProgress ? { onProgress: setup.onProgress } : {}) } : {}),
   });
@@ -41778,7 +41781,7 @@ async function checkDraftOnWarehouse(
   } catch { /* an unreadable dbt manifest adds no evidence */ }
   const picked = await draftTablePicks(validated, snapshot, run, quote, { ...(dbt ? { dbt } : {}), readViews: readable });
   // Joins on the picks' row identities: several columns, roles, periods, itself.
-  const joined = await draftIdentityJoins(picked, snapshot, run, quote, { dialect: connection.driver, readable });
+  const joined = await draftIdentityJoins(picked, snapshot, run, quote, { dialect: connectionSqlFlavor(connection), readable });
   // Names, descriptions and concepts, and rules measured on the picks.
   const existing = {
     rules: new Set(Object.keys(options.manifest?.modeling?.rules ?? {})),
@@ -42109,7 +42112,7 @@ export async function validateProjectRelationships(projectRoot: string, options:
   const connectionId = options.connection ?? (snapshotConnection || warehouseCatalogConnectionId(cfg));
   const connection = projectConnectionById(projectRoot, cfg, connectionId);
   if (!connection) throw Object.assign(new Error(`No connection "${connectionId}" in dql.config.json.`), { code: 'CONNECTION_NOT_FOUND' });
-  const quote = (identifier: string) => getDialect(connection.driver).quoteIdentifier(identifier);
+  const quote = (identifier: string) => getDialect(connectionSqlFlavor(connection)).quoteIdentifier(identifier);
   const execute = (sql: string) => options.executor.executeQuery(sql, [], {}, connection);
   const results: RelationshipValidationRun[] = [];
   const changes: ModelingAuthoringChange[] = [];
@@ -43725,7 +43728,7 @@ export function clampAnalyticalRowBound(rowLimit: number, ceiling = 10_000): num
  */
 const TRAILING_LIMIT_DIALECTS = new Set([
   'duckdb', 'file', 'postgres', 'postgresql', 'redshift', 'snowflake', 'bigquery',
-  'databricks', 'trino', 'presto', 'clickhouse', 'mysql', 'mariadb', 'sqlite', 'athena',
+  'databricks', 'trino', 'presto', 'clickhouse', 'mysql', 'mariadb', 'sqlite', 'athena', 'athena_duckdb',
 ]);
 
 /** Whether this resolved target can enforce a safe trailing row bound in SQL. */
@@ -57709,7 +57712,7 @@ function quoteAgentRelation(relation: string, connection: ConnectionConfig): str
 }
 
 function quoteAgentIdentifier(identifier: string, connection: ConnectionConfig): string {
-  return getDialect(connection.driver).quoteIdentifier(identifier);
+  return getDialect(connectionSqlFlavor(connection)).quoteIdentifier(identifier);
 }
 
 /**

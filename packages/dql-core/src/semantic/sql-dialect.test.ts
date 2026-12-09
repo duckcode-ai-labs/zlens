@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { describeDialectForPrompt, getDialect, listDialectDrivers, orderDirectionSql, sortsNullsFirstDescending, withNullsLastWhenDescending } from './sql-dialect.js';
+import { describeDialectForPrompt, getDialect, listDialectDrivers, sqlFlavor, sqlFlavorForModel, orderDirectionSql, sortsNullsFirstDescending, withNullsLastWhenDescending } from './sql-dialect.js';
 
 describe('describeDialectForPrompt (W1.5)', () => {
   it('describes DuckDB conventions (LIMIT at end, ILIKE, double-quote)', () => {
@@ -83,5 +83,30 @@ describe('NULLs in a descending order (Snowflake, live 2026-11-07)', () => {
     expect(withNullsLastWhenDescending("SELECT 'a''b' AS s, (SELECT max(x) FROM u) m FROM t ORDER BY m DESC", 'postgresql')).toBe("SELECT 'a''b' AS s, (SELECT max(x) FROM u) m FROM t ORDER BY m DESC NULLS LAST");
     expect(withNullsLastWhenDescending('SELECT a FROM t ORDER BY a DESC', 'duckdb')).toBe('SELECT a FROM t ORDER BY a DESC');
     expect(withNullsLastWhenDescending('SELECT a FROM t ORDER BY a DESC', 'bigquery')).toBe('SELECT a FROM t ORDER BY a DESC');
+  });
+});
+
+describe('Athena on the DuckDB engine (AW2)', () => {
+  it('takes DuckDB SQL only when Athena reported the DuckDB engine', () => {
+    expect(sqlFlavor('athena', 'duckdb')).toBe('athena_duckdb');
+    expect(sqlFlavor('athena', 'trino')).toBe('athena');
+    expect(sqlFlavor('athena')).toBe('athena');
+    expect(sqlFlavor('duckdb', 'duckdb')).toBe('duckdb');
+    expect(sqlFlavor('snowflake', 'duckdb')).toBe('snowflake');
+    expect(sqlFlavor(undefined, 'duckdb')).toBeUndefined();
+    expect(getDialect('athena_duckdb').name).toBe('duckdb');
+    expect(getDialect('athena').name).toBe('trino');
+    expect(getDialect('athena_duckdb').ilike('a', "'x'")).toBe("a ILIKE 'x'");
+  });
+
+  it('tells the model it writes DuckDB SQL that Athena runs, and how division differs', () => {
+    const prompt = describeDialectForPrompt('athena_duckdb');
+    expect(prompt).toContain('Amazon Athena (DuckDB engine) (duckdb)');
+    expect(prompt).toMatch(/no SET, ATTACH, INSTALL, LOAD or COPY/);
+    expect(prompt).toMatch(/5 \/ 2 = 2\.5/);
+    expect(describeDialectForPrompt('athena')).not.toMatch(/DuckDB engine|2\.5/);
+    expect(sqlFlavorForModel('athena_duckdb')).toMatch(/^Amazon Athena's DuckDB engine \(DuckDB SQL/);
+    expect(sqlFlavorForModel('athena')).toBe('athena');
+    expect(sqlFlavorForModel(undefined)).toBeUndefined();
   });
 });

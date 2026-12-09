@@ -124,6 +124,8 @@ const LEXICONS: Record<string, Lexicon> = {
   // engine, which the connection does not declare: DuckDB's E'' and $$ / $tag$ strings are read both ways too, so
   // a statement the two engines would split differently is refused (on engine v3 those forms do not parse).
   athena: { ...BASE, backtick: 'either', escapeStrings: 'either', dollar: 'either' },
+  // An Athena workgroup last seen on the DuckDB engine: read as Athena reads it (both ways), since it can switch back.
+  athena_duckdb: { ...BASE, backtick: 'either', escapeStrings: 'either', dollar: 'either' },
 };
 
 /** Whether ZLens knows how this engine reads a statement. */

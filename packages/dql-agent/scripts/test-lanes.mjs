@@ -319,10 +319,11 @@ const EXPECTED_TEST_FILES = 233;
 // 3307 with a certified query fixed to the question's period, and a named one that cannot be prepared (certified-fixed-period.test.ts +4, B26).
 // 3310 with a period's bounds saved under names that keep their comparison, no name that carries a comparison its filter lacks,
 // and a column's edge underscores trimmed from its name (compose.test.ts +3, B26).
-const EXPECTED_TESTS = 3310;
+// 3311 with Athena names read case-insensitively on its DuckDB engine too (metadata/sql-context-validation.test.ts +1, AW2).
+const EXPECTED_TESTS = 3311;
 // The heavy lane's share of EXPECTED_TESTS (catalog.test.ts 77 + project-state.test.ts 4), pinned so
 // a lane run on its own (CI runs the two lanes as separate steps) is audited as exactly as both together.
-// The ordinary lane's share is the difference: 3123.
+// The ordinary lane's share is the difference: 3230.
 const EXPECTED_HEAVY_TESTS = 81;
 
 const LANES = ['all', 'ordinary', 'heavy'];

@@ -2,6 +2,7 @@ import { existsSync, realpathSync } from 'node:fs';
 import { dirname, isAbsolute, resolve, sep } from 'node:path';
 import type { ConnectionConfig } from '@zlens/connectors';
 import { lexStatement, type SqlToken } from './sql-lexicon.js';
+import { ATHENA_DUCKDB_FLAVOR } from '@zlens/core';
 
 /**
  * THE ENGINE REACHES THE DATABASE ONLY (RFC 0010, with a host). When DQL
@@ -369,6 +370,11 @@ export interface HostedStatementOptions {
  * for the person; nothing from the statement is repeated.
  */
 export function hostedStatementRefusal(sql: string, driver: string, allowedDirectories: readonly string[] = [], options: HostedStatementOptions = {}): string | null {
+  // An Athena workgroup last seen on Athena's DuckDB engine (`athena_duckdb`, see `connectionSqlFlavor`): the
+  // statement must pass as DuckDB reads it and as Athena reads it, since the workgroup can be switched back.
+  if (driver === ATHENA_DUCKDB_FLAVOR) {
+    return hostedStatementRefusal(sql, 'duckdb', allowedDirectories, options) ?? hostedStatementRefusal(sql, 'athena', allowedDirectories, options);
+  }
   if (/\bU&["']/i.test(sql)) return HOSTED_STATEMENT_REFUSED;
   let tokens: SqlToken[];
   try {

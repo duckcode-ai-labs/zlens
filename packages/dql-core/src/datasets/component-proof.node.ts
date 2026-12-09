@@ -558,7 +558,7 @@ function parserDialect(driver: string): string {
   // fails the AST allowlist. Map the supported App connector families so a
   // direct SUM mapping can stay usable without pretending it has DuckDB's
   // COUNT(DISTINCT) read-scope capability.
-  if (['duckdb', 'file', 'postgresql', 'postgres', 'redshift', 'databricks', 'trino', 'athena', 'clickhouse', 'mssql', 'fabric'].includes(normalized)) return 'postgresql';
+  if (['duckdb', 'file', 'postgresql', 'postgres', 'redshift', 'databricks', 'trino', 'athena', 'athena_duckdb', 'clickhouse', 'mssql', 'fabric'].includes(normalized)) return 'postgresql';
   if (normalized === 'mysql') return 'mysql';
   if (normalized === 'sqlite') return 'sqlite';
   if (normalized === 'snowflake') return 'snowflake';

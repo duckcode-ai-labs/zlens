@@ -41,6 +41,26 @@ export interface QueryBatch {
   truncated?: boolean;
 }
 
+/**
+ * What the warehouse says a statement used, where it says so (Athena). Every field is optional: a driver fills in
+ * what its warehouse reports.
+ */
+export interface WarehouseStats {
+  /**
+   * The SQL engine that ran the statement, for a connection whose warehouse can run more than one: Athena's
+   * `duckdb` or `trino` (engine version 3), read from the warehouse's own answer for this statement.
+   */
+  engine?: string;
+  /** Bytes the warehouse scanned. */
+  scannedBytes?: number;
+  /** Time the engine spent running the statement, in milliseconds. */
+  engineMs?: number;
+  /** Time the statement waited in the warehouse's queue, in milliseconds. */
+  queueMs?: number;
+  /** Data processing units used (Athena's DuckDB engine). Athena reports it a few seconds after the result. */
+  dpuCount?: number;
+}
+
 export interface QueryResult {
   columns: ColumnMeta[];
   rows: Row[];
@@ -50,7 +70,10 @@ export interface QueryResult {
   sqlState?: string;
   vendorCode?: string;
   truncated?: boolean;
+  /** Bytes of the result as received (not what the warehouse scanned: see `warehouseStats`). */
   bytesRead?: number;
+  /** What the warehouse says the statement used, where the driver can read it. */
+  warehouseStats?: WarehouseStats;
 }
 
 /**

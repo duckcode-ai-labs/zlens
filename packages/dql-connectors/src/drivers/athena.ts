@@ -1,5 +1,5 @@
 import type { DatabaseConnector, ConnectionConfig, TableInfo, ColumnInfo } from '../connector.js';
-import type { QueryExecutionOptions, QueryResult, ColumnMeta, ColumnType, Row } from '../result-types.js';
+import type { QueryExecutionOptions, QueryResult, ColumnMeta, ColumnType, Row, WarehouseStats } from '../result-types.js';
 import { boundedResult, inlineParameters, loadDependency, redactSecrets, withDeadline } from './shared.js';
 
 /** The part of `@aws-sdk/client-athena` this connector uses; the package is loaded at connect time. */
@@ -16,6 +16,45 @@ interface AthenaModule {
 const PAGE_SIZE = 1000;
 
 /**
+ * The SQL engine an Athena workgroup ran a statement on. A workgroup runs engine version 3 (Trino) or, since
+ * December 2026 (preview), DuckDB; the connection does not say which, and a workgroup can be switched at any time,
+ * so the engine is read from Athena's own answer for every statement (`EngineVersion.EffectiveEngineVersion`).
+ */
+export type AthenaEngine = 'duckdb' | 'trino';
+
+/** `DuckDB` is the DuckDB engine; every other version Athena names (`Athena engine version 3`) is Trino. */
+export function athenaEngineOf(effectiveEngineVersion: unknown): AthenaEngine | undefined {
+  if (typeof effectiveEngineVersion !== 'string' || !effectiveEngineVersion.trim()) return undefined;
+  return /duckdb/i.test(effectiveEngineVersion) ? 'duckdb' : 'trino';
+}
+
+interface AthenaStatistics {
+  DataScannedInBytes?: number;
+  EngineExecutionTimeInMillis?: number;
+  QueryQueueTimeInMillis?: number;
+  DpuCount?: number;
+}
+
+/** Athena's figures for one statement, as `WarehouseStats`. */
+function statsOf(execution: { EngineVersion?: { EffectiveEngineVersion?: string }; Statistics?: AthenaStatistics } | undefined): WarehouseStats {
+  const engine = athenaEngineOf(execution?.EngineVersion?.EffectiveEngineVersion);
+  const statistics = execution?.Statistics ?? {};
+  const count = (value: unknown) => (typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : undefined);
+  const stats: WarehouseStats = {};
+  if (engine) stats.engine = engine;
+  const scanned = count(statistics.DataScannedInBytes);
+  if (scanned !== undefined) stats.scannedBytes = scanned;
+  const engineMs = count(statistics.EngineExecutionTimeInMillis);
+  if (engineMs !== undefined) stats.engineMs = engineMs;
+  const queueMs = count(statistics.QueryQueueTimeInMillis);
+  if (queueMs !== undefined) stats.queueMs = queueMs;
+  // Athena reports DPUs for the DuckDB engine (and capacity reservations), a few seconds after the statement ends.
+  const dpus = count(statistics.DpuCount);
+  if (dpus !== undefined && dpus > 0) stats.dpuCount = dpus;
+  return stats;
+}
+
+/**
  * Amazon Athena. Credentials come from the AWS default chain (environment,
  * SSO, instance role), a named profile, or an access key pair.
  */
@@ -28,6 +67,8 @@ export class AthenaConnector implements DatabaseConnector {
   private outputLocation?: string;
   private workgroup?: string;
   private config: ConnectionConfig | null = null;
+  /** The engine the workgroup ran the last statement on; set by `connect()` (its `SELECT 1`) and every statement after. */
+  sqlEngine?: AthenaEngine;
 
   async connect(config: ConnectionConfig): Promise<void> {
     this.athena = await loadDependency<AthenaModule>('@aws-sdk/client-athena', config);
@@ -86,10 +127,14 @@ export class AthenaConnector implements DatabaseConnector {
 
         let wait = 200;
         let statementType: string | undefined;
+        let stats: WarehouseStats = {};
         while (true) {
           const status = await client.send(new athena.GetQueryExecutionCommand({ QueryExecutionId: queryExecutionId }));
           const state = status.QueryExecution?.Status?.State;
           statementType = status.QueryExecution?.StatementType;
+          stats = statsOf(status.QueryExecution);
+          // The workgroup's engine as Athena ran this statement: it can change between statements.
+          if (stats.engine) this.sqlEngine = stats.engine as AthenaEngine;
           if (state === 'SUCCEEDED') break;
           if (state === 'FAILED' || state === 'CANCELLED') {
             throw new Error(status.QueryExecution?.Status?.StateChangeReason ?? `query ${String(state).toLowerCase()}`);
@@ -110,7 +155,7 @@ export class AthenaConnector implements DatabaseConnector {
           if (columns.length === 0) {
             const info = (page.ResultSet?.ResultSetMetadata?.ColumnInfo ?? []) as AthenaColumnInfo[];
             columns = info.map((column) => ({ name: String(column.Name ?? ''), type: mapAthenaType(String(column.Type ?? '')), driverType: String(column.Type ?? '') }));
-            types = info.map((column) => String(column.Type ?? '').toLowerCase());
+            types = info.map((column) => String(column.Type ?? '').toLowerCase().trim());
           }
           const pageRows = (page.ResultSet?.Rows ?? []) as Array<{ Data?: AthenaDatum[] }>;
           // A SELECT's first result row repeats the column names.
@@ -126,10 +171,26 @@ export class AthenaConnector implements DatabaseConnector {
             break;
           }
         } while (nextToken);
-        return boundedResult(columns, rows, startedAt, options, { queryId: queryExecutionId, ...(truncated ? { truncated } : {}) });
+        return boundedResult(columns, rows, startedAt, options, {
+          queryId: queryExecutionId,
+          ...(truncated ? { truncated } : {}),
+          ...(Object.keys(stats).length ? { warehouseStats: stats } : {}),
+        });
       }, cancel);
     } catch (error) {
       throw new Error(`Athena query failed: ${redactSecrets(error instanceof Error ? error.message : String(error), this.config!)}`);
+    }
+  }
+
+  /** Athena's figures for a finished statement, read again: the DPU count arrives a few seconds after the result. */
+  async warehouseStats(queryId: string): Promise<WarehouseStats | undefined> {
+    if (!this.client || !this.athena || !queryId) return undefined;
+    try {
+      const status = await this.client.send(new this.athena.GetQueryExecutionCommand({ QueryExecutionId: queryId }));
+      if (!status?.QueryExecution) return undefined;
+      return statsOf(status.QueryExecution);
+    } catch {
+      return undefined;
     }
   }
 
@@ -180,24 +241,37 @@ export class AthenaConnector implements DatabaseConnector {
   }
 }
 
+/**
+ * Column type names as Athena reports them: engine version 3 in lower case (`bigint`, `decimal`, `varchar`), the
+ * DuckDB engine in upper case with DuckDB's own names (`HUGEINT`, `UBIGINT`, `DECIMAL(18,2)`, `INTEGER[]`,
+ * `STRUCT(...)`, `TIMESTAMP WITH TIME ZONE`). A whole name is matched, so a list, struct or map of numbers, or
+ * an `interval`, is not read as a number.
+ */
+const NUMBER_TYPE = /^(?:tinyint|smallint|integer|int|bigint|real|float|double|double precision|decimal|numeric|hugeint|uhugeint|ubigint|uinteger|usmallint|utinyint)(?:\s*\(\s*\d+\s*(?:,\s*\d+\s*)?\))?$/;
+/** Whole numbers that can pass 2^53: kept as text past the safe range. */
+const WIDE_INTEGER_TYPE = /^(?:bigint|hugeint|uhugeint|ubigint)$/;
+/** A list, array, struct, row, map or union: its value stays as Athena's text. */
+const NESTED_TYPE = /\[\d*\]$|^(?:array|row|struct|map|union|list)\b/;
+
 /** Athena returns every value as text; numbers and booleans are restored from the column type. */
 function athenaValue(value: string | undefined, type: string): unknown {
   if (value === undefined) return null;
-  if (/^(tinyint|smallint|integer|int|bigint|real|float|double|decimal)/.test(type)) {
+  if (!NESTED_TYPE.test(type) && NUMBER_TYPE.test(type)) {
     const n = Number(value);
-    return Number.isFinite(n) && (!/^bigint/.test(type) || Number.isSafeInteger(n)) ? n : value;
+    return Number.isFinite(n) && (!WIDE_INTEGER_TYPE.test(type) || Number.isSafeInteger(n)) ? n : value;
   }
   if (type === 'boolean') return value === 'true';
   return value;
 }
 
 function mapAthenaType(driverType: string): ColumnType {
-  const lower = driverType.toLowerCase();
+  const lower = driverType.toLowerCase().trim();
+  if (NESTED_TYPE.test(lower)) return 'unknown';
   if (lower === 'boolean') return 'boolean';
-  if (/^(tinyint|smallint|integer|int|bigint|real|float|double|decimal)/.test(lower)) return 'number';
+  if (NUMBER_TYPE.test(lower)) return 'number';
   if (lower === 'date') return 'date';
-  if (lower.startsWith('timestamp')) return 'datetime';
-  if (/^(varchar|char|string)/.test(lower)) return 'string';
+  if (/^timestamp(?:_(?:s|ms|ns|tz))?(?:\s*\(\s*\d+\s*\))?(?:\s+with(?:out)?\s+time\s+zone)?$/.test(lower)) return 'datetime';
+  if (/^(?:varchar|char|string|text)(?:\s*\(\s*\d+\s*\))?$/.test(lower)) return 'string';
   return 'unknown';
 }
 

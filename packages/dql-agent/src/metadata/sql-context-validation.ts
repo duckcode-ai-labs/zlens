@@ -269,8 +269,9 @@ function physicalRelationsInSql(sql: string): string[] {
  * quoting an inspected relation is that relation. Snowflake, PostgreSQL and
  * BigQuery keep quote-sensitive identities.
  */
-// `file` is DuckDB reading a folder of data files.
-const CASE_INSENSITIVE_RELATION_ENGINES = new Set(['duckdb', 'file', 'sqlite', 'mysql', 'mariadb', 'mssql', 'sqlserver', 'fabric', 'trino', 'athena']);
+// `file` is DuckDB reading a folder of data files; `athena_duckdb` is an Athena
+// workgroup on its DuckDB engine (Glue names are case-insensitive on both engines).
+const CASE_INSENSITIVE_RELATION_ENGINES = new Set(['duckdb', 'file', 'sqlite', 'mysql', 'mariadb', 'mssql', 'sqlserver', 'fabric', 'trino', 'athena', 'athena_duckdb']);
 
 /**
  * Compare an executed relation to the inspected binding using the active
