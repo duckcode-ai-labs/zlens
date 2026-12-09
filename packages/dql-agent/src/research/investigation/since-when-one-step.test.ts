@@ -7,9 +7,10 @@ import type { InvestigationRuntime } from './types.js';
 
 /**
  * B39: a since-when answer named one step twice. A step in the last tenth of what the test reads cannot be placed
- * there, so the strongest break landed on the last position the search may use, the search after it found the real
- * step, and the answer said "An earlier shift stood out around" that last position: a shift the data does not have,
- * while a real earlier step went unnamed. The answer's own test now joins the two into one step (joinAtLimit).
+ * there, so the strongest break landed on or just before the last position the search may use, the search after it
+ * found the real step, and the answer said "An earlier shift stood out around" that break: a shift the data does not
+ * have, while a real earlier step went unnamed. The answer's own test now tests the earlier break again with the later
+ * step fitted, and drops it when it no longer passes (joinAtLimit).
  */
 const sales = buildVocabularyIndex({
   metrics: [{ name: 'orders', model: 'sales_lines', label: 'Orders', aggregation: 'count_distinct' }],
@@ -91,6 +92,32 @@ async function ask(values: Map<string, number>, request: SeriesRequestV1 = { kin
 /** A level of 60 a day that drops to 31 on 2025-05-29: in the last tenth of the 400 days the test reads. */
 const lateDrop = (day: string) => (day >= '2025-05-29' ? 31 : 60);
 
+/** A seeded generator (mulberry32) and normal draws from it (Box-Muller). */
+function normals(seed: number) {
+  let state = seed >>> 0;
+  const next = () => {
+    state = (state + 0x6d2b79f5) >>> 0;
+    let t = state;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+  return () => {
+    const u = Math.max(next(), Number.EPSILON);
+    return Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * next());
+  };
+}
+/** Orders a day from 2022-05-30 to 2025-06-29 with seeded noise that grows with the level, and no weekday season. */
+function seeded(seed: number, level: (day: string) => number) {
+  const normal = normals(seed);
+  const values = new Map<string, number>();
+  for (let at = Date.parse('2022-05-30T00:00:00Z'); at < Date.parse('2025-06-30T00:00:00Z'); at += 86_400_000) {
+    const day = new Date(at).toISOString().slice(0, 10);
+    values.set(day, Math.max(0, Math.round(level(day) + Math.sqrt(level(day)) * normal())));
+  }
+  return values;
+}
+
 describe('B39: a since-when answer names a step in the last tenth of the days it reads once', () => {
   it('names a late drop once, and the real earlier step in the earlier sentence', async () => {
     // 11 a day, 60 from 2024-06-29, 31 from 2025-05-29. The last day the test may place a step is 2025-05-21, and the
@@ -112,6 +139,24 @@ describe('B39: a since-when answer names a step in the last tenth of the days it
   });
 });
 
+describe('B39: the join is a test, not a position', () => {
+  it('names a late drop once when the earlier break lands a day short of the last position its search may use', async () => {
+    // 11 a day, 60 from 2024-06-29, 31 from 2025-05-29, seeded noise. The search after the step up reads from
+    // 2024-07-05 and may place a step no later than 2025-05-25; its strongest break lands on 2025-05-24, a day short,
+    // so a join on the last position alone still said "An earlier shift stood out around 2025-05-24".
+    const { analysis } = await ask(seeded(4, (day) => (day >= '2025-05-29' ? 31 : day >= '2024-06-29' ? 60 : 11)));
+    expect(analysis.text).toBe('The level of Orders shifted down around 2025-05-29, by about 26: 3.9 times the typical noise of about 7. An earlier shift stood out around 2024-07-05.');
+  });
+
+  it('keeps a real step on the last position its search may use when a second real step follows it', async () => {
+    // 60, 45 from 2025-05-21 (the last day the test may place a step), 30 from 2025-06-12, seeded noise. Fitted
+    // with the later step, the drop on 2025-05-21 still passes the test, so both are named; a join on the last
+    // position alone dropped it.
+    const { analysis } = await ask(seeded(1, (day) => (day >= '2025-06-12' ? 30 : day >= '2025-05-21' ? 45 : 60)));
+    expect(analysis.text).toBe('The level of Orders shifted down around 2025-06-12, by about 20: 3.4 times the typical noise of about 6. An earlier shift stood out around 2025-05-21.');
+  });
+});
+
 describe('B39 pins: answers that hold the same, word for word', () => {
   it('two real steps the same way, well apart, are both named', async () => {
     const { analysis } = await ask(history('2022-05-30', (day) => (day >= '2025-02-01' ? 30 : day >= '2024-10-01' ? 45 : 60)));
@@ -126,8 +171,8 @@ describe('B39 pins: answers that hold the same, word for word', () => {
   });
 
   it('a weekly answer with a late drop', async () => {
-    // A weekly answer cannot name one step twice: the search goes on after a break only with two seasons (104 weeks)
-    // after it, and after a break on the last week it may use there is at most a tenth of the weeks read (26 of 260).
+    // A weekly answer cannot name a late drop twice: the search goes on after a break only with two seasons (104 weeks)
+    // after it, and a break near the last week it may use leaves about a tenth of the weeks read (26 of 260).
     // The same holds by month (24 needed, at most 18), by quarter (12, at most 10) and by year (12, at most 5).
     const { analysis } = await ask(history('2022-06-27', (day) => (day >= '2025-05-12' ? 42 : 60)), { kind: 'since_when' }, 'week');
     expect(analysis.text).toBe('The level of Orders shifted down around the week of 2025-03-10, by about 70: 2.4 times the typical noise of about 30.');

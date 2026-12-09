@@ -119,16 +119,57 @@ export function scanForBreak(values: readonly number[], seasonLength: number): B
   return { tested: true, best: { index: best.index, statistic: best.statistic, critical, size: best.size, noise, curve, significant } };
 }
 
+/**
+ * Whether the break at `index` in `values` still passes the shift test once a later step, at `laterIndex`, is fitted
+ * too: the same test `scanForBreak` ran on these values (how much a step at `index` removes from the residuals against
+ * the noise left, over the critical value for the degrees of freedom left; at least `shiftMinNoiseUnits` times the
+ * noise; no gentle curve that fits as well), the step still going the same way.
+ */
+export function breakHoldsWithLaterStep(values: readonly number[], seasonLength: number, index: number, laterIndex: number, size: number): boolean {
+  const n = values.length;
+  const options = { seasonLength: seasonLength > 1 ? seasonLength : 1, trend: true };
+  const later = Array.from({ length: n }, (_, t) => (t >= laterIndex ? 1 : 0));
+  const base = leastSquares([...designColumns(n, options), later], values);
+  const degreesOfFreedom = n - base.kept.length - 1;
+  if (degreesOfFreedom < 1) return false;
+  // As in scanForBreak: a step from `index` removes (sum of residuals from index)^2 / ((n - index) - |Q' s|^2).
+  let residualsAfter = 0;
+  for (let t = index; t < n; t += 1) residualsAfter += base.residuals[t]!;
+  let projected = 0;
+  for (const column of base.q) {
+    let sum = 0;
+    for (let t = index; t < n; t += 1) sum += column[t]!;
+    projected += sum * sum;
+  }
+  const ownPart = (n - index) - projected;
+  if (ownPart <= 1e-9) return false;
+  const reduction = (residualsAfter * residualsAfter) / ownPart;
+  const rss = Math.max(base.rss - reduction, 0);
+  const statistic = rss > 0 ? reduction / (rss / degreesOfFreedom) : Number.POSITIVE_INFINITY;
+  const refitted = residualsAfter / ownPart;
+  const noise = Math.sqrt(rss / degreesOfFreedom);
+  const sizeInNoise = noise > 0 ? Math.abs(refitted) / noise : Number.POSITIVE_INFINITY;
+  const curve = leastSquares([...designColumns(n, { ...options, curve: true }), later], values).rss <= rss;
+  return Math.sign(refitted) === Math.sign(size)
+    && statistic > levelShiftCritical(degreesOfFreedom)
+    && sizeInNoise >= SERIES_THRESHOLDS.shiftMinNoiseUnits
+    && !curve;
+}
+
 export type LevelShiftSearch = { tested: false; reason: string } | { tested: true; shifts: BreakScanV1[]; lastScan?: BreakScanV1 };
 
 export interface LevelShiftSearchOptions {
   /**
-   * ONE STEP ACROSS A SEARCH'S LIMIT (B35). A step in the last tenth of what a search reads cannot be placed there, so
-   * its strongest break may land on the last position the search can use, and the search after it then finds the real
-   * step. When a break sits on that last position and the next break steps the same way, they are one step: the later
-   * one is kept and the one at the limit is dropped. A break at the limit with nothing after it is kept, as before.
-   * The latest shift never changes; only which earlier one is named (and fitted for the wandering check).
-   * Off by default. On for every since-when answer (B39): its own test at every grain, and, on a long daily history,
+   * ONE STEP ACROSS A SEARCH'S LIMIT (B35, B39). A step in the last tenth of what a search reads cannot be placed
+   * there, so its strongest break may land on or just before the last position the search can use, and the search
+   * after it then finds the real step. When a break steps the same way as the one before it and lies beyond the last
+   * position the earlier search could use, the earlier break is tested again on the values its search read, with the
+   * later step fitted too (`breakHoldsWithLaterStep`): it is kept only if it still passes the same test, and otherwise
+   * the two are one step and the earlier one is dropped. Repeated while the shift before steps the same way too.
+   * A break with nothing found after it is kept, as before.
+   * It only ever drops an earlier break: the latest shift never changes; only which earlier one is named (and fitted
+   * for the wandering check). No critical value, trim or floor changes.
+   * Off by default. On for every since-when answer: its own test at every grain (B39), and, on a long daily history,
    * the weeks and the days after a step (B35). Forecast, unusual and the wandering check's own search keep it off.
    */
   joinAtLimit?: boolean;
@@ -141,10 +182,11 @@ export interface LevelShiftSearchOptions {
  */
 export function findLevelShifts(values: readonly number[], seasonLength: number, options: LevelShiftSearchOptions = {}): LevelShiftSearch {
   const shifts: BreakScanV1[] = [];
+  /** Where the search that found each shift began: it read the values from there to the end. */
+  const searchedFrom: number[] = [];
   let offset = 0;
   let segment = values;
   let lastScan: BreakScanV1 | undefined;
-  let atLimit = false;
   for (let round = 0; round < SERIES_THRESHOLDS.shiftMaxBreaks; round += 1) {
     const scan = scanForBreak(segment, seasonLength);
     if (!scan.tested) {
@@ -153,11 +195,19 @@ export function findLevelShifts(values: readonly number[], seasonLength: number,
     }
     if (round === 0) lastScan = scan.best;
     if (!scan.best?.significant) break;
-    const previous = shifts[shifts.length - 1];
-    if (options.joinAtLimit && atLimit && previous && Math.sign(previous.size) === Math.sign(scan.best.size)) shifts.pop();
-    shifts.push({ ...scan.best, index: offset + scan.best.index });
-    atLimit = scan.best.index === shiftPositions(segment.length).last;
-    offset += scan.best.index;
+    const index = offset + scan.best.index;
+    while (options.joinAtLimit && shifts.length) {
+      const previous = shifts[shifts.length - 1]!;
+      const from = searchedFrom[searchedFrom.length - 1]!;
+      if (Math.sign(previous.size) !== Math.sign(scan.best.size)) break;
+      if (index <= from + shiftPositions(values.length - from).last) break;
+      if (breakHoldsWithLaterStep(values.slice(from), seasonLength, previous.index - from, index - from, previous.size)) break;
+      shifts.pop();
+      searchedFrom.pop();
+    }
+    shifts.push({ ...scan.best, index });
+    searchedFrom.push(offset);
+    offset = index;
     segment = values.slice(offset);
     const floor = Math.max(SERIES_THRESHOLDS.minPoints, seasonLength > 1 ? SERIES_THRESHOLDS.minSeasons * seasonLength : 0);
     if (segment.length < floor) break;
