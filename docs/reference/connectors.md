@@ -484,7 +484,10 @@ statement that begins with `SET`, `RESET`, `USE`, `PREPARE`, `EXECUTE` or
 reader's call anywhere, a string literal included. The check reads each
 statement the way its engine does (its strings, quoted names and comments,
 under every setting that changes how the engine reads them) and refuses one
-it cannot read that way.
+it cannot read that way. An Athena workgroup may run Athena's DuckDB engine,
+which the connection does not declare, so on Athena a file named in `FROM`
+(`FROM 's3://…'`) is refused too, and DuckDB's `E'…'` and `$$…$$` strings are
+read both ways.
 
 With a host, a statement a person or a model writes only reads, on every
 connection: one `SELECT` (or `WITH`, `VALUES`, `TABLE`, `SHOW`, `DESCRIBE` or

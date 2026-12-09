@@ -100,6 +100,17 @@ const MUST_REFUSE: Entry[] = [
   ['postgresql', "SELECT * FROM pg_ls_dir('.')"],
   ['trino', "SELECT 1 AS a; SET SESSION x = 1"],
   ['athena', 'SELECT `a` FROM t -- `'],
+  // An Athena workgroup may run the DuckDB engine: a file named in FROM is read as a table there (a replacement
+  // scan), and DuckDB's E'' and $$ strings end where Trino's reading would not.
+  ['athena', "SELECT * FROM 's3://example-bucket/claims.parquet'"],
+  ['athena', 'SELECT * FROM "s3://example-bucket/claims.csv"'],
+  ['athena', "SELECT * FROM claims c JOIN 's3://example-bucket/other.csv' o USING (id)"],
+  ['athena', "SELECT * FROM claims, 's3://example-bucket/other.csv'"],
+  ['athena', "SELECT * FROM (SELECT * FROM 's3://example-bucket/other.csv') AS o"],
+  ['athena', "SELECT E'x\\' AS a, '' AS b FROM claims"],
+  ['athena', 'SELECT $$a string$$ AS v FROM claims'],
+  ['athena', 'SELECT $t$a string$t$ AS v FROM claims'],
+  ['athena', "SELECT * FROM read_parquet('s3://example-bucket/claims.parquet')"],
   // An engine ZLens does not know how to read.
   ['oracle', 'SELECT 1 FROM dual'],
 ];
@@ -126,6 +137,14 @@ const MUST_ALLOW: Entry[] = [
   ['databricks', "SELECT region, count(*) FROM main.claims WHERE note = 'x' GROUP BY region"],
   ['trino', "SELECT region FROM hive.default.claims WHERE note = 'it''s'"],
   ['athena', "SELECT region FROM claims WHERE note = 'x'"],
+  // Athena engine v3 questions the DuckDB-engine reading must not refuse.
+  ['athena', "SELECT \"$path\", region FROM \"awsdatacatalog\".\"sales\".\"claims\" WHERE note = 'it''s' AND regexp_like(code, '^A.*$')"],
+  ['athena', 'SELECT e.region, COUNT(*) AS n FROM awsdatacatalog.sales.claims e GROUP BY e.region'],
+  ['athena', "SELECT region FROM claims WHERE path = 'C:\\temp' AND note LIKE 'a$%'"],
+  ['athena', 'SELECT * FROM "claims$partitions"'],
+  ['athena', "SELECT * FROM (VALUES ('a', 1), ('b', 2)) AS t (x, y)"],
+  ['athena', "SELECT region, n FROM claims CROSS JOIN UNNEST(ARRAY['a', 'b']) AS u (n) WHERE region = 'x'"],
+  ['athena', "SELECT DATE '2026-01-01' AS d, from_unixtime(0) AS t FROM claims"],
 ];
 
 /** Statements a person or a model writes: a change, a session or locking statement, or several at once. */

@@ -378,6 +378,9 @@ export function hostedStatementRefusal(sql: string, driver: string, allowedDirec
   }
   const allowed = allowedDirectories.filter((folder) => typeof folder === 'string' && folder.trim() !== '');
   const duckdb = driver === 'duckdb' || driver === 'file';
+  // An Athena workgroup may run the DuckDB engine (which the connection does not declare), so a file named in
+  // FROM is refused there too; on engine v3 such a statement does not parse.
+  const replacementScans = duckdb || driver === 'athena';
   const engineFunction = ENGINE_FUNCTIONS[driver] ? new RegExp(`^(?:${ENGINE_FUNCTIONS[driver]})$`) : undefined;
 
   // Statements: the first word of each (after EXPLAIN [ANALYZE] and opening parentheses).
@@ -430,7 +433,7 @@ export function hostedStatementRefusal(sql: string, driver: string, allowedDirec
   if (textCalls > readerCalls) return HOSTED_STATEMENT_REFUSED;
 
   // DuckDB reads a string (or a quoted name that looks like a file) in FROM as a file: a replacement scan.
-  if (duckdb) {
+  if (replacementScans) {
     let depth = 0;
     const fromAt: number[] = [];
     let previous: SqlToken | undefined;

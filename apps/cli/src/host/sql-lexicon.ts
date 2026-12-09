@@ -70,7 +70,7 @@ interface Lexicon {
   /** r'...' strings without escapes (BigQuery, Spark). */
   rawStrings: boolean;
   /** E'...' strings with backslash escapes (Postgres, DuckDB, Redshift). */
-  escapeStrings: boolean;
+  escapeStrings: Choice;
 }
 
 const BASE: Lexicon = {
@@ -120,8 +120,10 @@ const LEXICONS: Record<string, Lexicon> = {
   databricks: { ...BASE, backslash: 'either', doubled: false, doubleQuote: 'string', doubleQuoteBackslash: 'either', backtick: true, rawStrings: true },
   // Trino: '' strings, "names".
   trino: { ...BASE },
-  // Athena: Trino for queries; backticks are Hive's (DDL), read both ways.
-  athena: { ...BASE, backtick: 'either' },
+  // Athena: Trino for queries; backticks are Hive's (DDL), read both ways. A workgroup can also run the DuckDB
+  // engine, which the connection does not declare: DuckDB's E'' and $$ / $tag$ strings are read both ways too, so
+  // a statement the two engines would split differently is refused (on engine v3 those forms do not parse).
+  athena: { ...BASE, backtick: 'either', escapeStrings: 'either', dollar: 'either' },
 };
 
 /** Whether ZLens knows how this engine reads a statement. */
@@ -135,7 +137,7 @@ function readings(lexicon: Lexicon): Lexicon[] {
   const choose = <K extends keyof Lexicon>(key: K, values: Array<Lexicon[K]>) => {
     all = all.flatMap((item) => values.map((value) => ({ ...item, [key]: value })));
   };
-  for (const key of ['backslash', 'doubleQuoteBackslash', 'backtick', 'backtickBackslash', 'hash'] as const) {
+  for (const key of ['backslash', 'doubleQuoteBackslash', 'backtick', 'backtickBackslash', 'hash', 'escapeStrings'] as const) {
     if (lexicon[key] === 'either') choose(key, [true, false]);
   }
   if (lexicon.dollar === 'either') choose('dollar', ['tagged', 'none']);
@@ -241,7 +243,7 @@ function scan(sql: string, lexicon: Lexicon): SqlToken[] {
     // Strings and quoted names.
     if (char === "'" || (char === '"' && lexicon.doubleQuote === 'string')) {
       const raw = lexicon.rawStrings && previousAdjacentWord(/^(?:r|rb|br)$/i);
-      const escape = lexicon.escapeStrings && char === "'" && previousAdjacentWord(/^e$/i);
+      const escape = lexicon.escapeStrings === true && char === "'" && previousAdjacentWord(/^e$/i);
       const configured = char === "'" ? lexicon.backslash : lexicon.doubleQuoteBackslash;
       const backslash = raw ? false : escape ? true : configured === true;
       const triple = lexicon.tripleQuotes && sql.startsWith(char.repeat(3), index);
