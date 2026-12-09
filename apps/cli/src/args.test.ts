@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { parseArgs } from './args.js';
+import { commandRunsWithoutFile, parseArgs } from './args.js';
 
 describe('parseArgs', () => {
   it('parses open and no-open flags plus port and out-dir', () => {
@@ -200,5 +200,25 @@ describe('parseArgs', () => {
     expect(loop.flags.argErrors?.[0]).toContain('--via loop is not supported');
     expect(parseArgs(['agent', 'eval', '--cassette', 'tape']).flags.argErrors?.[0])
       .toBe('--cassette expects record, replay or live, got "tape".');
+  });
+});
+
+describe('commands that run with no file after them', () => {
+  // The D9 live check on Athena: `zlens certify --recheck-engine` stopped at "No file/argument specified".
+  it('lets certify re-check certified blocks after an engine change, with or without --connection', () => {
+    for (const argv of [['certify', '--recheck-engine'], ['certify', '--recheck-engine', '--connection', 'lake']]) {
+      const parsed = parseArgs(argv);
+      expect(parsed.file).toBeNull();
+      expect(parsed.flags.recheckEngine).toBe(true);
+      expect(commandRunsWithoutFile(parsed.command!, parsed.flags)).toBe(true);
+    }
+    expect(parseArgs(['certify', '--recheck-engine', '--connection', 'lake']).flags.connection).toBe('lake');
+  });
+
+  it('keeps the other rules: certify needs a file unless it promotes drafts or re-checks', () => {
+    expect(commandRunsWithoutFile('certify', parseArgs(['certify']).flags)).toBe(false);
+    expect(commandRunsWithoutFile('certify', parseArgs(['certify', '--from-draft', 'drafts/x.dql']).flags)).toBe(true);
+    expect(commandRunsWithoutFile('notebook', parseArgs(['notebook']).flags)).toBe(true);
+    expect(commandRunsWithoutFile('info', parseArgs(['info']).flags)).toBe(false);
   });
 });

@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { withQueryLabels } from "@zlens/connectors";
-import { parseArgs } from "./args.js";
+import { commandRunsWithoutFile, parseArgs } from "./args.js";
 import { runInit } from "./commands/init.js";
 import { runNew } from "./commands/new.js";
 import { runBuild } from "./commands/build.js";
@@ -507,27 +507,7 @@ async function main() {
     process.exit(1);
   }
 
-  const commandAllowsNoFile =
-    command === "init" ||
-    command === "serve" ||
-    command === "doctor" ||
-    command === "notebook" ||
-    command === "backups" ||
-    command === "validate" ||
-    command === "semantic" ||
-    command === "lineage" ||
-    command === "compile" ||
-    command === "sync" ||
-    command === "mcp" ||
-    command === "connect" ||
-    command === "app" ||
-    command === "promote" ||
-    command === "schedule" ||
-    command === "verify" ||
-    command === "eval" ||
-    command === "ci" ||
-    command === "propose" ||
-    (command === "certify" && Boolean(flags.fromDraft || flags.fromImport));
+  const commandAllowsNoFile = commandRunsWithoutFile(command, flags);
   if (!file && !commandAllowsNoFile) {
     console.error(
       'Error: No file/argument specified. Run "zlens --help" for usage.',
