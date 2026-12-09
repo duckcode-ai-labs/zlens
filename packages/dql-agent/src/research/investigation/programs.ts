@@ -5,7 +5,7 @@
  */
 import type { ResultColumnMeta } from '../../ask-pipeline/execute.js';
 import { divideDecimal, parseExactDecimal, sumDecimals, type ExactDecimal } from '../../analytical-execution-graph.js';
-import { yearOfPeriodValue, type InvestigationFramePlan } from './frame.js';
+import { filtersInWords, whereWords, yearOfPeriodValue, type InvestigationFramePlan } from './frame.js';
 import { bucketDayOf, decimalOf, investigationIntent, periodValueIntent, resultColumns, timeBucket, type InvestigationFrameCore } from './intents.js';
 import { runInvestigationQuery, type InvestigationRun } from './context.js';
 import type { InvestigationFrameV1, InvestigationMetric, InvestigationWindow } from './types.js';
@@ -39,6 +39,8 @@ export async function observeFreshness(run: InvestigationRun, plan: Investigatio
   const core: InvestigationFrameCore = { metric: plan.metric, timeRef: plan.timeRef, grain: plan.grain, baseFilters: plan.baseFilters };
   const vocabulary = run.runtime.vocabulary();
   const allowAiSql = plan.lane === 'ai';
+  // The question's filters, said in the readings an AI-written statement is drafted from (B34).
+  const where = whereWords(filtersInWords(plan.baseFilters, vocabulary));
   const queryIds: string[] = [];
   const daysWithData = (rows: { columns: string[]; rows: Array<Record<string, unknown>>; columnsMeta?: ResultColumnMeta[] }): string[] => {
     const picked = resultColumns(rows, core, vocabulary, { time: true });
@@ -55,7 +57,7 @@ export async function observeFreshness(run: InvestigationRun, plan: Investigatio
   };
   const monthly = await runInvestigationQuery(run, {
     purpose: 'freshness', programId: 'freshness', allowAiSql, label: `${plan.metric.label} by month, to find where the data ends`,
-    intent: investigationIntent(core, { reading: `${plan.metric.label} by month over all periods.`, timeGrain: 'month', groupBy: [timeBucket(core, 'month')], shape: 'trend' }),
+    intent: investigationIntent(core, { reading: `${plan.metric.label}${where} by month over all periods.`, timeGrain: 'month', groupBy: [timeBucket(core, 'month')], shape: 'trend' }),
   });
   if (monthly.status === 'answered' || monthly.status === 'no_rows' || monthly.status === 'unanswered') queryIds.push(monthly.id);
   if (monthly.status !== 'answered') return { queryIds };
@@ -69,7 +71,7 @@ export async function observeFreshness(run: InvestigationRun, plan: Investigatio
   const spanStart = formatDay(addMonths(monthStart, -1));
   const daily = await runInvestigationQuery(run, {
     purpose: 'freshness', programId: 'freshness', allowAiSql, label: `${plan.metric.label} by day in the last two months with data`,
-    intent: investigationIntent(core, { reading: `${plan.metric.label} by day from ${spanStart} to ${monthEnd}.`, window: { start: spanStart, end: monthEnd }, timeGrain: 'day', groupBy: [timeBucket(core, 'day')], shape: 'trend' }),
+    intent: investigationIntent(core, { reading: `${plan.metric.label}${where} by day from ${spanStart} to ${monthEnd}.`, window: { start: spanStart, end: monthEnd }, timeGrain: 'day', groupBy: [timeBucket(core, 'day')], shape: 'trend' }),
   });
   if (daily.status === 'answered' || daily.status === 'no_rows' || daily.status === 'unanswered') queryIds.push(daily.id);
   const days = daily.status === 'answered' ? daysWithData(daily.rows) : [];

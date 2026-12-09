@@ -811,3 +811,208 @@ describe('B28 end to end: about three years of days answer from the last 400, re
     }
   });
 });
+
+/**
+ * B34 end to end: a public ERP sample. "Forecast online orders per day for the next 7 days" was read with the filter
+ * "online order flag is true", a flag on the order header table. The AI-written statements read the sales lines
+ * alone, so the answer counted every order, and nothing said so. The drafter here writes its statement as the AI did:
+ * it joins the header and applies the flag only when its words ask for the filter (`asks`), or when it is sent back
+ * for it (`sentBack`); `never` never does. The host, the checks, the row cap and the series code are the app's own.
+ */
+describe('B34 end to end: a series question keeps the question\'s filter, or says it could not', () => {
+  const TODAY = new Date('2026-12-09T12:00:00Z');
+  const LINES = { order_date: { name: 'order_date', type: 'date' }, sales_order_id: { name: 'sales_order_id', type: 'integer' }, channel: { name: 'channel', type: 'varchar' } };
+  const HEADER = { sales_order_id: { name: 'sales_order_id', type: 'integer' }, online_order_flag: { name: 'online_order_flag', type: 'boolean' } };
+  const erpSource = (name: string, columns: object) => ({ name, origin: 'dbt', referencedBy: [], dbtModel: { uniqueId: `model.${name}`, schema: 'erp', columns } });
+  const project: Project = {
+    manifest: { sources: { sales_lines: erpSource('sales_lines', LINES), sales_order_header: erpSource('sales_order_header', HEADER) } },
+    tables: ['sales_lines', 'sales_order_header'], schema: 'erp', columns: { sales_lines: LINES, sales_order_header: HEADER },
+  };
+  /** Online orders a day: about 18 until 28 June 2024, about 45 from 29 June 2024. Other orders: 60 every day. */
+  const onlineOn = (day: string) => {
+    const at = Date.parse(`${day}T00:00:00Z`);
+    return (day >= '2024-06-29' ? 45 : 18) + [3, -4, 1, 5, -2, 0, -3][new Date(at).getUTCDay()]! + Math.round(4 * Math.sin((at / 86_400_000) * 2.3));
+  };
+  /** The warehouse: orders by day or month within the statement's dates, online only when it applies a filter for it. */
+  const rowsOf = (sql: string): Array<Record<string, unknown>> => {
+    if (/'Closed'/.test(sql)) throw new Error('Conversion Error: the warehouse could not run this statement');
+    if (!/\bFROM erp\.sales_lines\b/i.test(sql)) return [];
+    const online = /\bJOIN erp\.sales_order_header\b[\s\S]*\bonline_order_flag\b/i.test(sql) || /\bchannel\b\s*=\s*'Online'/i.test(sql);
+    const from = /order_date >= '(\d{4}-\d{2}-\d{2})'/.exec(sql)?.[1];
+    const through = /order_date <= '(\d{4}-\d{2}-\d{2})'/.exec(sql)?.[1];
+    const monthly = /DATE_TRUNC\('month'/.test(sql);
+    const totals = new Map<string, number>();
+    for (let at = Date.UTC(2022, 4, 30); at < Date.UTC(2025, 5, 30); at += 86_400_000) {
+      const day = new Date(at).toISOString().slice(0, 10);
+      if ((from && day < from) || (through && day > through)) continue;
+      const key = monthly ? `${day.slice(0, 7)}-01` : day;
+      totals.set(key, (totals.get(key) ?? 0) + onlineOn(day) + (online ? 0 : 60));
+    }
+    return [...totals.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([period, orders]) => ({ period, orders }));
+  };
+  type Drafter = 'asks' | 'sentBack' | 'never' | 'channel' | 'sentBackUnknown' | 'sentBackFails' | 'computed';
+  /** The statement for a draft prompt, bounded as its words say; filtered as `how` says. */
+  const statementFor = (prompt: string, how: Drafter): string => {
+    const question = /^QUESTION: (.*)$/m.exec(prompt)![1]!;
+    const sentBack = /WAREHOUSE ERROR: [^\n]*online_order_flag/i.test(prompt);
+    const flag = (how === 'asks' && / where online order flag is true,/.test(question)) || (how !== 'never' && how !== 'channel' && sentBack);
+    const both = / from (\d{4}-\d{2}-\d{2}) to (\d{4}-\d{2}-\d{2})\.$/.exec(question);
+    const dates = both ? [`l.order_date >= '${both[1]}'`, `l.order_date <= '${both[2]}'`] : [];
+    const where = [...dates, ...(flag ? ['h.online_order_flag'] : []), ...(flag && how === 'sentBackUnknown' ? ['h.no_such_column > 0'] : []), ...(flag && how === 'sentBackFails' ? ["l.channel <> 'Closed'"] : []), ...(how === 'channel' ? ["l.channel = 'Online'"] : []), ...(how === 'computed' ? ["CASE WHEN h.online_order_flag THEN 'Online' ELSE 'Store' END = 'Online'"] : [])];
+    const period = / by month /.test(question) ? "DATE_TRUNC('month', l.order_date)" : 'l.order_date';
+    const joined = flag || how === 'computed';
+    return `SELECT ${period} AS period, COUNT(DISTINCT l.sales_order_id) AS orders FROM erp.sales_lines l${joined ? ' JOIN erp.sales_order_header h ON h.sales_order_id = l.sales_order_id' : ''}${where.length ? ` WHERE ${where.join(' AND ')}` : ''} GROUP BY 1 ORDER BY 1`;
+  };
+  /** The question read as run 1 read it: orders per day, the online flag a restriction of the measure. */
+  const online = (vocabulary: VocabularyIndex, how: Drafter): AnalyticalIntentV1 => ({
+    version: 1, kind: 'analytics', reading: 'Online orders per day.',
+    measures: [{
+      ref: fieldOf(vocabulary, 'sales_order_id', 'sales_lines'), aggregation: 'count_distinct', alias: 'Orders',
+      scope: [how === 'channel'
+        ? { ref: fieldOf(vocabulary, 'channel', 'sales_lines'), op: 'eq', values: ['Online'], source: 'question' }
+        : how === 'computed'
+          ? { ref: vocabulary.entries.find((entry) => entry.kind === 'dimension' && entry.name === 'sales_channel')!.ref, op: 'eq', values: ['Online'], source: 'question' }
+          : { ref: fieldOf(vocabulary, 'online_order_flag', 'sales_order_header'), op: 'eq', values: ['true'], source: 'question' }],
+    }],
+    groupBy: [{ ref: fieldOf(vocabulary, 'order_date', 'sales_lines'), role: 'time', grain: 'day' }],
+    display: [], filters: [], unresolved: [], provenance: {}, expectedShape: 'trend',
+  } as AnalyticalIntentV1);
+
+  async function ask(question: string, how: Drafter, chosen: Project = project) {
+    let vocabulary: VocabularyIndex | undefined;
+    let prompts: string[] = [];
+    const opened = fixture(() => statementFor(prompts.at(-1)!, how), () => JSON.stringify(online(vocabulary!, how)), { ...chosen, probe: rowsOf });
+    prompts = opened.draftPrompts;
+    const scoped = await opened.host.openScope(context(question));
+    if (!('scope' in scoped)) throw new Error('the scope should open');
+    vocabulary = scoped.scope.vocabulary();
+    const executor = createInvestigationExecutor({ host: opened.host, loadRun: async () => undefined, advancedAnalytics: true, now: () => TODAY });
+    const result = await executor({ ...context(question), request: { question, requestedMode: 'ask' } as AgentRunRequest });
+    const reads = opened.statements.filter((sql) => !sql.includes('information_schema')).map((sql) => sql.replace(/\s+/g, ' '));
+    return { result, reads, prompts };
+  }
+
+  const FORECAST = 'Forecast online orders per day for the next 7 days.';
+  const SINCE = 'Since when have online orders per day been higher?';
+  const UNUSUAL = 'Is the latest day of online orders unusual?';
+  const KEPT = "Keeps the question's filter: online order flag is true.";
+  const ASSUMES = 'Assumes recent patterns continue. It does not know about plans, prices or events that are not in the data.';
+  /** The online forecast: about 41 to 50 a day. Every order would be about 60 more. */
+  const ONLINE_FORECAST = 'Sales order id in 2025-06-30: about 41 (most likely between 37 and 46, an 80% range); 2025-07-01: about 46 (most likely between 42 and 50, an 80% range); 2025-07-02: about 50 (most likely between 46 and 54, an 80% range); 2025-07-03: about 43 (most likely between 39 and 48, an 80% range); 2025-07-04: about 45 (most likely between 41 and 49, an 80% range); 2025-07-05: about 42 (most likely between 38 and 46, an 80% range); 2025-07-06: about 48 (most likely between 44 and 53, an 80% range). In 164 of 182 past forecasts tested, the actual value fell inside a range this wide. This method missed by 6% on average, against 11.2% for the same period last season.';
+  /** The statements that read the orders (not the host's key checks). */
+  const orderReads = (reads: string[]) => reads.filter((sql) => /\bFROM erp\.sales_lines l\b/.test(sql));
+  const FLAGGED = /\bJOIN erp\.sales_order_header h ON h\.sales_order_id = l\.sales_order_id WHERE .*\bh\.online_order_flag\b/;
+
+  it('the readings ask for the flag on the header table, every statement applies it, and each answer says it was kept', async () => {
+    const answers: Record<string, string> = {
+      [FORECAST]: [ONLINE_FORECAST, KEPT, ASSUMES].join('\n\n'),
+      [SINCE]: [
+        'The level of sales order id shifted up around 2024-07-05, by about 23: 5.4 times the typical noise of about 4.',
+        KEPT,
+        'A step this size stands out from the period-to-period noise; the test is set so that pure noise shows a step about once in 100 series.',
+      ].join('\n\n'),
+      [UNUSUAL]: [
+        'Sales order id in 2025-06-29 was 52, inside the range expected from the last 56 days (30 to 60, a 99% range). A range built this way held for 52 of the 52 earlier days checked.',
+        KEPT,
+      ].join('\n\n'),
+    };
+    for (const [question, said] of Object.entries(answers)) {
+      const { result, reads, prompts } = await ask(question, 'asks');
+      // Main asked for "sales order id by day from 2024-05-26 to 2025-06-29.", read the sales lines alone and
+      // answered for every order (about 60 a day more), saying nothing about the filter.
+      expect(prompts.map((prompt) => /^QUESTION: (.*)$/m.exec(prompt)?.[1])).toEqual([
+        'sales order id where online order flag is true, by month over all periods.',
+        'sales order id where online order flag is true, by day from 2025-05-01 to 2025-07-01.',
+        'sales order id where online order flag is true, by day from 2024-05-26 to 2025-06-29.',
+      ]);
+      expect(orderReads(reads)).toHaveLength(3);
+      for (const sql of orderReads(reads)) expect(sql).toMatch(FLAGGED);
+      expect(result.answer).toBe(said);
+    }
+  });
+
+  it('a statement that leaves the flag out is sent back once, and the redraft that applies it answers', async () => {
+    const { result, reads, prompts } = await ask(FORECAST, 'sentBack');
+    // Each read was drafted twice: the first statement read the sales lines alone and was not run.
+    expect(prompts).toHaveLength(6);
+    for (const prompt of prompts.filter((_prompt, index) => index % 2 === 1)) {
+      expect(prompt).toContain("WAREHOUSE ERROR: the statement does not apply the reading's filter online_order_flag is true");
+    }
+    expect(orderReads(reads)).toHaveLength(3);
+    for (const sql of orderReads(reads)) expect(sql).toMatch(FLAGGED);
+    expect(result.answer).toBe([ONLINE_FORECAST, KEPT, ASSUMES].join('\n\n'));
+  });
+
+  it('a statement that never applies the flag is not run, and each answer names the filter it could not keep', async () => {
+    for (const question of [FORECAST, SINCE, UNUSUAL]) {
+      const { result, reads } = await ask(question, 'never');
+      // Main ran these statements and answered for every order as if they were online orders.
+      expect(orderReads(reads)).toEqual([]);
+      expect(result.answer).toBe("The history of sales order id was not read: the SQL the AI wrote did not apply the question's filter (online order flag is true), so it was not run.");
+    }
+  });
+
+  /** One series read run through Ask's own pipeline, as the series program runs it. */
+  async function oneRead(how: Drafter) {
+    let prompts: string[] = [];
+    const opened = fixture(() => statementFor(prompts.at(-1)!, how), undefined, { ...project, probe: rowsOf });
+    prompts = opened.draftPrompts;
+    const scoped = await opened.host.openScope(context(FORECAST));
+    if (!('scope' in scoped)) throw new Error('the scope should open');
+    const read = online(scoped.scope.vocabulary(), how);
+    const outcome = await scoped.scope.runIntent({
+      ...read, reading: 'sales order id where online order flag is true, by day from 2024-05-26 to 2025-06-29.',
+      filters: read.measures[0]!.scope!, measures: [{ ...read.measures[0]!, scope: undefined }],
+    } as AnalyticalIntentV1, { allowAiSql: true });
+    return { outcome: outcome as { kind: string; message?: string; text?: string }, reads: orderReads(opened.statements.map((sql) => sql.replace(/\s+/g, ' '))), prompts };
+  }
+
+  it('a redraft that is not accepted for another reason is refused naming the filter and that reason', async () => {
+    const { outcome, reads, prompts } = await oneRead('sentBackUnknown');
+    // The first statement, sent back for the filter; its redraft, sent back by the host for the unknown column; and
+    // that one's fix, which names it again.
+    expect(prompts).toHaveLength(3);
+    expect(reads).toEqual([]);
+    expect(outcome.kind).toBe('gap');
+    expect(outcome.message).toBe('the SQL the AI wrote did not apply the question\'s filter (online order flag is true), so it was not run; the redraft asked to apply it was not accepted (the drafted SQL was not accepted: SQL references column "no_such_column" outside the inspected columns for erp.sales_order_header)');
+  });
+
+  it('a redraft that applies the filter and then fails in the warehouse is that failure, not a missing filter', async () => {
+    const { outcome, reads } = await oneRead('sentBackFails');
+    expect(reads.length).toBeGreaterThan(0);
+    for (const sql of reads) expect(sql).toMatch(FLAGGED);
+    expect(outcome.kind).toBe('failed');
+    expect(outcome.message).toContain('the warehouse could not run this statement');
+    expect(JSON.stringify(outcome)).not.toContain('did not apply the question');
+  });
+
+  it('a text filter on the table read (channel is Online) is applied as before, and the answer says it was kept', async () => {
+    const { result, reads } = await ask(FORECAST, 'channel');
+    expect(orderReads(reads)).toHaveLength(3);
+    for (const sql of orderReads(reads)) expect(sql).toMatch(/ WHERE .*\bl\.channel = 'Online'/);
+    expect(result.answer).toBe([ONLINE_FORECAST, "Keeps the question's filter: channel is Online.", ASSUMES].join('\n\n'));
+  });
+
+  it('a filter on a computed field, which the check cannot judge, is said as asked for, never as kept', async () => {
+    // A governed "sales channel" computed from the flag: its column is not known, so nothing checks that the SQL the AI
+    // wrote applies it. The answer before this said "Keeps the question's filter: sales channel is Online." for it.
+    const root = mkdtempSync(join(tmpdir(), 'zlens-computed-filter-'));
+    try {
+      mkdirSync(join(root, 'semantic-layer', 'cubes'), { recursive: true });
+      writeFileSync(join(root, 'semantic-layer', 'cubes', 'sales_order_header.yaml'), [
+        'name: sales_order_header', 'label: Sales order header', 'table: erp.sales_order_header', 'sql: SELECT * FROM erp.sales_order_header',
+        'dimensions:', "  - { name: sales_channel, label: Sales channel, sql: \"CASE WHEN online_order_flag THEN 'Online' ELSE 'Store' END\", type: string }", '',
+      ].join('\n'));
+      const { result, reads } = await ask(FORECAST, 'computed', { ...project, root, semanticLayer: resolveSemanticLayer({ provider: 'dql', path: 'semantic-layer' } as never, root) });
+      expect(orderReads(reads)).toHaveLength(3);
+      expect(result.answer).toBe([
+        ONLINE_FORECAST,
+        "The question's filter (sales channel is Online) was asked for, but it could not be checked that the SQL the AI wrote applied it.",
+        ASSUMES,
+      ].join('\n\n'));
+      expect(result.answer).not.toContain('Keeps the question');
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+});

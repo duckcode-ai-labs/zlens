@@ -22,7 +22,7 @@ import { readingLane } from '../../ask-pipeline/resolve-intent.js';
 import type { SeriesQuestionV1 } from '../../ask-pipeline/series-question.js';
 import { formatDecimal } from '../../analytical-execution-graph.js';
 import { recordReadingCalls, runInvestigationQuery, type InvestigationRun } from './context.js';
-import { entryLabel, planInvestigationFrame, type InvestigationFramePlan } from './frame.js';
+import { entryLabel, filtersInWords, filtersKept, planInvestigationFrame, whereWords, type InvestigationFramePlan } from './frame.js';
 import type { VocabularyEntry, VocabularyIndex } from '../../ask-pipeline/vocabulary.js';
 import { bucketDayOf, investigationIntent, resultColumns, timeBucket, type InvestigationFrameCore } from './intents.js';
 import { DEFAULT_INVESTIGATION_LIMITS } from './loop.js';
@@ -71,6 +71,12 @@ export interface SeriesAnswerV1 {
    * query here reads the named one. Words only: what is measured and read does not change.
    */
   tableNote?: string;
+  /**
+   * B34: what the answer says about the question's filters, in words ("Keeps the question's filter: channel is
+   * Online."). On SQL the AI wrote, only a filter whose column the statement that read the history tests is said to be
+   * kept; one that could not be checked is said as such.
+   */
+  filterNote?: string;
   /** Who vouches for the history the program read: governed definitions, or SQL the AI wrote. Never certified. */
   trust: 'governed' | 'ai_generated';
   checks: Array<{ id: string; passed: boolean; required: boolean; text: string }>;
@@ -193,6 +199,8 @@ interface MeasuredSeries {
   queryId?: string;
   tier?: string;
   aiSql: boolean;
+  /** The statement the AI wrote that read the history, when it did: what the answer says about the filters is checked on it (B34). */
+  sql?: string;
 }
 
 /**
@@ -457,11 +465,13 @@ async function measureSeries(run: InvestigationRun, core: InvestigationFrameCore
   const lastBefore = (until: string) => periodWords(formatDay(addGrains(parseDay(until)!, grain, -1)), grain);
   const measure = (window: { start: string; end: string } | undefined) => {
     const read = window ? `from ${periodWords(window.start, grain)} to ${lastBefore(window.end)}` : 'over all periods';
+    // The question's filters are said too, so an AI-written statement is asked for them (B34).
+    const where = whereWords(filtersInWords(core.baseFilters, run.runtime.vocabulary()));
     // A period with no row stays out of the result (the pipeline would add it as 0): the series decides what it is (B20).
     return runInvestigationQuery(run, {
       purpose: 'headline', programId: 'series', allowAiSql: true, fillGaps: false,
       label: `${core.metric.label} by ${grain} ${read}`,
-      intent: investigationIntent({ ...core, grain }, { reading: `${core.metric.label} by ${grain} ${read}.`, ...(window ? { window } : {}), timeGrain: grain, groupBy: [timeBucket({ ...core, grain }, grain)], shape: 'trend' }),
+      intent: investigationIntent({ ...core, grain }, { reading: `${core.metric.label}${where} by ${grain} ${read}.`, ...(window ? { window } : {}), timeGrain: grain, groupBy: [timeBucket({ ...core, grain }, grain)], shape: 'trend' }),
     });
   };
   let asked = end.known ? windowOf(end.known) : undefined;
@@ -475,6 +485,10 @@ async function measureSeries(run: InvestigationRun, core: InvestigationFrameCore
   // Said only when the query returned no row at all: which periods were read, never "before" a date (B21).
   const holdsNone = (queryId: string) => ({ ok: false as const, message: asked ? `The data holds no ${core.metric.label} from ${periodWords(asked.start, grain)} to ${lastBefore(asked.end)}.` : `The data holds no ${core.metric.label}.`, queryId });
   if (result.status === 'no_rows') return holdsNone(result.id);
+  if (result.status === 'unanswered' && result.filtersNotApplied) {
+    const said = result.filtersNotApplied.length === 1 ? `filter (${result.filtersNotApplied[0]})` : `filters (${result.filtersNotApplied.join('; ')})`;
+    return { ok: false, message: `The history of ${core.metric.label} was not read: the SQL the AI wrote did not apply the question's ${said}, so it was not run.`, queryId: result.id };
+  }
   if (result.status === 'unanswered') return { ok: false, message: result.message, queryId: result.id };
   if (!result.rows.rows.length) return holdsNone(result.id);
   if (result.rows.truncated) return { ok: false, message: `The history of ${core.metric.label} has more ${grain}s than one query returns, so it was not read in full.`, queryId: result.id };
@@ -512,7 +526,7 @@ async function measureSeries(run: InvestigationRun, core: InvestigationFrameCore
   if (first < 0) return { ok: false, message: `${core.metric.label.charAt(0).toUpperCase()}${core.metric.label.slice(1)} is zero in every ${grain} from ${points[0]!.label} to ${points[points.length - 1]!.label}.`, queryId: result.id };
   if (first > 0) points.splice(0, first);
   const record = run.queries.find((query) => query.id === result.id);
-  return { ok: true, points, end: history.end, queryId: result.id, ...(record?.tier ? { tier: record.tier } : {}), aiSql: result.aiSql };
+  return { ok: true, points, end: history.end, queryId: result.id, ...(record?.tier ? { tier: record.tier } : {}), aiSql: result.aiSql, ...(result.aiSql ? { sql: record?.sql ?? '' } : {}) };
 }
 
 /**
@@ -644,8 +658,21 @@ export async function runSeriesInvestigation(input: {
   // B20: said when the question names a table the governed metric is not defined on (words only).
   // B24: the table the question names was read instead, and the answer says so.
   const tableNote = named?.note(Boolean(counted)) ?? metricTableNote({ question: input.question, metric, read: [timeRef, ...plan.baseFilters.map((predicate) => predicate.ref)], vocabulary: runtime.vocabulary() });
+  // B34: what the answer says about the question's filters, set from the statement that read the history. Governed
+  // definitions applied every one. On SQL the AI wrote, "Keeps" is said only for a filter that statement tests; a
+  // filter on a computed field could not be checked, and is said as asked for, not as kept.
+  let filterNote: string | undefined;
+  const filterNoteOf = (aiSql: string | undefined): string | undefined => {
+    const said = filtersKept(plan.baseFilters, runtime.vocabulary(), aiSql);
+    const which = (words: string[]) => (words.length === 1 ? `filter (${words[0]})` : `filters (${words.join('; ')})`);
+    return [
+      said.kept.length ? `Keeps the question's ${said.kept.length === 1 ? 'filter' : 'filters'}: ${said.kept.join('; ')}.` : '',
+      said.unchecked.length ? `The question's ${which(said.unchecked)} ${said.unchecked.length === 1 ? 'was' : 'were'} asked for, but it could not be checked that the SQL the AI wrote applied ${said.unchecked.length === 1 ? 'it' : 'them'}.` : '',
+      said.notApplied.length ? `The SQL the AI wrote does not apply the question's ${which(said.notApplied)}.` : '',
+    ].filter(Boolean).join(' ') || undefined;
+  };
   const base = (): Omit<SeriesAnswerV1, 'text' | 'checks' | 'trust'> => ({
-    version: 1, program: request.kind, metric: frame.metric, grain: frame.grain, filters: frame.filters, ...(tableNote ? { tableNote } : {}),
+    version: 1, program: request.kind, metric: frame.metric, grain: frame.grain, filters: frame.filters, ...(tableNote ? { tableNote } : {}), ...(filterNote ? { filterNote } : {}),
   });
   const refusedAnswer = (reason: NonNullable<SeriesAnswerV1['refused']>['reason'], message: string, checks: SeriesAnswerV1['checks'], trust: SeriesAnswerV1['trust'], extra: Partial<SeriesAnswerV1> = {}): SeriesAnswerV1 => ({
     ...base(), ...extra, trust, checks, refused: { reason, message }, withheld: message, text: message,
@@ -666,6 +693,7 @@ export async function runSeriesInvestigation(input: {
     const measured = await measureSeries(run, core, attempt.grain, end);
     seriesRecord.ms = (seriesRecord.ms ?? 0) + Date.now() - started;
     if (measured.queryId) { seriesRecord.queryIds.push(measured.queryId); seriesQueryId = measured.queryId; }
+    filterNote = measured.ok ? filterNoteOf(measured.sql) : undefined;
     if (!measured.ok) {
       seriesRecord.outcome = 'failed'; seriesRecord.reason = measured.message;
       step('analyze', `Could not measure ${metric.label} by ${attempt.grain}`, 'failed', { ms: Date.now() - started, detail: measured.message, programId: 'series' });
@@ -890,7 +918,7 @@ export const FORECAST_CERTAINTY_WORDS = /\b(?:will be|will reach|will hit|defini
  */
 export function seriesAnswerText(analysis: SeriesAnswerV1, extra: { recipeLine?: string } = {}): string {
   if (analysis.refused) return [analysis.refused.message, analysis.tableNote].filter(Boolean).join('\n\n');
-  const parts = [analysis.text, ...(analysis.tableNote ? [analysis.tableNote] : [])];
+  const parts = [analysis.text, ...(analysis.filterNote ? [analysis.filterNote] : []), ...(analysis.tableNote ? [analysis.tableNote] : [])];
   // "Unusual" states its expected range and how often such a range held in its own sentences: that is its line.
   if (analysis.line && analysis.program !== 'unusual') parts.push(analysis.line.sentence);
   else if (!analysis.line && analysis.withheld) parts.push(analysis.withheld);

@@ -22,7 +22,7 @@ export interface InvestigationRun {
 export type InvestigationQueryResult =
   | { status: 'answered'; id: string; rows: ExecutedRows; aiSql: boolean }
   | { status: 'no_rows'; id: string }
-  | { status: 'unanswered'; id: string; message: string }
+  | { status: 'unanswered'; id: string; message: string; /** The question's filters the AI-written SQL did not apply, in words (B34). */ filtersNotApplied?: string[] }
   | { status: 'stopped'; reason: 'cancelled' | 'deadline' | 'budget' };
 
 export function investigationStopReason(run: InvestigationRun): 'cancelled' | 'deadline' | 'budget' | undefined {
@@ -101,5 +101,8 @@ export async function runInvestigationQuery(run: InvestigationRun, input: {
   });
   if (answered) return { status: 'answered', id, rows: answered.result, aiSql: answered.candidate.tier === 'exploratory' };
   if (noRows) return { status: 'no_rows', id };
-  return { status: 'unanswered', id, message: message ?? 'the query did not answer' };
+  const notApplied = outcome.receipt.refusals
+    .map((refusal) => (refusal.detail as { filtersNotApplied?: unknown } | undefined)?.filtersNotApplied)
+    .find((words): words is string[] => Array.isArray(words) && words.every((word) => typeof word === 'string'));
+  return { status: 'unanswered', id, message: message ?? 'the query did not answer', ...(notApplied?.length ? { filtersNotApplied: notApplied } : {}) };
 }
