@@ -15,7 +15,7 @@ export {
 export type { HostSessionProvider } from './connector.js';
 export { CONNECTION_CREDENTIAL_FIELDS, ConnectionPoolManager, SessionSignInError, createConnectionConfigKey, isIdentityPooled, type ConnectionPoolOptions, type ConnectorLease } from './connection-pool.js';
 export { QueryExecutor } from './query-executor.js';
-export { observedSqlEngine, onSqlEngineChange, recordObservedSqlEngine, resetObservedSqlEngines, type SqlEngineChange } from './sql-engine.js';
+export { observedSqlEngine, onSqlEngineChange, recordObservedSqlEngine, resetObservedSqlEngines, sameSqlEngineTarget, type SqlEngineChange } from './sql-engine.js';
 export { MissingConnectorDependencyError, ConnectorNativeBindingError } from './optional-dependency.js';
 export {
   NATIVE_INSTALL_SCRIPT_PACKAGES,

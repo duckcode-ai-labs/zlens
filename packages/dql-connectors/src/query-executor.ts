@@ -1,5 +1,5 @@
 import type { DatabaseConnector, ConnectionConfig } from './connector.js';
-import type { QueryExecutionOptions, QueryResult } from './result-types.js';
+import type { QueryExecutionOptions, QueryResult, WarehouseStats } from './result-types.js';
 import { ConnectionPoolManager, type ConnectorLease } from './connection-pool.js';
 import { buildParamValues, expandArrayParameters, normalizeSQLPlaceholders, type SQLParamSpec } from './sql-params.js';
 import { recordObservedSqlEngine } from './sql-engine.js';
@@ -64,14 +64,17 @@ export function isRecoverableConnectionLoss(error: unknown): boolean {
   return CONNECTION_LOSS_PATTERNS.some((pattern) => pattern.test(message));
 }
 
-/** Note the engine the statement ran on (Athena reports it), so SQL written next for this connection matches it. */
-function observedEngine(config: ConnectionConfig, connector: DatabaseConnector, result: QueryResult): QueryResult {
-  recordObservedSqlEngine(config, result.warehouseStats?.engine ?? connector.sqlEngine);
-  return result;
-}
+/** How many recent statements' late figures can still be read again (`QueryExecutor.warehouseStats`). */
+const RECENT_STATEMENTS = 200;
 
 export class QueryExecutor {
   private pool: ConnectionPoolManager;
+  /**
+   * Statements whose warehouse reported what they used (Athena), by query id, with the connector that ran them:
+   * some figures arrive a few seconds after the result (Athena's DPU count), and are read again from there. Bounded,
+   * newest last; a statement on any other warehouse is never kept.
+   */
+  private recentStatements = new Map<string, DatabaseConnector>();
 
   constructor(pool?: ConnectionPoolManager) {
     this.pool = pool ?? new ConnectionPoolManager();
@@ -110,7 +113,7 @@ export class QueryExecutor {
     const connector = lease.connector;
     const startedAt = Date.now();
     try {
-      return observedEngine(config, connector, await connector.execute(normalizedSQL, values, options));
+      return this.observedEngine(config, connector, await connector.execute(normalizedSQL, values, options));
     } catch (error) {
       const retryable = !options?.signal?.aborted
         && isReconnectSafeReadOnlySql(normalizedSQL)
@@ -131,7 +134,7 @@ export class QueryExecutor {
           ? undefined
           : options.deadlineMs - (Date.now() - startedAt);
         if (remainingDeadline !== undefined && remainingDeadline <= 0) throw error;
-        return observedEngine(config, replacement.connector, await replacement.connector.execute(
+        return this.observedEngine(config, replacement.connector, await replacement.connector.execute(
           normalizedSQL,
           values,
           remainingDeadline === undefined ? options : { ...options, deadlineMs: remainingDeadline },
@@ -151,7 +154,39 @@ export class QueryExecutor {
     return { connector: await this.pool.getConnector(config), release: () => undefined };
   }
 
+  /**
+   * A statement's figures read again, by its `queryId`, for a statement this executor ran and whose warehouse
+   * reported what it used: Athena's DPU count arrives a few seconds after the result. Asked of the connector that ran
+   * it, so nothing reconnects and no statement runs. Undefined for a statement this executor did not run, a
+   * warehouse that reports no figures, or one that no longer knows the statement.
+   */
+  async warehouseStats(queryId: string): Promise<WarehouseStats | undefined> {
+    const connector = typeof queryId === 'string' ? this.recentStatements.get(queryId) : undefined;
+    if (!connector || typeof connector.warehouseStats !== 'function') return undefined;
+    try {
+      return await connector.warehouseStats(queryId);
+    } catch {
+      return undefined;
+    }
+  }
+
+  /** Note the engine the statement ran on (Athena reports it), so SQL written next for this connection matches it. */
+  private observedEngine(config: ConnectionConfig, connector: DatabaseConnector, result: QueryResult): QueryResult {
+    recordObservedSqlEngine(config, result.warehouseStats?.engine ?? connector.sqlEngine);
+    if (result.queryId && result.warehouseStats && typeof connector.warehouseStats === 'function') {
+      this.recentStatements.delete(result.queryId);
+      this.recentStatements.set(result.queryId, connector);
+      while (this.recentStatements.size > RECENT_STATEMENTS) {
+        const oldest = this.recentStatements.keys().next().value;
+        if (oldest === undefined) break;
+        this.recentStatements.delete(oldest);
+      }
+    }
+    return result;
+  }
+
   async disconnect(): Promise<void> {
+    this.recentStatements.clear();
     await this.pool.disconnectAll();
   }
 }

@@ -34,6 +34,18 @@ function workgroupKey(connection: Partial<ConnectionConfig>): string {
   return createHash('sha256').update(JSON.stringify(parts)).digest('hex').slice(0, 32);
 }
 
+/**
+ * Whether two connection settings reach the same Athena workgroup, whose engine they then share (a person's own
+ * connection with a host, the project's named one, the one a server was started on). Never true for other drivers.
+ */
+export function sameSqlEngineTarget(
+  left: Pick<ConnectionConfig, 'driver'> & Partial<ConnectionConfig>,
+  right: Pick<ConnectionConfig, 'driver'> & Partial<ConnectionConfig>,
+): boolean {
+  if (left.driver !== 'athena' || right.driver !== 'athena') return false;
+  return workgroupKey(left) === workgroupKey(right);
+}
+
 /** The engine `connection` last ran a statement on, when its warehouse reports one (Athena: `duckdb` or `trino`). */
 export function observedSqlEngine(connection: Pick<ConnectionConfig, 'driver'> & Partial<ConnectionConfig>): string | undefined {
   if (connection.driver !== 'athena') return undefined;
