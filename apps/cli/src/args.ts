@@ -46,6 +46,8 @@ export interface CLIFlags {
   fromDraft?: string;
   /** `zlens certify --from-import <session|latest>` — check, or with --apply certify, an import's drafts. */
   fromImport?: string;
+  /** `zlens certify --recheck-engine [--connection <name>]`: re-check certified blocks after an Athena engine change. */
+  recheckEngine?: boolean;
   /** `zlens import sql --no-preview`: make the drafts without running them. */
   preview?: boolean;
   /** `zlens import sql --no-metrics`: make no metric drafts from the BI file's calculations. */
@@ -301,6 +303,8 @@ export function parseArgs(argv: string[]): ParsedArgs {
       flags.http = true;
     } else if (arg === '--from-draft' && i + 1 < argv.length) {
       flags.fromDraft = argv[++i];
+    } else if (arg === '--recheck-engine') {
+      flags.recheckEngine = true;
     } else if (arg === '--from-import') {
       const value = argv[i + 1];
       flags.fromImport = value && !value.startsWith('--') ? argv[++i] : 'latest';
