@@ -104,7 +104,8 @@ describe('an Ask answer on Athena says what its statement used (AW2 part D)', ()
   });
 
   it('carries nothing when the warehouse said nothing', async () => {
-    const run = await answer({ driver: 'postgresql', host: 'db.example.test', database: 'sales' } as ConnectionConfig);
+    // A warehouse that reports nothing about its statements (DuckDB here: its names match the draft's quoted spelling).
+    const run = await answer({ driver: 'duckdb', path: ':memory:' } as ConnectionConfig);
     expect(run.result).toBeDefined();
     expect(run.result).not.toHaveProperty('warehouseStats');
   });
