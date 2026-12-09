@@ -3,6 +3,7 @@ import type { AnalyticalIntentV1 } from '../../ask-pipeline/intent.js';
 import type { PipelineOutcome, PipelineReceipt } from '../../ask-pipeline/outcomes.js';
 import { buildVocabularyIndex } from '../../ask-pipeline/vocabulary.js';
 import { runSeriesInvestigation, seriesAnswerText, SINCE_WHEN_LINES } from './series-answer.js';
+import { findLevelShifts, shiftPositions } from './series/level-shift.js';
 import type { InvestigationRuntime } from './types.js';
 
 /**
@@ -45,7 +46,7 @@ function history(from: string, level: (day: string) => number) {
 /** A level that grows in a straight line from `from` on 2024-06-29 to `to` on 2025-05-29. */
 const growing = (day: string, from: number, to: number) => from + ((to - from) * (Date.parse(`${day}T00:00:00Z`) - Date.parse('2024-06-29T00:00:00Z'))) / (Date.parse('2025-05-29T00:00:00Z') - Date.parse('2024-06-29T00:00:00Z'));
 
-async function ask(values: Map<string, number>, options: { failWeeks?: boolean } = {}) {
+async function ask(values: Map<string, number>, options: { failWeeks?: boolean; failDaysBefore?: string } = {}) {
   const ran: string[] = [];
   const runtime: InvestigationRuntime = {
     read: async () => ({
@@ -57,6 +58,7 @@ async function ask(values: Map<string, number>, options: { failWeeks?: boolean }
       const grain = intent.groupBy.find((group) => group.role === 'time')?.grain ?? 'day';
       if (grain === 'week' && options.failWeeks) throw new Error('The warehouse stopped the statement after 30 seconds');
       const window = intent.time?.window;
+      if (grain === 'day' && options.failDaysBefore && window && window.start < options.failDaysBefore) throw new Error('The warehouse stopped the statement after 30 seconds');
       const totals = new Map<string, number>();
       for (const [day, value] of values) {
         if (window && (day < window.start || day >= window.end)) continue;
@@ -96,8 +98,9 @@ describe('B35: since when on a daily history longer than one read tests its whol
       + 'No shift stood out in the 400 days read, from 2024-05-26 to 2025-06-29, so its whole history was read by week too: 161 weeks, from the week of 2022-05-30 to the week of 2025-06-23. '
       + 'The weeks show a shift up around the week of 2023-10-16, and the days around it, from 2023-09-18 to 2023-11-19, place it on 2023-10-15.');
     expect(analysis.line?.sentence).toBe(SINCE_WHEN_LINES.twoTests.found('weeks'));
-    expect(analysis.line?.sentence).toContain('Two tests were run');
-    expect(analysis.line?.sentence).toContain('about twice in 100 series');
+    expect(analysis.line?.sentence).toContain('Two tests were run, on the days read and then on the weeks of the whole history');
+    // The two together: a bound, said as one.
+    expect(analysis.line?.sentence).toContain('Each test is set so that pure noise shows a step about once in 100 series, so the two together show one at most twice in 100.');
     expect(seriesAnswerText(analysis)).toContain(analysis.line!.sentence);
     expect(analysis.shift).toMatchObject({ period: '2023-10-15', direction: 'up' });
     expect(analysis.longerHistory).toMatchObject({
@@ -111,17 +114,20 @@ describe('B35: since when on a daily history longer than one read tests its whol
     expect({ queries, aiCalls }).toEqual({ queries: 5, aiCalls: 6 });
   });
 
-  it('lists an early step up and a late drop, as on the sample, latest first', async () => {
+  it('lists an early step up and a late drop, as on the sample, latest first, each once', async () => {
     // As on the sample: a step up 34 days into the days read, a level that grows, and a drop 31 days before its end.
+    // The days after the step up are 366: the last day their search can place a step is 2025-05-24, and its strongest
+    // break lands there; the search after it finds the drop on 2025-05-29. One drop, said once (joinAtLimit).
     const { analysis, ran, queries, aiCalls } = await ask(history('2022-05-30', (day) => (day >= '2025-05-29' ? 31 : day >= '2024-06-29' ? growing(day, 51, 72) : 11)));
     expect(analysis.text).toBe('The level of Orders shifted down around 2025-05-29, by about 43: 7.5 times the typical noise of about 6. '
-      + 'Earlier, it shifted down around 2025-05-24 and up around 2024-06-29. '
+      + 'Earlier, it shifted up around 2024-06-29. '
       + 'No shift stood out in the 400 days read, from 2024-05-26 to 2025-06-29, so its whole history was read by week too: 161 weeks, from the week of 2022-05-30 to the week of 2025-06-23. '
       + 'The weeks show a shift up around the week of 2024-07-01, and the days around it, from 2024-06-03 to 2024-08-04, place it on 2024-06-29; '
       + 'the days after it, to 2025-06-29, were searched for later shifts.');
     expect(analysis.line?.sentence).toBe(SINCE_WHEN_LINES.twoTests.found('weeks'));
     expect(analysis.shift).toMatchObject({ period: '2025-05-29', direction: 'down' });
-    expect(analysis.longerHistory?.shifts?.map((shift) => [shift.period, shift.direction])).toEqual([['2025-05-29', 'down'], ['2025-05-24', 'down'], ['2024-06-29', 'up']]);
+    expect(analysis.longerHistory?.shifts?.map((shift) => [shift.period, shift.direction])).toEqual([['2025-05-29', 'down'], ['2024-06-29', 'up']]);
+    expect(analysis.longerHistory?.shifts?.some((shift) => shift.per)).toBe(false);
     // The days around the step were already read: one more query, the weeks.
     expect(ran).toEqual([...MAIN_READS, WEEKS_READ]);
     expect({ queries, aiCalls }).toEqual({ queries: 4, aiCalls: 5 });
@@ -133,11 +139,34 @@ describe('B35: since when on a daily history longer than one read tests its whol
       + 'A shift starting before the week of 2022-09-26 or after 2025-05-21 could not be tested.');
     expect(analysis.line?.sentence).toBe(SINCE_WHEN_LINES.twoTests.none('weeks'));
     expect(analysis.line?.sentence).toContain('in two tests, on the days read and then on the weeks of the whole history');
-    expect(analysis.line?.sentence).toContain('about twice in 100 series');
+    expect(analysis.line?.sentence).toContain('Each test is set so that pure noise shows a step about once in 100 series, so the two together show one at most twice in 100.');
     expect(analysis.shift).toBeNull();
     expect(analysis.longerHistory).toMatchObject({ tested: true, noiseStepsPer100: 2, grain: 'week', shifts: [], notTested: 'A shift starting before the week of 2022-09-26 or after 2025-05-21 could not be tested.' });
     expect(ran).toEqual([...MAIN_READS, WEEKS_READ]);
     expect(queries).toBe(4);
+  });
+
+  it('says a step the days around it do not place in the weeks\' own units: per week, against the week-to-week noise', async () => {
+    // A small step under noisy days: plain over 161 weeks, but no single day stands out in the 9 weeks around it.
+    const { analysis, ran, queries } = await ask(history('2022-05-30', (day) => (day >= '2023-10-15' ? 47 : 40)));
+    expect(analysis.text).toBe('The level of Orders shifted up around the week of 2023-10-16, by about 50 per week: 3.1 times the typical week-to-week noise of about 20. '
+      + 'No shift stood out in the 400 days read, from 2024-05-26 to 2025-06-29, so its whole history was read by week too: 161 weeks, from the week of 2022-05-30 to the week of 2025-06-23. '
+      + 'The weeks show a shift up around the week of 2023-10-16, and the days around it, from 2023-09-18 to 2023-11-19, do not place it on one day.');
+    expect(analysis.shift).toEqual({ period: '2023-10-16', label: 'the week of 2023-10-16', direction: 'up', size: 50, noise: 20, rounding: 10, per: 'week' });
+    expect(analysis.longerHistory?.shifts).toEqual([analysis.shift]);
+    expect(analysis.line?.sentence).toBe(SINCE_WHEN_LINES.twoTests.found('weeks'));
+    expect(ran).toEqual([...MAIN_READS, WEEKS_READ, 'Orders by day from 2023-09-18 to 2023-11-19.']);
+    expect(queries).toBe(5);
+  });
+
+  it('says so when the days around a step cannot be read, and the step in the weeks\' own units', async () => {
+    const { analysis, ran } = await ask(history('2022-05-30', (day) => (day >= '2023-10-15' ? 45 : 20)), { failDaysBefore: '2024-05-26' });
+    expect(analysis.text).toBe('The level of Orders shifted up around the week of 2023-10-16, by about 180 per week: 11.7 times the typical week-to-week noise of about 20. '
+      + 'No shift stood out in the 400 days read, from 2024-05-26 to 2025-06-29, so its whole history was read by week too: 161 weeks, from the week of 2022-05-30 to the week of 2025-06-23. '
+      + 'The weeks show a shift up around the week of 2023-10-16, and the days around it could not be read to place it on one day.');
+    expect(analysis.shift).toMatchObject({ period: '2023-10-16', direction: 'up', size: 180, per: 'week' });
+    expect(analysis.line?.sentence).toBe(SINCE_WHEN_LINES.twoTests.found('weeks'));
+    expect(ran).toEqual([...MAIN_READS, WEEKS_READ, 'Orders by day from 2023-09-18 to 2023-11-19.']);
   });
 
   it('reads by month, and says so, when the history holds more weeks than one read returns', async () => {
@@ -155,6 +184,36 @@ describe('B35: since when on a daily history longer than one read tests its whol
     expect(analysis.line?.sentence).toBe(ONE_TEST_NONE);
     expect(analysis.shift).toBeNull();
     expect(analysis.longerHistory).toMatchObject({ tested: false, noiseStepsPer100: 1 });
+  });
+});
+
+describe('B35: a break on the last position a search can use, and the next stepping the same way, are one step (joinAtLimit)', () => {
+  /** A steady level with a deterministic wobble, and steps at the given indexes. */
+  const stepped = (n: number, steps: Array<[index: number, size: number]>) => Array.from({ length: n }, (_, t) => 100 + steps.reduce((total, [index, size]) => total + (t >= index ? size : 0), 0) + 2 * wobble(t + 1));
+  const indexes = (values: number[], joinAtLimit: boolean) => {
+    const search = findLevelShifts(values, 1, { joinAtLimit });
+    return search.tested ? search.shifts.map((shift) => [shift.index, Math.sign(shift.size)]) : [];
+  };
+
+  it('keeps the later of a break on the limit and the next one stepping the same way', () => {
+    // One drop at 125 of 130: the strongest break the first search may place is on its last position, 117.
+    const values = stepped(130, [[125, -20]]);
+    expect(shiftPositions(values.length).last).toBe(117);
+    expect(indexes(values, false)).toEqual([[117, -1], [125, -1]]);
+    expect(indexes(values, true)).toEqual([[125, -1]]);
+  });
+
+  it('still lists two real drops the same way, well apart', () => {
+    const values = stepped(120, [[40, -10], [80, -10]]);
+    expect(indexes(values, true)).toEqual([[40, -1], [80, -1]]);
+    expect(indexes(values, true)).toEqual(indexes(values, false));
+  });
+
+  it('keeps a break on the limit with nothing found after it, as before', () => {
+    // The last position a search of 100 values may use is 90; the 10 values after it are too few to search.
+    const values = stepped(100, [[95, -20]]);
+    expect(indexes(values, true)).toEqual([[90, -1]]);
+    expect(indexes(values, true)).toEqual(indexes(values, false));
   });
 });
 

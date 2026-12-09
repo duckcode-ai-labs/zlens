@@ -323,11 +323,11 @@ const EXPECTED_TEST_FILES = 234;
 // 3311 with Athena names read case-insensitively on its DuckDB engine too (metadata/sql-context-validation.test.ts +1, AW2).
 // 3315 with a reading's filter applied when the statement tests its column, and said in words (sql-checks.test.ts +4, B34).
 // 3316 with a true/false filter told apart from a text value for plain Ask's filter check (sql-checks.test.ts +1, B38).
-// 3323 with since when over a daily history longer than one read: days, then weeks (series-answer-long-history.test.ts +7, B35).
-const EXPECTED_TESTS = 3323;
+// 3328 with since when over a daily history longer than one read: days, then weeks, and one step across a search's limit (series-answer-long-history.test.ts +12, B35).
+const EXPECTED_TESTS = 3328;
 // The heavy lane's share of EXPECTED_TESTS (catalog.test.ts 77 + project-state.test.ts 4), pinned so
 // a lane run on its own (CI runs the two lanes as separate steps) is audited as exactly as both together.
-// The ordinary lane's share is the difference: 3242.
+// The ordinary lane's share is the difference: 3247.
 const EXPECTED_HEAVY_TESTS = 81;
 
 const LANES = ['all', 'ordinary', 'heavy'];

@@ -121,16 +121,28 @@ export function scanForBreak(values: readonly number[], seasonLength: number): B
 
 export type LevelShiftSearch = { tested: false; reason: string } | { tested: true; shifts: BreakScanV1[]; lastScan?: BreakScanV1 };
 
+export interface LevelShiftSearchOptions {
+  /**
+   * ONE STEP ACROSS A SEARCH'S LIMIT (B35). A step in the last tenth of what a search reads cannot be placed there, so
+   * its strongest break may land on the last position the search can use, and the search after it then finds the real
+   * step. When a break sits on that last position and the next break steps the same way, they are one step: the later
+   * one is kept and the one at the limit is dropped. A break at the limit with nothing after it is kept, as before.
+   * Off by default: on only where since-when tests a long daily history over its weeks and the days after a step.
+   */
+  joinAtLimit?: boolean;
+}
+
 /**
  * Every shift found looking forward: the strongest break, then the strongest
  * after it, while each part after a shift still meets the floors. Indexes are
  * into `values`.
  */
-export function findLevelShifts(values: readonly number[], seasonLength: number): LevelShiftSearch {
+export function findLevelShifts(values: readonly number[], seasonLength: number, options: LevelShiftSearchOptions = {}): LevelShiftSearch {
   const shifts: BreakScanV1[] = [];
   let offset = 0;
   let segment = values;
   let lastScan: BreakScanV1 | undefined;
+  let atLimit = false;
   for (let round = 0; round < SERIES_THRESHOLDS.shiftMaxBreaks; round += 1) {
     const scan = scanForBreak(segment, seasonLength);
     if (!scan.tested) {
@@ -139,7 +151,10 @@ export function findLevelShifts(values: readonly number[], seasonLength: number)
     }
     if (round === 0) lastScan = scan.best;
     if (!scan.best?.significant) break;
+    const previous = shifts[shifts.length - 1];
+    if (options.joinAtLimit && atLimit && previous && Math.sign(previous.size) === Math.sign(scan.best.size)) shifts.pop();
     shifts.push({ ...scan.best, index: offset + scan.best.index });
+    atLimit = scan.best.index === shiftPositions(segment.length).last;
     offset += scan.best.index;
     segment = values.slice(offset);
     const floor = Math.max(SERIES_THRESHOLDS.minPoints, seasonLength > 1 ? SERIES_THRESHOLDS.minSeasons * seasonLength : 0);
@@ -251,10 +266,16 @@ function shiftView(scan: BreakScanV1, points: ReadonlyArray<{ period: string; la
   };
 }
 
-/** A shift in words: its direction, where it starts, and its size against the noise. */
-export function shiftSentence(label: string, shift: LevelShiftV1): string {
+/**
+ * A shift in words: its direction, where it starts, and its size against the noise. `over` names longer periods the
+ * figures are in, when the question was asked by a shorter one (B35): a total per week is said "per week", and the
+ * noise is the week-to-week noise.
+ */
+export function shiftSentence(label: string, shift: LevelShiftV1, over?: { grain: 'week' | 'month'; total: boolean }): string {
   const { step } = shift.rounded;
-  return `The level of ${label} shifted ${shift.size > 0 ? 'up' : 'down'} around ${shift.label}, by about ${formatFigure(Math.abs(shift.rounded.size), step)}: ${fixed(shift.sizeInNoise, 1)} times the typical noise of about ${formatFigure(shift.rounded.noise, step)}.`;
+  const per = over?.total ? ` per ${over.grain}` : '';
+  const noise = over ? `typical ${over.grain}-to-${over.grain} noise` : 'typical noise';
+  return `The level of ${label} shifted ${shift.size > 0 ? 'up' : 'down'} around ${shift.label}, by about ${formatFigure(Math.abs(shift.rounded.size), step)}${per}: ${fixed(shift.sizeInNoise, 1)} times the ${noise} of about ${formatFigure(shift.rounded.noise, step)}.`;
 }
 
 /**
@@ -271,14 +292,14 @@ export function placeShift(points: ReadonlyArray<{ period: string; label: string
 }
 
 /** "Since when did the level shift": the latest level shift in the series, or that none stands out. */
-export function sinceWhen(input: SeriesInputV1): LevelShiftResultV1 {
+export function sinceWhen(input: SeriesInputV1, options: LevelShiftSearchOptions = {}): LevelShiftResultV1 {
   const prepared = prepareSeries(input);
   if (!prepared.ok) return prepared.refusal;
   // Read after the last long gap: the answer says where its history starts.
-  return withStartsAfterGap(sinceWhenPrepared(prepared), prepared.series);
+  return withStartsAfterGap(sinceWhenPrepared(prepared, options), prepared.series);
 }
 
-function sinceWhenPrepared(prepared: Extract<PreparedSeriesResult, { ok: true }>): LevelShiftResultV1 {
+function sinceWhenPrepared(prepared: Extract<PreparedSeriesResult, { ok: true }>, options: LevelShiftSearchOptions): LevelShiftResultV1 {
   const { series } = prepared;
   const checks: SeriesCheckV1[] = [...prepared.checks];
   const { values, points, seasonLength, grain, label } = series;
@@ -301,7 +322,7 @@ function sinceWhenPrepared(prepared: Extract<PreparedSeriesResult, { ok: true }>
       : `the typical move from one ${grainWords(grain, 1)} to the next is ${fixed((noise / typicalLevel) * 100, 0)}% of the typical level`,
   });
 
-  const search = findLevelShifts(values, seasonLength);
+  const search = findLevelShifts(values, seasonLength, options);
   if (!search.tested) {
     checks.push({ id: 'level_shift', status: 'not_run', reason: search.reason });
     return refused('short_history', `The history is too short to test for a level shift: ${search.reason}.`, checks);

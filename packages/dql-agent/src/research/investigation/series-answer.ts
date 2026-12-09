@@ -32,7 +32,7 @@ import { checkUnusual, scanUnusualWindow, type UnusualWindowCheckedV1 } from './
 import { forecastSeries } from './series/forecast.js';
 import { grainWords, prepareSeries } from './series/prepare.js';
 import { placeShift, shiftPositions, shiftSentence, sinceWhen } from './series/level-shift.js';
-import { formatFigure, percentArticle } from './series/stats.js';
+import { formatFigure, median, percentArticle } from './series/stats.js';
 import type { ForecastAnsweredV1, LevelShiftCheckedV1, LevelShiftV1, SeriesCheckV1, SeriesRefusalReasonV1, UnusualCheckedV1 } from './series/types.js';
 import type {
   InvestigationFrameSource, InvestigationLimits, InvestigationMetric, InvestigationProgramKind, InvestigationProgramRecordV1, InvestigationQueryV1,
@@ -103,19 +103,21 @@ export interface SeriesAnswerV1 {
     period: string; label: string; actual: number; expected: number; low: number; high: number; rounding: number;
     level: number; direction: 'above' | 'below' | 'inside'; unusual: boolean; tested: number; held: number;
   };
-  shift?: { period: string; label: string; direction: 'up' | 'down'; size: number; noise: number; rounding: number } | null;
+  /** `per`: the size and noise are a week's or a month's figures, from a step the days around it did not place (B35). */
+  shift?: { period: string; label: string; direction: 'up' | 'down'; size: number; noise: number; rounding: number; per?: 'week' | 'month' } | null;
   /**
    * B35: "since when" on a daily history longer than one read, whose days showed no shift. The whole history was read
    * by week (by month when its weeks are more than one read returns) and tested too: `tested`. `noiseStepsPer100` is
-   * how often pure noise shows a step in what was run, the figure the line's sentence says (SINCE_WHEN_LINES). `shifts`,
-   * latest first (up to 3), when the longer periods show one; `notTested`, what could not be tested, in words.
+   * at most how often pure noise shows a step in what was run, the bound the line's sentence says (SINCE_WHEN_LINES):
+   * each test is set at about once in 100, so two tests at most twice. `shifts`, latest first (up to 3), when the longer
+   * periods show one; `notTested`, what could not be tested, in words.
    */
   longerHistory?: {
     tested: boolean;
     noiseStepsPer100: number;
     grain?: Grain;
     read?: { from: string; to: string; points: number };
-    shifts?: Array<{ period: string; label: string; direction: 'up' | 'down'; size: number; noise: number; rounding: number }>;
+    shifts?: Array<{ period: string; label: string; direction: 'up' | 'down'; size: number; noise: number; rounding: number; per?: 'week' | 'month' }>;
     notTested?: string;
   };
   /** "Anything unusual in this window": every period checked, corrected for how many (Benjamini-Hochberg). */
@@ -926,8 +928,9 @@ const TIMES_IN_100: Record<number, string> = { 1: 'once', 2: 'twice' };
 /**
  * THE LINE'S SENTENCES FOR "SINCE WHEN", all in one place (B35). One test: the periods read, as before. Two tests: a
  * daily history longer than one read whose days show no shift is tested over its whole history by week (or by month)
- * too, and two looks at one series show a step in pure noise about twice as often. `noiseStepsPer100` is the figure
- * each sentence says, and the answer's `longerHistory.noiseStepsPer100` carries the same one.
+ * too. Each test is set at about once in 100, so two looks at one series show a step in pure noise at most twice in
+ * 100: a bound, and the sentence says it as one. `noiseStepsPer100` is the figure each sentence says, and the answer's
+ * `longerHistory.noiseStepsPer100` carries the same one.
  */
 export const SINCE_WHEN_LINES = {
   oneTest: {
@@ -937,8 +940,9 @@ export const SINCE_WHEN_LINES = {
   },
   twoTests: {
     noiseStepsPer100: 2,
-    found: (longer: 'weeks' | 'months') => `Two tests were run, on the days read and then on the ${longer} of the whole history: a step this size stands out from the period-to-period noise, and together the two tests show a step in pure noise about ${TIMES_IN_100[SINCE_WHEN_LINES.twoTests.noiseStepsPer100]} in 100 series.`,
-    none: (longer: 'weeks' | 'months') => `No step in the level stands out from the period-to-period noise in two tests, on the days read and then on the ${longer} of the whole history; together the two tests show a step in pure noise about ${TIMES_IN_100[SINCE_WHEN_LINES.twoTests.noiseStepsPer100]} in 100 series.`,
+    found: (longer: 'weeks' | 'months') => `Two tests were run, on the days read and then on the ${longer} of the whole history: a step this size stands out from the period-to-period noise. ${SINCE_WHEN_LINES.twoTests.bound()}`,
+    none: (longer: 'weeks' | 'months') => `No step in the level stands out from the period-to-period noise in two tests, on the days read and then on the ${longer} of the whole history. ${SINCE_WHEN_LINES.twoTests.bound()}`,
+    bound: () => `Each test is set so that pure noise shows a step about ${TIMES_IN_100[SINCE_WHEN_LINES.oneTest.noiseStepsPer100]} in 100 series, so the two together show one at most ${TIMES_IN_100[SINCE_WHEN_LINES.twoTests.noiseStepsPer100]} in 100.`,
   },
 };
 
@@ -967,7 +971,7 @@ const AROUND: Record<'week' | 'month', number> = { week: 4, month: 1 };
 
 const lowerFirst = (text: string) => text.charAt(0).toLowerCase() + text.slice(1);
 const withoutStop = (text: string) => text.replace(/\.$/, '');
-const shiftOf = (shift: LevelShiftV1) => ({ period: shift.period, label: shift.label, direction: shift.size > 0 ? 'up' as const : 'down' as const, size: shift.rounded.size, noise: shift.rounded.noise, rounding: shift.rounded.step });
+const shiftOf = (shift: LevelShiftV1, per?: 'week' | 'month') => ({ period: shift.period, label: shift.label, direction: shift.size > 0 ? 'up' as const : 'down' as const, size: shift.rounded.size, noise: shift.rounded.noise, rounding: shift.rounded.step, ...(per ? { per } : {}) });
 
 /**
  * "SINCE WHEN" OVER A HISTORY LONGER THAN ONE READ OF DAYS (B35). The days read are a daily history's last 400 (B28),
@@ -1021,7 +1025,8 @@ async function sinceWhenOverWholeHistory(input: {
   const many = grainWords(grain, 2);
   const input2 = { points: measured.points.map((point) => ({ period: point.period, value: point.value })), grain, gaps: days.gaps, ...(days.gaps === 'zero' ? { end: measured.end } : {}), label };
   const prepared = prepareSeries(input2);
-  const tested = sinceWhen(input2);
+  // A break on the last week a search can use and the next one stepping the same way are one step (joinAtLimit).
+  const tested = sinceWhen(input2, { joinAtLimit: true });
   if (tested.status === 'refused' || !prepared.ok) return notTested(`by ${grain}, ${lowerFirst(withoutStop(tested.status === 'refused' ? tested.message : 'its history could not be read'))}`);
   const testCheck = tested.checks.find((check) => check.id === 'level_shift');
   // A level that wanders from one week to the next has no single step to place: the weeks are not a test then.
@@ -1081,7 +1086,7 @@ async function sinceWhenOverWholeHistory(input: {
   let later: LevelShiftV1[] = [];
   const searchedAfter = afterFrom > firstDay.period;
   if (searchedAfter) {
-    const after = sinceWhen({ points: days.points.filter((point) => point.period >= afterFrom).map((point) => ({ period: point.period, value: point.value })), grain: 'day', gaps: days.gaps, ...(days.gaps === 'zero' ? { end: days.end } : {}), label });
+    const after = sinceWhen({ points: days.points.filter((point) => point.period >= afterFrom).map((point) => ({ period: point.period, value: point.value })), grain: 'day', gaps: days.gaps, ...(days.gaps === 'zero' ? { end: days.end } : {}), label }, { joinAtLimit: true });
     if (after.status === 'checked') later = after.shifts;
   }
 
@@ -1089,6 +1094,11 @@ async function sinceWhenOverWholeHistory(input: {
   const listed = [...tested.shifts.slice(0, -1), placed ?? found, ...later].slice(-3).reverse();
   const governed = trusted && aroundGoverned;
   const latest = listed[0]!;
+  // A step no day places, or an earlier one the weeks found, is a week's (or a month's) figure: said with its unit.
+  const perOf = (shift: LevelShiftV1) => (shift === placed || later.includes(shift) ? undefined : grain);
+  // A total (orders, revenue, distinct customers) reads several times larger by week than by day; an average does
+  // not. A governed metric does not always carry how it aggregates, so the two reads say it: "per week" for a total.
+  const weeklyTotals = Math.abs(median(weeks.map((point) => point.value))) > 2 * Math.abs(median(days.points.map((point) => point.value)));
   const direction = (shift: LevelShiftV1) => (shift.size > 0 ? 'up' : 'down');
   const earlier = listed.slice(1).map((shift) => `${direction(shift)} around ${shift.label}`);
   const readWords = `No shift stood out in the ${days.points.length} days read, from ${firstDay.label} to ${lastDay.label}, so its whole history was read by ${grain} too: ${weeks.length} ${many}, from ${weeks[0]!.label} to ${weeks[weeks.length - 1]!.label}${byMonth}. `
@@ -1098,9 +1108,9 @@ async function sinceWhenOverWholeHistory(input: {
   const line = lineOf('unusual_vs_history', SINCE_WHEN_LINES.twoTests.found(many as 'weeks' | 'months'));
   return {
     ...main, trust: governed ? 'governed' : 'ai_generated', checks, ...(line ? { line } : {}),
-    shift: shiftOf(latest),
-    text: `${shiftSentence(label, latest)}${earlier.length ? ` Earlier, it shifted ${earlier.join(' and ')}.` : ''} ${readWords}`,
-    longerHistory: { tested: true, noiseStepsPer100: SINCE_WHEN_LINES.twoTests.noiseStepsPer100, grain, read, shifts: listed.map(shiftOf) },
+    shift: shiftOf(latest, perOf(latest)),
+    text: `${shiftSentence(label, latest, perOf(latest) ? { grain, total: weeklyTotals } : undefined)}${earlier.length ? ` Earlier, it shifted ${earlier.join(' and ')}.` : ''} ${readWords}`,
+    longerHistory: { tested: true, noiseStepsPer100: SINCE_WHEN_LINES.twoTests.noiseStepsPer100, grain, read, shifts: listed.map((shift) => shiftOf(shift, perOf(shift))) },
   };
 }
 
