@@ -478,8 +478,10 @@ const SCALAR_NOUN = String.raw`(?:count|value|number|total|sum|result|figure|ans
 export function readerWords(text: string): string {
   return text.replace(/\bcertified blocks\b/gi, 'certified saved queries').replace(/\bcertified block\b/gi, 'certified saved query')
     // "a scalar count of games" is the count of games; "a scalar count", "(a scalar)" is one number.
-    .replace(/\ba scalar (count|total|sum|average) of\b/gi, (match, noun: string) => sameCase(match, `the ${noun.toLowerCase()} of`))
-    .replace(new RegExp(String.raw`\ba scalar ${SCALAR_NOUN}\b|\ba scalar\b(?![ -]\w)`, 'gi'), (match) => sameCase(match, 'one number'))
+    .replace(/\ba (?:single )?scalar (count|total|sum|average) of\b/gi, (match, noun: string) => sameCase(match, `the ${noun.toLowerCase()} of`))
+    .replace(new RegExp(String.raw`\ba (?:single )?scalar ${SCALAR_NOUN}\b|\ba (?:single )?scalar\b(?![ -]\w)`, 'gi'), (match) => sameCase(match, 'one number'))
+    // "a single scalar question" would read "a single single-number question".
+    .replace(/\bsingle scalar\b/gi, (match) => sameCase(match, 'single-number'))
     .replace(/\bscalars\b/gi, (match) => sameCase(match, 'single numbers'))
     .replace(/\bscalar\b/gi, (match) => sameCase(match, 'single-number'))
     .replace(/\bthe user (selected|chose|picked|named|asked|requested|specified)\b/gi, (match, verb: string) => sameCase(match, `you ${verb.toLowerCase()}`));
