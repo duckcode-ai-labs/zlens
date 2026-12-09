@@ -33,6 +33,18 @@ export interface ExecutedRows {
   truncated?: boolean;
   /** Units per column; absent on legacy results, which render exactly as before. */
   columnsMeta?: ResultColumnMeta[];
+  /**
+   * What the warehouse says the statement used, where it says so (Athena: the engine, bytes scanned, time, DPUs),
+   * with the statement's query id so a late DPU count can be read again. Absent for every other warehouse.
+   */
+  warehouseStats?: {
+    engine?: string;
+    scannedBytes?: number;
+    engineMs?: number;
+    queueMs?: number;
+    dpuCount?: number;
+    queryId?: string;
+  };
 }
 
 export interface ExecuteRunOptions {

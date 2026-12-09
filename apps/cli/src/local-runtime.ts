@@ -1,4 +1,5 @@
 import { connectionSqlFlavor } from './sql-flavor.js';
+import { warehouseStatsOf, withWarehouseStats, type WarehouseStatsView } from './warehouse-stats.js';
 import type { WarehouseCatalogSnapshotV1, DatasetCacheDeliveryReceiptV1, DatasetTileProvenanceV1, ProviderDispatchPhaseV1, ProviderEgressPurpose, SemanticAggregationCompilerReceiptV1, SemanticDisplayFormat, SemanticTileConversionProvenanceV1 } from '@zlens/core';
 import {
   terminalTitle,
@@ -34002,6 +34003,25 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
       return;
     }
 
+    // AW2 part D: a statement's late figures (Athena's DPU count arrives a few seconds after the result), read once
+    // again from the connector that ran it. Only a statement this server ran; never a new statement.
+    if (req.method === 'POST' && path === '/api/warehouse-stats') {
+      try {
+        const body = await readJSON(req) as { queryId?: unknown };
+        const queryId = typeof body.queryId === 'string' ? body.queryId.trim() : '';
+        const reader = executor as QueryExecutor & { warehouseStats?: QueryExecutor['warehouseStats'] };
+        const stats = queryId && typeof reader.warehouseStats === 'function'
+          ? warehouseStatsOf({ warehouseStats: await reader.warehouseStats(queryId) }, queryId)
+          : undefined;
+        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(serializeJSON({ warehouseStats: stats ?? null }));
+      } catch (error) {
+        res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(serializeJSON({ error: error instanceof Error ? error.message : String(error) }));
+      }
+      return;
+    }
+
     if (req.method === 'POST' && path === '/api/query') {
       let body: any;
       let execContext: NotebookExecutionContextInput | null = null;
@@ -35997,6 +36017,8 @@ function normalizeQueryResult(
   trustState?: string;
   answerTier?: string;
   semanticRefs?: { metrics: string[]; dimensions: string[] };
+  /** What the warehouse says the statement used (Athena only), with its query id for the late DPU count. */
+  warehouseStats?: WarehouseStatsView;
 } {
   const canonical = normalizeCanonicalQueryResult({
     columns: result?.columns,
@@ -36027,6 +36049,7 @@ function normalizeQueryResult(
     ...(canonical.trustState ? { trustState: canonical.trustState } : {}),
     ...(canonical.answerTier ? { answerTier: canonical.answerTier } : {}),
     ...(hasRefs ? { semanticRefs } : {}),
+    ...withWarehouseStats(result),
   };
 }
 

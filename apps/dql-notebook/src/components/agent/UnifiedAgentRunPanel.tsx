@@ -80,6 +80,7 @@ import { StructuredAnswerText } from './AgentAnswerCard';
 import { AppBuildProposalPanel, OPEN_IN_APP_STUDIO_LABEL, defaultProposalSelection, type AppBuildBriefEdits } from '../apps/AppBuildProposalPanel';
 import { openAppProposalInStudio } from '../apps/app-studio-handoff';
 import { ResultView } from '../output/ResultView';
+import { WarehouseStatsLine } from '../output/WarehouseStatsLine';
 import { DraftReviewCard } from '../blocks/DraftReviewCard';
 import { askSaveDefaultName } from '../blocks/block-types';
 import { useSnowflakeApp } from '../../snowflake-app/snowflake-app-mode';
@@ -3226,6 +3227,7 @@ function InlineAskResultCard({
         <div style={{ minWidth: 0, flex: 1 }}>
           <div style={{ fontSize: 12.5, fontWeight: 700, color: t.textPrimary, lineHeight: 1.35 }}>{resultCardTitle(run, artifact)}</div>
           <div style={{ fontSize: 11, color: t.textMuted, marginTop: 2 }}>{askArtifactMeta(artifact, payload)}</div>
+          <WarehouseStatsLine stats={extractResult(payload)?.warehouseStats} style={{ display: 'block', fontSize: 11, color: t.textMuted, marginTop: 1 }} />
         </div>
         <button type="button" className="dql-ask-ghost" onClick={() => onInspect(inspectorTab)} style={askGhostBtnStyle(t)}>
           <ListTree size={12} /> Inspect
@@ -5433,6 +5435,7 @@ function AskInspector({
         <div style={{ flex: 1, minWidth: 0 }}>
           <div style={{ fontSize: 13, fontWeight: 650, color: t.textPrimary, lineHeight: 1.35 }}>{resultCardTitle(run, artifact)}</div>
           <div style={{ fontSize: 11, color: t.textMuted, marginTop: 2 }}>{askArtifactMeta(artifact, payload)}</div>
+          <WarehouseStatsLine stats={extractResult(payload)?.warehouseStats} style={{ display: 'block', fontSize: 11, color: t.textMuted, marginTop: 1 }} />
         </div>
         <span style={{ border: `1px solid ${badgeColor}`, color: badgeColor, background: badgeBg, borderRadius: 999, padding: '2px 8px', fontSize: 10, fontWeight: 700, flexShrink: 0, marginTop: 2 }}>{badgeLabel}</span>
         <button type="button" onClick={onClose} title="Close" className="dql-ask-ghost" style={{ width: 24, height: 24, borderRadius: 6, border: 'none', background: 'none', color: t.textMuted, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', cursor: 'pointer', flexShrink: 0 }}>
@@ -7194,6 +7197,8 @@ export function extractResult(payload: Record<string, unknown>): QueryResult | u
       ...(normalized.trustState ? { trustState: normalized.trustState } : {}),
       ...(normalized.answerTier ? { answerTier: normalized.answerTier } : {}),
       ...(normalized.executionTime !== undefined ? { executionTime: normalized.executionTime } : {}),
+      // What the statement used (Athena only), for the run details' line.
+      ...(normalized.warehouseStats ? { warehouseStats: normalized.warehouseStats } : {}),
     } as QueryResult;
   }
   return undefined;

@@ -3,6 +3,7 @@ import type { DashboardVizStyle } from '@zlens/core/apps/viz-style';
 // `dark`/`light`/`midnight`/`arctic` kept as aliases so persisted state from
 // earlier v1.3 releases still loads; normalize in the reducer / App effect.
 import type { AgentRun, MixedSourceNotebookPlan } from '../api/client';
+import type { WarehouseStats } from '../utils/warehouse-stats';
 
 export type ThemeMode = 'obsidian' | 'paper' | 'white' | 'dark' | 'light' | 'midnight' | 'arctic';
 
@@ -673,6 +674,8 @@ export interface QueryResult {
     metrics: string[];
     dimensions: string[];
   };
+  /** What the warehouse says the statement used (Athena only): engine, bytes scanned, time, DPUs. */
+  warehouseStats?: WarehouseStats;
 }
 
 export interface NotebookCellExecutionEvidence {

@@ -56,6 +56,7 @@ import {
 import type { ChartType } from "../output/ChartOutput";
 import { LEGEND_POSITION_OPTIONS } from "../output/ChartStyleFields";
 import { ErrorOutput } from "../output/ErrorOutput";
+import { WarehouseStatsLine } from "../output/WarehouseStatsLine";
 import { withDeclaredCurrencyOnly } from "../output/chart-helpers";
 import { CellLineage } from "./CellLineage";
 import type { Cell, BlockBinding, BlockParameterDefinition } from "../../store/types";
@@ -2241,6 +2242,12 @@ function CellComponentInner({ cell, index, onStartResearch, researchState }: Cel
                     </>
                   )}
                 </span>
+              )}
+              {cell.result?.warehouseStats && (
+                <WarehouseStatsLine
+                  stats={cell.result.warehouseStats}
+                  style={{ fontSize: 11, fontFamily: t.font, color: t.textMuted }}
+                />
               )}
               {cell.fromSnapshot && cell.result && (
                 <span

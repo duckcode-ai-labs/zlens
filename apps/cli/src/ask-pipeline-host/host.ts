@@ -1,4 +1,5 @@
 import { connectionSqlFlavor } from '../sql-flavor.js';
+import { warehouseStatsOf } from '../warehouse-stats.js';
 import { createHash } from 'node:crypto';
 import { mkdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
@@ -4411,7 +4412,9 @@ export function createAskPipelineHost(deps: AskPipelineHostDeps): AskPipelineHos
           // (narration, persistence, the table) must read the same instant,
           // never a host-timezone rendering of it.
           const rows = (result.rows as Array<Record<string, unknown>>).map((row) => normalizeExecutedRow(row));
-          return { columns, rows, rowCount: result.rowCount, executionTimeMs: result.executionTimeMs ?? Date.now() - started, ...(result.truncated ? { truncated: true } : {}) };
+          // What the statement used, where the warehouse says so (Athena), for the answer's run details.
+          const warehouseStats = warehouseStatsOf(result);
+          return { columns, rows, rowCount: result.rowCount, executionTimeMs: result.executionTimeMs ?? Date.now() - started, ...(result.truncated ? { truncated: true } : {}), ...(warehouseStats ? { warehouseStats } : {}) };
         },
       },
       ...(prior ? { prior: prior.intent, ...(prior.executed === false ? { priorExecuted: false } : {}), ...(prior.summary ? { priorAnswerSummary: prior.summary } : {}), ...(priorMask ? { hidePriorValues: true } : {}) } : {}),
@@ -5208,6 +5211,8 @@ export function toExecutorResult(runId: string, outcome: PipelineOutcome, starte
       resultFingerprint: createHash('sha256').update(JSON.stringify({ columns: result.columns, rows: result.rows })).digest('hex'), trustState, answerTier: route.tier, ...(result.truncated ? { truncated: true } : {}),
       // The units contract; absent on legacy results, which render exactly as before.
       ...(result.columnsMeta?.length ? { columnsMeta: result.columnsMeta } : {}),
+      // What the statement used (Athena only): the run details' "Athena (DuckDB engine) · 60 DPU · 13.1 s".
+      ...(result.warehouseStats ? { warehouseStats: result.warehouseStats } : {}),
     },
     ...(candidate.sourceRef ? { certifiedBlockRef: candidate.sourceRef } : {}),
     ...(candidate.sourceRef && candidate.sourceOwner ? { certifiedBlockOwner: candidate.sourceOwner } : {}),

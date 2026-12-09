@@ -223,6 +223,7 @@ import type {
   Domain,
 } from '../store/types';
 import { reportHostRefusal, reportServerAuthRejected, withServerAuthorization } from './server-auth';
+import { readWarehouseStats, type WarehouseStats } from '../utils/warehouse-stats';
 
 const EMPTY_PLAN = {
   totals: { modelsScanned: 0, businessModels: 0, plumbingExcluded: 0, metricsFound: 0 },
@@ -4871,6 +4872,7 @@ export function normalizeQueryResultPayload(raw: any): QueryResult {
     rowCount: typeof raw?.rowCount === 'number' ? raw.rowCount : rows.length,
     executionTime: raw?.executionTime ?? raw?.executionTimeMs ?? 0,
     ...(semanticRefs ? { semanticRefs } : {}),
+    ...(readWarehouseStats(raw?.warehouseStats) ? { warehouseStats: readWarehouseStats(raw?.warehouseStats) } : {}),
   };
 }
 
@@ -10034,6 +10036,15 @@ export const api = {
       method: 'PUT',
       body: JSON.stringify({ domain }),
     });
+  },
+
+  /**
+   * A statement's figures read again (AW2 part D): Athena reports a DuckDB-engine statement's DPU count a few seconds
+   * after the result. Null when the server no longer knows the statement. → POST /api/warehouse-stats
+   */
+  async readWarehouseStats(queryId: string): Promise<WarehouseStats | null> {
+    const response = await request<{ warehouseStats?: unknown }>('/api/warehouse-stats', { method: 'POST', body: JSON.stringify({ queryId }) });
+    return readWarehouseStats(response?.warehouseStats) ?? null;
   },
 
   /** Whether Ask's Snowflake Cortex is set up, as last checked. → GET /api/ask/readiness */
