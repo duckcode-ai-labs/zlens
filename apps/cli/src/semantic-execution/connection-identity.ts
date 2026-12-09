@@ -95,6 +95,15 @@ export function configuredWarehouseTargetIdentity(
   });
 }
 
+/**
+ * AW2: an Athena target whose engine this process has not heard yet (no statement on it so far). A result cached
+ * under such an identity could be engine v3's or the DuckDB engine's, so a cache is neither read nor written for it.
+ * False for every other driver.
+ */
+export function targetEngineUnknown(connection: Pick<ConnectionConfig, 'driver'>, identity: Pick<WarehouseTargetIdentityV1, 'engine'>): boolean {
+  return connection.driver === 'athena' && !identity.engine;
+}
+
 export function connectionReference(connection: ConnectionConfig): string {
   return `connection:${semanticExecutionFingerprint({
     driver: connection.driver,

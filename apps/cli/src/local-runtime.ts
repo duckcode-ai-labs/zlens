@@ -976,7 +976,7 @@ import {
   type SemanticRuntimeSettingsInput,
 } from './semantic-runtime-settings.js';
 import { observeWarehouseTargetIdentity } from './semantic-execution/connection-identity.js';
-import { configuredWarehouseTargetIdentity, connectionReference, describeWarehouseTargetIdentityMismatch } from './semantic-execution/connection-identity.js';
+import { configuredWarehouseTargetIdentity, connectionReference, describeWarehouseTargetIdentityMismatch, targetEngineUnknown } from './semantic-execution/connection-identity.js';
 import { probeAskTierReadinessV1 } from './ask-runtime/readiness.js';
 import { prefillCertificationMetadata } from './block-studio-prefill.js';
 import {
@@ -24786,6 +24786,8 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
         const datasetSourceErrors = new Map<string, string>();
         let datasetTargetConnection: ConnectionConfig | undefined;
         let datasetTargetFingerprint: string | undefined;
+        // AW2: an Athena connection whose engine this process has not heard yet (no statement on it so far).
+        let datasetTargetEngineUnknown = false;
         let datasetSetupError: string | undefined;
         // A source can feed several tiles in one App run. Share the one live
         // full-source grain check when its SQL/parameter/target binding is
@@ -25020,7 +25022,11 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
             }
             if (resolvedSources.items.some((source) => !datasetSourceErrors.has(source.sourceId))) {
               datasetTargetConnection = await resolveExecutionConnection(body as Record<string, unknown>);
-              datasetTargetFingerprint = (await observeWarehouseTargetIdentity(executor, datasetTargetConnection)).identityFingerprint;
+              const datasetTargetIdentity = await observeWarehouseTargetIdentity(executor, datasetTargetConnection);
+              datasetTargetFingerprint = datasetTargetIdentity.identityFingerprint;
+              // An Athena workgroup's engine is learned from its first statement. Until then a cached result could be
+              // either engine's (engine v3 or DuckDB), so the cache is neither read nor written for this run.
+              datasetTargetEngineUnknown = targetEngineUnknown(datasetTargetConnection, datasetTargetIdentity);
             }
           } catch (error) {
             datasetSetupError = error instanceof Error ? error.message : String(error);
@@ -26221,7 +26227,8 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
                     datasetResultCache
                     && !partialRun
                     && !aggregatePreparation
-                    && !aggregateScope,
+                    && !aggregateScope
+                    && !datasetTargetEngineUnknown,
                   );
                   // Refresh skips only the read. It retains the exact identity
                   // so the fresh complete result atomically replaces the

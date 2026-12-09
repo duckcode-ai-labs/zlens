@@ -10,7 +10,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { compareWarehouseTargets, createWarehouseTargetIdentity } from '@zlens/core';
 import { recordObservedSqlEngine, resetObservedSqlEngines, type ConnectionConfig, type QueryExecutor } from '@zlens/connectors';
 import { saveTestedSemanticRuntimeSettings } from '../semantic-runtime-settings.js';
-import { configuredWarehouseTargetIdentity, connectionReference, observeWarehouseTargetIdentity } from './connection-identity.js';
+import { configuredWarehouseTargetIdentity, connectionReference, observeWarehouseTargetIdentity, targetEngineUnknown } from './connection-identity.js';
 import { assertSemanticExecutionTarget } from './target-binding.js';
 
 const athena = { driver: 'athena', region: 'us-east-1', workgroup: 'example-wg', database: 'sales' } as ConnectionConfig;
@@ -45,6 +45,14 @@ describe('an Athena target identity names its engine', () => {
     expect([v3.dialect, duckdb.dialect]).toEqual(['athena', 'athena']);
     expect(duckdb.connectionRef).toBe(v3.connectionRef);
     expect(compareWarehouseTargets(v3, duckdb)).toEqual([]);
+  });
+
+  it('keeps a Dataset result out of the cache until the engine is known, on Athena only', async () => {
+    expect(targetEngineUnknown(athena, await observeWarehouseTargetIdentity(noStatements, athena))).toBe(true);
+    recordObservedSqlEngine(athena, 'trino');
+    expect(targetEngineUnknown(athena, await observeWarehouseTargetIdentity(noStatements, athena))).toBe(false);
+    const postgres = { driver: 'postgresql', host: 'db.example.test', database: 'sales' } as ConnectionConfig;
+    expect(targetEngineUnknown(postgres, await observeWarehouseTargetIdentity(noStatements, postgres))).toBe(false);
   });
 
   it('does not change for any other driver, whatever engine was recorded', async () => {
