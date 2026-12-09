@@ -1096,6 +1096,12 @@ describe('the frozen-SQL check and the drafted-SQL check read inspected relation
     expect(inspectedRelationMatches('main.orders', schema('memory.main.orders'), 'file')).toBe(true);
     expect(inspectedRelationMatches('"memory"."main"."orders"', schema('memory.main.orders'), 'file')).toBe(true);
   });
+  it('reads Athena names case-insensitively on either engine (AW2)', () => {
+    for (const dialect of ['athena', 'athena_duckdb']) {
+      expect(inspectedRelationMatches('"SALES"."Opportunities"', schema('sales.opportunities'), dialect)).toBe(true);
+      expect(inspectedRelationMatches('"sales"."accounts"', schema('sales.opportunities'), dialect)).toBe(false);
+    }
+  });
   it('stays exact elsewhere: another engine, an ambiguous tail, another database, a table never inspected', () => {
     expect(inspectedRelationMatches('main.claim', schema('acme_insurance.main.claim'), 'snowflake')).toBe(false);
     expect(inspectedRelationMatches('main.claim', schema('db_a.main.claim', 'db_b.main.claim'), 'duckdb')).toBe(false);

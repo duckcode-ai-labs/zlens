@@ -12,10 +12,11 @@ const DRAFTER = 'You write exactly ONE read-only SQL statement';
 
 function fixture(connection: ConnectionConfig) {
   const systemPrompts: string[] = [];
+  // Athena's catalog names are case-insensitive on either engine: a draft that quotes them in upper case still reads the inspected table.
   const provider: AgentProvider = {
     name: 'ollama', available: async () => true,
     generate: async (messages: AgentMessage[]) => {
-      if (messages[0]!.content.startsWith(DRAFTER)) { systemPrompts.push(messages[0]!.content); return 'SELECT stage, SUM(amount) AS amount FROM sales.opportunities GROUP BY stage'; }
+      if (messages[0]!.content.startsWith(DRAFTER)) { systemPrompts.push(messages[0]!.content); return 'SELECT stage, SUM(amount) AS amount FROM "SALES"."OPPORTUNITIES" GROUP BY stage'; }
       return '{}';
     },
   };
@@ -53,12 +54,12 @@ const amountByStage = (vocabulary: VocabularyIndex): AnalyticalIntentV1 => ({
   display: [], filters: [], unresolved: [], provenance: {}, expectedShape: 'grouped',
 } as AnalyticalIntentV1);
 
-async function draftPrompt(connection: ConnectionConfig): Promise<string | undefined> {
+async function draft(connection: ConnectionConfig): Promise<{ prompt?: string; outcome: string }> {
   const { host, systemPrompts } = fixture(connection);
   const opened = await host.openScope(context());
   if (!('scope' in opened)) throw new Error('the scope should open');
-  await opened.scope.runIntent(amountByStage(opened.scope.vocabulary()), { allowAiSql: true });
-  return systemPrompts[0];
+  const outcome = await opened.scope.runIntent(amountByStage(opened.scope.vocabulary()), { allowAiSql: true });
+  return { prompt: systemPrompts[0], outcome: outcome.kind };
 }
 
 const athena = { driver: 'athena', region: 'us-east-1', workgroup: 'example-wg', database: 'sales' } as ConnectionConfig;
@@ -68,14 +69,20 @@ describe('Ask drafts for the engine an Athena workgroup runs (AW2)', () => {
 
   it('tells the model it writes DuckDB SQL for Athena\'s DuckDB engine', async () => {
     recordObservedSqlEngine(athena, 'duckdb');
-    const prompt = await draftPrompt(athena);
+    const { prompt, outcome } = await draft(athena);
     expect(prompt).toContain("read-only SQL statement for Amazon Athena's DuckDB engine (DuckDB SQL");
     expect(prompt).toMatch(/dividing two whole numbers gives a fraction/);
+    // The drafted SQL is checked against the inspected tables as DuckDB SQL over Athena's catalog, and answers.
+    expect(outcome).toBe('answered');
   });
 
   it('keeps today\'s wording with no engine reported and on engine version 3', async () => {
-    expect(await draftPrompt(athena)).toContain('read-only SQL statement for athena that answers');
+    const before = await draft(athena);
+    expect(before.prompt).toContain('read-only SQL statement for athena that answers');
+    expect(before.outcome).toBe('answered');
     recordObservedSqlEngine(athena, 'trino');
-    expect(await draftPrompt(athena)).toContain('read-only SQL statement for athena that answers');
+    const v3 = await draft(athena);
+    expect(v3.prompt).toContain('read-only SQL statement for athena that answers');
+    expect(v3.outcome).toBe('answered');
   });
 });
