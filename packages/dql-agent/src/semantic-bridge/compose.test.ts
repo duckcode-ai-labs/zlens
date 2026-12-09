@@ -721,4 +721,37 @@ describe('a From Metrics answer for a period, as it is saved (B26)', () => {
       { dimension: 'sales_lines.order_date', operator: 'lt', values: ['2025-03-01'] },
     ]);
   });
+
+  it('never names a parameter for a comparison its filter does not have', () => {
+    // Columns whose own names end like a comparison: a lead time `supplier_lt`, a `skill_set`, a `lead_gte`.
+    const source = renderSemanticDqlArtifact({
+      question: 'Headcount by supplier lead time',
+      name: 'Guarded names',
+      metrics: ['headcount'],
+      dimensions: [],
+      filters: [
+        { dimension: 'suppliers.supplier_lt', operator: 'equals', values: ['14'] },
+        { dimension: 'people.skill_set', operator: 'equals', values: ['Python'] },
+        { dimension: 'suppliers.lead_gte', operator: 'in', values: ['3', '5'] },
+        { dimension: 'suppliers.supplier_lt', operator: 'gte', values: ['7'] },
+        { dimension: 'people.team_set', operator: 'in', values: ['Data', 'Ops'] },
+      ],
+    });
+    const block = new Parser(source, 'saved.dql').parse().statements.find((statement) => statement.kind === NodeKind.BlockDecl);
+    if (!block || block.kind !== NodeKind.BlockDecl) throw new Error('no block');
+    expect(blockParameterDefinitions(block).map((definition) => [definition.name, definition.binding?.kind === 'semantic_filter' ? definition.binding.operator : undefined])).toEqual([
+      ['supplier_lt_value', 'equals'],
+      ['skill_set_value', 'equals'],
+      ['lead_gte_value', 'equals'],
+      ['supplier_lt_gte', 'gte'],
+      ['team_set', 'in'],
+    ]);
+    expect(blockSemanticRuntimeBindings(block, { supplier_lt_value: '14', skill_set_value: 'Python', lead_gte_value: ['3', '5'], supplier_lt_gte: '7', team_set: ['Data', 'Ops'] }).filters).toEqual([
+      { dimension: 'suppliers.supplier_lt', operator: 'equals', values: ['14'] },
+      { dimension: 'people.skill_set', operator: 'equals', values: ['Python'] },
+      { dimension: 'suppliers.lead_gte', operator: 'equals', values: ['3', '5'] },
+      { dimension: 'suppliers.supplier_lt', operator: 'gte', values: ['7'] },
+      { dimension: 'people.team_set', operator: 'in', values: ['Data', 'Ops'] },
+    ]);
+  });
 });
