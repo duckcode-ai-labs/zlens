@@ -134,7 +134,7 @@ RUN apt-get update \
  && rm -rf /var/lib/apt/lists/*
 
 # gcr.io/distroless/nodejs24-debian13 (Debian 13, as the builder), pinned; Dependabot proposes new digests.
-FROM gcr.io/distroless/nodejs24-debian13@sha256:235cae47d37e0ba4ab70a723ed0bfd4f619c04d16d4226371d5d0c71a52f9211 AS snowflake-app
+FROM gcr.io/distroless/nodejs24-debian13@sha256:302890bc76ea169db085dfc12110a0a054492d74a8bdf27a62519fbaa1274413 AS snowflake-app
 ENV NODE_ENV=production \
     ZLENS_HOST=0.0.0.0 \
     ZLENS_CONNECTOR_PATH=/opt/zlens/drivers \
