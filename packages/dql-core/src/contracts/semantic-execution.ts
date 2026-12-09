@@ -50,6 +50,13 @@ export interface WarehouseTargetIdentityV1 {
   driver: string;
   dialect: string;
   redactedContext: WarehouseTargetContextV1;
+  /**
+   * The SQL engine the target was last seen running, for a warehouse that can run more than one (Athena: `duckdb`
+   * or `trino`, engine version 3), as the warehouse itself reported it. It joins the fingerprint, so results and
+   * receipts from one engine are never taken for the other's. Absent for every other warehouse, and while an Athena
+   * workgroup's engine is not known yet: the fingerprint is then exactly what it was without it.
+   */
+  engine?: string;
   observedAt: string;
 }
 
@@ -202,11 +209,14 @@ export function createWarehouseTargetIdentity(input: {
   driver: string;
   dialect?: string;
   redactedContext?: WarehouseTargetContextV1;
+  /** The engine the warehouse reported running (Athena); left out when unknown or not applicable. */
+  engine?: string;
   observedAt?: string;
 }): WarehouseTargetIdentityV1 {
   const driver = normalizeIdentifier(input.driver);
   const dialect = normalizeIdentifier(input.dialect ?? input.driver);
   const redactedContext = normalizeWarehouseTargetContext(input.redactedContext ?? {});
+  const engine = input.engine?.trim() ? normalizeIdentifier(input.engine) : undefined;
   return {
     version: SEMANTIC_EXECUTION_CONTRACT_VERSION,
     connectionRef: input.connectionRef,
@@ -214,10 +224,13 @@ export function createWarehouseTargetIdentity(input: {
       driver,
       dialect,
       redactedContext,
+      // Only when known, so an identity without an engine keeps the fingerprint it always had.
+      ...(engine ? { engine } : {}),
     }),
     driver,
     dialect,
     redactedContext,
+    ...(engine ? { engine } : {}),
     observedAt: input.observedAt ?? new Date().toISOString(),
   };
 }
