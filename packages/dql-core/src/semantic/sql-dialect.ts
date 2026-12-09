@@ -524,7 +524,33 @@ const DIALECT_MAP: Record<string, SQLDialect> = {
   databricks: new DatabricksDialect(),
   trino: new TrinoDialect(),
   athena: new TrinoDialect(),
+  // An Athena workgroup on Athena's DuckDB engine (see `sqlFlavor`): DuckDB's SQL over Athena's catalog.
+  athena_duckdb: new DuckDBDialect(),
 };
+
+/** The SQL flavour of an Athena workgroup that runs Athena's DuckDB engine. */
+export const ATHENA_DUCKDB_FLAVOR = 'athena_duckdb';
+
+/**
+ * Which SQL to write, parse and check for a connection: its driver, except an Athena workgroup that runs Athena's
+ * DuckDB engine (preview since December 2026), which takes DuckDB's SQL. The engine is what the warehouse last
+ * reported for the connection (`observedSqlEngine` in @zlens/connectors); with none reported yet an Athena
+ * connection is read as engine version 3 (Trino), as before. Use the driver itself, not this, for which database
+ * it is (catalog names, credentials, driver packages).
+ */
+export function sqlFlavor(driver: string | undefined, engine?: string): string | undefined {
+  if (driver?.trim().toLowerCase() === 'athena' && engine === 'duckdb') return ATHENA_DUCKDB_FLAVOR;
+  return driver;
+}
+
+/**
+ * The SQL flavour as a model should read it ("write SQL for …"): the flavour itself, except Athena on its DuckDB
+ * engine, which is named with what differs from DuckDB on a laptop and from Athena engine version 3.
+ */
+export function sqlFlavorForModel(flavor: string | undefined): string | undefined {
+  if (flavor?.trim() !== ATHENA_DUCKDB_FLAVOR) return flavor;
+  return "Amazon Athena's DuckDB engine (DuckDB SQL over the AWS Glue Data Catalog: tables named database.table, no SET, ATTACH, INSTALL, LOAD, COPY or file functions, and dividing two whole numbers gives a fraction)";
+}
 
 /** Default dialect (DuckDB) used when no driver is specified. */
 const DEFAULT_DIALECT = DIALECT_MAP['duckdb'];
@@ -639,7 +665,7 @@ export function listDialectDrivers(): string[] {
 export function describeDialectForPrompt(driver?: string): string {
   const dialect = getDialect(driver);
   // A file connection is DuckDB reading data files: its SQL is DuckDB's.
-  const name = driver?.trim() === 'file' ? 'duckdb' : driver?.trim() || 'duckdb';
+  const name = driver?.trim() === 'file' ? 'duckdb' : driver?.trim() === ATHENA_DUCKDB_FLAVOR ? 'Amazon Athena (DuckDB engine)' : driver?.trim() || 'duckdb';
   const limitGuidance = dialect.limitAtEnd
     ? `row-limit with \`${dialect.limitClause(100)}\` at the END of the query`
     : `row-limit with \`${dialect.limitClause(100)}\` (goes right after SELECT, not at the end)`;
@@ -650,5 +676,9 @@ export function describeDialectForPrompt(driver?: string): string {
     `- Truncate a timestamp to a grain with ${dialect.dateTrunc('month', 'ts_column')}.`,
     `- Cast to date with ${dialect.castToDate('expr')}; current timestamp is ${dialect.currentTimestamp()}.`,
     `- Case-insensitive text match: ${dialect.ilike('col', "'%value%'")}.`,
+    ...(driver?.trim() === ATHENA_DUCKDB_FLAVOR ? [
+      '- Athena runs this DuckDB SQL over the AWS Glue Data Catalog: name tables as database.table, one read-only statement, no SET, ATTACH, INSTALL, LOAD or COPY, and no file functions (read_parquet, read_csv).',
+      '- Dividing two whole numbers gives a fraction here (5 / 2 = 2.5), not a whole number as on Athena engine version 3.',
+    ] : []),
   ].join('\n');
 }

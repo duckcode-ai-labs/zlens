@@ -12,6 +12,7 @@ import { classifyWarehouseError, hostedWarehouseError, warehouseDiagnosis } from
 import { analyzeSqlReferences, extractTablesFromSql } from '@zlens/core';
 import { currentDestination, currentPrincipal, currentRequestContext, type DqlDestination, type DqlPrincipal, type DqlStatementObserver } from './request-context.js';
 import { HOSTED_STATEMENT_REFUSED, hostedStatementRefusal, isEngineRestrictionError, restrictedEngineConnection } from './engine-guard.js';
+import { connectionSqlFlavor } from '../sql-flavor.js';
 import type { DqlAction } from './route-actions.js';
 import { newReference } from './plain-errors.js';
 
@@ -443,9 +444,10 @@ async function timed<R>(observe: DqlStatementObserver | undefined, config: Pick<
  * reads the same plain way. A statement a person or a model writes (any purpose but `platform`, which only
  * DQL's own code sets) must also only read: one statement, no change to data, objects or settings.
  */
-function engineChecked(engine: boolean | undefined, sql: string, config: Pick<ConnectionConfig, 'driver' | 'allowedDirectories'>, purpose?: QueryPurpose): void {
+function engineChecked(engine: boolean | undefined, sql: string, config: ConnectionConfig, purpose?: QueryPurpose): void {
   if (!engine) return;
-  const refusal = hostedStatementRefusal(sql, config.driver, config.allowedDirectories ?? [], { readOnly: purpose !== 'platform' });
+  // The SQL the engine reads: an Athena workgroup on the DuckDB engine is checked both ways (`athena_duckdb`).
+  const refusal = hostedStatementRefusal(sql, connectionSqlFlavor(config), config.allowedDirectories ?? [], { readOnly: purpose !== 'platform' });
   if (refusal) throw new RowPolicyRefusedError(refusal);
 }
 

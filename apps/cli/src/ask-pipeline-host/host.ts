@@ -1,3 +1,4 @@
+import { connectionSqlFlavor } from '../sql-flavor.js';
 import { createHash } from 'node:crypto';
 import { mkdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
@@ -5,7 +6,7 @@ import { buildExecutionPlan } from '@zlens/notebook';
 import { prepareBlockInvocation } from '../block-invocation.js';
 import { writeFileSync } from 'node:fs';
 import type { ConnectionConfig, QueryExecutor } from '@zlens/connectors';
-import { getDialect, meaningFilesHaveWords, NodeKind, Parser, readMeaningFiles, withNullsLastWhenDescending, type BlockDeclNode, type DQLManifest, type SemanticLayer } from '@zlens/core';
+import { getDialect, sqlFlavorForModel, meaningFilesHaveWords, NodeKind, Parser, readMeaningFiles, withNullsLastWhenDescending, type BlockDeclNode, type DQLManifest, type SemanticLayer } from '@zlens/core';
 import {
   type ProjectionScope,
   type PreparedRefusal,
@@ -2330,7 +2331,7 @@ export function createAskPipelineHost(deps: AskPipelineHostDeps): AskPipelineHos
     const provenScope = `${deps.getManifest().snapshotId}|${scopedKey(connectionKey(connection), scope)}`;
     if (!provenJoins.has(provenScope)) setBounded(provenJoins, provenScope, new Map(), SCOPED_CACHE_ENTRIES);
     const provenJoinPath = provenJoins.get(provenScope)!;
-    const dialect = getDialect(connection.driver);
+    const dialect = getDialect(connectionSqlFlavor(connection));
     const relationOfCube = new Map<string, string>();
     const cubeOfRelation = new Map<string, string>();
     for (const cube of layer?.listCubes() ?? []) {
@@ -2562,7 +2563,7 @@ export function createAskPipelineHost(deps: AskPipelineHostDeps): AskPipelineHos
       const target = connection;
       const measured = (async () => {
         try {
-          const quote = (identifier: string) => getDialect(target.driver).quoteIdentifier(identifier.replace(/"/g, ''));
+          const quote = (identifier: string) => getDialect(connectionSqlFlavor(target)).quoteIdentifier(identifier.replace(/"/g, ''));
           const result = await deps.executor.executeQuery(kindDatesSql(table.relation, table.code!, table.date!, table.period!, quote), [], {}, target, { maxRows: 10, ...(request.signal ? { signal: request.signal } : {}), ...(request.runBudget ? { deadlineMs: Math.min(10_000, request.runBudget.remainingMs()) } : {}) });
           return kindDatesFrom(result.rows ?? [], table.period!.replace(/"/g, ''));
         } catch { return undefined; }
@@ -3480,7 +3481,7 @@ export function createAskPipelineHost(deps: AskPipelineHostDeps): AskPipelineHos
           return { error: `the relation ${unresolvedPhysical.map((entry) => entry.model ?? entry.name).join(', ')} does not have one exact physical database binding for this target; refresh metadata or resolve the duplicate database identity before drafting SQL` };
         }
         const { cards } = tableCards(relations);
-        const dialect = connection?.driver ?? 'duckdb';
+        const dialect = sqlFlavorForModel(connectionSqlFlavor(connection)) ?? 'duckdb';
         const messages: AgentMessage[] = [
           { role: 'system', content: `You write exactly ONE read-only SQL statement for ${dialect} that answers the question from the tables below. No certified block or semantic metric answers it, so you choose the tables, columns, joins and filters. Use ONLY the executable physical relations and columns listed below, spelled exactly as listed (including database and quoting where shown). Join two relations only on columns that exist in both. Apply every restriction the question states; when unsure how a text value is stored, match it case-insensitively; aggregate at the grain the question asks for; when the answer lists people or things, select and group by their id column beside the name (two can share a name); a term with a standard definition (a double-double, a win rate, a repeat customer) is computed from the listed columns that define it, and the definition is not a missing field; order and limit as it asks; never return more than 500 rows. No DDL or DML, no comments, no explanation. The CONTEXT lines are what the user and the project have said about this data (definitions, rules, where values are kept): follow them, and use a table or field the user names as named. A semantic metric listed in CONTEXT is computed exactly as it is defined there. A preferred join listed in CONTEXT is how those tables join unless the question needs another. When no column is dedicated to a restriction the question states, apply it to the text, tag, category or custom field that most plausibly holds that value, matched case-insensitively (a partial match is allowed). Reply exactly NO_SQL: followed by one sentence naming what is missing only when no listed column could hold a measure or a restriction the question asks for, and never substitute a different measure for the one asked. Otherwise return the SQL only.` },
           { role: 'user', content: `QUESTION: ${question}\n${reason ? `WHY NO GOVERNED ANSWER: ${reason.slice(0, 600)}\n` : ''}${intent && !(warehouseKeys && readEnv('ZLENS_ASK_DRAFT_WITHOUT_READING') === '1') ? `READING: ${shownToModel(intent.reading)}\nINTENT: ${shownToModel(JSON.stringify({ measures: intent.measures, groupBy: intent.groupBy, display: intent.display, filters: intent.filters, time: intent.time ?? null, ordering: intent.ordering ?? null, limit: intent.limit ?? null }))}\n` : ''}${contextLines.length ? `CONTEXT:\n${contextLines.join('\n')}\n` : ''}${warehouseKeys && DIALECT_NOTES[dialect.toLowerCase()] ? `DIALECT NOTES (${dialect}): ${DIALECT_NOTES[dialect.toLowerCase()]}\n` : ''}${note ? `NOTE: ${note}\n` : ''}${previous ? (ranWithoutError(previous.error, Boolean(warehouseKeys)) ? `PREVIOUS SQL (it ran; this is why it needs another look):\n${shownToModel(previous.sql)}\nWHAT TO CHANGE: ${shownToModel(previous.error.slice(0, 800))}\n` : `PREVIOUS SQL (the warehouse rejected it; fix it):\n${shownToModel(previous.sql)}\nWAREHOUSE ERROR: ${shownToModel(previous.error.slice(0, 600))}\n`) : ''}RELATIONS AND COLUMNS:\n${cards.join('\n')}` },
@@ -3574,7 +3575,7 @@ export function createAskPipelineHost(deps: AskPipelineHostDeps): AskPipelineHos
       // Key columns in a probe are quoted the warehouse's way: a double-quoted
       // name is a string literal on MySQL, where GROUP BY "id" groups every
       // row into one and reports a repeating key that is not there.
-      const keyDialect = connection ? getDialect(connection.driver) : undefined;
+      const keyDialect = connection ? getDialect(connectionSqlFlavor(connection)) : undefined;
       const quoteKey = (column: string) => {
         const bare = column.replace(/^["`\[]|["`\]]$/g, '');
         return keyDialect ? keyDialect.quoteIdentifier(bare) : `"${bare.replace(/"/g, '')}"`;
@@ -4126,7 +4127,7 @@ export function createAskPipelineHost(deps: AskPipelineHostDeps): AskPipelineHos
           ...chosen,
           // "The most" is the largest value, never an empty one: on Snowflake,
           // PostgreSQL and Redshift a bare DESC puts NULL first.
-          sql: withRowGuard(withoutDrafterCap(withNullsLastWhenDescending(chosen.sql, connection?.driver), deps.maxRows ?? 500, `${question} ${open}`), (deps.maxRows ?? 500) + 1),
+          sql: withRowGuard(withoutDrafterCap(withNullsLastWhenDescending(chosen.sql, connectionSqlFlavor(connection)), deps.maxRows ?? 500, `${question} ${open}`), (deps.maxRows ?? 500) + 1),
           proof: [
             ...chosen.proof,
             ...(applied ? [`applied on the data: ${applied}`] : []),
@@ -4168,7 +4169,7 @@ export function createAskPipelineHost(deps: AskPipelineHostDeps): AskPipelineHos
           }
         }
         const probes = candidates.sort((left, right) => right.rank - left.rank || left.relation.localeCompare(right.relation)).slice(0, 6);
-        const probeDialect = getDialect(connection.driver);
+        const probeDialect = getDialect(connectionSqlFlavor(connection));
         const quoteName = (value: string) => renderPhysicalIdentifier(value, connection.driver, (part) => probeDialect.quoteIdentifier(part));
         for (const item of textValues) {
           if (probes.length === 0) {
@@ -4359,7 +4360,7 @@ export function createAskPipelineHost(deps: AskPipelineHostDeps): AskPipelineHos
           // check is repeated on the frozen statement, and a parser limitation
           // falls back to the relation proof above rather than refusing.
           const validation = validateSqlAgainstLocalContext(candidate.sql, view.pack, {
-            dialect: connection.driver,
+            dialect: connectionSqlFlavor(connection),
             runtimeSchema,
             runtimeSchemaExact: true,
             executionTargetFingerprint: fingerprintText(connectionKey(connection)),

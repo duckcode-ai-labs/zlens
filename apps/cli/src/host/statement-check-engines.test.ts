@@ -111,6 +111,11 @@ const MUST_REFUSE: Entry[] = [
   ['athena', 'SELECT $$a string$$ AS v FROM claims'],
   ['athena', 'SELECT $t$a string$t$ AS v FROM claims'],
   ['athena', "SELECT * FROM read_parquet('s3://example-bucket/claims.parquet')"],
+  // Last seen on the DuckDB engine: checked as DuckDB reads it and as Athena reads it.
+  ['athena_duckdb', "SELECT * FROM 's3://example-bucket/claims.parquet'"],
+  ['athena_duckdb', 'SELECT * FROM duckdb_secrets()'],
+  ['athena_duckdb', "SELECT * FROM read_csv('s3://example-bucket/x.csv')"],
+  ['athena_duckdb', 'SELECT `a` FROM t -- `'],
   // An engine ZLens does not know how to read.
   ['oracle', 'SELECT 1 FROM dual'],
 ];
@@ -145,6 +150,8 @@ const MUST_ALLOW: Entry[] = [
   ['athena', "SELECT * FROM (VALUES ('a', 1), ('b', 2)) AS t (x, y)"],
   ['athena', "SELECT region, n FROM claims CROSS JOIN UNNEST(ARRAY['a', 'b']) AS u (n) WHERE region = 'x'"],
   ['athena', "SELECT DATE '2026-01-01' AS d, from_unixtime(0) AS t FROM claims"],
+  ['athena_duckdb', "SELECT region, COUNT(*) AS n FROM sales.claims WHERE note ILIKE '%x%' GROUP BY region ORDER BY n DESC LIMIT 10"],
+  ['athena_duckdb', "SELECT DATE_TRUNC('month', ordered_at) AS m, SUM(amount) / NULLIF(COUNT(*), 0) AS avg_amount FROM claims GROUP BY 1"],
 ];
 
 /** Statements a person or a model writes: a change, a session or locking statement, or several at once. */
@@ -227,6 +234,8 @@ const MUST_ALLOW_AS_READ: Entry[] = [
  * users or its settings: refused, however the name is written (case, quotes, qualification).
  */
 const MUST_REFUSE_SYSTEM: Entry[] = [
+  ['athena_duckdb', 'SELECT * FROM duckdb_settings()'],
+  ['athena_duckdb', 'SELECT * FROM system.runtime.queries'],
   ['snowflake', 'SELECT query_text FROM SNOWFLAKE.ACCOUNT_USAGE.QUERY_HISTORY'],
   ['snowflake', 'SELECT * FROM "SNOWFLAKE"."ACCOUNT_USAGE"."LOGIN_HISTORY"'],
   ['snowflake', 'SELECT * FROM account_usage.sessions'],

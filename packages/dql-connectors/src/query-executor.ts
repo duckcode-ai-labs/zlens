@@ -2,6 +2,7 @@ import type { DatabaseConnector, ConnectionConfig } from './connector.js';
 import type { QueryExecutionOptions, QueryResult } from './result-types.js';
 import { ConnectionPoolManager, type ConnectorLease } from './connection-pool.js';
 import { buildParamValues, expandArrayParameters, normalizeSQLPlaceholders, type SQLParamSpec } from './sql-params.js';
+import { recordObservedSqlEngine } from './sql-engine.js';
 
 const CONNECTION_LOSS_PATTERNS = [
   /\bterminated connection\b/i,
@@ -63,6 +64,12 @@ export function isRecoverableConnectionLoss(error: unknown): boolean {
   return CONNECTION_LOSS_PATTERNS.some((pattern) => pattern.test(message));
 }
 
+/** Note the engine the statement ran on (Athena reports it), so SQL written next for this connection matches it. */
+function observedEngine(config: ConnectionConfig, connector: DatabaseConnector, result: QueryResult): QueryResult {
+  recordObservedSqlEngine(config, result.warehouseStats?.engine ?? connector.sqlEngine);
+  return result;
+}
+
 export class QueryExecutor {
   private pool: ConnectionPoolManager;
 
@@ -71,7 +78,9 @@ export class QueryExecutor {
   }
 
   async getConnector(config: ConnectionConfig): Promise<DatabaseConnector> {
-    return this.pool.getConnector(config);
+    const connector = await this.pool.getConnector(config);
+    recordObservedSqlEngine(config, connector.sqlEngine);
+    return connector;
   }
 
   async executeQuery(
@@ -101,7 +110,7 @@ export class QueryExecutor {
     const connector = lease.connector;
     const startedAt = Date.now();
     try {
-      return await connector.execute(normalizedSQL, values, options);
+      return observedEngine(config, connector, await connector.execute(normalizedSQL, values, options));
     } catch (error) {
       const retryable = !options?.signal?.aborted
         && isReconnectSafeReadOnlySql(normalizedSQL)
@@ -122,11 +131,11 @@ export class QueryExecutor {
           ? undefined
           : options.deadlineMs - (Date.now() - startedAt);
         if (remainingDeadline !== undefined && remainingDeadline <= 0) throw error;
-        return await replacement.connector.execute(
+        return observedEngine(config, replacement.connector, await replacement.connector.execute(
           normalizedSQL,
           values,
           remainingDeadline === undefined ? options : { ...options, deadlineMs: remainingDeadline },
-        );
+        ));
       } finally {
         replacement.release();
       }

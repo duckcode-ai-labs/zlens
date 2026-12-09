@@ -130,6 +130,7 @@ export interface GeneratedAnalyticalSqlSignatureV1 {
 
 const DIALECT_MAP: Record<string, string> = {
   duckdb: 'postgresql',
+  athena_duckdb: 'postgresql',
   postgres: 'postgresql',
   postgresql: 'postgresql',
   mysql: 'mysql',
