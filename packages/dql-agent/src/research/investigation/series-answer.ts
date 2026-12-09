@@ -431,16 +431,73 @@ export function namedTableMeasure(input: {
   if (candidates.length !== 1) return undefined;
   const [chosen] = candidates as [{ relation: string; column: VocabularyEntry; date: VocabularyEntry }];
   const label = entryLabel(vocabulary, chosen.column.ref);
-  const metricLabel = plan.metric.label.charAt(0).toUpperCase() + plan.metric.label.slice(1);
   const additive = plain.aggregation === 'sum' || plain.aggregation === 'count';
   const table = tableWords(vocabulary, chosen.relation);
   return {
     metric: { ref: chosen.column.ref, label, additivity: additive ? 'additive' : 'non_additive', aggregation: plain.aggregation },
     timeRef: chosen.date.ref,
     table,
-    // A count of one column is read as the table's rows, as when the reading names the column itself (B10).
-    note: (rows) => `This reads ${rows ? `the rows of ${table}` : `${label} in ${table}`}, the table the question names. The governed metric ${metricLabel} is defined on ${tableWords(vocabulary, plain.relation)}.`,
+    note: (rows) => namedTableNote(rows, label, table, [{ label: plan.metric.label, table: tableWords(vocabulary, plain.relation) }]),
   };
+}
+
+/**
+ * "This reads CANCELLED in FLIGHTS LIVE, the table the question names. The governed metric Cancelled flights is defined
+ * on FLIGHTS." A count of one column is read as the table's rows, as when the reading names the column itself (B10).
+ */
+function namedTableNote(rows: boolean, label: string, table: string, governed: Array<{ label: string; table: string }>): string {
+  const byTable = new Map<string, string[]>();
+  for (const metric of governed) {
+    const said = metric.label.charAt(0).toUpperCase() + metric.label.slice(1);
+    const labels = byTable.get(metric.table) ?? [];
+    if (!labels.includes(said)) labels.push(said);
+    byTable.set(metric.table, labels);
+  }
+  const andList = (words: string[]) => (words.length === 1 ? words[0]! : `${words.slice(0, -1).join(', ')} and ${words[words.length - 1]}`);
+  const defined = [...byTable].map(([on, labels]) => `The governed ${labels.length === 1 ? 'metric' : 'metrics'} ${andList(labels)} ${labels.length === 1 ? 'is' : 'are'} defined on ${on}.`);
+  return [`This reads ${rows ? `the rows of ${table}` : `${label} in ${table}`}, the table the question names.`, ...defined].join(' ');
+}
+
+/**
+ * B41: the reading settled on a column of the table the question names, where B24 would have read that same column in
+ * place of a governed metric had the reading settled on the metric (as it does second in a chat). The answer then says
+ * the same two facts: "This reads CANCELLED in FLIGHTS LIVE, the table the question names. The governed metric Cancelled
+ * flights is defined on FLIGHTS." Only for a governed metric the question says by its own words (its name, label or an
+ * alias), that B24 would read as this column, with the same aggregate, by the same date column. Words only: the series
+ * read stays as the reading chose it. Undefined for a reading on a governed metric, a ratio, a series with filters, a
+ * question that names no table or names the metric's own, and when no such metric is said.
+ */
+export function passedOverMetric(input: {
+  question: string | undefined;
+  plan: Pick<InvestigationFramePlan, 'metric' | 'timeRef' | 'baseFilters'>;
+  vocabulary: VocabularyIndex;
+}): { note: (rows: boolean) => string } | undefined {
+  const { question, plan, vocabulary } = input;
+  if (!question || plan.baseFilters.length || plan.metric.ratio) return undefined;
+  const read = vocabulary.get(plan.metric.ref);
+  if (read?.kind !== 'column') return undefined;
+  const readColumn = (read.physical?.column ?? read.name).replace(/"/g, '').toLowerCase();
+  const readDate = columnBehind(vocabulary, plan.timeRef)?.ref;
+  if (!readDate) return undefined;
+  const said = plainWords(question);
+  const matches: Array<{ kind: VocabularyEntry['kind']; label: string; table: string }> = [];
+  for (const entry of vocabulary.entries) {
+    // Only a plain one-column metric of the same column name can be the one B24 would have read here.
+    const plain = plainColumnOf(entry);
+    if (!plain || plain.column.toLowerCase() !== readColumn || samePhysicalRelation(plain.relation, read.physical?.relation ?? read.model ?? '')) continue;
+    if (!spansOf(said, [entry.name, entry.label, ...entry.aliases]).length) continue;
+    const label = entryLabel(vocabulary, entry.ref);
+    const swapped = namedTableMeasure({ question, plan: { metric: { ref: entry.ref, label, additivity: 'additive' }, timeRef: plan.timeRef, baseFilters: [] }, vocabulary });
+    if (!swapped || swapped.metric.ref !== plan.metric.ref || columnBehind(vocabulary, swapped.timeRef)?.ref !== readDate) continue;
+    if (plan.metric.aggregation && swapped.metric.aggregation !== plan.metric.aggregation) continue;
+    matches.push({ kind: entry.kind, label, table: tableWords(vocabulary, plain.relation) });
+  }
+  // A metric and the measure it is built on say the same thing: the metric is named.
+  const named = matches.some((match) => match.kind === 'metric') ? matches.filter((match) => match.kind === 'metric') : matches;
+  if (!named.length) return undefined;
+  const label = entryLabel(vocabulary, read.ref);
+  const table = tableWords(vocabulary, read.physical?.relation ?? read.model ?? '');
+  return { note: (rows) => namedTableNote(rows, label, table, named) };
 }
 
 /**
@@ -683,7 +740,8 @@ export async function runSeriesInvestigation(input: {
 
   // B20: said when the question names a table the governed metric is not defined on (words only).
   // B24: the table the question names was read instead, and the answer says so.
-  const tableNote = named?.note(Boolean(counted)) ?? metricTableNote({ question: input.question, metric, read: [timeRef, ...plan.baseFilters.map((predicate) => predicate.ref)], vocabulary: runtime.vocabulary() });
+  // B41: the reading chose the named table's column itself, so the governed metric it passed over is named the same way.
+  const tableNote = (named ?? passedOverMetric({ question: input.question, plan, vocabulary: runtime.vocabulary() }))?.note(Boolean(counted)) ?? metricTableNote({ question: input.question, metric, read: [timeRef, ...plan.baseFilters.map((predicate) => predicate.ref)], vocabulary: runtime.vocabulary() });
   // B34: what the answer says about the question's filters, set from the statement that read the history. Governed
   // definitions applied every one. On SQL the AI wrote, "Keeps" is said only for a filter that statement tests; a
   // filter on a computed field could not be checked, and is said as asked for, not as kept.
