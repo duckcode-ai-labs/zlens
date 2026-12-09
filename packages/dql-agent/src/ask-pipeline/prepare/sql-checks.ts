@@ -87,6 +87,21 @@ export function questionProper(question: string): string {
 /** A vocabulary ref (`column:main.match.match_winner`), which names a field, never a value. */
 const REF_LITERAL = /^(column|dimension|metric|measure|entity|relation|block|concept|term):\S+$/i;
 
+/** A flag's value as a reading writes it: true/false, yes/no, y/n, t/f. `statedValues` leaves it out (B38). */
+const FLAG_VALUE = /^(?:true|false|yes|no|y|n|t|f)$/i;
+
+/**
+ * A TRUE/FALSE FILTER (B38): `is_true` / `is_false`, or a comparison whose values are all true/false. These are the
+ * filters `statedValues` leaves out on purpose, since a statement may apply "is true" as a join, `= 1` or the bare
+ * column, none of which spells the word; so plain Ask checks them with `filtersNotRead` instead. A number or a text
+ * value is not one.
+ */
+export function isFlagFilter(filter: { op: string; values: ReadonlyArray<unknown> }): boolean {
+  if (filter.op === 'is_true' || filter.op === 'is_false') return true;
+  if (!['eq', 'neq', 'in', 'not_in'].includes(filter.op) || filter.values.length === 0) return false;
+  return filter.values.every((value) => typeof value === 'boolean' || (typeof value === 'string' && FLAG_VALUE.test(value.trim())));
+}
+
 /**
  * The values a question (and its reading, when there is one) states and a
  * correct statement must apply. `namedBlocks` are the blocks the question
@@ -128,7 +143,7 @@ export function statedValues(question: string, intent?: AnalyticalIntentV1, opti
     // A ref the reading put where a value goes ("column:main.match.match_winner",
     // comparing two columns) names a field, not a value the data holds.
     for (const literal of literals) {
-      if (!(typeof literal === 'string' && /[A-Za-z]/.test(literal) && literal.length <= 80 && !NOT_VALUES.has(literal.toLowerCase()) && !namedText.has(literal.trim().toLowerCase()) && !/^(true|false|yes|no|y|n|t|f)$/i.test(literal.trim()) && !REF_LITERAL.test(literal.trim()))) continue;
+      if (!(typeof literal === 'string' && /[A-Za-z]/.test(literal) && literal.length <= 80 && !NOT_VALUES.has(literal.toLowerCase()) && !namedText.has(literal.trim().toLowerCase()) && !FLAG_VALUE.test(literal.trim()) && !REF_LITERAL.test(literal.trim()))) continue;
       const before = values.length;
       add(literal, 'text');
       // A name the reading wrote in several capitalised words ("Boston Celtics") is applied by any of its words,

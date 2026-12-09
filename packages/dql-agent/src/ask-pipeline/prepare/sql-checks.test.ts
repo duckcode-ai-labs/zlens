@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { withoutDrafterCap, aggregatesRows, appliedConditions, draftedStatement, filtersNotRead, filterWords, groupedColumns, joinKeyGroups, joinKeyPairs, questionProper, mentionsColumn, missingRequiredFilters, missingStatedValues, namePartsMatchedByOr, requiredFilterFromText, statedValues, withRowGuard, aggregatesColumnOf } from './sql-checks.js';
+import { withoutDrafterCap, aggregatesRows, appliedConditions, draftedStatement, filtersNotRead, filterWords, isFlagFilter, groupedColumns, joinKeyGroups, joinKeyPairs, questionProper, mentionsColumn, missingRequiredFilters, missingStatedValues, namePartsMatchedByOr, requiredFilterFromText, statedValues, withRowGuard, aggregatesColumnOf } from './sql-checks.js';
 import { readOnlyStatementProblem } from './exploratory.js';
 
 describe('the checks an AI-drafted statement passes before it runs', () => {
@@ -321,6 +321,21 @@ describe('a reading\'s filter is applied, not spelled (B34)', () => {
     ]) expect(filtersNotRead(sql, [flag])).toEqual([flag]);
     // A filter whose columns are not known is not judged.
     expect(filtersNotRead('SELECT 1 FROM t', [{ columns: [] }])).toEqual([]);
+  });
+
+  it('a true/false filter is one the stated-values check leaves out; a number or a text value is not (B38)', () => {
+    for (const filter of [
+      { op: 'is_true', values: [] }, { op: 'is_false', values: [] },
+      { op: 'eq', values: ['true'] }, { op: 'eq', values: [true] }, { op: 'neq', values: [false] },
+      { op: 'eq', values: [' Yes '] }, { op: 'eq', values: ['N'] }, { op: 'in', values: ['t', 'f'] },
+    ]) expect(isFlagFilter(filter)).toBe(true);
+    for (const filter of [
+      { op: 'eq', values: ['Online'] }, { op: 'eq', values: [1] }, { op: 'eq', values: ['1'] }, { op: 'in', values: ['true', 'Store'] },
+      { op: 'gt', values: ['true'] }, { op: 'contains', values: ['yes'] }, { op: 'eq', values: [] },
+    ]) expect(isFlagFilter(filter)).toBe(false);
+    // The same values the stated-values check leaves out: a flag the reading chose is not a value the question stated.
+    const flagged = { version: 1, kind: 'analytics', reading: 'Orders.', measures: [], groupBy: [], display: [], unresolved: [], provenance: {}, expectedShape: 'grouped', filters: [{ ref: 'column:erp.sales_order_header.online_order_flag', op: 'eq', values: ['true'], source: 'question' }] } as unknown as Parameters<typeof statedValues>[1];
+    expect(statedValues('How many orders were there?', flagged)).toEqual([]);
   });
 
   it('says a filter in plain words', () => {

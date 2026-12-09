@@ -9,7 +9,7 @@ import { blocksNamedByQuestion } from './named-blocks.js';
 import { applySkillPolicies } from './policies.js';
 import { proveLiterals } from './literal-proof.js';
 import { prepareExploratory } from './prepare/exploratory.js';
-import { filterColumns, filtersNotRead, filterWords } from './prepare/sql-checks.js';
+import { filterColumns, filtersNotRead, filterWords, isFlagFilter } from './prepare/sql-checks.js';
 import { isGovernedEntry, keepMembersApart, normalizeEffectiveIntent, resolveIntent, uncoveredQuestionTerms, coverageStates, unmetFacets, type IntentResolution, causalOperatorsIn, predictiveOperatorsIn, readingLane, validateIntentRefs } from './resolve-intent.js';
 import { buildVocabularyIndex, renderCard, type RenderedCards, type VocabularyDomainHeader, type VocabularyEntry, type VocabularyIndex } from './vocabulary.js';
 import { readByOwnWords } from './lexical-reading.js';
@@ -990,15 +990,21 @@ async function runAskPipelineOnce(input: RunAskPipelineInput): Promise<PipelineO
     // statement that read only another table answered for every row as if it were the filtered one ("online orders"
     // counted every order). A statement that reads none of a filter's columns is sent back once with what to change,
     // and refused, naming the filter, if the redraft still does not read it.
-    const programFilters = input.resolvedIntent?.origin === 'research_program'
-      ? [...reading.filters.filter((filter) => filter.on !== 'aggregate'), ...reading.measures.flatMap((measure) => measure.scope ?? [])].map((filter) => {
+    // PLAIN ASK'S TRUE/FALSE FILTERS TOO (B38). The same hole: "How many online orders were there per day?" was
+    // answered from the order lines alone, under "I read this as: Online orders per day." In plain Ask only a true/false
+    // filter (`isFlagFilter`) is judged, the one value the stated-values check leaves out; a text value stays with that
+    // check, since a statement may say "lost" as NOT IS_WON or FY26 as FISCAL_YEAR = 2026. Every statement here is
+    // AI-written: a governed compile and the certified tier never reach this lane.
+    const research = input.resolvedIntent?.origin === 'research_program';
+    const checkedFilters = [...reading.filters.filter((filter) => filter.on !== 'aggregate'), ...reading.measures.flatMap((measure) => measure.scope ?? [])]
+      .filter((filter) => research || isFlagFilter(filter))
+      .map((filter) => {
         const entry = input.vocabulary.get(filter.ref);
         const columns = filterColumns(entry, filter.ref);
         const label = (entry?.label ?? entry?.name ?? filter.ref.replace(/^[a-z_]+:/i, '').split('.').pop() ?? filter.ref).replace(/_/g, ' ').toLowerCase();
         const relation = entry?.physical?.relation ?? entry?.model;
         return { columns, words: filterWords(label, filter.op, filter.values), technical: `${filterWords(columns[0] ?? filter.ref, filter.op, filter.values)}${relation ? ` (${columns[0] ?? 'a column'} is on ${relation})` : ''}` };
-      }).filter((filter, index, all) => all.findIndex((other) => other.words === filter.words) === index)
-      : [];
+      }).filter((filter, index, all) => all.findIndex((other) => other.words === filter.words) === index);
     let filtersSentBack: string[] | undefined;
     // Why the redraft asked to apply the filter came back with no statement, when it did ("references a column the
     // tables do not have"): said with the filter, which is still what is missing.
@@ -1098,7 +1104,7 @@ async function runAskPipelineOnce(input: RunAskPipelineInput): Promise<PipelineO
       }
       step('schema', `${attempt === 1 ? 'Drafted' : 'Redrafted'} SQL over ${(candidate.relations ?? []).join(', ') || 'the described tables'}`, 'done', { detail: candidate.sql, ms: draftMs });
       receipt.candidates.push({ tier: candidate.tier, trust: candidate.trust, proof: candidate.proof, sqlFingerprint: fingerprintSql(candidate.sql), ...(candidate.engine ? { engine: candidate.engine } : {}) });
-      const notRead = filtersNotRead(candidate.sql, programFilters);
+      const notRead = filtersNotRead(candidate.sql, checkedFilters);
       if (notRead.length) {
         const words = notRead.map((filter) => filter.words);
         if (firstAnswer) {
