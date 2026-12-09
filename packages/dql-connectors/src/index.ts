@@ -7,6 +7,7 @@ export {
   type QueryExecutionOptions,
   type QueryPurpose,
   type QueryResult,
+  type WarehouseStats,
   type ColumnMeta,
   type ColumnType,
   type Row,
