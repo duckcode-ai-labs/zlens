@@ -445,13 +445,18 @@ const periodWords = (period: string, grain: Grain) => windowLabel({ start: perio
  * period in its result is left out as still filling in: the history ends where the data does, never at today's date
  * (B21). Only when every period is more than one query returns is the history read up to `end.today`, as before.
  * Every refusal says what the query found: "the data holds no …" only when it returned no row at all.
+ *
+ * A window is read bounded on both sides, on every lane (B28): its reading names where it starts as well as where it
+ * ends ("Orders by day from 2024-05-26 to 2025-06-29."). An AI-written statement is drafted from these words, and the
+ * values they state are checked on it; with "up to …" alone it read every day before the end too, and about three
+ * years of days were more than one query returns, so the history was refused.
  */
 async function measureSeries(run: InvestigationRun, core: InvestigationFrameCore, grain: Grain, end: { known?: string; today: string }): Promise<MeasuredSeries | { ok: false; message: string; queryId?: string; stopped?: boolean }> {
   const span = SERIES_HISTORY_SPAN[grain];
   const windowOf = (until: string) => ({ start: formatDay(addGrains(parseDay(until)!, grain, -span)), end: until });
   const lastBefore = (until: string) => periodWords(formatDay(addGrains(parseDay(until)!, grain, -1)), grain);
   const measure = (window: { start: string; end: string } | undefined) => {
-    const read = window ? `up to ${lastBefore(window.end)}` : 'over all periods';
+    const read = window ? `from ${periodWords(window.start, grain)} to ${lastBefore(window.end)}` : 'over all periods';
     // A period with no row stays out of the result (the pipeline would add it as 0): the series decides what it is (B20).
     return runInvestigationQuery(run, {
       purpose: 'headline', programId: 'series', allowAiSql: true, fillGaps: false,

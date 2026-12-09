@@ -718,7 +718,8 @@ describe('B21: the history ends where the data does, and a refusal never says th
         const window = intent.time?.window;
         const time = intent.groupBy.find((group) => group.role === 'time');
         const grain = time?.grain ?? 'day';
-        const series = grain === 'day' && /up to|over all periods/.test(intent.reading);
+        // The series read: every day, or the 400 days of its window (the freshness check reads two months by day).
+        const series = grain === 'day' && (!window || Date.parse(window.end) - Date.parse(window.start) === 400 * 86_400_000);
         if (!series && options.freshness === 'fails') throw new Error('the AI could not write SQL for this reading');
         const totals = new Map<string, number>();
         for (let at = Date.parse('2020-01-01T00:00:00Z'); at < Date.parse('2026-12-05T00:00:00Z'); at += 86_400_000) {
@@ -1148,5 +1149,94 @@ describe('the long-gap rule in Ask: the series is read from after its last full 
     expect(seriesAnswerText(analysis)).toBe('Cancelled flights in 2022-12-27 was 3,147, inside the range expected from the last 15 days (0 to 10,000, a 99% range). A range built this way held for 1 of the 1 earlier day checked. The history starts on 2022-12-12: the 28 days before it have no rows.');
     expect(analysis.history).toMatchObject({ from: '2022-12-12', to: '2022-12-31', points: 20 });
     expect(analysis.checks[0]!.text).toBe('20 days from 2022-12-12 to 2022-12-31, none missing; the history starts on 2022-12-12: the 28 days before it have no rows, and the 348 days before those are not read');
+  });
+});
+
+describe('B28: a daily history longer than one query returns is read from its last 400 days, bounded on both sides', () => {
+  // A public ERP sample: orders every day from 2022-05-30 to 2025-06-29. "Since when have online orders per day been
+  // higher?" was read "Orders by day up to 2025-06-29.": the AI-written statement bounded only the end, more days came
+  // back than one query returns, and the history was refused. The 400-day window was in the reading's intent, not in
+  // its words, and the statement is drafted from the words.
+  const sales = buildVocabularyIndex({
+    metrics: [{ name: 'orders', model: 'sales_lines', label: 'Orders', aggregation: 'count_distinct' }],
+    dimensions: [{ name: 'order_date', model: 'sales_lines', dataType: 'date', isTime: true, timeGrains: ['day', 'month'] }],
+  });
+  const ORDERS = 'metric:sales_lines.orders';
+  const DATE = 'dimension:sales_lines.order_date';
+  /** Orders a day: 9 to 28 until 28 June 2024, about 46 from 29 June 2024. */
+  const ordersOn = (day: string) => {
+    const at = Date.parse(`${day}T00:00:00Z`);
+    const weekly = [3, -4, 1, 5, -2, 0, -3][new Date(at).getUTCDay()]!;
+    return (day >= '2024-06-29' ? 45 : 18) + weekly + Math.round(4 * Math.sin((at / 86_400_000) * 2.3));
+  };
+  /**
+   * The days an AI-written statement reads, bounded as its reading's words say (the drafter followed them in the
+   * sample): "from A to B" on both sides, "up to B" on the end only, "over all periods" on neither.
+   */
+  const boundsOf = (words: string): { from?: string; through?: string } => {
+    const both = / from (\d{4}-\d{2}-\d{2}) to (\d{4}-\d{2}-\d{2})\.$/.exec(words);
+    if (both) return { from: both[1], through: both[2] };
+    const end = / up to (\d{4}-\d{2}-\d{2})\.$/.exec(words);
+    return end ? { through: end[1] } : {};
+  };
+  const readingFor = (request: SeriesRequestV1) => ({
+    version: 1, kind: 'analytics', reading: 'Orders per day.', measures: [{ ref: ORDERS }], groupBy: request.kind === 'unusual' ? [] : [{ ref: DATE, role: 'time', grain: 'day' }],
+    display: [], filters: [], expectedShape: request.kind === 'unusual' ? 'scalar' : 'trend', unresolved: [], provenance: {},
+    time: request.kind === 'unusual' ? { ref: DATE, window: { start: '2025-05-30', end: '2025-05-31', expression: 'on 30 May 2025' } } : { ref: DATE, grain: 'day' },
+  } as AnalyticalIntentV1);
+
+  async function ask(request: SeriesRequestV1) {
+    const ran: AnalyticalIntentV1[] = [];
+    const runtime: InvestigationRuntime = {
+      read: async () => ({ kind: 'reading', intent: readingFor(request), lane: 'ai', text: '', receipt: receipt() } as PipelineOutcome),
+      runIntent: async (intent) => {
+        ran.push(intent);
+        const grain = intent.groupBy.find((group) => group.role === 'time')?.grain ?? 'day';
+        const { from, through } = boundsOf(intent.reading);
+        const totals = new Map<string, number>();
+        for (let at = Date.parse('2022-05-30T00:00:00Z'); at < Date.parse('2025-06-30T00:00:00Z'); at += 86_400_000) {
+          const day = new Date(at).toISOString().slice(0, 10);
+          if ((from && day < from) || (through && day > through)) continue;
+          const key = grain === 'day' ? day : `${day.slice(0, 7)}-01`;
+          totals.set(key, (totals.get(key) ?? 0) + ordersOn(day));
+        }
+        // Oldest first, and one query returns at most 500 rows, as the pipeline caps it.
+        const all = [...totals.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([key, value]) => ({ ORDER_DATE: key, VALUE: value }));
+        const rows = all.slice(0, 500);
+        return {
+          kind: 'answered', intent, text: '',
+          result: {
+            columns: ['ORDER_DATE', 'VALUE'], rows, rowCount: rows.length, executionTimeMs: 1, ...(all.length > 500 ? { truncated: true } : {}),
+            columnsMeta: [{ name: 'ORDER_DATE', kind: 'date' as const, ref: DATE, grain }, { name: 'VALUE', kind: 'number' as const, ref: ORDERS }],
+          },
+          candidate: { tier: 'exploratory', trust: 'review_required', sql: 'SELECT 1', proof: [] } as unknown as Extract<PipelineOutcome, { kind: 'answered' }>['candidate'],
+          receipt: receipt(),
+        } as PipelineOutcome;
+      },
+      vocabulary: () => sales,
+      remainingMs: () => 180_000,
+      onStep: () => {},
+    };
+    const outcome = await runSeriesInvestigation({ question: 'Online orders per day.', request, source: { kind: 'question' }, runtime, now: () => new Date('2026-12-08T12:00:00Z') });
+    if (outcome.kind !== 'series') throw new Error(outcome.kind);
+    const seriesIntent = outcome.queries.find((query) => query.id === outcome.seriesQueryId)?.intent;
+    return { ...outcome, ran, seriesIntent };
+  }
+
+  it('the history read names both ends of its 400 days, and since when, unusual and forecast answer from them', async () => {
+    const answers: Record<string, string> = {
+      since_when: 'The level of Orders shifted up around 2024-07-05, by about 23: 5.4 times the typical noise of about 4.',
+      unusual: 'Orders in 2025-05-30 was 49, inside the range expected from the last 56 days (30 to 60, a 99% range). A range built this way held for 52 of the 52 earlier days checked.',
+      forecast: 'Orders in 2025-06-30: about 41 (most likely between 37 and 46, an 80% range); 2025-07-01: about 46 (most likely between 42 and 50, an 80% range); 2025-07-02: about 50 (most likely between 46 and 54, an 80% range); 2025-07-03: about 43 (most likely between 39 and 48, an 80% range); 2025-07-04: about 45 (most likely between 41 and 49, an 80% range); 2025-07-05: about 42 (most likely between 38 and 46, an 80% range); 2025-07-06: about 48 (most likely between 44 and 53, an 80% range). In 164 of 182 past forecasts tested, the actual value fell inside a range this wide. This method missed by 6% on average, against 11.2% for the same period last season.',
+    };
+    for (const request of [{ kind: 'since_when' }, { kind: 'unusual' }, { kind: 'forecast', grain: 'day', horizon: 7 }] as SeriesRequestV1[]) {
+      const outcome = await ask(request);
+      // Main read "Orders by day up to 2025-06-29.": the 500 oldest of 1,127 days, refused as not read in full.
+      expect(outcome.seriesIntent?.reading).toBe('Orders by day from 2024-05-26 to 2025-06-29.');
+      expect(outcome.seriesIntent?.time?.window).toMatchObject({ start: '2024-05-26', end: '2025-06-30' });
+      expect(outcome.analysis.refused).toBeUndefined();
+      expect(outcome.analysis.history).toMatchObject({ from: '2024-05-26', to: '2025-06-29', points: 400 });
+      expect(outcome.analysis.text).toBe(answers[request.kind]);
+    }
   });
 });
