@@ -183,6 +183,11 @@ describe('the answer reads as one answer sentence, the reading, and one source l
     expect(readerWords('A scalar count of games the Celtics played in 2008')).toBe('The count of games the Celtics played in 2008');
     expect(readerWords('Games played in 2016, a scalar count.')).toBe('Games played in 2016, one number.');
     expect(readerWords('Read as a scalar question')).toBe('Read as a single-number question');
+    // ERP run 2: "returned as a single single-number" repeated a word.
+    expect(readerWords('The total is returned as a single scalar.')).toBe('The total is returned as one number.');
+    expect(readerWords('A single scalar value of net sales')).toBe('One number of net sales');
+    expect(readerWords('a single scalar count of orders')).toBe('the count of orders');
+    expect(readerWords('Read as a single scalar question')).toBe('Read as a single-number question');
     expect(readerWords('Answered by the certified block the user selected')).toBe('Answered by the certified saved query you selected');
     expect(readerWords('The user picked total points')).toBe('You picked total points');
     // A column named scalar_value keeps its name.

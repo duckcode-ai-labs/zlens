@@ -849,10 +849,13 @@ describe('B24: the table a series question names holds the measure, so it is rea
   const NOTE = 'This reads CANCELLED in FLIGHTS LIVE, the table the question names. The governed metric Cancelled flights is defined on FLIGHTS.';
 
   /** The days with rows, as [first, after last]: by default 1 September to 22 December 2022, on every table. */
-  async function ask(question: string, metric: string, request: SeriesRequestV1 = { kind: 'forecast', grain: 'day', horizon: 7 }, spans: Array<[string, string]> = [['2022-09-01', '2022-12-23']]) {
+  async function ask(question: string, metric: string | AnalyticalIntentV1, request: SeriesRequestV1 = { kind: 'forecast', grain: 'day', horizon: 7 }, spans: Array<[string, string]> = [['2022-09-01', '2022-12-23']]) {
     const ran: AnalyticalIntentV1[] = [];
     const runtime: InvestigationRuntime = {
-      read: async () => ({ kind: 'reading', intent: reading(metric), lane: 'governed', text: '', receipt: receipt() } as PipelineOutcome),
+      // A metric's name is a reading on that governed metric; a whole reading is used as it is (B41: one on a column).
+      read: async () => (typeof metric === 'string'
+        ? { kind: 'reading', intent: reading(metric), lane: 'governed', text: '', receipt: receipt() }
+        : { kind: 'reading', intent: metric, lane: 'ai', text: '', receipt: receipt() }) as PipelineOutcome,
       runIntent: async (intent) => {
         ran.push(intent);
         const window = intent.time?.window;
@@ -960,6 +963,67 @@ describe('B24: the table a series question names holds the measure, so it is rea
     expect(outcome.analysis.tableNote).toBe('This reads the rows of FLIGHTS LIVE, the table the question names. The governed metric Flights flown is defined on FLIGHTS.');
     expect(outcome.measuredReading?.measures).toEqual([{ ref: column('FLIGHTS_LIVE', 'FLIGHT_NUMBER'), aggregation: 'count', alias: 'Number of rows in FLIGHTS LIVE' }]);
     expect(outcome.measuredReading?.reading).toBe('Number of rows in FLIGHTS LIVE by day.');
+  });
+
+  /** A reading that settles on a column of the view itself, by the view's date: what a new chat's reading did (B41). */
+  const onTheViewColumn = (name: string, aggregation: 'sum' | 'avg' | 'count', table = 'FLIGHTS_LIVE'): AnalyticalIntentV1 => ({
+    version: 1, kind: 'analytics', reading: `${name} in ${table} by day.`, measures: [{ ref: column(table, name), aggregation }],
+    groupBy: [{ ref: column(table, 'FLIGHT_DATE'), role: 'time', grain: 'day' }], display: [], filters: [], expectedShape: 'trend',
+    unresolved: [], provenance: {}, time: { ref: column(table, 'FLIGHT_DATE'), grain: 'day' },
+  } as AnalyticalIntentV1);
+
+  it('B41: a reading that settles on the view\'s column itself (a new chat) says the same two facts as one that settled on the metric', async () => {
+    // Snowflake re-test 4: in a new chat the reading chose FLIGHTS_LIVE.CANCELLED straight away, so B24's swap never ran,
+    // and the answer did not say that the governed metric Cancelled flights is defined on FLIGHTS.
+    const outcome = await ask('Forecast daily cancelled flights in Flights live for the next 7 days.', onTheViewColumn('CANCELLED', 'sum'));
+    expect(outcome.ran.length).toBeGreaterThan(0);
+    for (const intent of outcome.ran) expect(intent.measures.map(({ ref, aggregation }) => ({ ref, aggregation }))).toEqual([{ ref: column('FLIGHTS_LIVE', 'CANCELLED'), aggregation: 'sum' }]);
+    expect(outcome.analysis.refused).toBeUndefined();
+    expect(outcome.analysis.trust).toBe('ai_generated');
+    expect(outcome.analysis.text).toMatch(/^CANCELLED in 2022-12-23: about /);
+    expect(outcome.analysis.tableNote).toBe(NOTE);
+    expect(seriesAnswerText(outcome.analysis).split('\n\n').slice(0, 2)).toEqual([outcome.analysis.text, NOTE]);
+    // Only words: what is kept stays keyed by the column.
+    expect(outcome.frame).toMatchObject({ metric: { ref: column('FLIGHTS_LIVE', 'CANCELLED') }, lane: 'ai' });
+    expect(JSON.stringify(outcome.analysis.metric) + JSON.stringify(outcome.frame) + JSON.stringify(outcome.measuredReading)).not.toContain('cancelled_flights');
+    // The same answer as when the reading settled on the metric (the second question of a chat).
+    const onTheMetric = await ask('Forecast daily cancelled flights in Flights live for the next 7 days.', 'cancelled_flights');
+    expect(seriesAnswerText(outcome.analysis)).toBe(seriesAnswerText(onTheMetric.analysis));
+  });
+
+  it('B41: "Is this unusual?" and "since when" on the view\'s column say it too', async () => {
+    for (const request of [{ kind: 'unusual' }, { kind: 'since_when' }] as SeriesRequestV1[]) {
+      const outcome = await ask('Were cancelled flights in Flights live unusual lately?', onTheViewColumn('CANCELLED', 'sum'), request);
+      expect(outcome.analysis.trust).toBe('ai_generated');
+      expect(outcome.analysis.tableNote).toBe(NOTE);
+    }
+  });
+
+  it('B41: a count of the view\'s column is the view\'s rows; only the metric the question names by its words is named', async () => {
+    // Orders is a count of FLIGHT_NUMBER on FLIGHTS too, but the question does not say it.
+    const outcome = await ask('How many flights flown each day over the next 7 days in Flights live?', onTheViewColumn('FLIGHT_NUMBER', 'count'));
+    expect(outcome.analysis.trust).toBe('ai_generated');
+    expect(outcome.analysis.tableNote).toBe('This reads the rows of FLIGHTS LIVE, the table the question names. The governed metric Flights flown is defined on FLIGHTS.');
+  });
+
+  it('B41 pins: no sentence when the question does not say a governed metric\'s words, names no table, or asks another aggregate', async () => {
+    const cases: Array<[string, AnalyticalIntentV1]> = [
+      // "cancelled" alone is the column's name, not the metric's ("Cancelled flights").
+      ['Forecast the daily CANCELLED column of Flights live for the next 7 days.', onTheViewColumn('CANCELLED', 'sum')],
+      // The metric of these words is a CASE, not one plain column.
+      ['Forecast daily weekend cancellations in Flights live for the next 7 days.', onTheViewColumn('CANCELLED', 'sum')],
+      // No table named: the view was the reading's choice, as before.
+      ['Forecast daily cancelled flights for the next 7 days.', onTheViewColumn('CANCELLED', 'sum')],
+      // An average is not the metric's sum.
+      ['Forecast the daily average of cancelled flights in Flights live for the next 7 days.', onTheViewColumn('CANCELLED', 'avg')],
+      // The metric's own table, named.
+      ['Forecast daily cancelled flights in Flights for the next 7 days.', onTheViewColumn('CANCELLED', 'sum', 'FLIGHTS')],
+    ];
+    for (const [question, intent] of cases) {
+      const outcome = await ask(question, intent);
+      expect(outcome.ran.every((ran) => ran.measures[0]!.ref === intent.measures[0]!.ref)).toBe(true);
+      expect({ question, note: outcome.analysis.tableNote }).toEqual({ question, note: undefined });
+    }
   });
 
   it('a count of a constant keeps the governed metric and B20\'s sentence', async () => {

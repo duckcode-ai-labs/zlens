@@ -607,12 +607,12 @@ describe('B24 end to end: an imported governed metric on another table does not 
     return { ...project(), root, semanticLayer: resolveSemanticLayer({ provider: 'dql', path: 'semantic-layer' } as never, root) };
   }
 
-  async function forecast(question: string, metric: string, viewDays: Array<[number, number]> = VIEW_DAYS, setup: { project?: Project; prior?: (vocabulary: VocabularyIndex) => AnalyticalIntentV1 } = {}) {
+  async function forecast(question: string, metric: string, viewDays: Array<[number, number]> = VIEW_DAYS, setup: { project?: Project; prior?: (vocabulary: VocabularyIndex) => AnalyticalIntentV1; reading?: (vocabulary: VocabularyIndex) => AnalyticalIntentV1 } = {}) {
     let vocabulary: VocabularyIndex | undefined;
     let prompts: string[] = [];
     const chosen: Project = { ...(setup.project ?? project()), probe: rowsFor(viewDays) };
     const read = () => {
-      const intent = onTheMetric(metric)(vocabulary!);
+      const intent = (setup.reading ?? onTheMetric(metric))(vocabulary!);
       // A new question in the chat: the reading lets go of the earlier one's fields, and says so, as the AI does.
       for (const ref of [...(chosen.prior?.intent.measures.map((measure) => measure.ref) ?? []), ...(chosen.prior?.intent.groupBy.map((group) => group.ref) ?? [])]) {
         intent.provenance[ref] = 'removed:a new question about another measure';
@@ -714,6 +714,25 @@ describe('B24 end to end: an imported governed metric on another table does not 
       for (const sql of reads) expect(sql).toMatch(/\bFROM aa_flights\.flights_live\b/);
       expect(result.trustState).toBe('review_required');
       expect(result.answer).toBe(said);
+    }
+  });
+
+  /** Snowflake re-test 4, a new chat: the reading settles on the view's column itself, by the view's date. */
+  const onTheViewDaily = (vocabulary: VocabularyIndex): AnalyticalIntentV1 => ({
+    version: 1, kind: 'analytics', reading: 'Cancelled in flights live by day.', measures: [{ ref: onTheView(vocabulary, 'cancelled'), aggregation: 'sum' }],
+    groupBy: [{ ref: onTheView(vocabulary, 'flight_date'), role: 'time', grain: 'day' }], display: [], filters: [], unresolved: [], provenance: {}, expectedShape: 'trend',
+    time: { ref: onTheView(vocabulary, 'flight_date'), grain: 'day' },
+  } as AnalyticalIntentV1);
+
+  it('B41: a reading on the view\'s column itself (a new chat) gives the same answer as one on the governed metric, with both facts said once', async () => {
+    for (const make of [() => project(), () => importedProject('CANCELLED')]) {
+      const onTheMetricRoute = await forecast(QUESTION, 'cancelled_flights', VIEW_DAYS, { project: await make() });
+      const { result, reads } = await forecast(QUESTION, 'cancelled_flights', VIEW_DAYS, { project: await make(), reading: onTheViewDaily });
+      expect(reads.length).toBeGreaterThan(0);
+      for (const sql of reads) expect(sql).toMatch(/\bFROM aa_flights\.flights_live\b/);
+      expect(result.trustState).toBe('review_required');
+      expect(times(result.answer, 'This reads cancelled in flights live, the table the question names. The governed metric Cancelled flights is defined on flight history.')).toBe(1);
+      expect(result.answer).toBe(onTheMetricRoute.result.answer);
     }
   });
 

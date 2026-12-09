@@ -6,19 +6,24 @@ import { activateClaudeCode, askAndWait, baseUrl, expect, openRail, openWorkbenc
  * The README of duckcode-ai/jaffle-shop-warehouse (no dbt), from the moment
  * `npm run notebook` prints "Notebook ready": Guided Setup (Database only), the
  * starter notebook, Modeling's certified joins, the AI provider, a first Ask
- * answer and the lineage of the draft block it saved. In order, one workbench.
+ * answer saved as a draft (Ask saves nothing on its own since #395: Save as saved query
+ * asks for the name and owner, then keeps a draft) and that draft's lineage. In order,
+ * one workbench.
  */
 
 const QUESTION = 'Which store locations had the most revenue in 2025?';
 
+/** Draft saved queries anywhere under blocks/: Save as saved query writes `status = "draft"` beside the others. */
 function draftBlocks(): string[] {
-  const dir = join(projectDir(), 'blocks', '_drafts');
+  const dir = join(projectDir(), 'blocks');
   if (!existsSync(dir)) return [];
   const found: string[] = [];
   const walk = (folder: string) => {
     for (const entry of readdirSync(folder, { withFileTypes: true })) {
       if (entry.isDirectory()) walk(join(folder, entry.name));
-      else if (entry.name.endsWith('.dql')) found.push(join(folder, entry.name));
+      else if (entry.name.endsWith('.dql') && /\bstatus\s*=\s*"draft"/.test(readFileSync(join(folder, entry.name), 'utf8'))) {
+        found.push(join(folder, entry.name));
+      }
     }
   };
   walk(dir);
@@ -77,7 +82,7 @@ test('AI provider: claude-code (local claude login, no API key)', async ({ page,
   expect(settings.activeProvider).toBe('claude-code');
 });
 
-test('Ask: AI-drafted answer joins locations, labelled for review, saved as a draft block', async ({ page, notes }) => {
+test('Ask: AI-drafted answer joins locations, labelled for review, saved as a draft block with Save as saved query', async ({ page, notes }) => {
   await openWorkbench(page);
   await openRail(page, 'Ask');
   await page.getByRole('button', { name: /New chat/ }).first().click();
@@ -90,6 +95,12 @@ test('Ask: AI-drafted answer joins locations, labelled for review, saved as a dr
   expect(trustKindsIn(text)).toEqual(['review']);
   expect(text).toMatch(/Philadelphia/);
   expect(text).toMatch(/Brooklyn/);
+  // Ask saves nothing on its own: Save as saved query asks for the name and owner, then keeps a draft.
+  await page.getByRole('button', { name: 'Save as saved query' }).last().click();
+  const dialog = page.getByRole('dialog', { name: 'Save as a draft' });
+  await expect(dialog).toBeVisible();
+  await dialog.getByRole('button', { name: 'Save draft' }).click();
+  await expect(page.getByText('Saved as a draft.', { exact: true }).last()).toBeVisible({ timeout: 30_000 });
   await expect.poll(() => draftBlocks().length, { timeout: 30_000 }).toBeGreaterThan(before);
   notes.push(`draft blocks: ${draftBlocks().map((file) => file.slice(projectDir().length + 1)).join(', ')}`);
 });

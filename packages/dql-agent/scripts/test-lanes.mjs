@@ -326,10 +326,11 @@ const EXPECTED_TEST_FILES = 235;
 // 3316 with a true/false filter told apart from a text value for plain Ask's filter check (sql-checks.test.ts +1, B38).
 // 3328 with since when over a daily history longer than one read: days, then weeks, and one step across a search's limit (series-answer-long-history.test.ts +12, B35).
 // 3337 with a since-when answer that names a late step once (since-when-one-step.test.ts +9, B39).
-const EXPECTED_TESTS = 3337;
+// 3341 with a reading on the named table's column naming the governed metric it passed over (series-answer.test.ts +4, B41).
+const EXPECTED_TESTS = 3341;
 // The heavy lane's share of EXPECTED_TESTS (catalog.test.ts 77 + project-state.test.ts 4), pinned so
 // a lane run on its own (CI runs the two lanes as separate steps) is audited as exactly as both together.
-// The ordinary lane's share is the difference: 3256.
+// The ordinary lane's share is the difference: 3260.
 const EXPECTED_HEAVY_TESTS = 81;
 
 const LANES = ['all', 'ordinary', 'heavy'];

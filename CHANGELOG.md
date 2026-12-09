@@ -6,6 +6,88 @@ This project adheres to [Semantic Versioning](https://semver.org/).
 
 ---
 
+## v0.4.0 - 2026-12-09
+
+**Checkable answers:** Ask says when your data can't answer, and a certified answer runs the query a person reviewed.
+- **Not in this data.** When the data can't answer, Ask runs no query and says what is missing, in plain words. A question that names no measure or no period is asked back instead. (#337, #340, #397)
+- **An answer is saved only when you press Save as saved query,** and it is kept as a draft. Saved queries opens on the list, with Drafts and Certified tabs, and each saved query's page says how it is worked out. (#395, #398, #399)
+- **A saved query AI wrote is certified only after you confirm I reviewed it,** and only when its checks pass. (#317, #401)
+- **A certified answer runs the query you reviewed,** in Ask and in Apps, with no AI-written SQL. A certified query saved from a From Metrics answer now answers Ask too. (#317, #489)
+- **Compare with an old report** checks every value of a saved query against an export of the report it replaces. It is in the saved query's **⋯** menu, and the receipt keeps the last comparison made before you certified. (#334, #354, #399, #421)
+- **Claude can run inside your Snowflake account:** choose **Snowflake Cortex** as the AI provider. It signs in with the project's Snowflake connection, so there is no API key. It never fails over to another provider, and it takes Claude models only. (#302, #352)
+
+**Why, unusual, forecast and patterns in Ask:**
+- "Why did it change?" is answered in place: the change is broken down by the model's fields, with a second label line that says how it was worked out. Each answer offers three follow-ups: **Why did it change?**, **Is this unusual?** and **What's next?** (#437, #456)
+- Ask answers forecast, "is this unusual" and "since when" questions on a metric over time. A forecast is held back when the history is too short or right after a spike, and the answer says why. (#432, #441, #477)
+- "What goes with churn" runs a pattern scan. Its answer is labelled a pattern, never a cause. (#439, #446)
+- A question about a cause or a "what if" is still **Not in this data**.
+- Research runs the same programs, and keeps a forecast ledger in the project's local folder. (#456)
+
+**Snowflake:**
+- `snowflake-sdk` 3.x for new installs. A project on 1.x keeps working, and `zlens doctor` says how to move. (#294)
+- A ZLens query tag on every statement, so its queries can be found in `QUERY_HISTORY`. A connection's own `queryTag` is kept. (#294)
+- Sign in with a token read from a file (`tokenFilePath`). It is read again at every sign-in, so a token renewed in place keeps working. (#295)
+- `zlens semantic import snowflake` reads your semantic views. A metric with `NON ADDITIVE BY` is never summed across those dimensions, and what the importer can't read is named and left out. (#293, #431)
+- A read-only role is enough: view SQL comes from `SHOW VIEWS`, and join checks run. (#292)
+- Search by meaning through Cortex `AI_EMBED`, offered when the project's connection is Snowflake. (#310)
+
+**Open lake:**
+- A data folder reads Delta and Iceberg tables, partitioned folders, Excel sheets and DuckLake files as tables. `zlens init`, `zlens notebook` and Setup list what they skip, and why. (#283, #285)
+- The folder can be in a bucket (S3, GCS, Azure, R2), and `sources` names tables at any path. (#287)
+- `catalogs` attach catalog services read-only: Iceberg REST catalogs, Unity Catalog, and DuckLake catalogs in Postgres, MySQL or SQLite. AWS Glue and Amazon S3 Tables use DuckDB's documented settings but have not been run against the real services yet. (#289)
+- A dbt-duckdb source with an `external_location` is a table: `dbt_sources.<source>.<table>`. (#288, #290)
+- ZLens never reads a whole lake table on its own. Sizes come from metadata, and Draft my models checks a large table on a sample of whole files within a read budget (`ZLENS_READ_BUDGET_MB`, `ZLENS_READ_BUDGET_FILES`). (#291)
+
+**Amazon Athena on the DuckDB engine:**
+- No setting: ZLens reads which engine ran each statement, and writes DuckDB SQL for a workgroup on Athena's DuckDB engine (in preview). (#493, #494)
+- Run details in a notebook cell and an Ask answer show the engine, with the DPU count or the bytes scanned. No prices are shown. (#495, #498)
+- The same SQL can give another number on the other engine. Integer division is the main case: `5 / 2` is 2.5 on the DuckDB engine and 2 on engine v3. After a switch, certified blocks show "Not yet checked on the DuckDB engine". **Re-check them**, or `zlens certify --recheck-engine`, runs each one on the new engine and compares it with its last result. Nothing is demoted. (#495, #498)
+
+**Migrate from Power BI and Tableau:**
+- Each visual of a Power BI report (`.pbix`) becomes a query draft on the table you match, with its filters in the `WHERE` clause. Visuals that ask the same thing share one draft. (#408, #411, #418)
+- **Build this page** makes an App page with one tile per visual, placed as in the report. Each tile says "Draft, not checked" until its query is certified. (#410, #417)
+- Tableau workbooks saved by versions 2020.2 to 2024 now read their tables and joins correctly. (#449)
+
+**Also new:**
+- Guided Setup on Database only reads names first, so you can ask within seconds on a small database, and drafts your models in the background. (#379, #387, #389)
+- A metric can be a calculation over one table's columns, such as `SUM(quantity * price)`, with a date column for questions by period. (#440, #478)
+- One Ask AI panel on an App page, for the tile in focus or the whole page. Tiles set their units, decimals and rows per page, and new pages are laid out like the report. (#412, #417, #460)
+- For installs with no internet or a fixed setup: `ZLENS_NO_EGRESS`, `ZLENS_CONNECTOR_PATH`, `ZLENS_LOCK_CONNECTIONS` and `ZLENS_MODEL_PROVIDERS`. (#296, #297, #300, #329)
+
+To upgrade, run `npm i -D @zlens/cli@^0.4.0` in each project. A `^0.3` range does not pick up 0.4.0 by itself. The first start after the upgrade backs up the project's local state under `.dql/local/backups/`, and `zlens backups` lists the backups. (#299)
+
+### Fixed
+
+- **Ask:**
+  - A new question in a chat is read on its own, not as an edit of the last answer. (#313)
+  - A join on a key that is empty in most rows is sent back once, or the answer says so. (#390, #391, #392)
+  - A true/false filter in the question is applied by AI-written SQL, or not answered from it. (#497)
+  - Each id column an answer shows gets a readable name. A share reads as a percent. (#340, #346)
+  - An answer by period comes back in date order. (#481)
+  - A why, forecast or "since when" answer keeps the question's filter, reads the table the question names, and says where its history starts and ends. (#484, #485, #486, #492, #499, #500)
+  - A draft reply with a sentence before its SQL runs the SQL, and a dropped answer stream follows the same run. (#316, #394)
+- **Snowflake:** join checks no longer fail on a reserved column name, an error keeps Snowflake's reason, a descending order puts NULLs last, and Test connection passes an idle warehouse that resumes by itself. (#292, #293, #298)
+- **Lake and DuckDB:** a database attached beside the opened DuckDB file keeps its name, and lineage follows Delta, Iceberg, Excel and multi-path reads. (#284, #286)
+- **Modeling:** drafts find keys and joins on tables with no declared keys. A running order or customer number is no longer drafted as a kind code. The map draws after **Accept all that passed**. (#347, #402, #490)
+- **Compare:** it reads Power BI card exports, one-column UTF-16 exports and numbers written out in full, and suggests a column pair you accept with one click. (#409, #421, #451, #454)
+- **Apps and charts:**
+  - An Ask answer added to an App is saved as a saved query draft with no 501-row cap, and an App made from Ask answers publishes. (#443, #475)
+  - Filters work on quoted column aliases and no longer hide the tiles they narrow. Averages are never summed across groups. (#321, #324, #422, #425)
+  - Describe with AI no longer dead-ends or gives two Apps the same name. (#318, #336, #426)
+  - A side legend gets its own room, and Bar takes several measures. No currency is guessed from a column name. (#420, #429)
+- **Hardening:** the Ollama settings routes reach only Ollama on this computer or the saved endpoint. Failed routes answer with fixed words and log the error. The API ETag is SHA-256, and dependency updates fix advisories. (#330, #333, #427, #438, #468)
+
+### Changed, deprecated and removed
+
+- **Ask saves only what you save.** It no longer writes a draft `.dql` for every answer in the browser. `zlens agent ask` and the MCP server still write drafts. (#395)
+- The Docker image runs on Node 24. (#301)
+- **Static DQL dashboards are deprecated.** `zlens build`, `preview`, `serve` and `new dashboard|workbook` still work and print a note on stderr. Build dashboards as Apps. (#413)
+- `@zlens/charts` and `@zlens/runtime` are no longer released. Nothing imported them. (#415)
+
+### Security
+
+- A link to an App could read filter values from another App's saved query. Fixed. Upgrade from any earlier version. (#470)
+
 ## v0.3.0 - 2026-11-05
 
 **Auto ontology:** ZLens drafts your business model, your ontology, from your dbt project and warehouse, for you to review.
