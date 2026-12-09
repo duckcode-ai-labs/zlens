@@ -335,15 +335,41 @@ describe('a reading\'s filter is applied, not spelled (B34)', () => {
   });
 
   it('reads a long statement in linear time', () => {
-    const started = performance.now();
-    const sql = `SELECT ${'((('.repeat(5_000)}a${')))'.repeat(5_000)} FROM t WHERE ${"x = 'it''s' AND ".repeat(10_000)}"unclosed`;
-    expect(filtersNotRead(sql, [flag])).toEqual([flag]);
-    // A chain of casts of the filter's own column (`a::a::a…`, `CAST(CAST(a AS a) AS a)…`): every link is an
-    // occurrence, and none walks the links another one walked. Each walked the rest of the chain before: 100 s here.
+    // Timed against itself, so the runner's speed does not decide it: each shape is read at n and at 16n (about
+    // 48,000 characters). Read in linear time, 16n takes about 16 times as long as n; a walk that went quadratic again
+    // takes about 256 times as long (a cast chain whose every link walked the rest of it took 1.1 s at 30,000
+    // characters). The bound, 100, sits between the two: on a 12-core Mac this measured 16 to 17 idle, and at most 46
+    // with every core busy. Each read is timed in turn with the other, after a warm-up one, and the fastest of seven
+    // is kept, so a pause in one read does not decide it.
+    const ratioOf = (small: string, big: string, filters: Array<{ columns: string[] }>) => {
+      filtersNotRead(small, filters);
+      filtersNotRead(big, filters);
+      let smallMs = Number.POSITIVE_INFINITY;
+      let bigMs = Number.POSITIVE_INFINITY;
+      for (let read = 0; read < 7; read += 1) {
+        let started = performance.now();
+        filtersNotRead(small, filters);
+        smallMs = Math.min(smallMs, performance.now() - started);
+        started = performance.now();
+        filtersNotRead(big, filters);
+        bigMs = Math.min(bigMs, performance.now() - started);
+      }
+      return bigMs / smallMs;
+    };
     const a = { columns: ['a'], words: 'a is true' };
-    expect(filtersNotRead(`SELECT a${'::a'.repeat(100_000)} FROM t`, [a])).toEqual([a]);
-    expect(filtersNotRead(`SELECT ${'CAST('.repeat(50_000)}a${' AS a)'.repeat(50_000)} FROM t`, [a])).toEqual([a]);
-    expect(filtersNotRead(`SELECT 1 FROM t WHERE a${'::a'.repeat(100_000)} = 1`, [a])).toEqual([]);
-    expect(performance.now() - started).toBeLessThan(500);
-  });
+    const shapes: Array<{ name: string; sql: (n: number) => string; filter: { columns: string[]; words: string }; n: number }> = [
+      { name: 'nested functions, many conditions with quoted quotes, a string that never closes', sql: (n) => `SELECT ${'((('.repeat(n)}a${')))'.repeat(n)} FROM t WHERE ${"x = 'it''s' AND ".repeat(2 * n)}"unclosed`, filter: flag, n: 80 },
+      // Chains of casts of the filter's own column (`a::a::a…`, `CAST(CAST(a AS a) AS a)…`): every link is an
+      // occurrence, and none walks the links another one walked.
+      { name: 'a::a::a…', sql: (n) => `SELECT a${'::a'.repeat(n)} FROM t`, filter: a, n: 1_000 },
+      { name: 'CAST(CAST(a AS a) AS a)…', sql: (n) => `SELECT ${'CAST('.repeat(n)}a${' AS a)'.repeat(n)} FROM t`, filter: a, n: 270 },
+    ];
+    for (const shape of shapes) {
+      expect(filtersNotRead(shape.sql(16 * shape.n), [shape.filter])).toEqual([shape.filter]);
+      const ratio = ratioOf(shape.sql(shape.n), shape.sql(16 * shape.n), [shape.filter]);
+      expect(ratio, `${shape.name}: 16n took ${ratio.toFixed(1)} times as long as n`).toBeLessThan(100);
+    }
+    // A chain that ends in a test is the filter applied.
+    expect(filtersNotRead(`SELECT 1 FROM t WHERE a${'::a'.repeat(10_000)} = 1`, [a])).toEqual([]);
+  }, 60_000);
 });
