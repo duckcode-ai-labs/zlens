@@ -98,7 +98,8 @@ const REQUIRED_TEST_FILES = [
 // 231 with the forecast and "unusual" fixes from the internal Snowflake test (research/investigation/series/flights-cancellations.test.ts, +1 file).
 // 232 with a semantic answer by period in date order (ask-pipeline/prepare/semantic-time-order.test.ts, +1 file, B18).
 // 233 with a certified query fixed to the question's period (ask-pipeline/prepare/certified-fixed-period.test.ts, +1 file, B26).
-const EXPECTED_TEST_FILES = 233;
+// 234 with since when over a daily history longer than one read (research/investigation/series-answer-long-history.test.ts, +1 file, B35).
+const EXPECTED_TEST_FILES = 234;
 // Keep the aggregate receipt exact. The Ask pipeline suites (intent contract,
 // vocabulary, governed defaults and host proofs, prepare tiers), the engine,
 // observability, retrieval, semantic-proof, research-ledger, conversation and
@@ -322,10 +323,11 @@ const EXPECTED_TEST_FILES = 233;
 // 3311 with Athena names read case-insensitively on its DuckDB engine too (metadata/sql-context-validation.test.ts +1, AW2).
 // 3315 with a reading's filter applied when the statement tests its column, and said in words (sql-checks.test.ts +4, B34).
 // 3316 with a true/false filter told apart from a text value for plain Ask's filter check (sql-checks.test.ts +1, B38).
-const EXPECTED_TESTS = 3316;
+// 3328 with since when over a daily history longer than one read: days, then weeks, and one step across a search's limit (series-answer-long-history.test.ts +12, B35).
+const EXPECTED_TESTS = 3328;
 // The heavy lane's share of EXPECTED_TESTS (catalog.test.ts 77 + project-state.test.ts 4), pinned so
 // a lane run on its own (CI runs the two lanes as separate steps) is audited as exactly as both together.
-// The ordinary lane's share is the difference: 3235.
+// The ordinary lane's share is the difference: 3247.
 const EXPECTED_HEAVY_TESTS = 81;
 
 const LANES = ['all', 'ordinary', 'heavy'];
