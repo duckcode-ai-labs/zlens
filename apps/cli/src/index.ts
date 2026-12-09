@@ -61,6 +61,7 @@ const HELP = `
     zlens certify --from-import [id] Check every draft of an SQL import (latest by default); --apply certifies the ones that pass
                                     (auto-flips status, sets datalex_contract,
                                      surfaces datalex-manifest.json patch)
+    zlens certify --recheck-engine  Re-check certified blocks after an Athena workgroup changes engine
     zlens info <file.dql>           Show block metadata
     zlens migrate assess <folder>   Read Tableau, Power BI and SQL files and report what moves to ZLens
     zlens migrate compare <file>    Compare an old report's export with ZLens's own numbers
@@ -185,6 +186,7 @@ const HELP = `
     --save                          For "import sql": retained for compatibility; drafts autosave
     --from-draft <path>             For "certify": promote a Tier-2 draft block to certified
     --from-import [id|latest]       For "certify": check an SQL import's drafts; with --apply, certify the ones that pass
+    --recheck-engine                For "certify": re-check certified blocks on an Athena workgroup's new engine (--connection <name>)
     --no-preview                    For "import sql": make the drafts without running them
     --table <pbi=db>                For "import sql" of a .pbix: the database table of a Power BI table, or "=leave out" (repeatable)
     --contract <id@version>         For "certify --from-draft": DataLex contract id (e.g. commerce.Customer.foo@1)
@@ -261,6 +263,7 @@ const COMMAND_HELP: Record<string, string> = {
     zlens certify <file.dql> [--connection <driver|path>] [--skip-tests] [--enterprise]
     zlens certify --from-draft <path> [--owner <name>] [--domain <name>] [--contract <id@version>] [--enterprise] [--force]
     zlens certify --from-import [id|latest] [--apply]
+    zlens certify --recheck-engine [--connection <name>]
 
   Notes:
     \`zlens certify <file.dql>\` evaluates the certification rules and writes
@@ -271,6 +274,13 @@ const COMMAND_HELP: Record<string, string> = {
     certified it in the block's companion YAML (reviewStatus + certification).
     --enterprise makes grain, declared outputs, source-system lineage,
     reusable pattern, review cadence, and test assertions hard requirements.
+    \`zlens certify --recheck-engine\` runs each certified block once on the
+    engine an Athena workgroup runs now (after a switch between engine v3 and
+    the DuckDB engine), runs its tests, and compares the result with its last
+    result on the engine before: one line per block (matches, differs with the
+    first differing row and column, or could not run). --connection names the
+    project connection (the default connection otherwise). It exits 1 when a
+    block differs, fails its tests or could not run.
   `,
   import: `
   zlens import — Convert existing SQL into reviewable DQL drafts

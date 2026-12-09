@@ -4,7 +4,7 @@ import {
   type WarehouseTargetContextV1,
   type WarehouseTargetIdentityV1,
 } from '@zlens/core';
-import type { ConnectionConfig, QueryExecutor } from '@zlens/connectors';
+import { observedSqlEngine, type ConnectionConfig, type QueryExecutor } from '@zlens/connectors';
 
 export class WarehouseTargetIdentityObservationError extends Error {
   readonly code = 'WAREHOUSE_TARGET_IDENTITY_UNAVAILABLE';
@@ -70,11 +70,17 @@ export async function observeWarehouseTargetIdentity(
       throw new WarehouseTargetIdentityObservationError(connection.driver, error);
     }
   }
+  // AW2: an Athena workgroup runs engine version 3 (Trino) or the DuckDB engine, and the same SQL can give a
+  // different number on each. The engine the workgroup last reported joins the identity (never the dialect, which
+  // dbt-profile and stored targets compare), so a result or receipt from one engine is not taken for the other's.
+  // Unknown (no statement yet in this process), it is left out and nothing extra runs: today's identity.
+  const engine = connection.driver === 'athena' ? observedSqlEngine(connection) : undefined;
   return createWarehouseTargetIdentity({
     connectionRef: connectionReference(connection),
     driver: connection.driver,
     dialect: connection.driver,
     redactedContext: observed,
+    ...(engine ? { engine } : {}),
   });
 }
 
@@ -87,6 +93,15 @@ export function configuredWarehouseTargetIdentity(
     dialect: connection.driver,
     redactedContext: configuredWarehouseContext(connection),
   });
+}
+
+/**
+ * AW2: an Athena target whose engine this process has not heard yet (no statement on it so far). A result cached
+ * under such an identity could be engine v3's or the DuckDB engine's, so a cache is neither read nor written for it.
+ * False for every other driver.
+ */
+export function targetEngineUnknown(connection: Pick<ConnectionConfig, 'driver'>, identity: Pick<WarehouseTargetIdentityV1, 'engine'>): boolean {
+  return connection.driver === 'athena' && !identity.engine;
 }
 
 export function connectionReference(connection: ConnectionConfig): string {

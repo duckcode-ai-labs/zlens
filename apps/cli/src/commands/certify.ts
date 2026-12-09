@@ -82,6 +82,54 @@ async function runtimeCertificationGate(
   }
 }
 
+/** One block's line from a re-check, as the server sends it. */
+interface RecheckEngineLine {
+  block: string;
+  status: 'matches' | 'differs' | 'tests_failed' | 'no_earlier_result' | 'could_not_run';
+  text: string;
+}
+
+const RECHECK_MARKS: Record<RecheckEngineLine['status'], string> = {
+  matches: '✓',
+  differs: '✗',
+  tests_failed: '✗',
+  no_earlier_result: '·',
+  could_not_run: '!',
+};
+
+/** The lines `zlens certify --recheck-engine` prints. */
+export function formatRecheckEngineLines(outcome: { connection?: string; engine?: string; lines?: RecheckEngineLine[]; summary?: string }): string[] {
+  const engine = outcome.engine === 'duckdb' ? 'the DuckDB engine' : outcome.engine === 'trino' ? 'engine v3' : 'its current engine';
+  return [
+    `  Re-checking certified blocks on ${outcome.connection ?? 'the default connection'} (${engine}).`,
+    ...(outcome.lines ?? []).map((line) => `  ${RECHECK_MARKS[line.status] ?? '·'} ${line.text}`),
+    `  ${outcome.summary ?? 'No certified blocks to re-check.'}`,
+  ];
+}
+
+/**
+ * `zlens certify --recheck-engine [--connection <name>]` (AW2 part F): after an Athena workgroup switches between
+ * engine v3 and the DuckDB engine, run each certified block once on the engine it runs now, run its tests, and
+ * compare the result with its last result on the engine before. The running `zlens notebook` does it when it is up
+ * (the same as its "Re-check them"); otherwise a short-lived runtime on the project's connections.
+ */
+async function recheckEngine(projectRoot: string, flags: CLIFlags): Promise<void> {
+  // The same way to the project's runtime as `zlens certify --from-import`: the running notebook, else a short-lived one.
+  await withImportRuntime(projectRoot, flags, async (call) => {
+    const response = await call('POST', '/api/engine-changes/recheck', flags.connection ? { connection: flags.connection } : {});
+    const body = (response.body ?? {}) as { error?: string; connection?: string; engine?: string; lines?: RecheckEngineLine[]; summary?: string };
+    if (response.status !== 200) {
+      if (flags.format === 'json') console.log(JSON.stringify({ ok: false, error: body.error ?? `HTTP ${response.status}` }, null, 2));
+      else console.error(`\n  ✗ ${body.error ?? `The re-check failed (HTTP ${response.status}).`}\n`);
+      process.exitCode = 1;
+      return;
+    }
+    if (flags.format === 'json') console.log(JSON.stringify(body, null, 2));
+    else console.log(`\n${formatRecheckEngineLines(body).join('\n')}\n`);
+    if ((body.lines ?? []).some((line) => line.status === 'differs' || line.status === 'tests_failed' || line.status === 'could_not_run')) process.exitCode = 1;
+  });
+}
+
 interface ImportCertifyResult {
   candidateId: string;
   name: string;
@@ -401,6 +449,10 @@ function certifyTermFile(filePath: string, flags: CLIFlags, projectConfig: Proje
 }
 
 export async function runCertify(filePath: string, flags: CLIFlags): Promise<void> {
+  if (flags.recheckEngine) {
+    await recheckEngine(process.cwd(), flags);
+    return;
+  }
   if (flags.fromImport) {
     await certifyFromImport(process.cwd(), flags);
     return;

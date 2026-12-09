@@ -1,4 +1,9 @@
 import { connectionSqlFlavor } from './sql-flavor.js';
+import { warehouseStatsOf, withWarehouseStats, type WarehouseStatsView } from './warehouse-stats.js';
+import { engineResultRecord, readEngineResults, withEngineResult, type EngineResultRecord } from './engine-recheck/engine-results.js';
+import { dismissSqlEngineChange, noteSqlEngine, readSqlEngineState, recordBlockRechecks, type BlockRecheckRecord } from './engine-recheck/engine-state.js';
+import { blockEngineNotes, engineChangeNotices, type BlockEngineNote, type CertifiedBlockRef } from './engine-recheck/notice.js';
+import { recheckCertifiedBlock, recheckSummary, type RecheckLine } from './engine-recheck/recheck.js';
 import type { WarehouseCatalogSnapshotV1, DatasetCacheDeliveryReceiptV1, DatasetTileProvenanceV1, ProviderDispatchPhaseV1, ProviderEgressPurpose, SemanticAggregationCompilerReceiptV1, SemanticDisplayFormat, SemanticTileConversionProvenanceV1 } from '@zlens/core';
 import {
   terminalTitle,
@@ -123,6 +128,9 @@ import {
   buildParamValues,
   expandArrayParameters,
   normalizeSQLPlaceholders,
+  observedSqlEngine,
+  onSqlEngineChange,
+  sameSqlEngineTarget,
 } from "@zlens/connectors";
 import {
   ANALYSIS_CELL_ROW_LIMIT,
@@ -968,7 +976,7 @@ import {
   type SemanticRuntimeSettingsInput,
 } from './semantic-runtime-settings.js';
 import { observeWarehouseTargetIdentity } from './semantic-execution/connection-identity.js';
-import { configuredWarehouseTargetIdentity, describeWarehouseTargetIdentityMismatch } from './semantic-execution/connection-identity.js';
+import { configuredWarehouseTargetIdentity, connectionReference, describeWarehouseTargetIdentityMismatch, targetEngineUnknown } from './semantic-execution/connection-identity.js';
 import { probeAskTierReadinessV1 } from './ask-runtime/readiness.js';
 import { prefillCertificationMetadata } from './block-studio-prefill.js';
 import {
@@ -13894,6 +13902,7 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
     result: ReturnType<typeof normalizeQueryResult>;
     compiledSqlFingerprint: string;
     resultFingerprint: string;
+    targetRef?: string;
     chartConfig: { chart?: string; x?: string; y?: string; color?: string; title?: string } | null;
     invocation: ReturnType<typeof prepareBlockInvocation>;
     tests: NonNullable<ReturnType<typeof buildExecutionPlan>>['tests'];
@@ -13963,6 +13972,9 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
       result: execution.result,
       compiledSqlFingerprint: execution.compiledSqlFingerprint,
       resultFingerprint: execution.resultFingerprint,
+      // The data an Athena run read, for the run summary's per-engine result (AW2 part F): never a credential or the
+      // engine, and absent for every other warehouse, whose preview is unchanged.
+      ...(execution.result.warehouseStats?.engine ? { targetRef: connectionReference(activeConnection) } : {}),
       chartConfig: plan?.chartConfig ?? validation.chartConfig ?? null,
       invocation,
       tests: plan?.tests ?? [],
@@ -14398,7 +14410,7 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
         tags: published.tags,
         certification: receipt,
       });
-      if (result.preview) writeBlockStudioRunSummary(projectRoot, savedPath, publishedSource, result.preview.result);
+      if (result.preview) writeBlockStudioRunSummary(projectRoot, savedPath, publishedSource, result.preview.result, result.preview);
       return openBlockStudioDocument(projectRoot, savedPath, semanticLayer);
     }
     // Certify exactly what was evaluated: flipping the status of a file
@@ -14409,7 +14421,7 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
       throw Object.assign(new Error('The saved query differs from the version that was checked. Save it, then certify again.'), { code: 'SOURCE_CHANGED' });
     }
     setBlockStudioStatus(projectRoot, normalizedBlockPath, 'certified', receipt);
-    if (result.preview) writeBlockStudioRunSummary(projectRoot, normalizedBlockPath, certifiedSource, result.preview.result);
+    if (result.preview) writeBlockStudioRunSummary(projectRoot, normalizedBlockPath, certifiedSource, result.preview.result, result.preview);
     return openBlockStudioDocument(projectRoot, normalizedBlockPath, semanticLayer);
   };
 
@@ -14458,7 +14470,7 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
     const result = await certifyBlockStudioSource(source, block.filePath, { enterprise });
     const blockers = Array.from(new Set(result.checklist.blockers));
     if (!result.certification.certified || blockers.length > 0) {
-      if (result.preview) writeBlockStudioRunSummary(projectRoot, block.filePath, source, result.preview.result);
+      if (result.preview) writeBlockStudioRunSummary(projectRoot, block.filePath, source, result.preview.result, result.preview);
       return { ok: false, error: blockers[0] ?? result.certification.errors[0]?.message ?? 'It did not pass the certification rules.', blockers };
     }
     const certifiedSource = setBlockStudioStatusInSource(source, 'certified');
@@ -16511,6 +16523,163 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
       ...(state.checks?.error ? { error: state.checks.error } : {}),
     } as SnowflakeAppSetup & { stage: WarehouseSetupStage; checks: string };
   };
+
+  // AW2 part F: AN ATHENA WORKGROUP'S ENGINE CHANGE, AND RE-CHECKING CERTIFIED BLOCKS ON THE NEW ENGINE.
+  // The connectors package hears the engine from every statement (in memory); the project keeps the last one per
+  // connection name (`.dql/local/sql-engines.json`). Nothing here runs for a project with no Athena connection.
+  /** The name of the connection this server runs by default, as `executionTargetDescriptor` describes it. */
+  const sqlEngineDefaultName = (): string => defaultConnectionKey() ?? 'default';
+  /** The project's names for the workgroup a statement ran on: the default connection's, and any named one's. */
+  const sqlEngineConnectionNames = (changed: ConnectionConfig): string[] => {
+    if (changed.driver !== 'athena') return [];
+    const names = new Set<string>();
+    if (connection && sameSqlEngineTarget(connection, changed)) names.add(sqlEngineDefaultName());
+    for (const name of Object.keys((projectConfig as { connections?: Record<string, unknown> }).connections ?? {})) {
+      try {
+        const named = resolveNamedConnection(name);
+        if (named && sameSqlEngineTarget(named, changed)) names.add(name);
+      } catch {
+        // A connection whose settings cannot be read is not this one.
+      }
+    }
+    return [...names];
+  };
+  /** The connection settings for a name: the server's own for the default name, else the project's named one. */
+  const sqlEngineConnectionFor = (name: string): ConnectionConfig | null => {
+    if (name === sqlEngineDefaultName() && connection) return connection;
+    try {
+      return resolveNamedConnection(name);
+    } catch {
+      return null;
+    }
+  };
+  /**
+   * The certified blocks a connection's engine change concerns: every certified block for the default connection
+   * (blocks run there unless a run names another), and for another connection those with a kept result on it.
+   */
+  const sqlEngineCertifiedBlocks = (name: string): Array<CertifiedBlockRef & { path: string }> => {
+    const isDefault = name === sqlEngineDefaultName();
+    const target = isDefault ? null : sqlEngineConnectionFor(name);
+    const targetRef = target ? connectionReference(target) : undefined;
+    const blocks: Array<CertifiedBlockRef & { path: string }> = [];
+    for (const block of Object.values(projectSnapshot().manifest.blocks ?? {})) {
+      // Certified as it stands: an edited one already waits for re-certification.
+      if (block.status !== 'certified' || !block.filePath) continue;
+      if (!isDefault) {
+        let source: string;
+        try {
+          source = readBlockSource(projectRoot, block.filePath);
+        } catch {
+          continue;
+        }
+        if (!targetRef || !Object.values(readBlockStudioEngineResults(projectRoot, block.filePath, source)).some((record) => record.target === targetRef)) continue;
+      }
+      const byline = blockCertificationByline(projectRoot, block.filePath);
+      blocks.push({
+        name: block.name,
+        path: block.filePath,
+        ...(block.owner ? { owner: block.owner } : {}),
+        ...(byline?.at ? { certifiedAt: byline.at } : {}),
+      });
+    }
+    return blocks;
+  };
+  /** What Ask, Apps, Home and saved queries show: the notices, and each certified block's note. */
+  const sqlEngineChangeView = (): { notices: ReturnType<typeof engineChangeNotices>; blocks: Record<string, BlockEngineNote> } => {
+    const state = readSqlEngineState(projectRoot);
+    const names = Object.entries(state.connections).filter(([, entry]) => entry.change || entry.recheck).map(([name]) => name);
+    if (names.length === 0) return { notices: [], blocks: {} };
+    const blocksByConnection = new Map(names.map((name) => [name, sqlEngineCertifiedBlocks(name)]));
+    const notices = engineChangeNotices(state, (name) => blocksByConnection.get(name) ?? []);
+    const blocks: Record<string, BlockEngineNote> = {};
+    for (const name of names) {
+      for (const [block, note] of Object.entries(blockEngineNotes(state, name, blocksByConnection.get(name) ?? []))) {
+        // A block that differs anywhere shows that, before one not yet checked.
+        if (blocks[block]?.state === 'differs') continue;
+        // With a host, the re-check's own line (it names values) is not shown to everyone.
+        blocks[block] = hostedRequest() ? { ...note, detail: undefined } : note;
+      }
+    }
+    return { notices, blocks };
+  };
+  /**
+   * Re-check the certified blocks of a connection on the engine its workgroup runs now (decision D6): each runs once,
+   * its declared tests run on that result, and the result is compared with its last result on the engine before.
+   */
+  /**
+   * The project's own name for the connection a request names: the default connection's when it names none, else one
+   * of the project's named connections. Undefined for any other value, so a name from a request is never a key here.
+   */
+  const sqlEngineKnownName = (requested: unknown): string | undefined => {
+    const asked = typeof requested === 'string' ? requested.trim() : '';
+    const fallback = sqlEngineDefaultName();
+    if (!asked || asked === fallback) return fallback;
+    return Object.keys((projectConfig as { connections?: Record<string, unknown> }).connections ?? {}).find((name) => name === asked);
+  };
+  /** Why a connection cannot be re-checked, in words for the reader; undefined when it can. */
+  const sqlEngineRecheckRefusal = (name: string): string | undefined => {
+    const target = sqlEngineConnectionFor(name);
+    if (!target) return `The connection ${name} could not be read.`;
+    if (target.driver !== 'athena') return `${name} is a ${target.driver} connection: only an Athena workgroup changes engine, so there is nothing to re-check.`;
+    return undefined;
+  };
+  /** `name` is the project's own (`sqlEngineKnownName`), and `sqlEngineRecheckRefusal` found nothing against it. */
+  const recheckSqlEngine = async (name: string): Promise<{ connection: string; engine?: string; lines: RecheckLine[]; summary: string }> => {
+    const target = sqlEngineConnectionFor(name);
+    if (!target || target.driver !== 'athena') throw new Error('Only an Athena connection can be re-checked.');
+    const state = readSqlEngineState(projectRoot);
+    const entry = state.connections[name];
+    const targetRef = connectionReference(target);
+    const lines: RecheckLine[] = [];
+    for (const block of sqlEngineCertifiedBlocks(name)) {
+      let source: string;
+      try {
+        source = readBlockSource(projectRoot, block.path);
+      } catch (error) {
+        lines.push({ block: block.name, path: block.path, status: 'could_not_run', text: `${block.name}: could not run: ${error instanceof Error ? error.message : String(error)}.` });
+        continue;
+      }
+      const records = readBlockStudioEngineResults(projectRoot, block.path, source);
+      let preview: Awaited<ReturnType<typeof runBlockStudioPreviewSource>> | undefined;
+      const line = await recheckCertifiedBlock({
+        block: { name: block.name, path: block.path },
+        records,
+        target: targetRef,
+        ...(entry?.change?.from ? { previousEngine: entry.change.from } : {}),
+        ...((observedSqlEngine(target) ?? entry?.engine) ? { currentEngine: observedSqlEngine(target) ?? entry?.engine } : {}),
+        run: async () => {
+          preview = await runBlockStudioPreviewSource(source, target);
+          const tests = await runBlockStudioTestSummary(source, target, preview);
+          const failures = tests.assertions.filter((assertion) => !assertion.passed).map((assertion) => assertion.error ? `${assertion.name}: ${assertion.error}` : assertion.name);
+          return {
+            ...(preview.result.warehouseStats?.engine ? { engine: preview.result.warehouseStats.engine } : {}),
+            result: {
+              columns: preview.result.columns,
+              rows: preview.result.rows as Array<Record<string, unknown>>,
+              rowCount: preview.result.rowCount ?? preview.result.rows.length,
+              resultFingerprint: preview.resultFingerprint,
+            },
+            tests: { passed: tests.passed, failed: tests.failed, failures },
+          };
+        },
+      });
+      // This run is now the block's last result on this engine; its result on the other engine is kept.
+      if (preview) writeBlockStudioRunSummary(projectRoot, block.path, source, preview.result, preview);
+      lines.push(line);
+    }
+    const engine = lines.find((line) => line.engine)?.engine ?? observedSqlEngine(target) ?? entry?.engine;
+    if (engine) {
+      const at = new Date().toISOString();
+      const outcomes: Record<string, BlockRecheckRecord> = {};
+      for (const line of lines) outcomes[line.block] = { ...(line.path ? { path: line.path } : {}), status: line.status, message: line.text, at };
+      recordBlockRechecks(projectRoot, name, engine, outcomes);
+    }
+    return { connection: name, ...(engine ? { engine } : {}), lines, summary: recheckSummary(lines) };
+  };
+  // Only one re-check at a time: each block runs on the warehouse.
+  let sqlEngineRecheckRunning: Promise<unknown> | null = null;
+  /** With a host, only a one-person host re-checks or dismisses: its lines and outcomes are the project's. */
+  const sqlEngineRecheckRefused = (): boolean => hostedRequest() && hostHooks?.onePerson !== true;
 
   const server = createServer((req, res) => withServerScope(scope, () => {
     res = withCompression(req, res);
@@ -24121,7 +24290,7 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
           const certifiedSource = setBlockStudioStatusInSource(candidate, 'certified');
           const receipt = await explicitCertificationReceipt({ source: certifiedSource, via: 'app-dataset', enterprise, verdict, extraChecks: review.checks });
           setBlockStudioStatus(projectRoot, blockPath, 'certified', receipt);
-          if (verdict.preview) writeBlockStudioRunSummary(projectRoot, blockPath, certifiedSource, verdict.preview.result);
+          if (verdict.preview) writeBlockStudioRunSummary(projectRoot, blockPath, certifiedSource, verdict.preview.result, verdict.preview);
           await refreshLocalMetadataCatalog(projectRoot);
           const after = resolveAppSourceCatalogRecords(projectRoot, [source.sourceId], 'include_review_required').items[0];
           reply(200, {
@@ -24631,6 +24800,8 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
         const datasetSourceErrors = new Map<string, string>();
         let datasetTargetConnection: ConnectionConfig | undefined;
         let datasetTargetFingerprint: string | undefined;
+        // AW2: an Athena connection whose engine this process has not heard yet (no statement on it so far).
+        let datasetTargetEngineUnknown = false;
         let datasetSetupError: string | undefined;
         // A source can feed several tiles in one App run. Share the one live
         // full-source grain check when its SQL/parameter/target binding is
@@ -24865,7 +25036,11 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
             }
             if (resolvedSources.items.some((source) => !datasetSourceErrors.has(source.sourceId))) {
               datasetTargetConnection = await resolveExecutionConnection(body as Record<string, unknown>);
-              datasetTargetFingerprint = (await observeWarehouseTargetIdentity(executor, datasetTargetConnection)).identityFingerprint;
+              const datasetTargetIdentity = await observeWarehouseTargetIdentity(executor, datasetTargetConnection);
+              datasetTargetFingerprint = datasetTargetIdentity.identityFingerprint;
+              // An Athena workgroup's engine is learned from its first statement. Until then a cached result could be
+              // either engine's (engine v3 or DuckDB), so the cache is neither read nor written for this run.
+              datasetTargetEngineUnknown = targetEngineUnknown(datasetTargetConnection, datasetTargetIdentity);
             }
           } catch (error) {
             datasetSetupError = error instanceof Error ? error.message : String(error);
@@ -26066,7 +26241,8 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
                     datasetResultCache
                     && !partialRun
                     && !aggregatePreparation
-                    && !aggregateScope,
+                    && !aggregateScope
+                    && !datasetTargetEngineUnknown,
                   );
                   // Refresh skips only the read. It retains the exact identity
                   // so the fresh complete result atomically replaces the
@@ -30377,7 +30553,7 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
           const blockers = Array.from(new Set(result.checklist.blockers));
           if (signal.aborted) throw Object.assign(new Error('Certification cancelled.'), { code: 'OPERATION_CANCELLED' });
           if (!result.certification.certified || blockers.length > 0) {
-            if (result.preview && !unchangedCertified) writeBlockStudioRunSummary(projectRoot, draftPath, draftSource, result.preview.result);
+            if (result.preview && !unchangedCertified) writeBlockStudioRunSummary(projectRoot, draftPath, draftSource, result.preview.result, result.preview);
             const openedDraft = openBlockStudioDocument(projectRoot, draftPath, semanticLayer);
             return {
               // Nothing was written for an unchanged certified block: it is still certified.
@@ -30445,7 +30621,7 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
           report({ phase: 'indexing', progress: 92, message: 'Queueing the certified source index refresh.' });
           const refreshOperation = scheduleProjectRefresh('block-studio-certification');
           report({ phase: 'indexing', progress: 96, message: 'Certified source saved; index refresh queued.' });
-          if (result.preview) writeBlockStudioRunSummary(projectRoot, savedPath, certifiedSource, result.preview.result);
+          if (result.preview) writeBlockStudioRunSummary(projectRoot, savedPath, certifiedSource, result.preview.result, result.preview);
           const openedCertified = openBlockStudioDocument(projectRoot, savedPath, semanticLayer);
           return {
             outcome: 'certified',
@@ -30597,7 +30773,7 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
         const result = await certifyBlockStudioSource(source, blockPath, { enterprise: certificationEnterprise, timer, aiReviewed: body.aiReviewed === true });
         const blockers = Array.from(new Set(result.checklist.blockers));
         if (!result.certification.certified || blockers.length > 0) {
-          if (blockPath && result.preview) writeBlockStudioRunSummary(projectRoot, blockPath, source, result.preview.result);
+          if (blockPath && result.preview) writeBlockStudioRunSummary(projectRoot, blockPath, source, result.preview.result, result.preview);
           stampTiming();
           res.writeHead(422, { 'Content-Type': 'application/json; charset=utf-8' });
           res.end(serializeJSON({ ok: false, ...result, blockers }));
@@ -31500,7 +31676,7 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
           : {};
         const preview = await runBlockStudioPreviewSource(source, targetConnection, parameters);
         const blockPath = typeof body.path === 'string' ? body.path : null;
-        if (blockPath) writeBlockStudioRunSummary(projectRoot, blockPath, source, preview.result);
+        if (blockPath) writeBlockStudioRunSummary(projectRoot, blockPath, source, preview.result, preview);
         res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
         res.end(serializeJSON(preview));
       } catch (error) {
@@ -34002,6 +34178,87 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
       return;
     }
 
+    // AW2 part D: a statement's late figures (Athena's DPU count arrives a few seconds after the result), read once
+    // again from the connector that ran it. Only a statement this server ran; never a new statement.
+    if (req.method === 'POST' && path === '/api/warehouse-stats') {
+      try {
+        const body = await readJSON(req) as { queryId?: unknown };
+        const queryId = typeof body.queryId === 'string' ? body.queryId.trim() : '';
+        const reader = executor as QueryExecutor & { warehouseStats?: QueryExecutor['warehouseStats'] };
+        const stats = queryId && typeof reader.warehouseStats === 'function'
+          ? warehouseStatsOf({ warehouseStats: await reader.warehouseStats(queryId) }, queryId)
+          : undefined;
+        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(serializeJSON({ warehouseStats: stats ?? null }));
+      } catch (error) {
+        // Fixed words only: the error's own text goes to this server's log, never to the reader.
+        console.warn(`[zlens] A statement's figures could not be read: ${error instanceof Error ? error.message : String(error)}`);
+        res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(serializeJSON({ error: 'The statement\'s figures could not be read.' }));
+      }
+      return;
+    }
+
+    // AW2 part F: an Athena workgroup's engine change, its certified blocks' notes, and re-checking them.
+    if (req.method === 'GET' && path === '/api/engine-changes') {
+      try {
+        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(serializeJSON(sqlEngineChangeView()));
+      } catch (error) {
+        console.warn(`[zlens] The engine changes could not be read: ${error instanceof Error ? error.message : String(error)}`);
+        res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(serializeJSON({ error: 'The engine changes could not be read. Refresh the page, then try again.' }));
+      }
+      return;
+    }
+    if (req.method === 'POST' && (path === '/api/engine-changes/dismiss' || path === '/api/engine-changes/recheck')) {
+      if (sqlEngineRecheckRefused()) {
+        res.writeHead(403, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(serializeJSON({ error: 'Re-checking certified blocks after an engine change is for the project\'s owner.', code: 'PERMISSION_DENIED' }));
+        return;
+      }
+      try {
+        const body = await readJSON(req) as { connection?: unknown };
+        const name = sqlEngineKnownName(body.connection);
+        if (!name) {
+          res.writeHead(404, { 'Content-Type': 'application/json; charset=utf-8' });
+          res.end(serializeJSON({ error: 'That connection is not one of this project\'s.', code: 'CONNECTION_NOT_FOUND' }));
+          return;
+        }
+        if (path === '/api/engine-changes/dismiss') {
+          const dismissed = dismissSqlEngineChange(projectRoot, name);
+          res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+          res.end(serializeJSON({ ok: true, dismissed }));
+          return;
+        }
+        const refusal = sqlEngineRecheckRefusal(name);
+        if (refusal) {
+          res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
+          res.end(serializeJSON({ error: refusal, code: 'RECHECK_NOT_APPLICABLE' }));
+          return;
+        }
+        if (sqlEngineRecheckRunning) {
+          res.writeHead(409, { 'Content-Type': 'application/json; charset=utf-8' });
+          res.end(serializeJSON({ error: 'A re-check is already running.', code: 'RECHECK_RUNNING' }));
+          return;
+        }
+        const run = recheckSqlEngine(name);
+        sqlEngineRecheckRunning = run;
+        try {
+          const outcome = await run;
+          res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+          res.end(serializeJSON({ ok: true, ...outcome }));
+        } finally {
+          sqlEngineRecheckRunning = null;
+        }
+      } catch (error) {
+        console.warn(`[zlens] The engine re-check failed: ${error instanceof Error ? error.message : String(error)}`);
+        res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(serializeJSON({ error: 'The re-check failed. The server log says why.' }));
+      }
+      return;
+    }
+
     if (req.method === 'POST' && path === '/api/query') {
       let body: any;
       let execContext: NotebookExecutionContextInput | null = null;
@@ -35564,8 +35821,19 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
   if (idleSuspender) opts.snowflakeIdleSuspend?.capture?.(idleSuspender);
   const forgetStopSignal = snowflakeIngress ? tellPagesOnStopSignal(() => tellPagesStopping({ reason: 'stopped' })) : undefined;
 
+  // AW2 part F: a workgroup's engine, as each statement reported it, kept per connection name; a different one from
+  // the one kept is a change. Never fails the statement that reported it.
+  const forgetSqlEngineChanges = onSqlEngineChange((change, changed) => {
+    try {
+      for (const name of sqlEngineConnectionNames(changed)) noteSqlEngine(projectRoot, name, change.to, change.at);
+    } catch {
+      // The project's local state could not be written: the next statement tries again.
+    }
+  });
+
   server.once('close', () => {
     runtimeClosing = true;
+    forgetSqlEngineChanges();
     idleSuspender?.stop();
     forgetStopSignal?.();
     if (snowflakeIngress) ownersFromSignInOnly(false);
@@ -35997,6 +36265,8 @@ function normalizeQueryResult(
   trustState?: string;
   answerTier?: string;
   semanticRefs?: { metrics: string[]; dimensions: string[] };
+  /** What the warehouse says the statement used (Athena only), with its query id for the late DPU count. */
+  warehouseStats?: WarehouseStatsView;
 } {
   const canonical = normalizeCanonicalQueryResult({
     columns: result?.columns,
@@ -36027,6 +36297,7 @@ function normalizeQueryResult(
     ...(canonical.trustState ? { trustState: canonical.trustState } : {}),
     ...(canonical.answerTier ? { answerTier: canonical.answerTier } : {}),
     ...(hasRefs ? { semanticRefs } : {}),
+    ...withWarehouseStats(result),
   };
 }
 
@@ -45744,6 +46015,11 @@ interface StoredBlockStudioRunSummary extends BlockStudioRunSummary {
   version: 1;
   blockPath: string;
   sourceFingerprint: string;
+  /**
+   * AW2 part F: for a run Athena reported the engine of, the block's last result on each engine (fingerprint, rows,
+   * count), so a re-check after a workgroup's engine change can compare with it. Absent for every other warehouse.
+   */
+  engines?: Record<string, EngineResultRecord>;
 }
 
 interface BlockStudioPreviewResult {
@@ -45751,6 +46027,9 @@ interface BlockStudioPreviewResult {
   rows: Array<Record<string, unknown>>;
   rowCount: number;
   executionTime: number;
+  resultFingerprint?: string;
+  truncated?: boolean;
+  warehouseStats?: { engine?: string };
 }
 
 function blockStudioExecutionFingerprint(source: string): string {
@@ -45779,24 +46058,52 @@ function writeBlockStudioRunSummary(
   blockPath: string,
   source: string,
   result: BlockStudioPreviewResult,
+  /** The run's data (its connection's reference) and result fingerprint, for the per-engine result of an Athena run. */
+  run?: { targetRef?: string; resultFingerprint?: string },
 ): void {
   const normalizedPath = normalize(blockPath).replace(/^\/+/, '').replaceAll('\\', '/');
   if (!isBlockStudioBlockPath(normalizedPath)) return;
   const receiptPath = blockStudioRunSummaryPath(projectRoot, normalizedPath);
   if (!receiptPath) return;
   mkdirSync(dirname(receiptPath), { recursive: true });
+  const sourceFingerprint = blockStudioExecutionFingerprint(source);
+  // An Athena run keeps its result per engine beside the other engine's, for the same source (AW2 part F).
+  const engineRecord = engineResultRecord({ ...result, resultFingerprint: run?.resultFingerprint ?? result.resultFingerprint }, run?.targetRef);
+  const engines = engineRecord
+    ? withEngineResult(readStoredBlockStudioEngineResults(receiptPath, normalizedPath, sourceFingerprint), engineRecord)
+    : undefined;
   const receipt: StoredBlockStudioRunSummary = {
     version: 1,
     blockPath: normalizedPath,
-    sourceFingerprint: blockStudioExecutionFingerprint(source),
+    sourceFingerprint,
     rowCount: result.rowCount ?? result.rows.length,
     executionTime: result.executionTime,
     columns: result.columns,
     ranAt: new Date().toISOString(),
+    ...(engines ? { engines } : {}),
   };
   const tempPath = `${receiptPath}.${process.pid}.tmp`;
   writeFileSync(tempPath, JSON.stringify(receipt, null, 2) + '\n', 'utf-8');
   renameSync(tempPath, receiptPath);
+}
+
+function readStoredBlockStudioEngineResults(receiptPath: string, blockPath: string, sourceFingerprint: string): Record<string, EngineResultRecord> {
+  try {
+    if (!existsSync(receiptPath)) return {};
+    const receipt = JSON.parse(readFileSync(receiptPath, 'utf-8')) as Partial<StoredBlockStudioRunSummary>;
+    if (receipt.version !== 1 || receipt.blockPath !== blockPath || receipt.sourceFingerprint !== sourceFingerprint) return {};
+    return readEngineResults(receipt.engines);
+  } catch {
+    return {};
+  }
+}
+
+/** A block's last result on each Athena engine, for its current source (AW2 part F); empty when none was kept. */
+function readBlockStudioEngineResults(projectRoot: string, blockPath: string, source: string): Record<string, EngineResultRecord> {
+  const normalizedPath = normalize(blockPath).replace(/^\/+/, '').replaceAll('\\', '/');
+  const receiptPath = blockStudioRunSummaryPath(projectRoot, normalizedPath);
+  if (!receiptPath) return {};
+  return readStoredBlockStudioEngineResults(receiptPath, normalizedPath, blockStudioExecutionFingerprint(source));
 }
 
 function readBlockStudioRunSummary(

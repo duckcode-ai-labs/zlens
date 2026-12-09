@@ -223,6 +223,8 @@ import type {
   Domain,
 } from '../store/types';
 import { reportHostRefusal, reportServerAuthRejected, withServerAuthorization } from './server-auth';
+import { readWarehouseStats, type WarehouseStats } from '../utils/warehouse-stats';
+import { readEngineChanges, readEngineRecheck, type EngineChangesView, type EngineRecheckOutcome } from '../utils/engine-changes';
 
 const EMPTY_PLAN = {
   totals: { modelsScanned: 0, businessModels: 0, plumbingExcluded: 0, metricsFound: 0 },
@@ -4871,6 +4873,7 @@ export function normalizeQueryResultPayload(raw: any): QueryResult {
     rowCount: typeof raw?.rowCount === 'number' ? raw.rowCount : rows.length,
     executionTime: raw?.executionTime ?? raw?.executionTimeMs ?? 0,
     ...(semanticRefs ? { semanticRefs } : {}),
+    ...(readWarehouseStats(raw?.warehouseStats) ? { warehouseStats: readWarehouseStats(raw?.warehouseStats) } : {}),
   };
 }
 
@@ -10034,6 +10037,30 @@ export const api = {
       method: 'PUT',
       body: JSON.stringify({ domain }),
     });
+  },
+
+  /**
+   * A statement's figures read again (AW2 part D): Athena reports a DuckDB-engine statement's DPU count a few seconds
+   * after the result. Null when the server no longer knows the statement. → POST /api/warehouse-stats
+   */
+  async readWarehouseStats(queryId: string): Promise<WarehouseStats | null> {
+    const response = await request<{ warehouseStats?: unknown }>('/api/warehouse-stats', { method: 'POST', body: JSON.stringify({ queryId }) });
+    return readWarehouseStats(response?.warehouseStats) ?? null;
+  },
+
+  /** An Athena workgroup's engine change: the notices, and each certified block's note. → GET /api/engine-changes */
+  async getEngineChanges(): Promise<EngineChangesView> {
+    return readEngineChanges(await request<unknown>('/api/engine-changes'));
+  },
+
+  /** Re-check a connection's certified blocks on its new engine (each runs once). → POST /api/engine-changes/recheck */
+  async recheckEngine(connection: string): Promise<EngineRecheckOutcome> {
+    return readEngineRecheck(await request<unknown>('/api/engine-changes/recheck', { method: 'POST', body: JSON.stringify({ connection }) }));
+  },
+
+  /** Hide a connection's engine-change notice. → POST /api/engine-changes/dismiss */
+  async dismissEngineChange(connection: string): Promise<void> {
+    await request<unknown>('/api/engine-changes/dismiss', { method: 'POST', body: JSON.stringify({ connection }) });
   },
 
   /** Whether Ask's Snowflake Cortex is set up, as last checked. → GET /api/ask/readiness */

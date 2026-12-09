@@ -5,12 +5,12 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { recordObservedSqlEngine, resetObservedSqlEngines, type ConnectionConfig, type QueryExecutor } from '@zlens/connectors';
 import type { AgentMessage, AgentProvider, AgentRunRequest, AnalyticalIntentV1, VocabularyIndex } from '@zlens/agent';
-import { createAskPipelineHost, type AskPipelineHostDeps } from './host.js';
+import { createAskPipelineHost, toExecutorResult, type AskPipelineHostDeps } from './host.js';
 
 const manifest = { sources: { opportunities: { name: 'opportunities', origin: 'dbt', referencedBy: [], dbtModel: { uniqueId: 'model.opportunities', schema: 'sales', columns: { opportunity_id: { name: 'opportunity_id' }, stage: { name: 'stage' }, amount: { name: 'amount' } } } } } };
 const DRAFTER = 'You write exactly ONE read-only SQL statement';
 
-function fixture(connection: ConnectionConfig) {
+function fixture(connection: ConnectionConfig, stats?: Record<string, unknown>) {
   const systemPrompts: string[] = [];
   // Athena's catalog names are case-insensitive on either engine: a draft that quotes them in upper case still reads the inspected table.
   const provider: AgentProvider = {
@@ -26,7 +26,7 @@ function fixture(connection: ConnectionConfig) {
       if (sql.includes('information_schema.columns')) {
         return { columns: [], rowCount: 3, executionTimeMs: 1, rows: ['opportunity_id', 'stage', 'amount'].map((column) => ({ table_schema: 'sales', table_name: 'opportunities', column_name: column, data_type: column === 'amount' ? 'double' : 'varchar' })) };
       }
-      return { columns: ['stage', 'amount'], rowCount: 2, executionTimeMs: 1, rows: [{ stage: 'won', amount: 5 }, { stage: 'lost', amount: 3 }] };
+      return { columns: ['stage', 'amount'], rowCount: 2, executionTimeMs: 1, rows: [{ stage: 'won', amount: 5 }, { stage: 'lost', amount: 3 }], ...(stats ? { queryId: 'q-answer', warehouseStats: stats } : {}) };
     }) } as unknown as QueryExecutor,
     resolveConnection: async () => connection,
     getSemanticLayer: () => undefined,
@@ -84,5 +84,29 @@ describe('Ask drafts for the engine an Athena workgroup runs (AW2)', () => {
     const v3 = await draft(athena);
     expect(v3.prompt).toContain('read-only SQL statement for athena that answers');
     expect(v3.outcome).toBe('answered');
+  });
+});
+
+describe('an Ask answer on Athena says what its statement used (AW2 part D)', () => {
+  afterEach(() => resetObservedSqlEngines());
+
+  async function answer(connection: ConnectionConfig, stats?: Record<string, unknown>) {
+    const { host } = fixture(connection, stats);
+    const opened = await host.openScope(context());
+    if (!('scope' in opened)) throw new Error('the scope should open');
+    const outcome = await opened.scope.runIntent(amountByStage(opened.scope.vocabulary()), { allowAiSql: true });
+    return toExecutorResult('run:stats', outcome, Date.now()) as { result?: Record<string, unknown> };
+  }
+
+  it('carries the engine, time and query id into the answer\'s result', async () => {
+    const run = await answer(athena, { engine: 'duckdb', engineMs: 13_100 });
+    expect(run.result?.warehouseStats).toEqual({ engine: 'duckdb', engineMs: 13_100, queryId: 'q-answer' });
+  });
+
+  it('carries nothing when the warehouse said nothing', async () => {
+    // A warehouse that reports nothing about its statements (DuckDB here: its names match the draft's quoted spelling).
+    const run = await answer({ driver: 'duckdb', path: ':memory:' } as ConnectionConfig);
+    expect(run.result).toBeDefined();
+    expect(run.result).not.toHaveProperty('warehouseStats');
   });
 });

@@ -793,3 +793,40 @@ Row caps and deadlines are ClickHouse server settings (`max_result_rows`,
 `outputLocation` is needed unless the workgroup enforces one. A cancelled or
 timed-out query is stopped with StopQueryExecution, so it stops scanning (and
 billing).
+
+### Athena's DuckDB engine
+
+An Athena workgroup can run engine version 3 (Trino) or, in preview since
+December 2026, the DuckDB engine. Both work, and there is no setting for it:
+Athena says which engine ran each statement, and ZLens reads it from there.
+ZLens writes DuckDB's SQL for a workgroup on the DuckDB engine, and a
+notebook cell's or an Ask answer's run details say what the statement used:
+`Athena (DuckDB engine) · 60 DPU · 13.1 s`, or
+`Athena (engine v3) · 19.0 GB scanned`. The DPU count reaches Athena a few
+seconds after the result, so it is filled in shortly after the line shows.
+ZLens shows no prices.
+
+- **`outputLocation`** is not needed on a workgroup with managed query
+  results.
+- **Cap the DPUs.** Set `max-dpu-count` on a DuckDB-engine workgroup. In our
+  test with no cap, even small queries used 16–60 DPU and cost far more than
+  on engine v3. With a 4-DPU cap, scans of 13–29 GB cost 78–94% less than on
+  engine v3 but took 1.6–12 times as long. These are the preview's prices and
+  behaviour, and they may change.
+- **The preview's limits:** no Lake Formation tables, no Delta tables, and
+  queries stop at 60 minutes.
+- **The same SQL can give another number.** Integer division is the main
+  case: `5 / 2` is 2.5 on the DuckDB engine and 2 on engine v3, so a ratio
+  written as `100 * failed / total` changes when a workgroup is switched.
+
+When a workgroup switches engine, ZLens notices it on the next statement and
+says so on Ask and Apps: "This Athena workgroup now runs on the DuckDB engine.
+12 certified blocks were last checked on engine v3." Certified blocks keep
+their badge, with a "Not yet checked on the DuckDB engine" note, until they
+are re-checked. **Re-check them** (or `zlens certify --recheck-engine
+[--connection <name>]`) runs each certified block once on the new engine,
+runs its tests, and compares the result with its last result on the engine
+before. It prints one line per block: it matches, it differs (with the first
+row and column that differ), or it could not run. A block with no earlier
+result is checked by its tests only. A block that differs is flagged for its
+owner; nothing is demoted.
