@@ -140,6 +140,16 @@ describe('an Athena workgroup that moved from engine v3 to the DuckDB engine', (
     app.warehouse.engine = 'duckdb';
     await app.call('POST', '/api/query', { sql: 'SELECT 1 AS n' });
     expect((await app.call('GET', '/api/engine-changes')).body.notices).toHaveLength(1);
+    // Only the project's own connection names are used: any other value is refused and writes nothing.
+    const stateBefore = readFileSync(sqlEngineStatePath(app.root), 'utf-8');
+    for (const connection of ['__proto__', 'not-a-connection']) {
+      for (const route of ['/api/engine-changes/dismiss', '/api/engine-changes/recheck']) {
+        const refused = await app.call('POST', route, { connection });
+        expect(refused.status).toBe(404);
+        expect(refused.body.code).toBe('CONNECTION_NOT_FOUND');
+      }
+    }
+    expect(readFileSync(sqlEngineStatePath(app.root), 'utf-8')).toBe(stateBefore);
     expect((await app.call('POST', '/api/engine-changes/dismiss', { connection: 'lake' })).body).toEqual({ ok: true, dismissed: true });
     const dismissed = (await app.call('GET', '/api/engine-changes')).body;
     expect(dismissed.notices).toEqual([]);

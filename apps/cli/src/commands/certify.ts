@@ -114,20 +114,11 @@ export function formatRecheckEngineLines(outcome: { connection?: string; engine?
  * (the same as its "Re-check them"); otherwise a short-lived runtime on the project's connections.
  */
 async function recheckEngine(projectRoot: string, flags: CLIFlags): Promise<void> {
-  const running = await findRunningNotebook(projectRoot).catch(() => null);
-  const token = running ? serverTokenFor(running.loopback) : undefined;
-  if (running && flags.format !== 'json') console.error(`  Re-checking through zlens notebook (pid ${running.descriptor.pid}) at ${running.url}.`);
-  const handle = running
-    ? { url: running.url, close: async () => undefined }
-    : await startProjectRuntime(projectRoot, { preferredPort: 0 });
-  try {
-    const response = await fetch(`${handle.url}/api/engine-changes/recheck`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
-      body: JSON.stringify(flags.connection ? { connection: flags.connection } : {}),
-    });
-    const body = await response.json().catch(() => ({})) as { error?: string; connection?: string; engine?: string; lines?: RecheckEngineLine[]; summary?: string };
-    if (!response.ok) {
+  // The same way to the project's runtime as `zlens certify --from-import`: the running notebook, else a short-lived one.
+  await withImportRuntime(projectRoot, flags, async (call) => {
+    const response = await call('POST', '/api/engine-changes/recheck', flags.connection ? { connection: flags.connection } : {});
+    const body = (response.body ?? {}) as { error?: string; connection?: string; engine?: string; lines?: RecheckEngineLine[]; summary?: string };
+    if (response.status !== 200) {
       if (flags.format === 'json') console.log(JSON.stringify({ ok: false, error: body.error ?? `HTTP ${response.status}` }, null, 2));
       else console.error(`\n  ✗ ${body.error ?? `The re-check failed (HTTP ${response.status}).`}\n`);
       process.exitCode = 1;
@@ -136,9 +127,7 @@ async function recheckEngine(projectRoot: string, flags: CLIFlags): Promise<void
     if (flags.format === 'json') console.log(JSON.stringify(body, null, 2));
     else console.log(`\n${formatRecheckEngineLines(body).join('\n')}\n`);
     if ((body.lines ?? []).some((line) => line.status === 'differs' || line.status === 'tests_failed' || line.status === 'could_not_run')) process.exitCode = 1;
-  } finally {
-    await handle.close();
-  }
+  });
 }
 
 interface ImportCertifyResult {

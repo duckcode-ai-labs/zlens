@@ -16606,13 +16606,27 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
    * Re-check the certified blocks of a connection on the engine its workgroup runs now (decision D6): each runs once,
    * its declared tests run on that result, and the result is compared with its last result on the engine before.
    */
-  const recheckSqlEngine = async (requested?: string): Promise<{ connection: string; engine?: string; lines: RecheckLine[]; summary: string }> => {
-    const name = requested?.trim() || sqlEngineDefaultName();
+  /**
+   * The project's own name for the connection a request names: the default connection's when it names none, else one
+   * of the project's named connections. Undefined for any other value, so a name from a request is never a key here.
+   */
+  const sqlEngineKnownName = (requested: unknown): string | undefined => {
+    const asked = typeof requested === 'string' ? requested.trim() : '';
+    const fallback = sqlEngineDefaultName();
+    if (!asked || asked === fallback) return fallback;
+    return Object.keys((projectConfig as { connections?: Record<string, unknown> }).connections ?? {}).find((name) => name === asked);
+  };
+  /** Why a connection cannot be re-checked, in words for the reader; undefined when it can. */
+  const sqlEngineRecheckRefusal = (name: string): string | undefined => {
     const target = sqlEngineConnectionFor(name);
-    if (!target) throw new Error(`Connection not found: ${name}`);
-    if (target.driver !== 'athena') {
-      throw new Error(`${name} is a ${target.driver} connection: only an Athena workgroup changes engine, so there is nothing to re-check.`);
-    }
+    if (!target) return `The connection ${name} could not be read.`;
+    if (target.driver !== 'athena') return `${name} is a ${target.driver} connection: only an Athena workgroup changes engine, so there is nothing to re-check.`;
+    return undefined;
+  };
+  /** `name` is the project's own (`sqlEngineKnownName`), and `sqlEngineRecheckRefusal` found nothing against it. */
+  const recheckSqlEngine = async (name: string): Promise<{ connection: string; engine?: string; lines: RecheckLine[]; summary: string }> => {
+    const target = sqlEngineConnectionFor(name);
+    if (!target || target.driver !== 'athena') throw new Error('Only an Athena connection can be re-checked.');
     const state = readSqlEngineState(projectRoot);
     const entry = state.connections[name];
     const targetRef = connectionReference(target);
@@ -34177,8 +34191,10 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
         res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
         res.end(serializeJSON({ warehouseStats: stats ?? null }));
       } catch (error) {
+        // Fixed words only: the error's own text goes to this server's log, never to the reader.
+        console.warn(`[zlens] A statement's figures could not be read: ${error instanceof Error ? error.message : String(error)}`);
         res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
-        res.end(serializeJSON({ error: error instanceof Error ? error.message : String(error) }));
+        res.end(serializeJSON({ error: 'The statement\'s figures could not be read.' }));
       }
       return;
     }
@@ -34189,8 +34205,9 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
         res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
         res.end(serializeJSON(sqlEngineChangeView()));
       } catch (error) {
+        console.warn(`[zlens] The engine changes could not be read: ${error instanceof Error ? error.message : String(error)}`);
         res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8' });
-        res.end(serializeJSON({ error: error instanceof Error ? error.message : String(error) }));
+        res.end(serializeJSON({ error: 'The engine changes could not be read. Refresh the page, then try again.' }));
       }
       return;
     }
@@ -34202,11 +34219,22 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
       }
       try {
         const body = await readJSON(req) as { connection?: unknown };
-        const name = typeof body.connection === 'string' && body.connection.trim() ? body.connection.trim() : undefined;
+        const name = sqlEngineKnownName(body.connection);
+        if (!name) {
+          res.writeHead(404, { 'Content-Type': 'application/json; charset=utf-8' });
+          res.end(serializeJSON({ error: 'That connection is not one of this project\'s.', code: 'CONNECTION_NOT_FOUND' }));
+          return;
+        }
         if (path === '/api/engine-changes/dismiss') {
-          const dismissed = dismissSqlEngineChange(projectRoot, name ?? sqlEngineDefaultName());
+          const dismissed = dismissSqlEngineChange(projectRoot, name);
           res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
           res.end(serializeJSON({ ok: true, dismissed }));
+          return;
+        }
+        const refusal = sqlEngineRecheckRefusal(name);
+        if (refusal) {
+          res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
+          res.end(serializeJSON({ error: refusal, code: 'RECHECK_NOT_APPLICABLE' }));
           return;
         }
         if (sqlEngineRecheckRunning) {
@@ -34224,8 +34252,9 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
           sqlEngineRecheckRunning = null;
         }
       } catch (error) {
-        res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
-        res.end(serializeJSON({ error: error instanceof Error ? error.message : String(error) }));
+        console.warn(`[zlens] The engine re-check failed: ${error instanceof Error ? error.message : String(error)}`);
+        res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(serializeJSON({ error: 'The re-check failed. The server log says why.' }));
       }
       return;
     }
