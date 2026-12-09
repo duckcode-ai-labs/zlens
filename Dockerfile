@@ -79,40 +79,12 @@ RUN mkdir -p /out/workspace /out/home \
  && printf 'root:x:0:0:root:/root:/sbin/nologin\nnobody:x:65534:65534:nobody:/nonexistent:/sbin/nologin\nnonroot:x:65532:65532:nonroot:/home/nonroot:/sbin/nologin\nzlens:x:1000:1000:zlens:/home/zlens:/sbin/nologin\n' > /out/passwd \
  && printf 'root:x:0:\nnobody:x:65534:\nnonroot:x:65532:\nzlens:x:1000:\n' > /out/group
 
-# TEMPORARY: Debian's fixed OpenSSL library for the Snowflake app image, until distroless ships it.
-# The distroless image below carries libssl3t64 3.5.9-1~deb13u1, which has two fixable high CVEs
-# (CVE-2026-107494, CVE-2026-124709: denial of service in QUIC), so the release scan fails. Debian fixed
-# them in 3.5.10-1~deb13u1 (trixie-security, 1 Dec 2026). This stage downloads exactly that version and
-# checks the .deb's SHA256 against apt's index, which apt verified with Debian's signing keys.
-# snowflake-app copies its files and its dpkg record over the base image's.
-# Node does not use this library: Node 24 has its own OpenSSL built in (3.5.9 in the pinned image's Node
-# 24.22.3) and does not load the system libssl or libcrypto. So this clears the scan finding for the
-# system library only.
-# Remove this stage and its COPY in snowflake-app when gcr.io/distroless/nodejs24-debian13:latest carries
-# libssl3t64 3.5.10-1~deb13u1 or newer, and pin that digest instead. If apt can no longer find this
-# version (Debian published a newer one), check distroless first.
-FROM node:${NODE_VERSION}-trixie-slim AS snowflake-libssl
-ARG LIBSSL3T64_VERSION=3.5.10-1~deb13u1
-# /tmp: apt downloads as its own unprivileged user (_apt), which can write there.
-WORKDIR /tmp
-RUN apt-get update \
- && apt-get download "libssl3t64=${LIBSSL3T64_VERSION}" \
- && deb="$(ls libssl3t64_*.deb)" \
- && sha="$(apt-cache show "libssl3t64=${LIBSSL3T64_VERSION}" | sed -n 's/^SHA256: //p' | head -n 1)" \
- && test -n "$sha" && echo "$sha  $deb" | sha256sum -c - \
- && dpkg-deb -x "$deb" /out \
- && dpkg-deb -e "$deb" control \
- && mkdir -p /out/var/lib/dpkg/status.d \
- && cp control/control /out/var/lib/dpkg/status.d/libssl3t64 \
- && cp control/md5sums /out/var/lib/dpkg/status.d/libssl3t64.md5sums \
- && rm -rf /var/lib/apt/lists/*
-
 # TEMPORARY: Debian's fixed C library for the Snowflake app image, until distroless ships it.
 # The distroless image below carries libc6 2.41-12+deb13u5, which has one fixable high CVE
 # (CVE-2026-136270: a setuid program can be handed an unchecked OUTPUT_CHARSET), so the release scan
-# fails. Debian fixed it in 2.41-12+deb13u6 (trixie-security, DSA-6693-1, 7 Dec 2026). This stage works
-# like snowflake-libssl: it downloads exactly that version, checks the .deb's SHA256 against apt's
-# index, which apt verified with Debian's signing keys, and unpacks it with its dpkg record.
+# fails. Debian fixed it in 2.41-12+deb13u6 (trixie-security, DSA-6693-1, 7 Dec 2026). This stage
+# downloads exactly that version, checks the .deb's SHA256 against apt's index, which apt verified with
+# Debian's signing keys, and unpacks it with its dpkg record.
 # The .deb has the same files as the base image's libc6 layer.
 # Remove this stage and its COPY in snowflake-app when gcr.io/distroless/nodejs24-debian13:latest carries
 # libc6 2.41-12+deb13u6 or newer, and pin that digest instead. If apt can no longer find this version
@@ -134,13 +106,11 @@ RUN apt-get update \
  && rm -rf /var/lib/apt/lists/*
 
 # gcr.io/distroless/nodejs24-debian13 (Debian 13, as the builder), pinned; Dependabot proposes new digests.
-FROM gcr.io/distroless/nodejs24-debian13@sha256:235cae47d37e0ba4ab70a723ed0bfd4f619c04d16d4226371d5d0c71a52f9211 AS snowflake-app
+FROM gcr.io/distroless/nodejs24-debian13@sha256:302890bc76ea169db085dfc12110a0a054492d74a8bdf27a62519fbaa1274413 AS snowflake-app
 ENV NODE_ENV=production \
     ZLENS_HOST=0.0.0.0 \
     ZLENS_CONNECTOR_PATH=/opt/zlens/drivers \
     HOME=/home/zlens
-# TEMPORARY (see the snowflake-libssl stage): libssl3t64 3.5.10-1~deb13u1 over the base image's 3.5.9.
-COPY --from=snowflake-libssl /out/ /
 # TEMPORARY (see the snowflake-libc6 stage): libc6 2.41-12+deb13u6 over the base image's 2.41-12+deb13u5.
 COPY --from=snowflake-libc6 /out/ /
 COPY --from=snowflake-files /out/passwd /etc/passwd
