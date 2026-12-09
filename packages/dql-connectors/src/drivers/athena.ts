@@ -48,7 +48,7 @@ function statsOf(execution: { EngineVersion?: { EffectiveEngineVersion?: string 
   if (engineMs !== undefined) stats.engineMs = engineMs;
   const queueMs = count(statistics.QueryQueueTimeInMillis);
   if (queueMs !== undefined) stats.queueMs = queueMs;
-  // Athena reports DPUs for the DuckDB engine (and capacity reservations), a few seconds after the statement ends.
+  // Athena reports DPUs for the DuckDB engine (and capacity reservations), about 10 seconds after the statement ends.
   const dpus = count(statistics.DpuCount);
   if (dpus !== undefined && dpus > 0) stats.dpuCount = dpus;
   return stats;
@@ -182,7 +182,7 @@ export class AthenaConnector implements DatabaseConnector {
     }
   }
 
-  /** Athena's figures for a finished statement, read again: the DPU count arrives a few seconds after the result. */
+  /** Athena's figures for a finished statement, read again: the DPU count arrives about 10 seconds after the result. */
   async warehouseStats(queryId: string): Promise<WarehouseStats | undefined> {
     if (!this.client || !this.athena || !queryId) return undefined;
     try {

@@ -1,7 +1,7 @@
 /**
  * WHAT A STATEMENT USED, AS THE WAREHOUSE SAID (AW2 part D). Athena reports, for every statement, the engine that
  * ran it (`duckdb`, or `trino` for engine version 3), the bytes it scanned, its engine and queue time and, on the
- * DuckDB engine, the DPUs it used (a few seconds after the result). The driver puts them on `QueryResult`; this is
+ * DuckDB engine, the DPUs it used (about 10 seconds after the result). The driver puts them on `QueryResult`; this is
  * the one shape they travel in to a notebook cell's or an Ask answer's run details, with the statement's query id so
  * the late DPU count can be read again (`POST /api/warehouse-stats`). Other warehouses report none, and their
  * results carry nothing new. No dollar figure is ever derived from them (decision D4).

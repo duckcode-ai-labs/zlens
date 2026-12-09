@@ -472,3 +472,18 @@ export function parseArgs(argv: string[]): ParsedArgs {
 
   return { command, file, rest, flags };
 }
+
+/** Commands that run with no file or argument after them. */
+const COMMANDS_WITHOUT_FILE = new Set([
+  'init', 'serve', 'doctor', 'notebook', 'backups', 'validate', 'semantic', 'lineage', 'compile', 'sync', 'mcp',
+  'connect', 'app', 'promote', 'schedule', 'verify', 'eval', 'ci', 'propose',
+]);
+
+/**
+ * Whether `command` may run with no file or argument after it. `certify` may when it promotes drafts
+ * (`--from-draft`, `--from-import`) or re-checks certified blocks after an Athena engine change (`--recheck-engine`).
+ */
+export function commandRunsWithoutFile(command: string, flags: Pick<CLIFlags, 'fromDraft' | 'fromImport' | 'recheckEngine'>): boolean {
+  if (COMMANDS_WITHOUT_FILE.has(command)) return true;
+  return command === 'certify' && Boolean(flags.fromDraft || flags.fromImport || flags.recheckEngine);
+}

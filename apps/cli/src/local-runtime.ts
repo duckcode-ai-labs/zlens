@@ -34178,7 +34178,7 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
       return;
     }
 
-    // AW2 part D: a statement's late figures (Athena's DPU count arrives a few seconds after the result), read once
+    // AW2 part D: a statement's late figures (Athena's DPU count arrives about 10 seconds after the result), read
     // again from the connector that ran it. Only a statement this server ran; never a new statement.
     if (req.method === 'POST' && path === '/api/warehouse-stats') {
       try {

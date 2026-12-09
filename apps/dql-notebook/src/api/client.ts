@@ -10040,7 +10040,7 @@ export const api = {
   },
 
   /**
-   * A statement's figures read again (AW2 part D): Athena reports a DuckDB-engine statement's DPU count a few seconds
+   * A statement's figures read again (AW2 part D): Athena reports a DuckDB-engine statement's DPU count about 10 seconds
    * after the result. Null when the server no longer knows the statement. → POST /api/warehouse-stats
    */
   async readWarehouseStats(queryId: string): Promise<WarehouseStats | null> {
