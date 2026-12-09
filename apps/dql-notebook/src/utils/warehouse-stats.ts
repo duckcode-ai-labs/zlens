@@ -6,7 +6,7 @@
  *   on engine version 3:  "Athena (engine v3) · 19.0 GB scanned"
  *
  * No dollar figure (decision D4): prices differ by region and are preview prices. Athena reports the DPU count a
- * few seconds after the result, so it is left out until it arrives (`needsLateDpuCount`).
+ * about 10 seconds after the result, so it is left out until it arrives (`needsLateDpuCount`).
  */
 export interface WarehouseStats {
   /** `duckdb`, or `trino` for Athena engine version 3. */

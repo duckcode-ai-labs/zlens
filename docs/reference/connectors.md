@@ -802,8 +802,9 @@ Athena says which engine ran each statement, and ZLens reads it from there.
 ZLens writes DuckDB's SQL for a workgroup on the DuckDB engine, and a
 notebook cell's or an Ask answer's run details say what the statement used:
 `Athena (DuckDB engine) · 60 DPU · 13.1 s`, or
-`Athena (engine v3) · 19.0 GB scanned`. The DPU count reaches Athena a few
-seconds after the result, so it is filled in shortly after the line shows.
+`Athena (engine v3) · 19.0 GB scanned`. The DPU count reaches Athena about
+10 seconds after the result, so it is filled in when it arrives; until then
+the line shows without it.
 ZLens shows no prices.
 
 - **`outputLocation`** is not needed on a workgroup with managed query
