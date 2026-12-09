@@ -338,6 +338,12 @@ describe('a reading\'s filter is applied, not spelled (B34)', () => {
     const started = performance.now();
     const sql = `SELECT ${'((('.repeat(5_000)}a${')))'.repeat(5_000)} FROM t WHERE ${"x = 'it''s' AND ".repeat(10_000)}"unclosed`;
     expect(filtersNotRead(sql, [flag])).toEqual([flag]);
+    // A chain of casts of the filter's own column (`a::a::a…`, `CAST(CAST(a AS a) AS a)…`): every link is an
+    // occurrence, and none walks the links another one walked. Each walked the rest of the chain before: 100 s here.
+    const a = { columns: ['a'], words: 'a is true' };
+    expect(filtersNotRead(`SELECT a${'::a'.repeat(100_000)} FROM t`, [a])).toEqual([a]);
+    expect(filtersNotRead(`SELECT ${'CAST('.repeat(50_000)}a${' AS a)'.repeat(50_000)} FROM t`, [a])).toEqual([a]);
+    expect(filtersNotRead(`SELECT 1 FROM t WHERE a${'::a'.repeat(100_000)} = 1`, [a])).toEqual([]);
     expect(performance.now() - started).toBeLessThan(500);
   });
 });

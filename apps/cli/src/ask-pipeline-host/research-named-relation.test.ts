@@ -850,7 +850,7 @@ describe('B34 end to end: a series question keeps the question\'s filter, or say
     }
     return [...totals.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([period, orders]) => ({ period, orders }));
   };
-  type Drafter = 'asks' | 'sentBack' | 'never' | 'channel' | 'sentBackUnknown' | 'sentBackFails';
+  type Drafter = 'asks' | 'sentBack' | 'never' | 'channel' | 'sentBackUnknown' | 'sentBackFails' | 'computed';
   /** The statement for a draft prompt, bounded as its words say; filtered as `how` says. */
   const statementFor = (prompt: string, how: Drafter): string => {
     const question = /^QUESTION: (.*)$/m.exec(prompt)![1]!;
@@ -858,9 +858,10 @@ describe('B34 end to end: a series question keeps the question\'s filter, or say
     const flag = (how === 'asks' && / where online order flag is true,/.test(question)) || (how !== 'never' && how !== 'channel' && sentBack);
     const both = / from (\d{4}-\d{2}-\d{2}) to (\d{4}-\d{2}-\d{2})\.$/.exec(question);
     const dates = both ? [`l.order_date >= '${both[1]}'`, `l.order_date <= '${both[2]}'`] : [];
-    const where = [...dates, ...(flag ? ['h.online_order_flag'] : []), ...(flag && how === 'sentBackUnknown' ? ['h.no_such_column > 0'] : []), ...(flag && how === 'sentBackFails' ? ["l.channel <> 'Closed'"] : []), ...(how === 'channel' ? ["l.channel = 'Online'"] : [])];
+    const where = [...dates, ...(flag ? ['h.online_order_flag'] : []), ...(flag && how === 'sentBackUnknown' ? ['h.no_such_column > 0'] : []), ...(flag && how === 'sentBackFails' ? ["l.channel <> 'Closed'"] : []), ...(how === 'channel' ? ["l.channel = 'Online'"] : []), ...(how === 'computed' ? ["CASE WHEN h.online_order_flag THEN 'Online' ELSE 'Store' END = 'Online'"] : [])];
     const period = / by month /.test(question) ? "DATE_TRUNC('month', l.order_date)" : 'l.order_date';
-    return `SELECT ${period} AS period, COUNT(DISTINCT l.sales_order_id) AS orders FROM erp.sales_lines l${flag ? ' JOIN erp.sales_order_header h ON h.sales_order_id = l.sales_order_id' : ''}${where.length ? ` WHERE ${where.join(' AND ')}` : ''} GROUP BY 1 ORDER BY 1`;
+    const joined = flag || how === 'computed';
+    return `SELECT ${period} AS period, COUNT(DISTINCT l.sales_order_id) AS orders FROM erp.sales_lines l${joined ? ' JOIN erp.sales_order_header h ON h.sales_order_id = l.sales_order_id' : ''}${where.length ? ` WHERE ${where.join(' AND ')}` : ''} GROUP BY 1 ORDER BY 1`;
   };
   /** The question read as run 1 read it: orders per day, the online flag a restriction of the measure. */
   const online = (vocabulary: VocabularyIndex, how: Drafter): AnalyticalIntentV1 => ({
@@ -869,16 +870,18 @@ describe('B34 end to end: a series question keeps the question\'s filter, or say
       ref: fieldOf(vocabulary, 'sales_order_id', 'sales_lines'), aggregation: 'count_distinct', alias: 'Orders',
       scope: [how === 'channel'
         ? { ref: fieldOf(vocabulary, 'channel', 'sales_lines'), op: 'eq', values: ['Online'], source: 'question' }
-        : { ref: fieldOf(vocabulary, 'online_order_flag', 'sales_order_header'), op: 'eq', values: ['true'], source: 'question' }],
+        : how === 'computed'
+          ? { ref: vocabulary.entries.find((entry) => entry.kind === 'dimension' && entry.name === 'sales_channel')!.ref, op: 'eq', values: ['Online'], source: 'question' }
+          : { ref: fieldOf(vocabulary, 'online_order_flag', 'sales_order_header'), op: 'eq', values: ['true'], source: 'question' }],
     }],
     groupBy: [{ ref: fieldOf(vocabulary, 'order_date', 'sales_lines'), role: 'time', grain: 'day' }],
     display: [], filters: [], unresolved: [], provenance: {}, expectedShape: 'trend',
   } as AnalyticalIntentV1);
 
-  async function ask(question: string, how: Drafter) {
+  async function ask(question: string, how: Drafter, chosen: Project = project) {
     let vocabulary: VocabularyIndex | undefined;
     let prompts: string[] = [];
-    const opened = fixture(() => statementFor(prompts.at(-1)!, how), () => JSON.stringify(online(vocabulary!, how)), { ...project, probe: rowsOf });
+    const opened = fixture(() => statementFor(prompts.at(-1)!, how), () => JSON.stringify(online(vocabulary!, how)), { ...chosen, probe: rowsOf });
     prompts = opened.draftPrompts;
     const scoped = await opened.host.openScope(context(question));
     if (!('scope' in scoped)) throw new Error('the scope should open');
@@ -988,5 +991,28 @@ describe('B34 end to end: a series question keeps the question\'s filter, or say
     expect(orderReads(reads)).toHaveLength(3);
     for (const sql of orderReads(reads)) expect(sql).toMatch(/ WHERE .*\bl\.channel = 'Online'/);
     expect(result.answer).toBe([ONLINE_FORECAST, "Keeps the question's filter: channel is Online.", ASSUMES].join('\n\n'));
+  });
+
+  it('a filter on a computed field, which the check cannot judge, is said as asked for, never as kept', async () => {
+    // A governed "sales channel" computed from the flag: its column is not known, so nothing checks that the SQL the AI
+    // wrote applies it. The answer before this said "Keeps the question's filter: sales channel is Online." for it.
+    const root = mkdtempSync(join(tmpdir(), 'zlens-computed-filter-'));
+    try {
+      mkdirSync(join(root, 'semantic-layer', 'cubes'), { recursive: true });
+      writeFileSync(join(root, 'semantic-layer', 'cubes', 'sales_order_header.yaml'), [
+        'name: sales_order_header', 'label: Sales order header', 'table: erp.sales_order_header', 'sql: SELECT * FROM erp.sales_order_header',
+        'dimensions:', "  - { name: sales_channel, label: Sales channel, sql: \"CASE WHEN online_order_flag THEN 'Online' ELSE 'Store' END\", type: string }", '',
+      ].join('\n'));
+      const { result, reads } = await ask(FORECAST, 'computed', { ...project, root, semanticLayer: resolveSemanticLayer({ provider: 'dql', path: 'semantic-layer' } as never, root) });
+      expect(orderReads(reads)).toHaveLength(3);
+      expect(result.answer).toBe([
+        ONLINE_FORECAST,
+        "The question's filter (sales channel is Online) was asked for, but it could not be checked that the SQL the AI wrote applied it.",
+        ASSUMES,
+      ].join('\n\n'));
+      expect(result.answer).not.toContain('Keeps the question');
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 });

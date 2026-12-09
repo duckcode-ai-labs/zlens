@@ -9,7 +9,7 @@ import { blocksNamedByQuestion } from './named-blocks.js';
 import { applySkillPolicies } from './policies.js';
 import { proveLiterals } from './literal-proof.js';
 import { prepareExploratory } from './prepare/exploratory.js';
-import { filtersNotRead, filterWords } from './prepare/sql-checks.js';
+import { filterColumns, filtersNotRead, filterWords } from './prepare/sql-checks.js';
 import { isGovernedEntry, keepMembersApart, normalizeEffectiveIntent, resolveIntent, uncoveredQuestionTerms, coverageStates, unmetFacets, type IntentResolution, causalOperatorsIn, predictiveOperatorsIn, readingLane, validateIntentRefs } from './resolve-intent.js';
 import { buildVocabularyIndex, renderCard, type RenderedCards, type VocabularyDomainHeader, type VocabularyEntry, type VocabularyIndex } from './vocabulary.js';
 import { readByOwnWords } from './lexical-reading.js';
@@ -993,11 +993,7 @@ async function runAskPipelineOnce(input: RunAskPipelineInput): Promise<PipelineO
     const programFilters = input.resolvedIntent?.origin === 'research_program'
       ? [...reading.filters.filter((filter) => filter.on !== 'aggregate'), ...reading.measures.flatMap((measure) => measure.scope ?? [])].map((filter) => {
         const entry = input.vocabulary.get(filter.ref);
-        const expression = entry?.physical?.expr?.replace(/"/g, '').split('.').map((part) => part.trim());
-        const columns = entry?.physical?.column ? [entry.physical.column]
-          : entry?.kind === 'column' ? [entry.name]
-            : expression && expression.every((part) => /^[A-Za-z_][\w$]*$/.test(part)) ? [expression[expression.length - 1]!]
-              : /^column:/i.test(filter.ref) ? [filter.ref.split('.').pop()!] : [];
+        const columns = filterColumns(entry, filter.ref);
         const label = (entry?.label ?? entry?.name ?? filter.ref.replace(/^[a-z_]+:/i, '').split('.').pop() ?? filter.ref).replace(/_/g, ' ').toLowerCase();
         const relation = entry?.physical?.relation ?? entry?.model;
         return { columns, words: filterWords(label, filter.op, filter.values), technical: `${filterWords(columns[0] ?? filter.ref, filter.op, filter.values)}${relation ? ` (${columns[0] ?? 'a column'} is on ${relation})` : ''}` };

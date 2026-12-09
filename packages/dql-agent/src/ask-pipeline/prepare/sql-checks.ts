@@ -1,4 +1,5 @@
 import type { AnalyticalIntentV1 } from '../intent.js';
+import type { VocabularyEntry } from '../vocabulary.js';
 import { withoutBlockNames } from '../named-blocks.js';
 import { sqlReturnsOneRow, tableName } from '@zlens/core';
 
@@ -567,8 +568,12 @@ export function testsColumn(sql: string, column: string): boolean {
   const wanted = column.replace(/"/g, '').toLowerCase();
   const tokens = sqlTokens(sql);
   const word = (index: number) => (tokens[index] && !tokens[index]!.literal ? tokens[index]!.text.toLowerCase() : undefined);
+  // Where the last walk after an occurrence ended. An occurrence inside it is a cast's type (`flag::flag`, `AS flag)`):
+  // its own walk would end where that one did, and what is before it (`::`, `AS`) is no test, so it tests nothing. It
+  // is passed over, so no token is walked twice and a chain of casts is read in one pass, not once per link.
+  let walked = -1;
   return tokens.some((token, index) => {
-    if (!token.name || token.text.toLowerCase() !== wanted || word(index + 1) === '(' || word(index + 1) === '.') return false;
+    if (index < walked || !token.name || token.text.toLowerCase() !== wanted || word(index + 1) === '(' || word(index + 1) === '.') return false;
     // After: past the parentheses that close a function around it, a cast (`flag::int`, `CAST(flag AS INT)`).
     let after = index + 1;
     for (;;) {
@@ -577,8 +582,10 @@ export function testsColumn(sql: string, column: string): boolean {
       else if (word(after) === 'as' && tokens[after + 1]?.name && word(after + 2) === ')') after += 2;
       else break;
     }
+    walked = after;
     if (AFTER_A_TEST.has(word(after) ?? '')) return true;
     // Before: past its table (`h.flag`, `"erp"."header"."flag"`), and the functions around it (`LOWER(`, `COALESCE(`).
+    // Every name passed here is followed by `.` or `(`, so it is no occurrence: two walks back never share a token.
     let before = index - 1;
     while (word(before) === '.' && tokens[before - 1]?.name) before -= 2;
     while (word(before) === '(') {
@@ -602,6 +609,19 @@ export function testsColumn(sql: string, column: string): boolean {
  */
 export function filtersNotRead<T extends { columns: string[] }>(sql: string, filters: T[]): T[] {
   return filters.filter((filter) => filter.columns.length > 0 && !filter.columns.some((column) => testsColumn(sql, column)));
+}
+
+/**
+ * The columns `filtersNotRead` judges a reading's filter on (B34): the field's own column, the last name of a plain
+ * `table.column` expression, or a column ref's last part. None when the field is computed (`LOWER(x)`, a CASE) or is
+ * not a column: such a filter is not judged, so nothing may say an AI-written statement kept it.
+ */
+export function filterColumns(entry: Pick<VocabularyEntry, 'kind' | 'name' | 'physical'> | undefined, ref: string): string[] {
+  if (entry?.physical?.column) return [entry.physical.column];
+  if (entry?.kind === 'column') return [entry.name];
+  const expression = entry?.physical?.expr?.replace(/"/g, '').split('.').map((part) => part.trim());
+  if (expression && expression.every((part) => /^[A-Za-z_][\w$]*$/.test(part))) return [expression[expression.length - 1]!];
+  return /^column:/i.test(ref) ? [ref.split('.').pop()!] : [];
 }
 
 /** "a, b or c". */

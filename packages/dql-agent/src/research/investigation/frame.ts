@@ -6,7 +6,7 @@
  */
 import type { AnalyticalIntentV1, Grain, IntentMeasure, IntentPredicate } from '../../ask-pipeline/intent.js';
 import { fieldIdentity } from '../../ask-pipeline/policies.js';
-import { filterWords } from '../../ask-pipeline/prepare/sql-checks.js';
+import { filterColumns, filtersNotRead, filterWords } from '../../ask-pipeline/prepare/sql-checks.js';
 import type { VocabularyEntry, VocabularyIndex } from '../../ask-pipeline/vocabulary.js';
 import type { InvestigationFrameV1, InvestigationMetric, InvestigationWindow } from './types.js';
 import { addDays, addGrains, bucketsIn, dayOf, formatDay, grainOfWindow, latestCompleteWindow, parseDay, priorWindow, startOfGrain, windowOf, yearAgoWindow } from './windows.js';
@@ -54,6 +54,24 @@ export function entryLabel(vocabulary: VocabularyIndex, ref: string, fallback?: 
  */
 export function filtersInWords(filters: readonly IntentPredicate[], vocabulary: VocabularyIndex): string[] {
   return filters.filter((filter) => filter.on !== 'aggregate').map((filter) => filterWords(entryLabel(vocabulary, filter.ref).toLowerCase(), filter.op, filter.values));
+}
+
+/**
+ * What an answer may say about the question's filters (B34), in words. Read by governed definitions (no `aiSql`), the
+ * compile applied every one: all are kept. Read by the SQL the AI wrote (`aiSql`, the statement that ran), a filter is
+ * kept only when that statement tests its column (`filtersNotRead`); a filter whose column is not known (a computed
+ * field) was asked for but could not be checked, and one whose column it does not test was not applied.
+ */
+export function filtersKept(filters: readonly IntentPredicate[], vocabulary: VocabularyIndex, aiSql?: string): { kept: string[]; unchecked: string[]; notApplied: string[] } {
+  const said = { kept: [] as string[], unchecked: [] as string[], notApplied: [] as string[] };
+  for (const filter of filters) {
+    if (filter.on === 'aggregate') continue;
+    const words = filterWords(entryLabel(vocabulary, filter.ref).toLowerCase(), filter.op, filter.values);
+    const columns = aiSql === undefined ? [] : filterColumns(vocabulary.get(filter.ref), filter.ref);
+    const bucket = aiSql === undefined ? said.kept : !columns.length ? said.unchecked : filtersNotRead(aiSql, [{ columns }]).length ? said.notApplied : said.kept;
+    if (!bucket.includes(words)) bucket.push(words);
+  }
+  return said;
 }
 
 /** " where A and B," for a program's reading, or nothing when it keeps no filter. */
