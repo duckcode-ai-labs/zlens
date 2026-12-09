@@ -794,7 +794,9 @@ export async function runSeriesInvestigation(input: {
       outcome = unusualAnswer(result, { ...base(), grain: attempt.grain }, trust, history, recent, target && !inSeries ? target : undefined);
       break;
     }
-    const result = sinceWhen(seriesInput);
+    // B39: a break on the last position the search may use and the next one stepping the same way are one step, so a
+    // late drop is named once and the earlier sentence names the real earlier step (joinAtLimit), at every grain.
+    const result = sinceWhen(seriesInput, { joinAtLimit: true });
     const programRecord = record('verdict', 'since_when', 'Looked for the latest shift in the level');
     programRecord.ms = Date.now() - programStarted;
     if (result.status === 'refused') {
