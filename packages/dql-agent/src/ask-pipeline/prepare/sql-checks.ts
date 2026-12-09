@@ -513,6 +513,122 @@ export function mentionsColumn(sql: string, column: string): boolean {
   return new RegExp(`(?<![\\w$])"?${escaped}"?(?![\\w$])`, 'i').test(sql.replace(/--[^\n]*/g, ' '));
 }
 
+/** A statement's tokens: words and quoted names (unquoted, `name: true`), strings, numbers and operators; comments dropped. */
+function sqlTokens(sql: string): Array<{ text: string; name?: boolean; literal?: boolean }> {
+  const tokens: Array<{ text: string; name?: boolean; literal?: boolean }> = [];
+  const isWord = (char: string | undefined) => char !== undefined && /[\w$]/.test(char);
+  for (let index = 0; index < sql.length;) {
+    const char = sql[index]!;
+    const next = sql[index + 1];
+    if (/\s/.test(char)) { index += 1; continue; }
+    if (char === '-' && next === '-') { const end = sql.indexOf('\n', index); index = end < 0 ? sql.length : end + 1; continue; }
+    if (char === '/' && next === '*') { const end = sql.indexOf('*/', index + 2); index = end < 0 ? sql.length : end + 2; continue; }
+    if (char === "'" || char === '"' || char === '`') {
+      let end = index + 1;
+      let text = '';
+      for (; end < sql.length; end += 1) {
+        if (sql[end] !== char) { text += sql[end]; continue; }
+        if (sql[end + 1] === char) { text += char; end += 1; continue; }
+        break;
+      }
+      tokens.push(char === "'" ? { text, literal: true } : { text, name: true });
+      index = end + 1;
+      continue;
+    }
+    if (isWord(char)) {
+      let end = index + 1;
+      while (isWord(sql[end])) end += 1;
+      tokens.push({ text: sql.slice(index, end), name: /^[A-Za-z_]/.test(char) });
+      index = end;
+      continue;
+    }
+    const pair = `${char}${next ?? ''}`;
+    const operator = ['<=', '>=', '<>', '!=', '==', '::'].includes(pair) ? pair : char;
+    tokens.push({ text: operator });
+    index += operator.length;
+  }
+  return tokens;
+}
+
+/** What may come just before a column a statement tests: a clause that holds a condition, or a comparison. */
+const BEFORE_A_TEST = new Set(['where', 'and', 'or', 'on', 'when', 'having', 'qualify', 'not', 'case', 'in', 'like', 'ilike', '=', '==', '<>', '!=', '<', '>', '<=', '>=']);
+/** What may come just after a column a statement tests. */
+const AFTER_A_TEST = new Set(['=', '==', '<>', '!=', '<', '>', '<=', '>=', 'is', 'in', 'not', 'like', 'ilike', 'rlike', 'regexp', 'between', 'similar', 'glob']);
+/** Functions whose first argument is a condition: `IFF(flag, 1, 0)`, `COUNT_IF(flag)`. */
+const TESTING_FUNCTIONS = new Set(['if', 'iff', 'iif', 'count_if', 'countif', 'sum_if', 'sumif']);
+
+/**
+ * Whether a statement tests a column: compares it (`flag = 1`, `channel IN (…)`, `LOWER(channel) = 'online'`), or uses
+ * it as a condition (`WHERE flag`, `AND NOT flag`, `CASE WHEN flag`, `FILTER (WHERE flag)`, `IFF(flag, …)`), in any
+ * WHERE, ON, HAVING or CASE of any query in it. Reading the column in a SELECT list, a GROUP BY or an ORDER BY is not
+ * testing it: grouping by a flag splits the rows, it does not keep the flagged ones.
+ */
+export function testsColumn(sql: string, column: string): boolean {
+  const wanted = column.replace(/"/g, '').toLowerCase();
+  const tokens = sqlTokens(sql);
+  const word = (index: number) => (tokens[index] && !tokens[index]!.literal ? tokens[index]!.text.toLowerCase() : undefined);
+  return tokens.some((token, index) => {
+    if (!token.name || token.text.toLowerCase() !== wanted || word(index + 1) === '(' || word(index + 1) === '.') return false;
+    // After: past the parentheses that close a function around it, a cast (`flag::int`, `CAST(flag AS INT)`).
+    let after = index + 1;
+    for (;;) {
+      if (word(after) === ')') after += 1;
+      else if (word(after) === '::' && tokens[after + 1]?.name) after += 2;
+      else if (word(after) === 'as' && tokens[after + 1]?.name && word(after + 2) === ')') after += 2;
+      else break;
+    }
+    if (AFTER_A_TEST.has(word(after) ?? '')) return true;
+    // Before: past its table (`h.flag`, `"erp"."header"."flag"`), and the functions around it (`LOWER(`, `COALESCE(`).
+    let before = index - 1;
+    while (word(before) === '.' && tokens[before - 1]?.name) before -= 2;
+    while (word(before) === '(') {
+      const called = word(before - 1);
+      if (called && TESTING_FUNCTIONS.has(called)) return true;
+      if (called && tokens[before - 1]!.name && !BEFORE_A_TEST.has(called)) before -= 2;
+      else before -= 1;
+    }
+    return BEFORE_A_TEST.has(word(before) ?? '');
+  });
+}
+
+/**
+ * A READING'S FILTER IS APPLIED, NOT SPELLED (B34). `missingStatedValues` checks that a stated text value is in the
+ * statement; a flag or a number is left out of it on purpose, since a statement may apply "is true" as a join,
+ * `= 1`, `= TRUE` or the bare column. So nothing checked that such a filter was applied at all: a statement that read
+ * only another table answered for every row. A filter is applied when the statement tests one of its columns
+ * (`testsColumn`: in a WHERE, an ON clause, a HAVING or a CASE, a CTE's or a subquery's included); how it writes the
+ * value is its own. Returns the filters none of whose columns the statement tests. A filter whose columns are not
+ * known is not judged.
+ */
+export function filtersNotRead<T extends { columns: string[] }>(sql: string, filters: T[]): T[] {
+  return filters.filter((filter) => filter.columns.length > 0 && !filter.columns.some((column) => testsColumn(sql, column)));
+}
+
+/** "a, b or c". */
+const orList = (values: string[]) => (values.length < 2 ? values.join('') : `${values.slice(0, -1).join(', ')} or ${values[values.length - 1]}`);
+
+/**
+ * A filter in plain words ("online order flag is true", "channel is Online"), for a reading's words and an answer
+ * that says which filter it kept. `label` is the field's name as a reader says it.
+ */
+export function filterWords(label: string, op: string, values: ReadonlyArray<string | number | boolean>): string {
+  const said = values.map((value) => (typeof value === 'boolean' || /^(?:true|false)$/i.test(String(value)) ? String(value).toLowerCase() : String(value)));
+  const first = said[0] ?? '';
+  switch (op) {
+    case 'is_true': return `${label} is true`;
+    case 'is_false': return `${label} is false`;
+    case 'neq': return `${label} is not ${first}`;
+    case 'in': return `${label} is ${orList(said)}`;
+    case 'not_in': return `${label} is not ${orList(said)}`;
+    case 'gt': return `${label} is more than ${first}`;
+    case 'gte': return `${label} is at least ${first}`;
+    case 'lt': return `${label} is less than ${first}`;
+    case 'lte': return `${label} is at most ${first}`;
+    case 'contains': return `${label} contains ${first}`;
+    default: return `${label} is ${orList(said)}`;
+  }
+}
+
 /**
  * LEFT JOINS THAT DO NOTHING. A LEFT JOIN keeps every row of the tables before
  * it, so a table joined that way and never used again (no column selected,

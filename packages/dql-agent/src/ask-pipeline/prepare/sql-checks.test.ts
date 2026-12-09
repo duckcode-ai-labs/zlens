@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { withoutDrafterCap, aggregatesRows, appliedConditions, draftedStatement, groupedColumns, joinKeyGroups, joinKeyPairs, questionProper, mentionsColumn, missingRequiredFilters, missingStatedValues, namePartsMatchedByOr, requiredFilterFromText, statedValues, withRowGuard, aggregatesColumnOf } from './sql-checks.js';
+import { withoutDrafterCap, aggregatesRows, appliedConditions, draftedStatement, filtersNotRead, filterWords, groupedColumns, joinKeyGroups, joinKeyPairs, questionProper, mentionsColumn, missingRequiredFilters, missingStatedValues, namePartsMatchedByOr, requiredFilterFromText, statedValues, withRowGuard, aggregatesColumnOf } from './sql-checks.js';
 import { readOnlyStatementProblem } from './exploratory.js';
 
 describe('the checks an AI-drafted statement passes before it runs', () => {
@@ -281,5 +281,63 @@ describe("the statement in a drafter's reply", () => {
       expect(performance.now() - started).toBeLessThan(250);
     }
     expect(draftedStatement(`Words.\n${'with x\n'.repeat(20_000)}SELECT 1 FROM t`)).toBe('SELECT 1 FROM t');
+  });
+});
+
+describe('a reading\'s filter is applied, not spelled (B34)', () => {
+  const flag = { columns: ['ONLINE_ORDER_FLAG'], words: 'online order flag is true' };
+
+  it('a statement that tests the column applies the filter, however it writes the value', () => {
+    for (const sql of [
+      'SELECT l.ORDER_DATE, COUNT(DISTINCT l.SALES_ORDER_ID) FROM erp.SALES_LINES l JOIN erp.SALES_ORDER_HEADER h ON h.SALES_ORDER_ID = l.SALES_ORDER_ID WHERE h.ONLINE_ORDER_FLAG GROUP BY 1',
+      'SELECT ORDER_DATE, COUNT(*) FROM erp.SALES_ORDER_HEADER WHERE ORDER_DATE >= \'2025-01-01\' AND "ONLINE_ORDER_FLAG" = 1 GROUP BY 1',
+      'SELECT ORDER_DATE, COUNT(*) FROM erp.SALES_ORDER_HEADER WHERE online_order_flag IS TRUE GROUP BY 1',
+      'SELECT ORDER_DATE, COUNT(*) FROM erp.SALES_ORDER_HEADER WHERE CAST(online_order_flag AS INT) = 1 GROUP BY 1',
+      'SELECT ORDER_DATE, COUNT(*) FROM erp.SALES_ORDER_HEADER WHERE online_order_flag::int = 1 GROUP BY 1',
+      'SELECT ORDER_DATE, COUNT(DISTINCT CASE WHEN h.online_order_flag THEN h.SALES_ORDER_ID END) FROM erp.SALES_ORDER_HEADER h GROUP BY 1',
+      'SELECT ORDER_DATE, COUNT(*) FILTER (WHERE online_order_flag) FROM erp.SALES_ORDER_HEADER GROUP BY 1',
+      'SELECT ORDER_DATE, SUM(IFF(online_order_flag, 1, 0)) FROM erp.SALES_ORDER_HEADER GROUP BY 1',
+      'SELECT l.ORDER_DATE, COUNT(*) FROM erp.SALES_LINES l JOIN erp.SALES_ORDER_HEADER h ON h.SALES_ORDER_ID = l.SALES_ORDER_ID AND h.ONLINE_ORDER_FLAG GROUP BY 1',
+      'WITH online AS (SELECT SALES_ORDER_ID FROM erp.SALES_ORDER_HEADER WHERE ONLINE_ORDER_FLAG) SELECT l.ORDER_DATE, COUNT(*) FROM erp.SALES_LINES l JOIN online USING (SALES_ORDER_ID) GROUP BY 1',
+      'SELECT ORDER_DATE, COUNT(*) FROM erp.SALES_LINES WHERE SALES_ORDER_ID IN (SELECT SALES_ORDER_ID FROM erp.SALES_ORDER_HEADER WHERE NOT (online_order_flag = FALSE)) GROUP BY 1',
+    ]) expect(filtersNotRead(sql, [flag])).toEqual([]);
+    // A text value: compared as written, or lowered.
+    const channel = { columns: ['CHANNEL'], words: 'channel is Online' };
+    expect(filtersNotRead("SELECT ORDER_DATE, SUM(NET_SALES) FROM erp.SALES_LINES WHERE LOWER(CHANNEL) = 'online' GROUP BY 1", [channel])).toEqual([]);
+    expect(filtersNotRead("SELECT ORDER_DATE, SUM(NET_SALES) FROM erp.SALES_LINES WHERE l.channel IN ('Online') GROUP BY 1", [channel])).toEqual([]);
+  });
+
+  it('a statement that never tests the column does not apply it: reading another table, or only grouping or counting by it', () => {
+    for (const sql of [
+      // Run 1: the sales lines alone, every order counted as an online one.
+      'SELECT CAST(ORDER_DATE AS DATE) AS day, COUNT(DISTINCT SALES_ORDER_ID) AS orders FROM erp.SALES_LINES GROUP BY 1 ORDER BY 1',
+      // The header joined, the flag never tested.
+      'SELECT l.ORDER_DATE, COUNT(DISTINCT l.SALES_ORDER_ID) FROM erp.SALES_LINES l JOIN erp.SALES_ORDER_HEADER h ON h.SALES_ORDER_ID = l.SALES_ORDER_ID GROUP BY 1',
+      // Grouped by the flag: both kinds of order, a row each.
+      'SELECT ORDER_DATE, ONLINE_ORDER_FLAG, COUNT(*) FROM erp.SALES_ORDER_HEADER GROUP BY ORDER_DATE, ONLINE_ORDER_FLAG ORDER BY ONLINE_ORDER_FLAG',
+      'SELECT ORDER_DATE, COUNT(online_order_flag) FROM erp.SALES_ORDER_HEADER GROUP BY 1',
+      // Named only in a comment or a string.
+      "-- WHERE online_order_flag\nSELECT ORDER_DATE, COUNT(*) AS \"online_order_flag kept\" FROM erp.SALES_LINES WHERE note = 'online_order_flag = 1' GROUP BY 1",
+    ]) expect(filtersNotRead(sql, [flag])).toEqual([flag]);
+    // A filter whose columns are not known is not judged.
+    expect(filtersNotRead('SELECT 1 FROM t', [{ columns: [] }])).toEqual([]);
+  });
+
+  it('says a filter in plain words', () => {
+    expect(filterWords('online order flag', 'eq', ['true'])).toBe('online order flag is true');
+    expect(filterWords('online order flag', 'eq', [true])).toBe('online order flag is true');
+    expect(filterWords('online order flag', 'is_false', [])).toBe('online order flag is false');
+    expect(filterWords('channel', 'eq', ['Online'])).toBe('channel is Online');
+    expect(filterWords('channel', 'in', ['Online', 'Store', 'Phone'])).toBe('channel is Online, Store or Phone');
+    expect(filterWords('channel', 'not_in', ['Online', 'Store'])).toBe('channel is not Online or Store');
+    expect(filterWords('net sales', 'gte', [100])).toBe('net sales is at least 100');
+    expect(filterWords('product name', 'contains', ['Bike'])).toBe('product name contains Bike');
+  });
+
+  it('reads a long statement in linear time', () => {
+    const started = performance.now();
+    const sql = `SELECT ${'((('.repeat(5_000)}a${')))'.repeat(5_000)} FROM t WHERE ${"x = 'it''s' AND ".repeat(10_000)}"unclosed`;
+    expect(filtersNotRead(sql, [flag])).toEqual([flag]);
+    expect(performance.now() - started).toBeLessThan(500);
   });
 });

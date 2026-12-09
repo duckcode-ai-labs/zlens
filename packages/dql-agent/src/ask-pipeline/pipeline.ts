@@ -9,6 +9,7 @@ import { blocksNamedByQuestion } from './named-blocks.js';
 import { applySkillPolicies } from './policies.js';
 import { proveLiterals } from './literal-proof.js';
 import { prepareExploratory } from './prepare/exploratory.js';
+import { filtersNotRead, filterWords } from './prepare/sql-checks.js';
 import { isGovernedEntry, keepMembersApart, normalizeEffectiveIntent, resolveIntent, uncoveredQuestionTerms, coverageStates, unmetFacets, type IntentResolution, causalOperatorsIn, predictiveOperatorsIn, readingLane, validateIntentRefs } from './resolve-intent.js';
 import { buildVocabularyIndex, renderCard, type RenderedCards, type VocabularyDomainHeader, type VocabularyEntry, type VocabularyIndex } from './vocabulary.js';
 import { readByOwnWords } from './lexical-reading.js';
@@ -983,6 +984,38 @@ async function runAskPipelineOnce(input: RunAskPipelineInput): Promise<PipelineO
       step('schema', 'The tables hold no rows for this', 'missed', { detail: message });
       return { kind: 'gap', gap: 'not_retrieved', message, nearest: [], text: `No matching data: ${message}.`, receipt, intent: reading, offerExploration: false };
     };
+    // A RESEARCH PROGRAM'S FILTERS ARE APPLIED, OR IT IS NOT ANSWERED (B34). A program's reading is its own words
+    // ("Orders by day from …"), so a filter the question stated reaches the drafter through the reading alone, and the
+    // execution proofs below read no filter. A flag or a number is not a stated value the statement must spell, so a
+    // statement that read only another table answered for every row as if it were the filtered one ("online orders"
+    // counted every order). A statement that reads none of a filter's columns is sent back once with what to change,
+    // and refused, naming the filter, if the redraft still does not read it.
+    const programFilters = input.resolvedIntent?.origin === 'research_program'
+      ? [...reading.filters.filter((filter) => filter.on !== 'aggregate'), ...reading.measures.flatMap((measure) => measure.scope ?? [])].map((filter) => {
+        const entry = input.vocabulary.get(filter.ref);
+        const expression = entry?.physical?.expr?.replace(/"/g, '').split('.').map((part) => part.trim());
+        const columns = entry?.physical?.column ? [entry.physical.column]
+          : entry?.kind === 'column' ? [entry.name]
+            : expression && expression.every((part) => /^[A-Za-z_][\w$]*$/.test(part)) ? [expression[expression.length - 1]!]
+              : /^column:/i.test(filter.ref) ? [filter.ref.split('.').pop()!] : [];
+        const label = (entry?.label ?? entry?.name ?? filter.ref.replace(/^[a-z_]+:/i, '').split('.').pop() ?? filter.ref).replace(/_/g, ' ').toLowerCase();
+        const relation = entry?.physical?.relation ?? entry?.model;
+        return { columns, words: filterWords(label, filter.op, filter.values), technical: `${filterWords(columns[0] ?? filter.ref, filter.op, filter.values)}${relation ? ` (${columns[0] ?? 'a column'} is on ${relation})` : ''}` };
+      }).filter((filter, index, all) => all.findIndex((other) => other.words === filter.words) === index)
+      : [];
+    let filtersSentBack: string[] | undefined;
+    // Why the redraft asked to apply the filter came back with no statement, when it did ("references a column the
+    // tables do not have"): said with the filter, which is still what is missing.
+    let redraftProblem: string | undefined;
+    const filterNotApplied = (words: string[], tier: PreparedCandidate['tier']): PipelineOutcome => {
+      const said = `the SQL the AI wrote did not apply the question's ${words.length === 1 ? `filter (${words[0]})` : `filters (${words.join('; ')})`}`;
+      const problem = redraftProblem ? withoutTrailing(redraftProblem.trim(), '.') : undefined;
+      const message = `${said}, so it was not run${problem ? `; the redraft asked to apply it was not accepted (${problem})` : ''}`;
+      receipt.intent = reading; receipt.reading = reading.reading;
+      receipt.refusals.push({ tier, code: 'exploration_check_failed', message, repairable: false, detail: { filtersNotApplied: words } } as PreparedRefusal);
+      step('schema', 'The drafted SQL did not apply the question\'s filter, so it was not run', 'failed', { detail: message });
+      return { kind: 'gap', gap: 'not_modeled', message, nearest: [], text: `No query was run because ${said}: without it the answer would count every row.${problem ? ` The redraft asked to apply it was not accepted: ${problem}.` : ''}`, receipt, intent: reading, offerExploration: false };
+    };
     // THE RUN RAN OUT OF TIME, not out of data: no draft could start (or the host refused the draft's call for
     // time). Said as such; a gap message here sent people to rephrase a question the next run answers (new-user
     // test V11 retest: K4 and G1 read for over two minutes, then "could not match this question to the
@@ -1053,6 +1086,7 @@ async function runAskPipelineOnce(input: RunAskPipelineInput): Promise<PipelineO
       if (!candidate) {
         const refused = drafted.refusals[0];
         if (refused && OUT_OF_TIME.test(refused.message)) outOfTime = true;
+        if (filtersSentBack && refused) redraftProblem = refused.message;
         step('schema', 'Could not draft SQL from the schema', 'failed', { ...(refused ? { detail: refused.message } : {}), ms: draftMs });
         // NO TABLES COULD BE READ AT ALL: a setup problem, not an answer about
         // the data. Saying "the project's data does not describe it" here sent
@@ -1068,6 +1102,24 @@ async function runAskPipelineOnce(input: RunAskPipelineInput): Promise<PipelineO
       }
       step('schema', `${attempt === 1 ? 'Drafted' : 'Redrafted'} SQL over ${(candidate.relations ?? []).join(', ') || 'the described tables'}`, 'done', { detail: candidate.sql, ms: draftMs });
       receipt.candidates.push({ tier: candidate.tier, trust: candidate.trust, proof: candidate.proof, sqlFingerprint: fingerprintSql(candidate.sql), ...(candidate.engine ? { engine: candidate.engine } : {}) });
+      const notRead = filtersNotRead(candidate.sql, programFilters);
+      if (notRead.length) {
+        const words = notRead.map((filter) => filter.words);
+        if (firstAnswer) {
+          step('schema', 'The revision did not apply the question\'s filter: kept the first result', 'missed', { detail: words.join('; ') });
+          return keepFirst();
+        }
+        if (firstEmpty) return noRowsAtAll(firstEmpty.executed) ? emptyGap() : answerWith(firstEmpty.candidate, firstEmpty.executed, firstEmpty.runMs);
+        if (attempt === 1 && remaining() > 15_000) {
+          filtersSentBack = words;
+          step('schema', 'The drafted SQL does not apply the question\'s filter: redrafting once', 'missed', { detail: words.join('; '), ms: draftMs });
+          previous = { sql: candidate.sql, error: `the statement does not apply the reading's ${notRead.length === 1 ? 'filter' : 'filters'} ${notRead.map((filter) => filter.technical).join(' and ')}: it never filters on ${notRead.length === 1 ? 'that column' : 'those columns'}. Apply ${notRead.length === 1 ? 'it' : 'them'}, joining the table that holds ${notRead.length === 1 ? 'the column' : 'each column'} on its key when the statement does not read that table yet, and change nothing else.` };
+          continue;
+        }
+        return filterNotApplied(words, candidate.tier);
+      }
+      // The redraft applies the filter: whatever happens to it now is its own outcome, not a missing filter.
+      filtersSentBack = undefined;
       const executeStarted = now();
       // The reading guides the draft; it does not dictate its spelling. A
       // governed composition must bind the reading's literals and window as
@@ -1144,6 +1196,9 @@ async function runAskPipelineOnce(input: RunAskPipelineInput): Promise<PipelineO
       receipt.failure = { stage: 'execute', reason: lastFailure.code, message: lastFailure.message, ...(lastFailure.warehouse ? { warehouse: lastFailure.warehouse } : {}) };
       return { kind: 'failed', stage: 'execute', message: lastFailure.message, text: composeFailedText('execute', lastFailure.message, lastFailure.warehouse), receipt, intent: reading };
     }
+    // The statement that left the filter out was sent back and no statement came back: the filter is still what is
+    // missing, and the redraft's own problem is said with it.
+    if (filtersSentBack) return filterNotApplied(filtersSentBack, 'exploratory');
     if (outOfTime) {
       const readSeconds = Math.round((timings.resolve ?? 0) / 1_000);
       const message = `Ask ran out of time before the AI could write the SQL${readSeconds >= 20 ? ` (reading the question took the AI model ${readSeconds} s)` : ''}`;

@@ -6,6 +6,7 @@
  */
 import type { AnalyticalIntentV1, Grain, IntentMeasure, IntentPredicate } from '../../ask-pipeline/intent.js';
 import { fieldIdentity } from '../../ask-pipeline/policies.js';
+import { filterWords } from '../../ask-pipeline/prepare/sql-checks.js';
 import type { VocabularyEntry, VocabularyIndex } from '../../ask-pipeline/vocabulary.js';
 import type { InvestigationFrameV1, InvestigationMetric, InvestigationWindow } from './types.js';
 import { addDays, addGrains, bucketsIn, dayOf, formatDay, grainOfWindow, latestCompleteWindow, parseDay, priorWindow, startOfGrain, windowOf, yearAgoWindow } from './windows.js';
@@ -45,6 +46,18 @@ export function entryLabel(vocabulary: VocabularyIndex, ref: string, fallback?: 
   const name = entry?.label ?? entry?.name ?? fallback ?? ref.replace(/^[a-z_]+:/i, '').split('.').pop() ?? ref;
   return name.replace(/_/g, ' ');
 }
+
+/**
+ * The question's filters in plain words ("online order flag is true", "channel is Online"), the field's name in lower
+ * case (B34): said in a program's reading, so an AI-written statement is asked for them, and in the answer, so a reader
+ * sees they were kept. A test on an aggregate is not a filter on the rows.
+ */
+export function filtersInWords(filters: readonly IntentPredicate[], vocabulary: VocabularyIndex): string[] {
+  return filters.filter((filter) => filter.on !== 'aggregate').map((filter) => filterWords(entryLabel(vocabulary, filter.ref).toLowerCase(), filter.op, filter.values));
+}
+
+/** " where A and B," for a program's reading, or nothing when it keeps no filter. */
+export const whereWords = (said: readonly string[]): string => (said.length ? ` where ${said.join(' and ')},` : '');
 
 /** A value that names a year-like period (2017, "2017"), or undefined. */
 export function yearOfPeriodValue(value: unknown): number | undefined {
