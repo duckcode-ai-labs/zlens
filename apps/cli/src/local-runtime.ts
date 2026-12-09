@@ -1057,7 +1057,7 @@ import { answerFactsFromRun, answerSql, answerValuesFromRun } from './host/answe
 const HOST_ICONS = new Set(['inbox', 'requests', 'review', 'work', 'health', 'admin', 'people', 'git', 'link']);
 import { VIEWER_LINK_REFUSED, isViewerToken, mintViewerToken, readViewerToken, viewerDecision, viewerLinkBlockedReason, viewerPrincipal } from './host/viewer-links.js';
 import { boundAgentSchemaColumns, mergeAgentSchemaCompleteness } from './ask-schema-context.js';
-import { readEnv } from '@zlens/core';
+import { readEnv, sqlFlavorForModel } from '@zlens/core';
 import { useProjectDataFolder } from './project-data-folder.js';
 
 export const APP_SOURCE_REUSABLE_TAG = 'app-source';
@@ -12356,7 +12356,8 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
       );
       const repairPayload = {
         question: input.question,
-        driver: input.targetConnection.driver,
+        // The engine the repair writes for, in words for the model (AW2).
+        driver: sqlFlavorForModel(connectionSqlFlavor(input.targetConnection)),
         failure: firstFailure.redactedMessage,
         sql: sourceSql,
         parameters: input.sqlParams ? markProviderMetadataArray(input.sqlParams.map((parameter) => ({
@@ -12562,7 +12563,8 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
           role: 'user',
           content: JSON.stringify({
             question: input.question,
-            driver: input.targetConnection.driver,
+            // The engine the repair writes for, in words for the model (AW2).
+            driver: sqlFlavorForModel(connectionSqlFlavor(input.targetConnection)),
             failure: input.failure.slice(0, 2_000),
             dql: input.source.slice(0, 40_000),
             parameters: input.parameters ?? {},
