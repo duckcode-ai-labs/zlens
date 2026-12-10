@@ -107,6 +107,21 @@ describe('how an Ask run was answered, as steps in plain words', () => {
     expect(ai.reason).toBe('Wrote one read-only statement over sales.opportunities, redrafted once.');
   });
 
+  it('a certified saved query tried before AI-written SQL and not used says which one and why, never "Skipped"', () => {
+    const why = 'the block\'s period on ORDER_DATE is set by its inputs from_year and to_year, which cannot hold 1996-01-01 up to 1996-04-01 exactly';
+    const receipt = base({
+      ...aiAnswer,
+      tiers: [{ round: 0, tier: 'certified', outcome: 'refused', detail: `Top customers by number of orders: ${why}` }, { round: 97, tier: 'exploratory', outcome: 'prepared', detail: 'schema lane' }],
+      refusals: [{ tier: 'certified', code: 'block_not_applicable', message: `block:uncategorized.Top customers by number of orders: ${why}`, repairable: false }],
+    });
+    const steps = explainAskRun({ receipt, payload: { kind: 'uncertified', sql: 'SELECT 1', proof: [] }, status: 'completed' })!.steps;
+    expect(steps.slice(0, 3).map((step) => [step.title, OUTCOME_WORDS[step.outcome]])).toEqual([
+      ['Read the question', 'Done'], ['Certified saved queries', OUTCOME_WORDS.refused], ['AI wrote SQL', 'Done'],
+    ]);
+    expect(steps[1]!.reason).toBe(`A certified saved query exists, but it does not answer this question as asked: Top customers by number of orders: ${why}.`);
+    expect(steps.some((step) => /is not about a certified saved query/.test(step.reason))).toBe(false);
+  });
+
   it('a declined gap says the AI looked and found nothing, and that nothing ran', () => {
     const explanation = explainAskRun({ receipt: declinedGap, payload: { kind: 'no_answer', gap: { kind: 'not_modeled', message: 'these tables hold orders only; nothing records churn or region' } }, status: 'blocked' })!;
     expect(explanation.ending).toBe('gap');
