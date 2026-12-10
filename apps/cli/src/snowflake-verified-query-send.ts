@@ -1,7 +1,8 @@
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
-import { mapCertifiedSqlToView, semanticViewYamlModel, wrapVerifiedQuerySql, type SemanticViewYamlModel } from '@zlens/core';
+import { dirname, isAbsolute, join, normalize } from 'node:path';
+import { blockCompanionRelativePath, certifiedSourceState, mapCertifiedSqlToView, semanticViewYamlModel, wrapVerifiedQuerySql, type SemanticViewYamlModel } from '@zlens/core';
+import { readCompanionCertification } from './certification-receipt.js';
 import { dump as dumpYaml, load as loadYaml } from 'js-yaml';
 import { compareWithCertified, VERIFIED_QUERY_LIMITS, type VerifiedQueryResult } from './snowflake-verified-queries.js';
 
@@ -704,4 +705,98 @@ export async function prepareSendBack(input: PrepareSendBackInput): Promise<Send
     ...(entry ? { sql: entry.sql, verifiedBy: entry.verified_by, verifiedAt: entry.verified_at } : {}),
   });
   return prepared;
+}
+
+/* ------------------------------------------------------------------------------------------------------------------
+ * Which answer, and the page's overview.
+ * ---------------------------------------------------------------------------------------------------------------- */
+
+/** A project-relative saved query path a request named, or undefined when it leaves the project or is not one. */
+export function sendBackBlockPath(path: unknown): string | undefined {
+  if (typeof path !== 'string' || !path.trim()) return undefined;
+  const normalized = normalize(path).replaceAll('\\', '/').replace(/^\/+/, '');
+  if (isAbsolute(path) || normalized.startsWith('../') || normalized === '..' || !normalized.endsWith('.dql')) return undefined;
+  return normalized;
+}
+
+/** A saved query's file and its companion YAML, as they are on disk. */
+export function readAnswerFiles(projectRoot: string, path: string): { source: string; companion: string | null } | undefined {
+  const absolute = join(projectRoot, path);
+  if (!existsSync(absolute)) return undefined;
+  const companionPath = blockCompanionRelativePath(projectRoot, path);
+  const companion = companionPath && existsSync(join(projectRoot, companionPath)) ? readFileSync(join(projectRoot, companionPath), 'utf-8') : null;
+  return { source: readFileSync(absolute, 'utf-8'), companion };
+}
+
+/** The certified question: the saved query's first example question, else its description when that asks one. */
+export function certifiedQuestionOf(block: { examples?: Array<{ question?: string }>; description?: string }): string | undefined {
+  const example = (block.examples ?? []).map((item) => item.question?.trim()).find((question): question is string => Boolean(question));
+  if (example) return example;
+  const description = block.description?.trim();
+  return description && description.endsWith('?') ? description : undefined;
+}
+
+/**
+ * The answer to send, when it may be sent (decision D9): certified as it stands now (its file is the one the
+ * certification receipt names), with a question, compiling to one SQL with no parameters, and with a certified
+ * version in History. The approver is who certified it.
+ */
+export function certifiedAnswerToSend(input: {
+  path: string;
+  name: string;
+  status?: string;
+  question?: string;
+  source: string;
+  companion: string | null;
+  compiled: { sql: string } | { reason: string };
+  certifiedVersion?: number;
+}): { answer: SendBackAnswer } | { refused: string } {
+  if (input.status !== 'certified') return { refused: 'It is not certified. Only certified answers are sent to a semantic view.' };
+  const receipt = readCompanionCertification(input.companion);
+  if (!receipt) return { refused: 'It has no certification record (who certified it, and when), so ZLens cannot say who verified it.' };
+  if (certifiedSourceState(input.source, input.companion) === 'changed') return { refused: 'It was edited after it was certified. Certify it again before sending it.' };
+  if (!input.question) return { refused: 'It has no question to send. Give it an example question, word for word as people ask it, and certify it again.' };
+  if ('reason' in input.compiled) return { refused: `It cannot be run as it stands: ${input.compiled.reason}.` };
+  if (!input.certifiedVersion) return { refused: 'ZLens cannot tell which certified version it is: History has no certified version of it.' };
+  return {
+    answer: {
+      path: input.path,
+      name: input.name,
+      question: input.question,
+      sql: input.compiled.sql,
+      version: input.certifiedVersion,
+      certifiedAt: receipt.certifiedAt,
+      approver: receipt.certifiedByName ?? receipt.certifiedBy,
+    },
+  };
+}
+
+export interface SendBackOverview {
+  answer: { path: string; name?: string; certified: boolean; entryName?: string; question?: string };
+  views: Array<{
+    view: string;
+    deployment: SendBackDeployment | null;
+    /** The last send of this answer to this view. */
+    last: SendBackRecordSend | null;
+    /** The entry can be removed: it was sent, and the answer is no longer certified. */
+    canRemove: boolean;
+  }>;
+}
+
+/** What the page shows before anything is read from Snowflake: the views the app imported and this answer's sends. */
+export function sendBackOverview(projectRoot: string, input: { path: string; name?: string; certified: boolean; question?: string; views: SendBackView[] }): SendBackOverview {
+  const record = readSendBackRecord(projectRoot);
+  return {
+    answer: {
+      path: input.path,
+      ...(input.name ? { name: input.name, entryName: verifiedQueryEntryName(input.name) } : {}),
+      certified: input.certified,
+      ...(input.question ? { question: input.question } : {}),
+    },
+    views: input.views.map((view) => {
+      const key = sendBackViewKey(view);
+      const last = [...record.sends].reverse().find((send) => send.view === key && send.answer.path === input.path) ?? null;
+      return { view: key, deployment: record.views[key]?.deployment ?? null, last, canRemove: !input.certified && Boolean(last && last.action !== 'remove') };
+    }),
+  };
 }
