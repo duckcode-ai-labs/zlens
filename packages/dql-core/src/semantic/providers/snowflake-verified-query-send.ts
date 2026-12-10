@@ -835,7 +835,7 @@ function namesIn(node: unknown, found: AstNode[], seen = new Set<unknown>()): As
 function withoutFinalSemicolon(sql: string): string {
   const blanked = blankSqlStringsAndComments(sql);
   const last = blanked.trimEnd().length - 1;
-  return (last >= 0 && blanked[last] === ';' ? sql.slice(0, last) : sql).replace(/\s+$/, '');
+  return (last >= 0 && blanked[last] === ';' ? sql.slice(0, last) : sql).trimEnd();
 }
 
 function parse(sql: string): AstNode[] {

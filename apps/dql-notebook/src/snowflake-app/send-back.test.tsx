@@ -10,7 +10,7 @@ import { deploymentLine, lastSendLine, preparedLine, shownCell, type SendBackOve
  */
 const t = themes.paper;
 const noop = () => undefined;
-const text = (html: string) => html.replace(/<[^>]+>/g, ' ').replace(/&#x27;|&apos;/g, "'").replace(/&quot;/g, '"').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/\s+/g, ' ').trim();
+const text = (html: string) => html.replace(/<[^>]+>/g, ' ').replace(/&#x27;|&apos;/g, "'").replace(/&quot;/g, '"').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&').replace(/\s+/g, ' ').trim();
 
 const overview = (overrides: Partial<SendBackOverview> = {}): SendBackOverview => ({
   answer: { path: 'blocks/net_sales_q1.dql', name: 'net_sales_q1', entryName: 'ZLENS_NET_SALES_Q1', certified: true, question: 'What was net sales in Q1 2025?' },
