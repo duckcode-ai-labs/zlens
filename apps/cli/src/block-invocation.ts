@@ -49,7 +49,7 @@ export function prepareBlockInvocation(input: BlockInvocationRequest): PreparedB
     };
   }
   const parameters = blockParameterDefinitions(block);
-  const questionValues = inferQuestionValues(input.question ?? '', parameters);
+  const questionValues = inferQuestionValues(input.question ?? '', parameters, limitParameterNames(input.source));
   const explicit = { ...questionValues, ...(input.parameters ?? {}) };
   const resolution = resolveBlockParameterValues(parameters, explicit);
   const resolvedParameters = resolution.resolved.map((entry) => ({
@@ -71,7 +71,22 @@ export function prepareBlockInvocation(input: BlockInvocationRequest): PreparedB
   };
 }
 
-function inferQuestionValues(question: string, definitions: BlockParameterDefinition[]): Record<string, unknown> {
+/** The inputs a block's row count is bound to: `LIMIT ${name}` in its query. */
+function limitParameterNames(source: string): Set<string> {
+  return new Set(Array.from(source.matchAll(/\blimit\s+\$\{\s*([A-Za-z_][A-Za-z0-9_]*)\s*\}/gi), (match) => match[1]!));
+}
+
+/**
+ * An input that ends a range by a whole part of its name (`to_year`,
+ * `season_end`, `date_to`, `enddate`), never by letters inside a word:
+ * `customer_id`, `total` and `top_n` hold "to", `vendor` and `trend` hold "end".
+ */
+function endsRange(name: string): boolean {
+  return name.replace(/([a-z0-9])([A-Z])/g, '$1_$2').toLowerCase().split(/[^a-z0-9]+/).some((part) => part === 'end' || part === 'ending' || part === 'to'
+    || /^(?:end|to)(?:date|day|month|year|yr|period|season|time)$|^(?:date|day|month|year|yr|period|season|time)(?:end|to)$/.test(part));
+}
+
+function inferQuestionValues(question: string, definitions: BlockParameterDefinition[], limitNames: Set<string> = new Set()): Record<string, unknown> {
   const out: Record<string, unknown> = {};
   const lower = question.toLowerCase();
   const topN = /\b(?:top|bottom|first|last)\s+(\d+)\b/i.exec(question)?.[1];
@@ -83,23 +98,26 @@ function inferQuestionValues(question: string, definitions: BlockParameterDefini
   // states outright (limit, dates, years); labels such as regions and ids stay
   // unresolved rather than being guessed (see the note at the end of the loop).
   for (const definition of definitions) {
-    if ((definition.name === 'top_n' || definition.binding?.kind === 'limit') && topN) {
-      out[definition.name] = Number(topN);
+    // A row-count input takes the question's "top N" and nothing else. It is
+    // never a year or a date: "from 1995 to 1996" once ran as LIMIT 1996.
+    if (definition.name === 'top_n' || definition.binding?.kind === 'limit' || limitNames.has(definition.name)) {
+      if (topN) out[definition.name] = Number(topN);
       continue;
     }
-    if ((definition.name.includes('start') || definition.name.includes('from')) && dates[0]) {
+    const startsRange = definition.name.includes('start') || definition.name.includes('from');
+    if (startsRange && dates[0]) {
       out[definition.name] = dates[0];
       continue;
     }
-    if ((definition.name.includes('end') || definition.name.includes('to')) && dates.length > 1) {
+    if (endsRange(definition.name) && dates.length > 1) {
       out[definition.name] = dates.at(-1);
       continue;
     }
-    if ((definition.name.includes('start') || definition.name.includes('from')) && years[0]) {
+    if (startsRange && years[0]) {
       out[definition.name] = years[0];
       continue;
     }
-    if ((definition.name.includes('end') || definition.name.includes('to')) && years.length > 1) {
+    if (endsRange(definition.name) && years.length > 1) {
       out[definition.name] = years.at(-1);
       continue;
     }

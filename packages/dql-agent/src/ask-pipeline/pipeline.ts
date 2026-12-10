@@ -9,6 +9,8 @@ import { blocksNamedByQuestion } from './named-blocks.js';
 import { applySkillPolicies } from './policies.js';
 import { proveLiterals } from './literal-proof.js';
 import { prepareExploratory } from './prepare/exploratory.js';
+import { certifiedRunUnapplied } from './prepare/certified.js';
+import { inputsSentence, questionValuesKey } from './stated-values.js';
 import { filterColumns, filtersNotRead, filterWords, isFlagFilter } from './prepare/sql-checks.js';
 import { isGovernedEntry, keepMembersApart, normalizeEffectiveIntent, resolveIntent, uncoveredQuestionTerms, coverageStates, unmetFacets, type IntentResolution, causalOperatorsIn, predictiveOperatorsIn, readingLane, validateIntentRefs } from './resolve-intent.js';
 import { buildVocabularyIndex, renderCard, type RenderedCards, type VocabularyDomainHeader, type VocabularyEntry, type VocabularyIndex } from './vocabulary.js';
@@ -1711,6 +1713,15 @@ async function runAskPipelineOnce(input: RunAskPipelineInput): Promise<PipelineO
   }
 
   // 2. Prepare (with cache and one bounded repair).
+  // WHAT A PREPARED STATEMENT IS REUSED FOR. The reading's structure is not
+  // all of it: a certified saved query fills its inputs from the words (the
+  // years, dates and "top N" the reading and the question state), and a
+  // question that names only the block reads the same for 1996 as for 1997.
+  // Those values are part of the key, or "… in 1996" replays the 1997 rows.
+  const preparationKey = (read: AnalyticalIntentV1) => {
+    const values = [questionValuesKey(input.question), questionValuesKey(read.reading)];
+    return `${input.cacheScope ?? ''}|${intentExecutionFingerprint(read)}${values.some(Boolean) ? `|values:${values.join('|')}` : ''}`;
+  };
   const attempted = new Set<string>();
   let provedJoin = false;
   let prepared: PrepareResult | undefined;
@@ -1727,8 +1738,17 @@ async function runAskPipelineOnce(input: RunAskPipelineInput): Promise<PipelineO
     // and an authored offset remains owned by the semantic engine.
     normalizeEffectiveIntent(intent);
     const prepareStarted = now();
-    const cacheKey = `${input.cacheScope ?? ''}|${intentExecutionFingerprint(intent)}`;
-    const cached = input.preparationCache?.get(cacheKey);
+    const cacheKey = preparationKey(intent);
+    // A reused certified statement answers only the values this question
+    // states: one it would not apply is prepared again, and refused there.
+    const reusable = input.preparationCache?.get(cacheKey);
+    const cached = reusable && reusable.tier === 'certified'
+      && certifiedRunUnapplied(input.question, intent, reusable.sourceRef ? input.vocabulary.get(reusable.sourceRef) : undefined, {
+        inputs: reusable.inputs,
+        // Filter values applied over the block's output; the window's own bounds are read from the reading.
+        applied: (reusable.params ?? []).filter((value) => value !== intent.time?.window?.start && value !== intent.time?.window?.end),
+        sql: reusable.sql,
+      }).length > 0 ? undefined : reusable;
     if (cached) {
       candidate = cached;
       receipt.reuse = 'preparation';
@@ -2011,7 +2031,7 @@ async function runAskPipelineOnce(input: RunAskPipelineInput): Promise<PipelineO
     receipt.failure = { stage: 'execute', reason: executed.code, message: executed.message, ...(executed.warehouse ? { warehouse: executed.warehouse } : {}) };
     return { kind: 'failed', stage: 'execute', message: executed.message, text: composeFailedText('execute', executed.message, executed.warehouse), receipt, intent, ...(executed.code === 'execution_failed' ? { executedSql: candidate.sql } : {}) };
   }
-  const cacheKey = `${input.cacheScope ?? ''}|${intentExecutionFingerprint(intent)}`;
+  const cacheKey = preparationKey(intent);
   if (input.preparationCache) {
     // A candidate reused from an earlier run keeps what that run recorded; its replay is already in this receipt.
     if (!preparedWith.has(candidate)) preparedWith.set(candidate, { tiers: [...receipt.tiers], refusals: [...receipt.refusals] });
@@ -2091,10 +2111,13 @@ async function runAskPipelineOnce(input: RunAskPipelineInput): Promise<PipelineO
   // THE READING NAMES ONLY THE TABLES THE STATEMENT READ, on every tier (V2, tester V14: Q12's reading named
   // "team-season home win totals" over LOCAL_TEAM_GAME_FACTS). Said so in the answer; the reading kept for the next
   // question is left as it was read.
+  // The values a saved query ran with are said with the reading: "in 1996" is seen to have run as 1996.
+  const inputsNote = candidate.tier === 'certified' ? inputsSentence(candidate.inputs) : undefined;
+  const scope = [...(kindsNote ? [kindsNote] : []), ...(inputsNote ? [inputsNote] : [])];
   const shownReading = intent.reading ? readingWithoutOtherTables(intent.reading, receipt.context?.used?.relations ?? [], knownRelationNames(input.vocabulary)) : intent.reading;
   return {
     kind: 'answered', intent, candidate, result,
-    text: composeAnsweredText(shownReading === intent.reading ? intent : { ...intent, reading: shownReading }, result, input.vocabulary, candidate.trust, { notes, caveats, tier: candidate.tier, ...(kindsNote ? { scope: [kindsNote] } : {}) }),
+    text: composeAnsweredText(shownReading === intent.reading ? intent : { ...intent, reading: shownReading }, result, input.vocabulary, candidate.trust, { notes, caveats, tier: candidate.tier, ...(scope.length ? { scope } : {}) }),
     record: composeAnswerRecord(intent, result, input.vocabulary, candidate.trust, { notes, caveats: [...caveats, ...(kindsNote ? [kindsNote] : [])], tier: candidate.tier }),
     receipt,
   };
