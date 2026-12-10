@@ -607,7 +607,10 @@ export async function prepareSendBack(input: PrepareSendBackInput): Promise<Send
   if (input.change.kind === 'send') {
     entryName = verifiedQueryEntryName(input.change.answer.name);
     const path = input.change.answer.path;
-    const other = [...record.sends].reverse().find((send) => send.view === key && send.entry.toUpperCase() === entryName.toUpperCase() && send.answer.path !== path && send.action !== 'remove');
+    // Another saved query whose last send to this view put an entry of this name there, and did not remove it.
+    const lastByPath = new Map<string, SendBackRecordSend>();
+    for (const sent of record.sends) if (sent.view === key && sent.entry.toUpperCase() === entryName.toUpperCase()) lastByPath.set(sent.answer.path, sent);
+    const other = [...lastByPath.values()].find((sent) => sent.answer.path !== path && sent.action !== 'remove');
     if (other) return refused(`${entryName} in ${key} already holds another certified answer (${other.answer.path}). Rename one of the two saved queries.`);
   } else {
     const last = lastSentEntry(record, key, input.change.answer.path);
