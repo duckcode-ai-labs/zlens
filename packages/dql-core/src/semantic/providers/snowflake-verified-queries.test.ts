@@ -177,6 +177,15 @@ describe('the wrapper: their SQL runs as Cortex Analyst runs it', () => {
     expect(wrapVerifiedQuerySql('SELECT 1 AS one', salesModel())).toEqual({ sql: 'SELECT 1 AS one', tables: [] });
   });
 
+  it('drops spaces, tabs and new lines at the end, and stays quick on a long run of spaces inside', () => {
+    expect(wrapVerifiedQuerySql('SELECT 1 AS one \t\r\n  ', salesModel())).toEqual({ sql: 'SELECT 1 AS one', tables: [] });
+    expect(wrapVerifiedQuerySql('SELECT 1 AS one;\n\t ', salesModel())).toEqual({ sql: 'SELECT 1 AS one', tables: [] });
+    const spaced = `SELECT 1${' '.repeat(100_000)}AS one`;
+    const started = performance.now();
+    expect(wrapVerifiedQuerySql(spaced, salesModel())).toEqual({ sql: spaced, tables: [] });
+    expect(performance.now() - started).toBeLessThan(1_000);
+  });
+
   it('leaves out, with a reason, what the wrapper cannot define', () => {
     const model = salesModel();
     const reasonOf = (sql: string) => {
