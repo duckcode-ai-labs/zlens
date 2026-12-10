@@ -9,8 +9,9 @@ import { blocksNamedByQuestion } from './named-blocks.js';
 import { applySkillPolicies } from './policies.js';
 import { proveLiterals } from './literal-proof.js';
 import { prepareExploratory } from './prepare/exploratory.js';
-import { certifiedRunUnapplied } from './prepare/certified.js';
-import { inputsSentence, questionValuesKey } from './stated-values.js';
+import { certifiedRunUnapplied, prepareCertified } from './prepare/certified.js';
+import { inputsSentence, questionValuesKey, statedValues } from './stated-values.js';
+import { certifiedReadingOf } from './certified-reading.js';
 import { filterColumns, filtersNotRead, filterWords, isFlagFilter } from './prepare/sql-checks.js';
 import { isGovernedEntry, keepMembersApart, normalizeEffectiveIntent, resolveIntent, uncoveredQuestionTerms, coverageStates, unmetFacets, type IntentResolution, causalOperatorsIn, predictiveOperatorsIn, readingLane, validateIntentRefs } from './resolve-intent.js';
 import { buildVocabularyIndex, renderCard, type RenderedCards, type VocabularyDomainHeader, type VocabularyEntry, type VocabularyIndex } from './vocabulary.js';
@@ -1526,6 +1527,37 @@ async function runAskPipelineOnce(input: RunAskPipelineInput): Promise<PipelineO
       receipt.failure = { stage: 'prepare', reason: 'named_block_not_applicable', message };
       step('tier', `Certified saved query ${held.entry.name}: cannot answer this as asked`, 'missed', { detail: message });
       return { kind: 'gap', gap: 'not_modeled', message, nearest: [], text: `${message} Ask within what the saved query declares, or explore the tables for a review-required answer.`, receipt, intent: asked, offerExploration: true };
+    }
+  }
+  // A READING THAT IS A CERTIFIED SAVED QUERY'S IS TRIED AS ONE BEFORE AI-WRITTEN SQL.
+  // A table column anywhere in a reading sends it to AI-written SQL: a reading
+  // that names the saved query with its period on the order date column, or
+  // that reads over the columns exactly what the query computes, never reached
+  // the certified tier (live, 10 Dec 2026). Such a reading is re-expressed as
+  // the query's and prepared under the certified tier's own rules; when that
+  // prepares, the governed path answers it. When it does not, the AI-written
+  // SQL answers the reading as it was, and the run says which saved query was
+  // not used and why.
+  if (aiReading && !settled && !held && resolution.status === 'resolved' && intent.kind === 'analytics') {
+    const rows = statedValues(input.question).limit;
+    const found = certifiedReadingOf(intent, input.vocabulary, rows !== undefined ? { rows } : {});
+    const notUsed = (entry: VocabularyEntry, reasons: string[]) => {
+      const why = [...new Set(reasons.map((reason) => reason.replace(new RegExp(`^${entry.ref.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}:\\s*`), '')))].join('; ');
+      receipt.refusals.push({ tier: 'certified', code: 'block_not_applicable', message: `${entry.ref}: ${why}`, repairable: false });
+      receipt.tiers.push({ round: 0, tier: 'certified', outcome: 'refused', detail: `${entry.name}: ${why}`.slice(0, 560) });
+      step('tier', `Certified saved query ${entry.name}: not used`, 'missed', { detail: why });
+    };
+    if (found.reading) {
+      const tried = prepareCertified(found.reading.intent, input.vocabulary, input.prepareDeps, input.question);
+      if (tried.candidates.length > 0) {
+        intent = found.reading.intent;
+        aiReading = false;
+        step('read', `Read as the certified saved query ${found.reading.entry.name}`, 'done', { detail: found.reading.how === 'named' ? 'the reading names it' : 'the reading is what it computes' });
+      } else {
+        notUsed(found.reading.entry, tried.refusals.map((refusal) => refusal.message));
+      }
+    } else if (found.miss) {
+      notUsed(found.miss.entry, [found.miss.reason]);
     }
   }
   // THE RELATIONS THE READING NAMES ARE DESCRIBED BEFORE ANYTHING IS PREPARED.
