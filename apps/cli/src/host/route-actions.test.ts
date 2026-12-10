@@ -18,6 +18,9 @@ describe('what each API request does (RFC 0010 HH-2)', () => {
     ['POST', '/api/apps/claims/dashboards/overview/approve-semantic', 'dataset.certify', 'app'],
     // Approving a metric draft makes it answer; making and discarding drafts is authoring.
     ['POST', '/api/semantic-layer/metric-drafts/approve', 'dataset.certify', 'project'],
+    // Preparing a certified answer for a Snowflake semantic view is an approver's; seeing what was sent is reading.
+    ['POST', '/api/snowflake-app/verified-queries/send-back/prepare', 'dataset.certify', 'project'],
+    ['GET', '/api/snowflake-app/verified-queries/send-back', 'project.read', 'project'],
     // Comparing reads as the person; recording changes the project.
     ['POST', '/api/report-match/compare', 'query.run', 'project'],
     ['POST', '/api/report-match/record', 'dataset.author', 'project'],

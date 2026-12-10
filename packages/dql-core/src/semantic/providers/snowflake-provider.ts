@@ -35,6 +35,7 @@ import * as yaml from 'js-yaml';
 import { SemanticLayer } from '../semantic-layer.js';
 import type { MetricDefinition, DimensionDefinition, JoinDefinition } from '../semantic-layer.js';
 import type { SemanticLayerProviderConfig } from './provider.js';
+import { snowflakeSqlName, snowflakeVerifiedQueries, type SnowflakeVerifiedQuery, type VerifiedQueryWrapperTable } from './snowflake-verified-queries.js';
 
 const CACHE_TTL_MS = 60 * 60 * 1000; // 1 hour
 /** Version 2 added the view YAML, the dimensions per metric, and which views were chosen. */
@@ -111,6 +112,12 @@ export interface SnowflakeSemanticProviderOptions {
   fresh?: boolean;
   /** How many `SHOW SEMANTIC DIMENSIONS ... FOR METRIC` run at once. Default 4. */
   concurrency?: number;
+  /**
+   * The ZLens app for Snowflake only: read each view's verified queries, with the SQL that runs each one as Cortex
+   * Analyst does ({@link SnowflakeViewReport.verifiedQueries}). Off by default: the standard import names them and
+   * leaves them out, as before.
+   */
+  verifiedQueries?: boolean;
 }
 
 /** What was left out of one view, and why. */
@@ -139,6 +146,11 @@ export interface SnowflakeViewReport {
     /** Where each imported metric's valid dimensions came from. */
     validDimensions: 'snowflake' | 'view_structure' | 'mixed' | 'none';
   };
+  /**
+   * Only when the import asked for them (the ZLens app for Snowflake): the view's verified queries, each with the SQL
+   * that runs it as Cortex Analyst does, or why it is left out. Absent otherwise.
+   */
+  verifiedQueries?: SnowflakeVerifiedQuery[];
 }
 
 /** One dimension a metric does not add up across (Snowflake `NON ADDITIVE BY`), in Snowflake's sort order. */
@@ -415,6 +427,7 @@ export class SnowflakeSemanticProvider {
           dimensionsForMetric: cache.dimensionsForMetric?.[fqn] ?? {},
           ...(cache.dimensionsErrors?.[fqn] ? { dimensionsForMetricError: cache.dimensionsErrors[fqn] } : {}),
           ...(cache.describeErrors?.[fqn] ? { describeError: cache.describeErrors[fqn] } : {}),
+          ...(this.options.verifiedQueries ? { verifiedQueries: true } : {}),
         }
         : undefined;
       const report = importSnowflakeSemanticView(layer, view, cache.viewDescriptions[fqn] ?? [], extras);
@@ -650,6 +663,8 @@ export interface SnowflakeViewExtras {
   dimensionsForMetric?: Record<string, DescRow[]>;
   dimensionsForMetricError?: string;
   describeError?: string;
+  /** The ZLens app for Snowflake only: read the verified queries into {@link SnowflakeViewReport.verifiedQueries}. */
+  verifiedQueries?: boolean;
 }
 
 /**
@@ -765,6 +780,8 @@ export function importSnowflakeSemanticView(layer: SemanticLayer, view: { name: 
   }
   for (const [kind, names] of kindsSeen) {
     if (kind === 'AI_VERIFIED_QUERY') {
+      // Read one by one further down when the app asked for them.
+      if (extras?.verifiedQueries) continue;
       const count = Math.max(1, names.size);
       const label = `${count} verified quer${count === 1 ? 'y' : 'ies'}`;
       leave('verified_query', label, 'verified queries are not imported yet', `${label} not imported: verified queries are not imported yet`);
@@ -827,6 +844,7 @@ export function importSnowflakeSemanticView(layer: SemanticLayer, view: { name: 
 
   // Facts and dimensions that are not a plain value per row, or that this importer cannot read: anything built on them is left out too.
   const blocked = new Map<string, string>();
+  const blockedReasons = new Map<string, string>();
   for (const object of [...factsByKey.values(), ...dimensionsByKey.values()]) {
     const key = metricKey(object.parent, object.name);
     const kind = object.kind === 'FACT' ? 'fact' : 'dimension';
@@ -844,6 +862,7 @@ export function importSnowflakeSemanticView(layer: SemanticLayer, view: { name: 
             : undefined;
     if (!reason) continue;
     blocked.set(key, `${kind} ${object.name}`);
+    blockedReasons.set(key, reason);
     // A private fact is still a building block: it is named only through what uses it.
     if (object.props.ACCESS_MODIFIER?.toUpperCase() !== 'PRIVATE') leave(kind, object.name, reason);
   }
@@ -885,6 +904,62 @@ export function importSnowflakeSemanticView(layer: SemanticLayer, view: { name: 
       return name;
     });
     return { sql, ...(otherTable ? { otherTable } : {}), metricRefs, ...(blockedBy ? { blockedBy } : {}) };
+  };
+
+  /**
+   * One logical table as the verified-query wrapper defines it (the ZLens app for Snowflake): each public fact and
+   * dimension under its logical name, then its key and relationship columns under their own names.
+   */
+  const wrapperTableOf = (table: SemanticViewObject): VerifiedQueryWrapperTable => {
+    const owner = lower(table.name);
+    const columns: VerifiedQueryWrapperTable['columns'] = [];
+    const undefinable: VerifiedQueryWrapperTable['undefinable'] = [];
+    const taken = new Set<string>();
+    for (const object of objects) {
+      if (lower(object.parent ?? '') !== owner) continue;
+      if (object.kind !== 'FACT' && object.kind !== 'DIMENSION') {
+        if (!KNOWN_PROPERTIES[object.kind] && !NOT_MODEL_KINDS.has(object.kind)) undefinable.push({ name: object.name, reason: `ZLens does not read ${object.kind} objects yet` });
+        continue;
+      }
+      const key = metricKey(object.parent, object.name);
+      const resolved = resolve(object.props.EXPRESSION ?? object.name, owner);
+      const reason = object.props.ACCESS_MODIFIER?.toUpperCase() === 'PRIVATE'
+        ? 'it is private in the semantic view'
+        : blockedReasons.get(key)
+          ?? (resolved.otherTable ? `it reads another table (${resolved.otherTable})`
+            : resolved.blockedBy ? `it uses ${resolved.blockedBy}, which was left out`
+              : resolved.metricRefs.length ? 'it uses a metric, not a value per row' : undefined);
+      if (reason) {
+        undefinable.push({ name: object.name, reason });
+      } else {
+        columns.push({ name: object.name, sql: resolved.sql });
+        taken.add(object.name.toUpperCase());
+      }
+    }
+    const keyColumns: string[] = [];
+    for (const property of ['PRIMARY_KEY', 'UNIQUE_KEY', 'UNIQUE_KEYS']) {
+      const value = table.props[property];
+      if (value === undefined) continue;
+      try {
+        const parsed = JSON.parse(value) as unknown;
+        for (const item of Array.isArray(parsed) ? parsed.flat() : [parsed]) if (typeof item === 'string') keyColumns.push(item);
+      } catch {
+        if (/^[A-Za-z_][A-Za-z0-9_$]*$/.test(value.trim())) keyColumns.push(value.trim());
+      }
+    }
+    for (const relationship of objects.filter((object) => object.kind === 'RELATIONSHIP')) {
+      if (lower(relationship.props.TABLE ?? relationship.parent ?? '') === owner) keyColumns.push(...(readKeys(relationship.props.FOREIGN_KEY)?.columns ?? []));
+      if (lower(relationship.props.REF_TABLE ?? '') === owner) keyColumns.push(...(readKeys(relationship.props.REF_KEY)?.columns ?? []));
+    }
+    for (const column of keyColumns) {
+      if (taken.has(column.toUpperCase())) continue;
+      taken.add(column.toUpperCase());
+      columns.push({ name: column, sql: snowflakeSqlName(column) });
+    }
+    // A key column is defined under its own name even when a private fact has that name.
+    const definable = undefinable.filter((item) => !taken.has(item.name.toUpperCase()));
+    const base = [table.props.BASE_TABLE_DATABASE_NAME, table.props.BASE_TABLE_SCHEMA_NAME, table.props.BASE_TABLE_NAME].filter((part): part is string => Boolean(part));
+    return { name: table.name, base, columns, undefinable: definable };
   };
 
   // Primary and unique keys per table, to tell a many-to-one relationship from a possible many-to-many.
@@ -1238,6 +1313,16 @@ export function importSnowflakeSemanticView(layer: SemanticLayer, view: { name: 
   report.checks.validDimensions = sourcesUsed.size === 0 ? 'none' : sourcesUsed.size === 2 ? 'mixed' : sourcesUsed.has('snowflake') ? 'snowflake' : 'view_structure';
   if (extras?.dimensionsForMetricError && sourcesUsed.has('view_structure')) {
     warn(`SHOW SEMANTIC DIMENSIONS FOR METRIC did not answer (${extras.dimensionsForMetricError}), so some metrics take their dimensions from the view's structure`);
+  }
+
+  if (extras?.verifiedQueries) {
+    // The ZLens app for Snowflake: each verified query, with the wrapper that runs it as Cortex Analyst does.
+    const entries = objects.filter((object) => object.kind === 'AI_VERIFIED_QUERY');
+    const leftOutTableReasons = new Map(report.leftOut.filter((item) => item.kind === 'table').map((item) => [item.name, item.reason]));
+    const wrapperTables = new Map<string, VerifiedQueryWrapperTable>();
+    for (const table of tables.values()) wrapperTables.set(table.name, wrapperTableOf(table));
+    report.verifiedQueries = snowflakeVerifiedQueries(view, entries, { tables: wrapperTables, leftOutTables: leftOutTableReasons });
+    for (const query of report.verifiedQueries) if (query.leftOut) leave('verified_query', query.name, query.leftOut, `verified query ${query.name} left out: ${query.leftOut}`);
   }
 
   if (comment && !layer.getSemanticModel(viewKey)) {

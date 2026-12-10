@@ -80,6 +80,8 @@ import { ReportComparePanel, verdictTone } from './ReportComparePanel';
 import { CertificationReportLines, certificationReportView, DiffersSinceCertifiedBadge, reportMatchReceipt, SavedQueryReportCheck, useQueryReportMatch } from './SavedQueryReportCheck';
 import { EngineBlockNote } from '../engine/EngineChangeNotice';
 import { isSnowflakeApp, useSnowflakeApp } from '../../snowflake-app/snowflake-app-mode';
+import { VerifiedQueryProvenance } from '../../snowflake-app/VerifiedQueryProvenance';
+import { SendToSemanticView } from '../../snowflake-app/SendToSemanticView';
 import { importableUpload, importUploadAccept, uploadAsBase64, usePowerBiWholeReport } from './powerbi-whole-report-mode';
 import { builderQueryWords, editedSavedQueryTags, importAddSqlStep, importContextHint, importDraftWords, importEmptyMessage, importHelpLine, importSourceModes, noDomainLabel, savedQueryDomainWords, savedQueryFolderWords, savedQueryTagsShown, sourceEditorWords, sqlConvertHint, sqlPlaceholder } from '../../snowflake-app/snowflake-app-words';
 import { SQLCellEditor } from '../cells/SQLCellEditor';
@@ -3313,6 +3315,8 @@ export function BlockDetailView({
             <div style={{ fontSize: 12, color: t.textMuted, marginTop: 4 }}>
               {[savedQueryDomainWords(metadata?.domain, snowflakeApp), savedQueryFolderWords(metadata?.folderPath, snowflakeApp), metadata?.owner, savedQueryTagsShown(metadata?.tags, snowflakeApp).join(', ')].filter(Boolean).join(' · ') || 'Unsaved draft'}
             </div>
+            {/* The app only: a draft of a Snowflake verified query says where it came from, and its check-up. */}
+            {snowflakeApp && blockPath ? <VerifiedQueryProvenance blockPath={blockPath} t={t} /> : null}
             {certified ? (
               <div data-testid="block-certification-receipt" style={{ fontSize: 11.5, color: t.textMuted, marginTop: 4 }}>
                 {proposed ? certificationProposalLine(metadata?.certification) : certificationReceiptLine(metadata?.certification)}
@@ -3488,6 +3492,9 @@ export function BlockDetailView({
             ) : null}
           </div>
         </div>
+
+        {/* The app only: send a certified answer to a semantic view the app imported (or remove one withdrawn). */}
+        {snowflakeApp && blockPath && !proposed ? <SendToSemanticView blockPath={blockPath} t={t} /> : null}
       </div>
     </div>
   );

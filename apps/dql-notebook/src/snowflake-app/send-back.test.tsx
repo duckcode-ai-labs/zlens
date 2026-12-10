@@ -1,0 +1,120 @@
+import { renderToStaticMarkup } from 'react-dom/server';
+import { describe, expect, it } from 'vitest';
+import { themes } from '../themes/notebook-theme';
+import { SendToSemanticViewView, type SendToSemanticViewState } from './SendToSemanticView';
+import { deploymentLine, lastSendLine, preparedLine, shownCell, type SendBackOverview, type SendBackPrepared } from './send-back';
+
+/**
+ * "Send to a semantic view" on a certified saved query's page, in the ZLens app for Snowflake only: the views, the
+ * once-per-view question (Git or Snowflake), and what Prepare gives back. Made-up names.
+ */
+const t = themes.paper;
+const noop = () => undefined;
+const text = (html: string) => html.replace(/<[^>]+>/g, ' ').replace(/&#x27;|&apos;/g, "'").replace(/&quot;/g, '"').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&').replace(/\s+/g, ' ').trim();
+
+const overview = (overrides: Partial<SendBackOverview> = {}): SendBackOverview => ({
+  answer: { path: 'blocks/net_sales_q1.dql', name: 'net_sales_q1', entryName: 'ZLENS_NET_SALES_Q1', certified: true, question: 'What was net sales in Q1 2025?' },
+  views: [{ view: 'DEMO_DB.ERP.SALES_SV', deployment: null, last: null, canRemove: false }],
+  ...overrides,
+});
+const render = (value: SendBackOverview, state: SendToSemanticViewState = {}) => renderToStaticMarkup(
+  <SendToSemanticViewView overview={value} state={state} onPrepare={noop} onChoose={noop} onChangeChoice={noop} t={t} />,
+);
+
+const READY: Extract<SendBackPrepared, { status: 'ready' }> = {
+  status: 'ready',
+  view: 'DEMO_DB.ERP.SALES_SV',
+  deployment: 'snowflake',
+  action: 'add',
+  entryName: 'ZLENS_NET_SALES_Q1',
+  test: { same: true, detail: 'Both return the same value.', sql: 'WITH __lines AS (...) SELECT ...', view: { columns: ['NET_SALES'], rows: [{ NET_SALES: 1250.5 }], rowCount: 1 }, certified: { columns: ['NET_SALES'], rows: [{ NET_SALES: 1250.5 }], rowCount: 1 } },
+  script: '-- ZLens: send certified answers to the semantic view DEMO_DB.ERP.SALES_SV\nEXECUTE IMMEDIATE $$\nBEGIN\n  RETURN 1;\nEND;\n$$;\n',
+  scriptFileName: 'zlens_add_zlens_net_sales_q1.sql',
+  preparedAt: '2026-12-10T10:00:00.000Z',
+};
+
+describe('the words', () => {
+  it('says how a view is kept, and what was last prepared', () => {
+    expect(deploymentLine(null)).toBe('Not chosen yet');
+    expect(deploymentLine('git')).toBe('Deployed from Git');
+    expect(lastSendLine({ view: 'V', entry: 'ZLENS_X', action: 'replace', mode: 'script', answer: { path: 'p', name: 'x' }, preparedAt: '2026-12-10T10:00:00.000Z', preparedBy: 'JSMITH' }))
+      .toBe('Script prepared to replace ZLENS_X, 10 Dec 2026, by JSMITH.');
+    expect(lastSendLine({ view: 'V', entry: 'ZLENS_X', action: 'add', mode: 'git', answer: { path: 'p', name: 'x' }, preparedAt: 'not a date' }))
+      .toBe('Git entry prepared to add ZLENS_X.');
+    expect(preparedLine(READY)).toBe('This script adds ZLENS_NET_SALES_Q1 in DEMO_DB.ERP.SALES_SV. Run it in a Snowsight worksheet as a role that owns the view. ZLens did not run it. If the view changed after ZLens read it, the script stops and changes nothing. The first time a view is applied this way, Snowflake also adds a CA extension to it; that is expected.');
+    expect(preparedLine({ ...READY, deployment: 'git' })).toBe('Add this entry to DEMO_DB.ERP.SALES_SV in your repository, then deploy as you do. ZLens opens no pull request.');
+    expect(shownCell(1250.5)).toBe('1,250.5');
+    expect(shownCell(null)).toBe('');
+  });
+});
+
+describe('the panel', () => {
+  it('lists the imported views for a certified answer, with what it is sent as', () => {
+    const shown = text(render(overview()));
+    expect(shown).toContain('Send to a semantic view');
+    expect(shown).toContain('It is sent as ZLENS_NET_SALES_Q1, with the question "What was net sales in Q1 2025?".');
+    expect(shown).toContain('DEMO_DB.ERP.SALES_SV Not chosen yet Prepare');
+  });
+
+  it('shows nothing when the app imported no view, or the answer is not certified and nothing was sent', () => {
+    expect(render(overview({ views: [] }))).toBe('');
+    expect(render(overview({ answer: { path: 'p', certified: false } }))).toBe('');
+  });
+
+  it('asks once how the view is kept', () => {
+    const shown = text(render(overview(), { choosing: 'DEMO_DB.ERP.SALES_SV' }));
+    expect(shown).toContain('How is this view kept? ZLens asks once and remembers it for this view.');
+    expect(shown).toContain('Changed in Snowflake People change it in Snowflake.');
+    expect(shown).toContain('Deployed from Git Its YAML or DDL lives in a repository');
+  });
+
+  it('shows the script to copy or download, and the test that passed', () => {
+    const html = render(overview({ views: [{ view: 'DEMO_DB.ERP.SALES_SV', deployment: 'snowflake', last: null, canRemove: false }] }), { result: READY });
+    const shown = text(html);
+    expect(shown).toContain('Changed in Snowflake · change');
+    expect(shown).toContain('Test before sending: Both return the same value.');
+    expect(shown).toContain('Script Copy Download');
+    expect(html).toContain('EXECUTE IMMEDIATE $$');
+  });
+
+  it('shows the Git entry, the DDL clause and why VERIFIED_BY is not in it', () => {
+    const git: SendBackPrepared = {
+      ...READY,
+      deployment: 'git',
+      script: undefined,
+      git: { entryYaml: '- name: ZLENS_NET_SALES_Q1\n', ddl: 'AI_VERIFIED_QUERIES (\n  ZLENS_NET_SALES_Q1 AS (...)\n)', ddlNote: "VERIFIED_BY is left out of the DDL: there it takes the form '(<purpose> = <contact>)', not a name.", fileName: 'zlens_net_sales_q1.yaml' },
+    };
+    const shown = text(render(overview(), { result: git }));
+    expect(shown).toContain("Entry for verified_queries in the view's YAML Copy Download - name: ZLENS_NET_SALES_Q1");
+    expect(shown).toContain('The same entry as DDL Copy AI_VERIFIED_QUERIES');
+    expect(shown).toContain("VERIFIED_BY is left out of the DDL: there it takes the form '(<purpose> = <contact>)', not a name.");
+    expect(shown).not.toContain('Script Copy');
+  });
+
+  it('says why it was not sent, with both answers when the test found a difference', () => {
+    const refused: SendBackPrepared = {
+      status: 'refused',
+      view: 'DEMO_DB.ERP.SALES_SV',
+      reason: 'The test before sending did not pass: in the view\'s names it does not return what the certified answer returns.',
+      test: { ...READY.test!, same: false, detail: 'In the view\'s names it is 1,250.5; the certified answer gives 1,300.', certified: { columns: ['NET_SALES'], rows: [{ NET_SALES: 1300 }], rowCount: 1 } },
+    };
+    const shown = text(render(overview(), { result: refused }));
+    expect(shown).toContain('Not sent to DEMO_DB.ERP.SALES_SV. The test before sending did not pass');
+    expect(shown).toContain("In the view's names (1 row) NET_SALES 1,250.5");
+    expect(shown).toContain('The certified answer (1 row) NET_SALES 1,300');
+  });
+
+  it('offers to remove the entry of an answer that is no longer certified', () => {
+    const shown = text(render(overview({
+      answer: { path: 'blocks/net_sales_q1.dql', name: 'net_sales_q1', certified: false },
+      views: [
+        { view: 'DEMO_DB.ERP.SALES_SV', deployment: 'snowflake', last: { view: 'DEMO_DB.ERP.SALES_SV', entry: 'ZLENS_NET_SALES_Q1', action: 'add', mode: 'script', answer: { path: 'blocks/net_sales_q1.dql', name: 'net_sales_q1' }, preparedAt: '2026-12-09T10:00:00.000Z' }, canRemove: true },
+        { view: 'DEMO_DB.ERP.OTHER_SV', deployment: null, last: null, canRemove: false },
+      ],
+    })));
+    expect(shown).toContain('This answer is no longer certified.');
+    expect(shown).toContain('DEMO_DB.ERP.SALES_SV Changed in Snowflake · change Prepare removal');
+    expect(shown).toContain('Script prepared to add ZLENS_NET_SALES_Q1, 9 Dec 2026.');
+    expect(shown).not.toContain('OTHER_SV');
+  });
+});

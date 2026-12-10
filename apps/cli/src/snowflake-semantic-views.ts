@@ -1,6 +1,7 @@
 import { loadSemanticLayerFromDir, SnowflakeSemanticProvider, type SnowflakeQueryExecutor, type SnowflakeSemanticViewRef, type SnowflakeViewReport } from '@zlens/core';
 import { join } from 'node:path';
 import { loadSemanticImportManifest, performSemanticImport } from './semantic-import.js';
+import { draftVerifiedQueries, type DraftVerifiedQueriesInput, type DraftVerifiedQueriesResult } from './snowflake-verified-queries.js';
 
 /**
  * IMPORT MY SNOWFLAKE SEMANTIC VIEWS: the ZLens app for Snowflake only
@@ -115,6 +116,8 @@ export interface SemanticViewsImport {
   unreadableBaseTables: Array<{ view: string; table: string }>;
   /** Views the last import had that this one does not: their objects are gone from the model. */
   removedViews: string[];
+  /** Only when the import asked for them: the views' verified queries, drafted, each with its check-up. */
+  verifiedQueries?: DraftVerifiedQueriesResult;
 }
 
 /**
@@ -127,6 +130,11 @@ export async function importSemanticViews(input: {
   views: SemanticViewChoice[];
   /** The databases granted to the app, to name base tables it cannot read. */
   grantedDatabases?: string[];
+  /**
+   * Draft each view's verified queries and give them their check-up (snowflake-verified-queries.ts). Off unless
+   * given: the views' verified queries are then listed as left out, as the standard import lists them.
+   */
+  verifiedQueries?: Omit<DraftVerifiedQueriesInput, 'projectRoot' | 'queries' | 'views'>;
 }): Promise<SemanticViewsImport> {
   const before = loadSemanticImportManifest(input.projectRoot);
   const previous = before?.provider === 'snowflake' ? before.source.views ?? [] : [];
@@ -135,10 +143,21 @@ export async function importSemanticViews(input: {
     provider: 'snowflake',
     sourceConfig: { provider: 'snowflake' },
     executeQuery: input.executeQuery,
-    snowflake: { views: input.views, fresh: true },
+    snowflake: { views: input.views, fresh: true, ...(input.verifiedQueries ? { verifiedQueries: true } : {}) },
     onConflict: 'skip_view',
   });
   const reports = result.manifest.snowflake?.views ?? [];
+  const skipped = new Set((result.skippedViews ?? []).map((item) => item.view));
+  const verifiedQueries = input.verifiedQueries
+    ? await draftVerifiedQueries({
+      ...input.verifiedQueries,
+      projectRoot: input.projectRoot,
+      queries: result.verifiedQueries ?? [],
+      // The views read: a view whose files were not written, or that could not be described, gave no verified
+      // queries, so the drafts of its verified queries stay as they were.
+      views: reports.filter((report) => !skipped.has(report.view) && !report.leftOut.some((item) => item.kind === 'view')).map((report) => report.view),
+    })
+    : undefined;
   const unreadableBaseTables: SemanticViewsImport['unreadableBaseTables'] = [];
   if (input.grantedDatabases) {
     const granted = new Set(input.grantedDatabases.map((database) => database.toUpperCase()));
@@ -156,5 +175,6 @@ export async function importSemanticViews(input: {
     skippedViews: result.skippedViews ?? [],
     unreadableBaseTables,
     removedViews: previous.filter((view) => !input.views.some((chosen) => sameView(chosen, view))).map((view) => `${view.database}.${view.schema}.${view.name}`),
+    ...(verifiedQueries ? { verifiedQueries } : {}),
   };
 }

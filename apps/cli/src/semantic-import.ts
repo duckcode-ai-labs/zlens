@@ -20,6 +20,7 @@ import {
   type SemanticSourceMetadata,
   type SnowflakeQueryExecutor,
   type SnowflakeSemanticProviderOptions,
+  type SnowflakeVerifiedQuery,
   type SnowflakeViewReport,
   resolveRepoSource,
   semanticDimensionReference,
@@ -63,6 +64,11 @@ export interface SemanticImportResult {
   counts: Record<SemanticImportManifestObject['kind'], number>;
   /** Views not written because a file of the same name already exists and no import wrote it (`onConflict: 'skip_view'`). */
   skippedViews?: Array<{ view: string; filePath: string }>;
+  /**
+   * The ZLens app for Snowflake only (`snowflake.verifiedQueries`): the chosen views' verified queries. They are
+   * not model objects, so they stay out of the manifest. Absent for every other import.
+   */
+  verifiedQueries?: SnowflakeVerifiedQuery[];
 }
 
 export interface SemanticImportPreview {
@@ -232,6 +238,16 @@ export async function performSemanticImport(opts: {
     });
   }
 
+  // Verified queries (the app for Snowflake only) are not model objects: they leave the reports before the manifest.
+  // A view whose files were not written gives no verified queries either.
+  const skipped = new Set(skippedViews.map((item) => item.view));
+  const verifiedQueries = loaded.reports?.some((report) => report.verifiedQueries)
+    ? loaded.reports.flatMap((report) => (skipped.has(report.view) ? [] : report.verifiedQueries ?? []))
+    : undefined;
+  const reports = verifiedQueries
+    ? loaded.reports!.map(({ verifiedQueries: _verifiedQueries, ...report }) => report)
+    : loaded.reports;
+
   const manifest: SemanticImportManifest = {
     version: 1,
     mode: 'imported',
@@ -250,7 +266,7 @@ export async function performSemanticImport(opts: {
     warnings,
     generatedFiles: [...generatedFiles, MANIFEST_RELATIVE_PATH],
     objects: manifestObjects,
-    ...(loaded.reports ? { snowflake: { views: loaded.reports } } : {}),
+    ...(reports ? { snowflake: { views: reports } } : {}),
   };
 
   const manifestPath = join(targetProjectRoot, MANIFEST_RELATIVE_PATH);
@@ -262,6 +278,7 @@ export async function performSemanticImport(opts: {
     manifest,
     counts: countObjects(manifestObjects),
     ...(skippedViews.length ? { skippedViews } : {}),
+    ...(verifiedQueries ? { verifiedQueries } : {}),
   };
 }
 
