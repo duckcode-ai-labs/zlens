@@ -101,7 +101,8 @@ const REQUIRED_TEST_FILES = [
 // 234 with since when over a daily history longer than one read (research/investigation/series-answer-long-history.test.ts, +1 file, B35).
 // 235 with a since-when answer that names a late step once (research/investigation/since-when-one-step.test.ts, +1 file, B39).
 // 236 with a certified answer that runs with the values its question states (ask-pipeline/stated-values.test.ts, +1 file).
-const EXPECTED_TEST_FILES = 236;
+// 237 with a certified query whose period is set by its inputs (ask-pipeline/prepare/certified-period-inputs.test.ts, +1 file).
+const EXPECTED_TEST_FILES = 237;
 // Keep the aggregate receipt exact. The Ask pipeline suites (intent contract,
 // vocabulary, governed defaults and host proofs, prepare tiers), the engine,
 // observability, retrieval, semantic-proof, research-ledger, conversation and
@@ -330,10 +331,12 @@ const EXPECTED_TEST_FILES = 236;
 // 3341 with a reading on the named table's column naming the governed metric it passed over (series-answer.test.ts +4, B41).
 // 3366 with a certified answer that runs with the year, date and row count its question states, or is not certified, and a
 // prepared statement reused only for a question that states the same values (stated-values.test.ts +25).
-const EXPECTED_TESTS = 3366;
+// 3393 with a certified query answering another year, range of years or dates and top N through the inputs that set its
+// period, only when they hold that period exactly (certified-period-inputs.test.ts +27).
+const EXPECTED_TESTS = 3393;
 // The heavy lane's share of EXPECTED_TESTS (catalog.test.ts 77 + project-state.test.ts 4), pinned so
 // a lane run on its own (CI runs the two lanes as separate steps) is audited as exactly as both together.
-// The ordinary lane's share is the difference: 3285.
+// The ordinary lane's share is the difference: 3312.
 const EXPECTED_HEAVY_TESTS = 81;
 
 const LANES = ['all', 'ordinary', 'heavy'];

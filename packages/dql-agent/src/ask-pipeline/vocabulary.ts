@@ -458,6 +458,10 @@ export function renderCard(entry: VocabularyEntry, options: { preferColumn?: (co
     : '';
   const groupBy = entry.contract?.groupBy.length ? ` grouped by: ${entry.contract.groupBy.join(', ')}` : '';
   const limit = entry.contract?.limit ? ` limit ${entry.contract.limit}` : '';
+  // A period the block's own inputs set (and its row-count input): it answers another period or number of rows too.
+  const inputs = entry.contract?.periodInputs?.length
+    ? ` period set by inputs: ${entry.contract.periodInputs.map((period) => (period.unit === 'day' ? `${period.column} from ${period.start} up to ${period.end} (excluded)` : period.start === period.end ? `year of ${period.column} = ${period.start}` : `year of ${period.column} from ${period.start} to ${period.end}`)).join('; ')}${entry.contract.limitParameter ? `; rows set by input ${entry.contract.limitParameter}` : ''}`
+    : '';
   const examples = entry.examples?.length ? ` e.g. "${entry.examples[0]}"` : '';
   const retiredNames = new Set((entry.supersedes ?? []).map((retired) => normalizeVocabularyText(retired.name)));
   const aliases = entry.aliases.filter((alias) => normalizeVocabularyText(alias) !== normalizeVocabularyText(entry.name) && !retiredNames.has(normalizeVocabularyText(alias))).slice(0, 4);
@@ -470,7 +474,7 @@ export function renderCard(entry: VocabularyEntry, options: { preferColumn?: (co
   const grain = entry.grain ? ` one row per ${grainText(entry.grain)}` : '';
   const rules = entry.rules?.length ? ` rules: ${entry.rules.join(' ').replace(/\s+/g, ' ').slice(0, 220)}` : '';
   const preferred = entry.preferredBy?.length ? ` preferred by ${entry.preferredBy.slice(0, 2).join(', ')}` : '';
-  return `- ${entry.ref} [${bits.join('; ')}]${formula}${description}${meaning}${grain}${rules}${aka}${replaces}${preferred}${columns}${notes}${groupBy}${scope}${limit}${examples}`;
+  return `- ${entry.ref} [${bits.join('; ')}]${formula}${description}${meaning}${grain}${rules}${aka}${replaces}${preferred}${columns}${notes}${groupBy}${scope}${limit}${inputs}${examples}`;
 }
 
 function renderRelationshipCard(entry: VocabularyEntry): string {

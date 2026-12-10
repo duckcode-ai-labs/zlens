@@ -75,6 +75,10 @@ describe('prepareBlockInvocation', () => {
       expect(values('Top 10 customers by number of orders from 1995 to 1996')).toEqual({ from_year: 1995, to_year: 1996, top_n: 10, customer_tier: 'gold' });
     });
 
+    it('the later year stated first still starts the range at the earlier one: never BETWEEN 1997 AND 1996', () => {
+      expect(values('Top 10 customers by number of orders from 1997 to 1996')).toEqual({ from_year: 1996, to_year: 1997, top_n: 10, customer_tier: 'gold' });
+    });
+
     it('an input with "to" or "end" inside a word is not the end of a range', () => {
       const source = RANGE.replace(/customer_tier/g, 'vendor_total');
       expect(values('Customers by number of orders from 1995 to 1996', source)).toMatchObject({ vendor_total: 'gold' });

@@ -90,8 +90,9 @@ function inferQuestionValues(question: string, definitions: BlockParameterDefini
   const out: Record<string, unknown> = {};
   const lower = question.toLowerCase();
   const topN = /\b(?:top|bottom|first|last)\s+(\d+)\b/i.exec(question)?.[1];
-  const years = Array.from(question.matchAll(/\b(19\d{2}|20\d{2})\b/g)).map((match) => Number(match[1]));
-  const dates = Array.from(question.matchAll(/\b(20\d{2}-\d{2}-\d{2})\b/g)).map((match) => match[1]);
+  // Earliest first: "from 1997 to 1996" starts a range at 1996 and ends it at 1997, never runs backwards.
+  const years = Array.from(question.matchAll(/\b(19\d{2}|20\d{2})\b/g)).map((match) => Number(match[1])).sort((left, right) => left - right);
+  const dates = Array.from(question.matchAll(/\b(20\d{2}-\d{2}-\d{2})\b/g)).map((match) => match[1]!).sort();
 
   // Inference legitimately overrides a block DEFAULT — "top 3" against a block
   // declaring `top_n = 10` must return 3. It is scoped to values the question

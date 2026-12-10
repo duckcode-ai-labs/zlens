@@ -1,8 +1,8 @@
 import { groupsByLabelsOnly, sameTable } from '@zlens/core';
-import { parseScopePredicates, type BlockContractMeasure, type BlockContractPredicate } from '../block-contract.js';
+import { parseScopePredicates, periodInputValues, type BlockContractMeasure, type BlockContractPeriodInput, type BlockContractPredicate } from '../block-contract.js';
 import type { AnalyticalIntentV1 } from '../intent.js';
 import type { VocabularyEntry, VocabularyIndex } from '../vocabulary.js';
-import { unappliedStatedValues } from '../stated-values.js';
+import { statedValues, unappliedStatedValues } from '../stated-values.js';
 import type { PrepareDeps, PreparedCandidate, PreparedRefusal } from './types.js';
 
 /**
@@ -28,6 +28,8 @@ export interface EntailmentVerdict {
   windowColumn?: string;
   /** The period the block's own WHERE fixes, when it is exactly the window asked for. */
   fixedWindow?: { column: string; start: string; end: string };
+  /** The values the block's period inputs take for exactly the window asked for (`periodInputValues`). */
+  inputWindow?: { column: string; values: Record<string, number | string> };
   /** Block outputs matched by meaning to the question's own refs, so the rows can be read under the names the question used. */
   outputRefs?: Array<{ output: string; ref: string }>;
 }
@@ -104,16 +106,43 @@ export function entails(block: VocabularyEntry, intent: AnalyticalIntentV1, voca
   // period, and a published SQL never has a window silently assumed.
   let windowColumn: string | undefined;
   let fixedWindow: EntailmentVerdict['fixedWindow'];
+  let inputWindow: EntailmentVerdict['inputWindow'];
+  let inputPeriod: BlockContractPeriodInput | undefined;
+  const axisRelation = intent.time?.ref ? vocabulary.get(intent.time.ref)?.physical?.relation : undefined;
   if (intent.time?.window) {
     const axis = intent.time.ref ? vocabulary.get(intent.time.ref) : undefined;
     const wanted = [axis?.physical?.column, axis?.name, intent.time.ref ? leaf(intent.time.ref) : undefined].filter((name): name is string => Boolean(name)).map(norm);
-    windowColumn = contract.outputs.find((output) => wanted.includes(norm(output)));
+    // A PERIOD THE BLOCK'S OWN INPUTS BOUND (`YEAR(order_date) BETWEEN
+    // ${from_year} AND ${to_year}`) takes the period asked for, when the
+    // inputs can hold exactly that period: the block runs with those values
+    // and nothing is applied over its output. The inputs must bound the
+    // question's own time axis: the column it names (on the block's own table
+    // when the block is matched by its measures), or, for a block the reading
+    // names with no axis of its own, the one period the block's inputs bound.
+    const bounded = (contract.periodInputs ?? []).filter((period) => (wanted.length
+      ? wanted.includes(norm(period.column)) && (namesBlock || Boolean(axisRelation && contract.source && sameTable(contract.source, axisRelation, 'shared')))
+      : namesBlock));
+    inputPeriod = bounded.length === 1 ? bounded[0] : undefined;
+    if (inputPeriod) {
+      const window = intent.time.window;
+      const names = inputPeriod.start === inputPeriod.end ? inputPeriod.start : `${inputPeriod.start} and ${inputPeriod.end}`;
+      const mapped = periodInputValues(inputPeriod, window);
+      if ('values' in mapped) {
+        inputWindow = { column: inputPeriod.column, values: mapped.values };
+        caveats.push(`the block's ${names} set ${inputPeriod.column} to the period the question asks for (${Object.entries(mapped.values).map(([name, value]) => `${name} = ${value}`).join(', ')})`);
+      } else {
+        missing.push(`the block's period on ${inputPeriod.column} is set by its inputs ${names}, which cannot hold ${window.start} up to ${window.end} exactly: ${mapped.reason}`);
+      }
+    }
+    windowColumn = inputPeriod ? undefined : contract.outputs.find((output) => wanted.includes(norm(output)));
     // A block the question NAMES may already be fixed to exactly the period
     // asked for (`EXTRACT(YEAR FROM game_date) BETWEEN 2016 AND 2017` for
     // "2016 and 2017"): that is the block answering, not a window assumed.
-    const fixed = windowColumn ? undefined : (contract.periods ?? []).find((period) => namesBlock || wanted.includes(norm(period.column)));
+    const fixed = windowColumn || inputPeriod ? undefined : (contract.periods ?? []).find((period) => namesBlock || wanted.includes(norm(period.column)));
     const window = intent.time.window;
-    if (!windowColumn && fixed && sameDay(fixed.start, window.start) && sameDay(fixed.end, window.end)) {
+    if (inputPeriod) {
+      // Decided above: the inputs hold the window, or the block is not the answer.
+    } else if (!windowColumn && fixed && sameDay(fixed.start, window.start) && sameDay(fixed.end, window.end)) {
       caveats.push(`the block is fixed to ${fixed.column} from ${fixed.start} up to ${fixed.end}, the period the question asks for`);
       fixedWindow = fixed;
     } else if (!windowColumn && fixed) {
@@ -127,7 +156,6 @@ export function entails(block: VocabularyEntry, intent: AnalyticalIntentV1, voca
   // quarter of 2025) has those two bounds asked for by the window itself, when
   // the question's time axis reads the block's own table. Only those exact
   // bounds; every other predicate of its scope is compared as before.
-  const axisRelation = intent.time?.ref ? vocabulary.get(intent.time.ref)?.physical?.relation : undefined;
   const windowBounds = !namesBlock && fixedWindow && axisRelation && contract.source && sameTable(contract.source, axisRelation, 'shared') ? fixedWindow : undefined;
   const boundOfWindow = (scope: BlockContractPredicate) => Boolean(windowBounds) && norm(scope.column) === norm(windowBounds!.column) && scope.values.length === 1
     && ((scope.op === 'gte' && atMidnightOf(scope.values[0]!, windowBounds!.start)) || (scope.op === 'lt' && atMidnightOf(scope.values[0]!, windowBounds!.end)));
@@ -175,8 +203,10 @@ export function entails(block: VocabularyEntry, intent: AnalyticalIntentV1, voca
   // Rows the block drops by a condition the contract cannot state are never
   // matched by guess; only a declared metric mapping vouches for them.
   const vouched = !namesBlock && intent.measures.length > 0 && intent.measures.every((measure) => declaredMeasure(vocabulary.get(measure.ref), contract) !== undefined);
-  if (!namesBlock && contract.scopeUnparsed?.length && !vouched) {
-    missing.push(`the block also filters rows by ${contract.scopeUnparsed.join(' and ')}, which cannot be compared with the question`);
+  // The parts that bound a period the question's window set through the inputs are that window, asked for.
+  const unparsed = (contract.scopeUnparsed ?? []).filter((part) => !(inputWindow && inputPeriod?.where.includes(part)));
+  if (!namesBlock && unparsed.length && !vouched) {
+    missing.push(`the block also filters rows by ${unparsed.join(' and ')}, which cannot be compared with the question`);
   }
   // The block's grain must be the question's grain: a block that groups by a
   // column the question did not ask for returns more rows than the answer.
@@ -214,7 +244,7 @@ export function entails(block: VocabularyEntry, intent: AnalyticalIntentV1, voca
     caveats.push(`the block returns at most ${contract.limit} rows`);
   }
   if (!contract.structural) caveats.push('the block SQL could not be read structurally; only its declarations were checked');
-  return { ok: missing.length === 0, missing, caveats, ...(identityNote ? { identityNote } : {}), ...(windowColumn ? { windowColumn } : {}), ...(fixedWindow ? { fixedWindow } : {}), ...(outputRefs.length ? { outputRefs } : {}) };
+  return { ok: missing.length === 0, missing, caveats, ...(identityNote ? { identityNote } : {}), ...(windowColumn ? { windowColumn } : {}), ...(fixedWindow ? { fixedWindow } : {}), ...(inputWindow ? { inputWindow } : {}), ...(outputRefs.length ? { outputRefs } : {}) };
 }
 
 type ImpliedScope = BlockContractPredicate & { declared?: boolean };
@@ -347,6 +377,39 @@ export function certifiedRunUnapplied(question: string, intent: AnalyticalIntent
   });
 }
 
+/**
+ * A PERIOD SET THROUGH THE BLOCK'S INPUTS RUNS EXACTLY AS ASKED. Every value
+ * the window mapped onto the inputs is the value bound; year inputs take only
+ * years the question states in words (a relative "last year" is never set on
+ * year inputs); and no pair of period inputs runs backwards ("from 1997 to
+ * 1996" runs 1996 to 1997, never `BETWEEN 1997 AND 1996`). Each miss is a
+ * plain reason, and any reason means the block is not the answer.
+ */
+export function periodInputsUnapplied(contract: VocabularyEntry['contract'], inputs: NonNullable<PreparedCandidate['inputs']>, inputWindow: EntailmentVerdict['inputWindow'], question: string): string[] {
+  const reasons: string[] = [];
+  const bound = new Map(inputs.map((input) => [input.name, input.value]));
+  const show = (value: unknown) => (typeof value === 'string' ? value : JSON.stringify(value));
+  if (inputWindow) {
+    for (const [name, value] of Object.entries(inputWindow.values)) {
+      if (!bound.has(name) || String(bound.get(name)) !== String(value)) reasons.push(`the question's period sets ${name} = ${value}, but the saved query ran with ${bound.has(name) ? `${name} = ${show(bound.get(name))}` : `no value for ${name}`}`);
+    }
+    const period = (contract?.periodInputs ?? []).find((item) => item.column === inputWindow.column);
+    if (period?.unit === 'year') {
+      const stated = new Set(statedValues(question).years);
+      const unstated = [...new Set(Object.values(inputWindow.values).map(Number))].filter((year) => !stated.has(year));
+      if (unstated.length) reasons.push(`the question does not state ${unstated.join(' or ')} as a year, and the saved query's year inputs take only the years a question states`);
+    }
+  }
+  for (const period of contract?.periodInputs ?? []) {
+    if (period.start === period.end || !bound.has(period.start) || !bound.has(period.end)) continue;
+    const start = bound.get(period.start);
+    const end = bound.get(period.end);
+    const backwards = period.unit === 'year' ? Number(start) > Number(end) : String(start) >= String(end);
+    if (backwards) reasons.push(`the saved query would run ${period.start} = ${show(start)} to ${period.end} = ${show(end)}, which ends before it starts`);
+  }
+  return reasons;
+}
+
 export function prepareCertified(intent: AnalyticalIntentV1, vocabulary: VocabularyIndex, deps: PrepareDeps, question?: string): CertifiedPreparation {
   const blocks = vocabulary.entries.filter((entry) => entry.kind === 'block' && entry.certified);
   if (blocks.length === 0) return { candidates: [], refusals: [{ tier: 'certified', code: 'no_certified_block', message: 'the project has no certified block', repairable: false }], fallbacks: [] };
@@ -361,7 +424,9 @@ export function prepareCertified(intent: AnalyticalIntentV1, vocabulary: Vocabul
     const verdict = entails(block, intent, vocabulary);
     // The block is compiled and bound like every other surface runs it. The
     // raw-text path survives only for blocks without template parameters.
-    const prepared = deps.prepareBlock?.(block.ref, { question: intent.reading, ...(intent.limit !== undefined && block.contract?.limitParameter ? { parameters: { [block.contract.limitParameter]: intent.limit } } : {}) });
+    // The reading fixes the row count and, through the block's period inputs, the period.
+    const given = { ...verdict.inputWindow?.values, ...(intent.limit !== undefined && block.contract?.limitParameter ? { [block.contract.limitParameter]: intent.limit } : {}) };
+    const prepared = deps.prepareBlock?.(block.ref, { question: intent.reading, ...(Object.keys(given).length ? { parameters: given } : {}) });
     if (prepared && 'error' in prepared) {
       // A named block that cannot be prepared does not end the certified tier
       // while the project has other certified blocks: the one bounded re-read
@@ -411,7 +476,11 @@ export function prepareCertified(intent: AnalyticalIntentV1, vocabulary: Vocabul
       // to (and is not already fixed to) makes these rows another question's:
       // the block is not the answer, and the run says which value it missed.
       const inputs = prepared ? [...new Map(prepared.parameters.map((parameter) => [parameter.name, { name: parameter.name, value: parameter.value, source: parameter.source }])).values()] : [];
-      const unapplied = certifiedRunUnapplied(question ?? intent.reading, intent, block, { inputs, applied: params.slice(prepared ? prepared.params.length : 0), sql: rawSource ?? prepared?.sql });
+      // A period set through the inputs is checked first; the stated-values guard is always the last word.
+      const unapplied = [
+        ...periodInputsUnapplied(block.contract, inputs, verdict.inputWindow, question ?? intent.reading),
+        ...certifiedRunUnapplied(question ?? intent.reading, intent, block, { inputs, applied: params.slice(prepared ? prepared.params.length : 0), sql: rawSource ?? prepared?.sql }),
+      ];
       if (unapplied.length) {
         const why = `${block.ref}: ${unapplied.join('; ')}`;
         const others = named.includes(block.ref) && blocks.some((other) => !named.includes(other.ref));
@@ -428,6 +497,7 @@ export function prepareCertified(intent: AnalyticalIntentV1, vocabulary: Vocabul
         tier: 'certified', trust: 'certified', sql, ...(params.length ? { params } : {}), sourceRef: block.ref, ...(block.owner ? { sourceOwner: block.owner } : {}),
         ...(inputs.length ? { inputs } : {}),
         ...(verdict.fixedWindow ? { fixedWindow: verdict.fixedWindow } : {}),
+        ...(verdict.inputWindow && intent.time?.window ? { inputWindow: { ...verdict.inputWindow, start: intent.time.window.start, end: intent.time.window.end } } : {}),
         // The DQL the answer ran is the certified block itself, as it is saved.
         ...(prepared && 'source' in prepared && prepared.source ? { artifact: { kind: 'certified_block', name: block.name, source: prepared.source, ...(prepared.sourcePath ? { sourcePath: prepared.sourcePath } : {}), persistence: 'saved', trustState: 'certified', compiledSql: sql } } : {}),
         ...(verdict.outputRefs ? { outputRefs: verdict.outputRefs } : {}),

@@ -666,8 +666,15 @@ export async function executeCandidate(candidate: PreparedCandidate, intent: Ana
     const bounds = [intent.time.window.start, intent.time.window.end].map((bound) => bound.slice(0, 10).toLowerCase());
     const unbound = bounds.filter((bound) => !haystack.includes(bound));
     const fixed = candidate.tier === 'certified' ? candidate.fixedWindow : undefined;
+    // A certified block's period inputs set to the window (1994 for 1994-01-01..1995-01-01): each value is bound as that input.
+    const byInputs = candidate.tier === 'certified' ? candidate.inputWindow : undefined;
+    const inputsHold = Boolean(byInputs) && byInputs!.start.slice(0, 10) === bounds[0] && byInputs!.end.slice(0, 10) === bounds[1]
+      && Object.entries(byInputs!.values).every(([name, value]) => (candidate.inputs ?? []).some((input) => input.name === name && String(input.value) === String(value))
+        && (candidate.params ?? []).some((param) => String(param) === String(value)));
     if (unbound.length > 0 && fixed && fixed.start.slice(0, 10) === bounds[0] && fixed.end.slice(0, 10) === bounds[1]) {
       proofs.push(`the time window ${bounds[0]}..${bounds[1]} is the period the certified block's own WHERE fixes on ${fixed.column}`);
+    } else if (unbound.length > 0 && inputsHold) {
+      proofs.push(`the time window ${bounds[0]}..${bounds[1]} is the period the certified block's inputs set on ${byInputs!.column} (${Object.entries(byInputs!.values).map(([name, value]) => `${name} = ${value}`).join(', ')})`);
     } else if (unbound.length > 0) {
       return { ok: false, code: 'filter_not_applied', message: `the prepared query does not apply the time window ${intent.time.window.start}..${intent.time.window.end} (missing ${unbound.join(', ')}); nothing was executed`, proofs };
     } else {

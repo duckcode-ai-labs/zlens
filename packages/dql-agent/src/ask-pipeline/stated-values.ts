@@ -200,7 +200,10 @@ export function unappliedStatedValues(question: string, run: CertifiedRunValues)
     }
     const day = dayOf(input.value);
     if (day !== undefined) {
-      if (!wordDays.has(day) && !wordYears.has(Number(day.slice(0, 4)))) reasons.push(`${input.name} was filled with ${day} from the question, which does not state that date`);
+      // A bound of the reading's own period (checked against the stated years above): "in 1996" on
+      // `d >= ${start} AND d < ${end}` ends at 1997-01-01, the first day it excludes.
+      const windowDay = run.window !== undefined && (day === dayOf(run.window.start) || day === dayOf(run.window.end));
+      if (!wordDays.has(day) && !wordYears.has(Number(day.slice(0, 4))) && !windowDay) reasons.push(`${input.name} was filled with ${day} from the question, which does not state that date`);
       continue;
     }
     const year = wholeYear(input.value);
