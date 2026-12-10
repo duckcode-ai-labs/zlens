@@ -41,7 +41,7 @@ describe('the words', () => {
       .toBe('Script prepared to replace ZLENS_X, 10 Dec 2026, by JSMITH.');
     expect(lastSendLine({ view: 'V', entry: 'ZLENS_X', action: 'add', mode: 'git', answer: { path: 'p', name: 'x' }, preparedAt: 'not a date' }))
       .toBe('Git entry prepared to add ZLENS_X.');
-    expect(preparedLine(READY)).toBe('This script adds ZLENS_NET_SALES_Q1 in DEMO_DB.ERP.SALES_SV. Run it in a Snowsight worksheet as a role that owns the view. ZLens did not run it. If the view changed after ZLens read it, the script stops and changes nothing.');
+    expect(preparedLine(READY)).toBe('This script adds ZLENS_NET_SALES_Q1 in DEMO_DB.ERP.SALES_SV. Run it in a Snowsight worksheet as a role that owns the view. ZLens did not run it. If the view changed after ZLens read it, the script stops and changes nothing. The first time a view is applied this way, Snowflake also adds a CA extension to it; that is expected.');
     expect(preparedLine({ ...READY, deployment: 'git' })).toBe('Add this entry to DEMO_DB.ERP.SALES_SV in your repository, then deploy as you do. ZLens opens no pull request.');
     expect(shownCell(1250.5)).toBe('1,250.5');
     expect(shownCell(null)).toBe('');

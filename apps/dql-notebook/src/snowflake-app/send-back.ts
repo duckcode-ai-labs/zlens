@@ -103,7 +103,7 @@ export function deploymentLine(deployment: SendBackDeployment | null): string {
 export function preparedLine(prepared: Extract<SendBackPrepared, { status: 'ready' }>): string {
   const verb = prepared.action === 'remove' ? 'removes' : prepared.action === 'replace' ? 'replaces' : 'adds';
   return prepared.deployment === 'snowflake'
-    ? `This script ${verb} ${prepared.entryName} in ${prepared.view}. Run it in a Snowsight worksheet as a role that owns the view. ZLens did not run it. If the view changed after ZLens read it, the script stops and changes nothing.`
+    ? `This script ${verb} ${prepared.entryName} in ${prepared.view}. Run it in a Snowsight worksheet as a role that owns the view. ZLens did not run it. If the view changed after ZLens read it, the script stops and changes nothing. The first time a view is applied this way, Snowflake also adds a CA extension to it; that is expected.`
     : prepared.action === 'remove'
       ? `Remove ${prepared.entryName} from ${prepared.view} in your repository, then deploy as you do.`
       : `Add this entry to ${prepared.view} in your repository, then deploy as you do. ZLens opens no pull request.`;
