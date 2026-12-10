@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import type { Server } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -34,6 +34,25 @@ const FINANCE_DESC = [
   row('METRIC', 'BOOKED', 'LEDGER', 'EXPRESSION', 'SUM(AMOUNT)'),
 ];
 
+/** A view with two verified queries (the ZLens app for Snowflake drafts them; the standard import leaves them out). */
+const RETAIL_DESC = [
+  row('TABLE', 'STORE_SALES', null, 'BASE_TABLE_DATABASE_NAME', 'SALES'),
+  row('TABLE', 'STORE_SALES', null, 'BASE_TABLE_SCHEMA_NAME', 'RETAIL'),
+  row('TABLE', 'STORE_SALES', null, 'BASE_TABLE_NAME', 'STORE_SALES'),
+  row('TABLE', 'STORE_SALES', null, 'PRIMARY_KEY', '["SALE_ID"]'),
+  row('DIMENSION', 'STORE', 'STORE_SALES', 'EXPRESSION', 'STORE_NAME'),
+  row('FACT', 'SALE_AMOUNT', 'STORE_SALES', 'EXPRESSION', 'AMOUNT'),
+  row('METRIC', 'TOTAL_SALES', 'STORE_SALES', 'EXPRESSION', 'SUM(store_sales.sale_amount)'),
+  row('AI_VERIFIED_QUERY', 'SALES_BY_STORE', null, 'QUESTION', 'What were sales by store?'),
+  row('AI_VERIFIED_QUERY', 'SALES_BY_STORE', null, 'SQL', 'SELECT store, SUM(sale_amount) AS sales FROM __store_sales GROUP BY store'),
+  row('AI_VERIFIED_QUERY', 'SALES_BY_STORE', null, 'VERIFIED_AT', '1796912699'),
+  row('AI_VERIFIED_QUERY', 'SALES_BY_STORE', null, 'VERIFIED_BY', 'Retail analyst'),
+  row('AI_VERIFIED_QUERY', 'SALES_BY_STORE', null, 'ONBOARDING_QUESTION', 'TRUE'),
+  row('AI_VERIFIED_QUERY', 'MADE_UP_COLUMN', null, 'QUESTION', 'What was the margin?'),
+  row('AI_VERIFIED_QUERY', 'MADE_UP_COLUMN', null, 'SQL', 'SELECT SUM(margin) AS margin FROM __store_sales'),
+  row('AI_VERIFIED_QUERY', 'MADE_UP_COLUMN', null, 'VERIFIED_AT', '1700000000'),
+];
+
 function metadata(sent: string[] = []): SnowflakeQueryExecutor {
   return async (sql) => {
     sent.push(sql);
@@ -46,6 +65,7 @@ function metadata(sent: string[] = []): SnowflakeQueryExecutor {
     }
     if (sql.startsWith('DESC SEMANTIC VIEW "SALES"."PUBLIC"."ORDERS_SV"')) return { rows: ORDERS_DESC };
     if (sql.startsWith('DESC SEMANTIC VIEW "FINANCE"."GL"."FINANCE_SV"')) return { rows: FINANCE_DESC };
+    if (sql.startsWith('DESC SEMANTIC VIEW "SALES"."RETAIL"."RETAIL_SV"')) return { rows: RETAIL_DESC };
     if (sql.startsWith('SELECT SYSTEM$READ_YAML')) return { rows: [{ VIEW_YAML: 'name: V\ntables: []\n' }] };
     if (sql.startsWith('SHOW SEMANTIC DIMENSIONS')) return { rows: [] };
     throw new Error(`unexpected: ${sql}`);
@@ -139,6 +159,17 @@ function appWarehouse() {
   const answer = metadata(statements);
   const run = async (sql: string): Promise<QueryResult> => {
     if (sql.includes('CURRENT_ACCOUNT()')) return { columns: [], rows: [{ DQL_ACCOUNT: 'ORG-TEST', DQL_DATABASE: 'SALES', DQL_ROLE: 'APP', DQL_WAREHOUSE: 'WH' }], rowCount: 1, executionTimeMs: 1 };
+    // Verified queries, run as Cortex Analyst runs them: one answers, one reads a column the table does not have.
+    if (sql.startsWith('WITH __store_sales AS (')) {
+      statements.push(sql);
+      if (sql.includes('SUM(margin)')) throw new Error("SQL compilation error: error line 8 at position 4\ninvalid identifier 'MARGIN'");
+      return { columns: [{ name: 'STORE', type: 'string', driverType: 'TEXT' }, { name: 'SALES', type: 'number', driverType: 'NUMBER' }], rows: [{ STORE: 'North', SALES: 120 }, { STORE: 'South', SALES: 80 }], rowCount: 2, executionTimeMs: 1 };
+    }
+    // The project's certified saved query for the same question.
+    if (sql.includes('FROM SALES.RETAIL.STORE_SALES GROUP BY store_name')) {
+      statements.push(sql);
+      return { columns: [{ name: 'STORE_NAME', type: 'string', driverType: 'TEXT' }, { name: 'TOTAL', type: 'number', driverType: 'NUMBER' }], rows: [{ STORE_NAME: 'South', TOTAL: 80 }, { STORE_NAME: 'North', TOTAL: 120 }], rowCount: 2, executionTimeMs: 1 };
+    }
     try {
       const rows = (await answer(sql)).rows;
       return { columns: [], rows, rowCount: rows.length, executionTimeMs: 1 };
@@ -162,8 +193,12 @@ const appSettings: SnowflakeAppQuery = (async (sql: string) => {
   return [];
 }) as SnowflakeAppQuery;
 
-async function start(options: { snowflakeApp: boolean }) {
+async function start(options: { snowflakeApp: boolean; files?: Record<string, string> }) {
   const root = project();
+  for (const [path, content] of Object.entries(options.files ?? {})) {
+    mkdirSync(join(root, path, '..'), { recursive: true });
+    writeFileSync(join(root, path), content);
+  }
   writeFileSync(join(root, 'dql.config.json'), JSON.stringify(options.snowflakeApp
     ? { project: 'sf', connections: { default: { driver: 'snowflake', account: 'test-account', username: 'app', database: 'SALES' } } }
     : { project: 'laptop', connections: { default: { driver: 'duckdb', filepath: ':memory:' } } }));
@@ -204,5 +239,105 @@ describe('the routes: the Snowflake app only', () => {
     expect(imported.unreadableBaseTables).toEqual([]);
     const layer = await (await app.call('/api/semantic-layer')).json() as { metrics?: Array<{ name: string }> };
     expect(JSON.stringify(layer)).toContain('revenue');
+  }, 30_000);
+});
+
+describe('verified queries: drafted with a check-up in the app only', () => {
+  const RETAIL = { database: 'SALES', schema: 'RETAIL', name: 'RETAIL_SV' };
+
+  it('switched off (the standard import, and the app import without the option): listed as left out with today\'s words, nothing drafted', async () => {
+    const root = project();
+    const sent: string[] = [];
+    const result = await importSemanticViews({ executeQuery: metadata(sent), projectRoot: root, views: [RETAIL] });
+    expect(result.views[0]!.leftOut).toEqual([{ kind: 'verified_query', name: '2 verified queries', reason: 'verified queries are not imported yet' }]);
+    expect(result.views[0]!.notes).toContain('2 verified queries not imported: verified queries are not imported yet');
+    expect('verifiedQueries' in result).toBe(false);
+    expect('verifiedQueries' in result.views[0]!).toBe(false);
+    expect(existsSync(join(root, 'blocks'))).toBe(false);
+    expect(existsSync(join(root, '.dql', 'local', 'snowflake-verified-queries.json'))).toBe(false);
+    expect(sent.filter((sql) => sql.startsWith('WITH '))).toEqual([]);
+    // The manifest the standard import writes has no verified queries either.
+    expect(readFileSync(join(root, 'semantic-layer', 'imports', 'manifest.json'), 'utf-8')).not.toContain('verifiedQueries');
+  });
+
+  it('switched on: each verified query drafted and run once; the manifest still holds no verified query', async () => {
+    const root = project();
+    const ran: string[] = [];
+    const result = await importSemanticViews({
+      executeQuery: metadata(), projectRoot: root, views: [RETAIL],
+      verifiedQueries: {
+        now: new Date('2026-12-10T12:00:00Z'),
+        run: async (sql) => {
+          ran.push(sql);
+          if (sql.includes('SUM(margin)')) throw new Error("invalid identifier 'MARGIN'");
+          return { columns: ['STORE', 'SALES'], rows: [{ STORE: 'North', SALES: 120 }] };
+        },
+      },
+    });
+    expect(result.views[0]!.leftOut).toEqual([]);
+    expect(result.verifiedQueries!.summary).toMatchObject({ total: 2, drafted: 2, runs: 1, broken: 1, noOwner: 1, old: 1 });
+    expect(result.verifiedQueries!.queries.map((entry) => [entry.path, entry.statuses])).toEqual([
+      ['blocks/_drafts/sales_by_store.dql', ['runs']],
+      ['blocks/_drafts/made_up_column.dql', ['broken', 'no_owner', 'old']],
+    ]);
+    expect(ran[0]).toBe('WITH __store_sales AS (\n  SELECT\n    STORE_NAME AS store,\n    AMOUNT AS sale_amount,\n    SALE_ID\n  FROM SALES.RETAIL.STORE_SALES\n)\nSELECT store, SUM(sale_amount) AS sales FROM __store_sales GROUP BY store');
+    expect(readFileSync(join(root, 'semantic-layer', 'imports', 'manifest.json'), 'utf-8')).not.toContain('verifiedQueries');
+  });
+
+  it('a view that could not be described was not read: the drafts of its verified queries stay', async () => {
+    const root = project();
+    const verifiedQueries = { now: new Date('2026-12-10T12:00:00Z'), run: async () => ({ columns: ['STORE', 'SALES'], rows: [{ STORE: 'North', SALES: 120 }] }) };
+    const first = await importSemanticViews({ executeQuery: metadata(), projectRoot: root, views: [RETAIL], verifiedQueries });
+    expect(first.verifiedQueries!.queries.map((entry) => entry.path)).toEqual(['blocks/_drafts/sales_by_store.dql', 'blocks/_drafts/made_up_column.dql']);
+    // The next import cannot describe the view (a grant was taken away): it gives no verified queries, which does not
+    // mean the view has none.
+    const answer = metadata();
+    const undescribed: SnowflakeQueryExecutor = async (sql) => {
+      if (sql.startsWith('DESC SEMANTIC VIEW "SALES"."RETAIL"."RETAIL_SV"')) throw new Error('Insufficient privileges to operate on semantic view');
+      return answer(sql);
+    };
+    const second = await importSemanticViews({ executeQuery: undescribed, projectRoot: root, views: [RETAIL], verifiedQueries });
+    expect(second.views[0]!.leftOut[0]).toMatchObject({ kind: 'view' });
+    expect(second.verifiedQueries!.removed).toEqual([]);
+    expect(existsSync(join(root, 'blocks', '_drafts', 'sales_by_store.dql'))).toBe(true);
+    expect(existsSync(join(root, 'blocks', '_drafts', 'made_up_column.dql'))).toBe(true);
+  });
+
+  it('the app route drafts them, answers their check-ups, and lists the drafts as from Snowflake; a laptop answers 404', async () => {
+    const app = await start({
+      snowflakeApp: true,
+      files: {
+        'blocks/sales_by_store.dql': 'block "sales_by_store" {\n    domain = "retail"\n    type = "custom"\n    status = "certified"\n    owner = "jsmith"\n    description = "Sales by store"\n    examples = [{ question = "What were sales by store" }]\n    query = """\nSELECT store_name, SUM(amount) AS total FROM SALES.RETAIL.STORE_SALES GROUP BY store_name\n"""\n}\n',
+      },
+    });
+    const response = await app.call('/api/snowflake-app/semantic-views/import', { method: 'POST', body: JSON.stringify({ views: [RETAIL] }) });
+    expect(response.status).toBe(200);
+    const imported = await response.json() as { verifiedQueries: { summary: Record<string, number>; queries: Array<{ name: string; statuses: string[]; error?: string; path?: string; certified?: unknown }> } };
+    expect(imported.verifiedQueries.summary).toMatchObject({ total: 2, drafted: 2, runs: 1, broken: 1, noOwner: 1, old: 1, sameAsCertified: 1 });
+    // The certified saved query records the same question: their answers are compared, and match.
+    expect(imported.verifiedQueries.queries[0]).toMatchObject({
+      name: 'SALES_BY_STORE', path: 'blocks/_drafts/sales_by_store_2.dql', statuses: ['runs', 'same_as_certified'],
+      certified: { name: 'sales_by_store', path: 'blocks/sales_by_store.dql', detail: 'Both return the same 2 rows.' },
+    });
+    expect(imported.verifiedQueries.queries[1]).toMatchObject({ name: 'MADE_UP_COLUMN', statuses: ['broken', 'no_owner', 'old'], error: 'SQL compilation error: error line 8 at position 4' });
+    expect(app.warehouse.statements.filter((sql) => sql.startsWith('WITH __store_sales'))).toHaveLength(2);
+    expect(app.warehouse.statements.filter((sql) => sql.includes('GROUP BY store_name'))).toHaveLength(1);
+
+    const all = await (await app.call('/api/snowflake-app/verified-queries')).json() as { queries: unknown[]; summary: Record<string, number> };
+    expect(all.queries).toHaveLength(2);
+    expect(all.summary).toMatchObject({ broken: 1 });
+    const one = await (await app.call('/api/snowflake-app/verified-queries?path=blocks/_drafts/sales_by_store_2.dql')).json() as { entry: { verifiedBy: string; verifiedAt: string; statuses: string[] } };
+    expect(one.entry).toMatchObject({ verifiedBy: 'Retail analyst', verifiedAt: '2026-12-10T14:24:59.000Z', statuses: ['runs', 'same_as_certified'] });
+    expect((await (await app.call('/api/snowflake-app/verified-queries?path=blocks/nothing.dql')).json() as { entry: unknown }).entry).toBeNull();
+
+    const library = await (await app.call('/api/blocks/library')).json() as { blocks: Array<{ path: string; status: string; importedFrom?: { kind: string; path?: string } }> };
+    expect(library.blocks.find((block) => block.path === 'blocks/_drafts/sales_by_store_2.dql')).toMatchObject({
+      status: 'draft', importedFrom: { kind: 'snowflake-verified-query', path: '"SALES"."RETAIL"."RETAIL_SV".SALES_BY_STORE' },
+    });
+
+    const laptop = await start({ snowflakeApp: false });
+    const refused = await laptop.call('/api/snowflake-app/verified-queries');
+    expect(refused.status).toBe(404);
+    expect(await refused.json()).toMatchObject({ managed: false });
   }, 30_000);
 });

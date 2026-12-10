@@ -96,6 +96,7 @@ import { keepSseStreamAlive } from './sse-keep-alive.js';
 import { LONG_REQUEST_PATH, answerLongRequest, handleLongRequestPoll, longRequestSignal, longRequestsRunning } from './long-request.js';
 import { ANALYSIS_CELL_FIELDS_PATH, ANALYSIS_CELL_RUN_PATH, describeAnalysisSource, runAnalysisCell, type AnalysisCellDeps } from './notebook-analysis-cells.js';
 import { chosenViews as chosenSemanticViews, importSemanticViews as importSnowflakeSemanticViews, listSemanticViews as listSnowflakeSemanticViews } from './snowflake-semantic-views.js';
+import { readVerifiedQueriesRecord, summarizeVerifiedQueries, VERIFIED_QUERY_LIMITS, verifiedQueryForBlock, type DraftVerifiedQueriesInput } from './snowflake-verified-queries.js';
 import { IdleSuspender, SnowflakeAppSettings, chooseDatabase, countsAsUse, idleSuspendFromEnv, snowflakeAppSettingsFromEnv, snowflakeAppSetupPage, stoppingEventFrame, tellPagesOnStopSignal, type SnowflakeAppQuery, type SnowflakeAppSettingsOptions, type ZLensStoppingNotice } from './snowflake-app-settings.js';
 import { SnowflakeAppBackups } from './snowflake-app-backups.js';
 import { HistoryService } from './history/history-service.js';
@@ -17071,6 +17072,53 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
         return;
       }
       const executeQuery = async (sql: string) => ({ rows: (await executor.executeQuery(sql, [], {}, requireActiveConnection())).rows });
+      /**
+       * The verified-query check-up's reach into the warehouse and the project: each run read-only (the app's guard)
+       * and capped (1,000 rows, 60 s); the project's certified saved queries and the SQL each runs, compiled after
+       * the import refreshed the model.
+       */
+      const snowflakeVerifiedQueryCheckUp = (refreshSemanticLayer: () => Promise<void>): Omit<DraftVerifiedQueriesInput, 'projectRoot' | 'queries' | 'views'> => {
+        const connection = requireActiveConnection();
+        const manifest = safeBuildProjectManifest(projectRoot);
+        const certified = Object.values(manifest.blocks ?? {})
+          .filter((block) => block.status === 'certified')
+          .map((block) => ({
+            name: block.name,
+            path: block.filePath,
+            questions: [...(block.examples ?? []).map((example) => example.question), ...(block.description ? [block.description] : [])]
+              .filter((question): question is string => typeof question === 'string' && question.trim().length > 0),
+          }));
+        const signal = longRequestSignal();
+        const owner = snowflakeSignedInUser();
+        return {
+          ...(owner ? { owner } : {}),
+          ...(signal ? { signal } : {}),
+          refuse: (sql) => readOnlySqlValidationError(sql, 'A verified query', connection.driver),
+          run: async (sql, runSignal) => {
+            const refused = readOnlySqlValidationError(sql, 'A verified query', connection.driver);
+            if (refused) throw new Error(refused);
+            const result = await executor.executePositional(sql, [], connection, {
+              maxRows: VERIFIED_QUERY_LIMITS.maxRows,
+              maxBytes: 16 * 1024 * 1024,
+              batchSize: VERIFIED_QUERY_LIMITS.maxRows,
+              deadlineMs: VERIFIED_QUERY_LIMITS.deadlineMs,
+              purpose: 'data',
+              ...(runSignal ? { signal: runSignal } : {}),
+            });
+            return { columns: result.columns.map((column) => column.name), rows: result.rows as Array<Record<string, unknown>>, ...(result.truncated ? { truncated: true } : {}) };
+          },
+          certified,
+          certifiedSql: async (blockPath) => {
+            await refreshSemanticLayer();
+            const validation = validateBlockStudioSource(readBlockSource(projectRoot, blockPath), semanticLayer);
+            if (validation.parameters?.length) return { reason: 'it takes parameters' };
+            const sql = validation.executableSql?.trim().replace(/;\s*$/, '');
+            const problem = validation.diagnostics.find((diagnostic) => diagnostic.severity === 'error');
+            if (!sql || problem) return { reason: problem ? `it does not compile: ${problem.message.replace(/\.$/, '')}` : 'it has no SQL to run' };
+            return { sql };
+          },
+        };
+      };
       if (req.method === 'GET' && path === '/api/snowflake-app/semantic-views') {
         const granted = await snowflakeApp.current().then((state) => state.databases).catch(() => undefined);
         send(200, await listSnowflakeSemanticViews({ executeQuery, projectRoot, ...(snowflakeAppOptions?.appName ? { appName: snowflakeAppOptions.appName } : {}), ...(granted ? { databases: granted } : {}) }));
@@ -17082,14 +17130,27 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
           if ('error' in choice) return { status: 400, body: { error: choice.error } };
           try {
             const granted = await snowflakeApp.current().then((state) => state.databases).catch(() => undefined);
-            const imported = await importSnowflakeSemanticViews({ executeQuery, projectRoot, views: choice.views, ...(granted ? { grantedDatabases: granted } : {}) });
-            const projSemConfig = loadProjectConfig(projectRoot)?.semanticLayer ?? { provider: 'dql', path: './semantic-layer' };
-            const refreshed = await resolveSemanticLayerAsync(projSemConfig, projectRoot);
-            semanticLayer = refreshed.layer;
-            semanticLayerErrors = refreshed.errors;
-            semanticDetectedProvider = refreshed.detectedProvider ?? 'dql';
-            semanticImportManifest = loadSemanticImportManifest(projectRoot);
-            semanticLastSyncTime = semanticImportManifest?.importedAt ?? semanticLastSyncTime;
+            // The model is read again once, after the import wrote it: before a certified saved query is compiled
+            // for the verified-query check-up, or at the end.
+            let refreshing: Promise<void> | undefined;
+            const refreshSemanticLayer = () => (refreshing ??= (async () => {
+              const projSemConfig = loadProjectConfig(projectRoot)?.semanticLayer ?? { provider: 'dql', path: './semantic-layer' };
+              const refreshed = await resolveSemanticLayerAsync(projSemConfig, projectRoot);
+              semanticLayer = refreshed.layer;
+              semanticLayerErrors = refreshed.errors;
+              semanticDetectedProvider = refreshed.detectedProvider ?? 'dql';
+              semanticImportManifest = loadSemanticImportManifest(projectRoot);
+              semanticLastSyncTime = semanticImportManifest?.importedAt ?? semanticLastSyncTime;
+            })());
+            const imported = await importSnowflakeSemanticViews({
+              executeQuery,
+              projectRoot,
+              views: choice.views,
+              ...(granted ? { grantedDatabases: granted } : {}),
+              // Their verified queries become drafts with a check-up: the app only (snowflake-verified-queries.ts).
+              verifiedQueries: snowflakeVerifiedQueryCheckUp(refreshSemanticLayer),
+            });
+            await refreshSemanticLayer();
             return { status: 200, body: { managed: true, ...imported } };
           } catch (error) {
             return { status: 500, body: { error: (error instanceof Error ? error.message : String(error)).split('\n')[0] } };
@@ -17098,6 +17159,31 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
         return;
       }
       send(405, { error: 'Use GET to list semantic views and POST .../import to import them.' });
+      return;
+    }
+
+    // The check-ups of the verified queries an import drafted (the app for Snowflake only): all of them for Saved
+    // queries' "From Snowflake" filter, or one saved query's, for its page.
+    if (path === '/api/snowflake-app/verified-queries') {
+      const send = (status: number, body: unknown) => {
+        res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(serializeJSON(body));
+      };
+      if (!snowflakeApp) {
+        send(404, { managed: false, error: 'Verified queries from Snowflake are part of the ZLens app for Snowflake.' });
+        return;
+      }
+      if (req.method !== 'GET') {
+        send(405, { error: 'Use GET.' });
+        return;
+      }
+      const blockPath = url.searchParams.get('path');
+      if (blockPath !== null) {
+        send(200, { managed: true, entry: verifiedQueryForBlock(projectRoot, blockPath) ?? null });
+        return;
+      }
+      const record = readVerifiedQueriesRecord(projectRoot);
+      send(200, { managed: true, importedAt: record?.importedAt ?? null, queries: record?.queries ?? [], summary: summarizeVerifiedQueries(record?.queries ?? []) });
       return;
     }
 

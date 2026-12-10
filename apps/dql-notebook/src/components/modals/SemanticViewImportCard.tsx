@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { requestJson, requestLong } from '../../api/client';
+import { verifiedQueriesImportLine, type VerifiedQueriesSummary } from '../../snowflake-app/verified-queries';
 import type { themes } from '../../themes/notebook-theme';
 
 /**
@@ -37,6 +38,8 @@ export interface SemanticViewsImportResponse {
   skippedViews: Array<{ view: string; filePath: string }>;
   unreadableBaseTables: Array<{ view: string; table: string }>;
   removedViews: string[];
+  /** The views' verified queries, drafted, with their check-up (the server drafts them in the app). */
+  verifiedQueries?: { summary: VerifiedQueriesSummary; removed?: string[] };
 }
 
 const viewKey = (view: Pick<SemanticViewListed, 'database' | 'schema' | 'name'>) => `${view.database}.${view.schema}.${view.name}`;
@@ -157,6 +160,17 @@ function ImportResult({ t, result }: { t: Theme; result: SemanticViewsImportResp
   return (
     <div aria-live="polite" style={{ borderTop: `1px solid ${t.headerBorder}`, paddingTop: 9, display: 'flex', flexDirection: 'column', gap: 8 }}>
       <strong style={{ fontSize: 12.5, color: t.textPrimary }}>{importHeadline(result)}</strong>
+      {result.verifiedQueries && verifiedQueriesImportLine(result.verifiedQueries.summary) ? (
+        <div data-testid="verified-queries-line" style={{ fontSize: 12, color: t.textPrimary, lineHeight: 1.5 }}>
+          {verifiedQueriesImportLine(result.verifiedQueries.summary)}
+          {result.verifiedQueries.summary.drafted ? <span style={{ color: t.textSecondary }}> Review them in Saved queries » Drafts » From Snowflake. They are drafts until you certify them.</span> : null}
+        </div>
+      ) : null}
+      {result.verifiedQueries?.removed?.length ? (
+        <div style={muted}>
+          Removed {result.verifiedQueries.removed.length === 1 ? '1 draft' : `${result.verifiedQueries.removed.length} drafts`} nobody had changed, because {result.verifiedQueries.removed.length === 1 ? 'its verified query is' : 'their verified queries are'} no longer in Snowflake: {result.verifiedQueries.removed.join(', ')}.
+        </div>
+      ) : null}
       {result.views.map((report) => (
         <div key={report.view} style={muted}>
           <div><span style={{ fontFamily: t.fontMono, color: t.textPrimary }}>{report.view}</span>: {viewSummary(report)}</div>
