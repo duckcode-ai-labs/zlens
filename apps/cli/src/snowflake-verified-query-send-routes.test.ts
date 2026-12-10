@@ -217,6 +217,34 @@ describe('sending a certified answer back to a semantic view: the routes', () =>
     expect(readFileSync(join(app.root, 'semantic-layer', 'imports', 'manifest.json'), 'utf-8')).toBe(IMPORT_MANIFEST);
   }, 30_000);
 
+  it('after an import reads the view, the answer\'s page and the check-up list say whether the view holds it', async () => {
+    const app = await start({ snowflakeApp: true });
+    const prepared = await app.prepare({ deployment: 'snowflake' });
+    const entry = prepared.body.entry as { name: string; question: string; sql: string; verified_at: number; verified_by: string };
+    const writeRead = (entries: unknown[], readAt: string) => {
+      mkdirSync(join(app.root, '.dql', 'local'), { recursive: true });
+      writeFileSync(join(app.root, '.dql', 'local', 'snowflake-zlens-entries.json'), JSON.stringify({ version: 1, views: { 'SALES.RETAIL.RETAIL_SV': { readAt, entries, lastSeen: {} } } }));
+    };
+    const page = async () => (await (await app.call('/api/snowflake-app/verified-queries/send-back?path=blocks/sales_by_store.dql')).json() as { sync: Array<Record<string, unknown>> }).sync;
+
+    // No import read the view since: nothing to say yet.
+    expect(await page()).toEqual([]);
+    // An import before the script ran: not applied yet.
+    writeRead([], '2026-12-09T07:30:00.000Z');
+    expect(await page()).toEqual([expect.objectContaining({ view: 'SALES.RETAIL.RETAIL_SV', entry: 'ZLENS_SALES_BY_STORE', status: 'not_applied', certifiedVersion: 1 })]);
+    // The owner ran the script; the next import finds the entry as sent.
+    writeRead([{ name: entry.name, question: entry.question, sql: entry.sql, verifiedBy: entry.verified_by, verifiedAt: entry.verified_at }], '2026-12-31T00:00:00.000Z');
+    expect(await page()).toEqual([expect.objectContaining({ status: 'in_sync', viewVersion: 1, certifiedVersion: 1, answer: { path: 'blocks/sales_by_store.dql', name: 'sales_by_store' } })]);
+    const list = await (await app.call('/api/snowflake-app/verified-queries')).json() as { sync: Array<Record<string, unknown>>; syncSummary: Record<string, number> };
+    expect(list.sync).toEqual([expect.objectContaining({ entry: 'ZLENS_SALES_BY_STORE', status: 'in_sync' })]);
+    expect(list.syncSummary).toMatchObject({ total: 1, inSync: 1 });
+    // Someone edits it in Snowflake.
+    writeRead([{ name: entry.name, question: entry.question, sql: `${entry.sql} HAVING SUM(sale_amount) > 0`, verifiedBy: entry.verified_by, verifiedAt: entry.verified_at }], '2026-12-31T00:00:00.000Z');
+    expect(await page()).toEqual([expect.objectContaining({ status: 'changed_in_snowflake', differences: [expect.objectContaining({ field: 'sql' })] })]);
+    // Reading what the imports found asks nothing of the warehouse.
+    expect(app.warehouse.statements).toHaveLength(3);
+  }, 30_000);
+
   it('refuses when the answer in the view\'s names returns something else, and shows both', async () => {
     const app = await start({ snowflakeApp: true, viewTotals: [125, 80] });
     const prepared = await app.prepare({ deployment: 'git' });

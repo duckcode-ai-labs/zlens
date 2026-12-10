@@ -98,6 +98,7 @@ import { ANALYSIS_CELL_FIELDS_PATH, ANALYSIS_CELL_RUN_PATH, describeAnalysisSour
 import { chosenViews as chosenSemanticViews, importSemanticViews as importSnowflakeSemanticViews, listSemanticViews as listSnowflakeSemanticViews } from './snowflake-semantic-views.js';
 import { readVerifiedQueriesRecord, summarizeVerifiedQueries, VERIFIED_QUERY_LIMITS, verifiedQueryForBlock, type DraftVerifiedQueriesInput } from './snowflake-verified-queries.js';
 import { certifiedAnswerToSend, certifiedQuestionOf, parseSendBackViewKey, prepareSendBack, readAnswerFiles, readSemanticViewYamlSql, readSendBackRecord, rememberDeployment, sendBackBlockPath, sendBackOverview, sendBackViewKey, type SendBackDeployment } from './snowflake-verified-query-send.js';
+import { readZlensEntriesRecord, summarizeSync, syncForAnswer, verifiedQuerySync, type SyncAnswerState } from './snowflake-verified-query-sync.js';
 import { IdleSuspender, SnowflakeAppSettings, chooseDatabase, countsAsUse, idleSuspendFromEnv, snowflakeAppSettingsFromEnv, snowflakeAppSetupPage, stoppingEventFrame, tellPagesOnStopSignal, type SnowflakeAppQuery, type SnowflakeAppSettingsOptions, type ZLensStoppingNotice } from './snowflake-app-settings.js';
 import { SnowflakeAppBackups } from './snowflake-app-backups.js';
 import { HistoryService } from './history/history-service.js';
@@ -17061,6 +17062,33 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
       return;
     }
 
+    /**
+     * The certified answers ZLens sent to semantic views, as they stand now (the app for Snowflake only): still in the
+     * project or not, certified or not, and their certified version in History. Read from the project and History;
+     * nothing is asked of the warehouse.
+     */
+    const snowflakeSentAnswers = async (): Promise<(blockPath: string) => SyncAnswerState> => {
+      const blocks = new Map(Object.values(safeBuildProjectManifest(projectRoot).blocks ?? {}).map((block) => [block.filePath, block]));
+      if (snowflakeHistory) await snowflakeHistory.idle();
+      return (blockPath) => {
+        const block = blocks.get(blockPath);
+        if (!block) return { exists: false, certified: false };
+        let version: number | undefined;
+        try {
+          version = snowflakeHistory?.item(blockPath).versions.find((row) => row.state === 'certified')?.version;
+        } catch {
+          version = undefined;
+        }
+        return { exists: true, certified: block.status === 'certified', name: block.name, ...(version ? { version } : {}) };
+      };
+    };
+    /** Whether each sent answer is in the views the app imports now, as the imports last read them. */
+    const snowflakeSyncRows = async () => {
+      const manifest = loadSemanticImportManifest(projectRoot);
+      const views = manifest?.provider === 'snowflake' ? (manifest.source.views ?? []).map(sendBackViewKey) : [];
+      return verifiedQuerySync({ entries: readZlensEntriesRecord(projectRoot), sends: readSendBackRecord(projectRoot), answer: await snowflakeSentAnswers(), views });
+    };
+
     // Import my Snowflake semantic views (decision D14): the app for Snowflake only. List what the app can see, then
     // import the chosen views into the model (a long request: one statement per metric can outlast the ingress).
     if (path === '/api/snowflake-app/semantic-views' || path === '/api/snowflake-app/semantic-views/import') {
@@ -17149,7 +17177,8 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
               views: choice.views,
               ...(granted ? { grantedDatabases: granted } : {}),
               // Their verified queries become drafts with a check-up: the app only (snowflake-verified-queries.ts).
-              verifiedQueries: snowflakeVerifiedQueryCheckUp(refreshSemanticLayer),
+              // ZLENS_ entries are the answers ZLens sent: their sync status instead (snowflake-verified-query-sync.ts).
+              verifiedQueries: { ...snowflakeVerifiedQueryCheckUp(refreshSemanticLayer), sentAnswers: await snowflakeSentAnswers() },
             });
             await refreshSemanticLayer();
             return { status: 200, body: { managed: true, ...imported } };
@@ -17184,7 +17213,9 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
         return;
       }
       const record = readVerifiedQueriesRecord(projectRoot);
-      send(200, { managed: true, importedAt: record?.importedAt ?? null, queries: record?.queries ?? [], summary: summarizeVerifiedQueries(record?.queries ?? []) });
+      // The answers ZLens sent (ZLENS_ entries): not drafts, so they are listed with their sync status.
+      const sync = await snowflakeSyncRows();
+      send(200, { managed: true, importedAt: record?.importedAt ?? null, queries: record?.queries ?? [], summary: summarizeVerifiedQueries(record?.queries ?? []), sync, syncSummary: summarizeSync(sync) });
       return;
     }
 
@@ -17216,7 +17247,10 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
         const record = readSendBackRecord(projectRoot);
         const name = block?.name ?? [...record.sends].reverse().find((sent) => sent.answer.path === blockPath)?.answer.name;
         const question = block ? certifiedQuestionOf(block) : undefined;
-        send(200, { managed: true, ...sendBackOverview(projectRoot, { path: blockPath, ...(name ? { name } : {}), certified: block?.status === 'certified', ...(question ? { question } : {}), views: importedViews() }) });
+        const overview = sendBackOverview(projectRoot, { path: blockPath, ...(name ? { name } : {}), certified: block?.status === 'certified', ...(question ? { question } : {}), views: importedViews() });
+        // Whether the view holds what was sent, as the last import read it.
+        const sync = syncForAnswer(await snowflakeSyncRows(), { path: blockPath, certified: overview.answer.certified, ...(overview.answer.entryName ? { entryName: overview.answer.entryName } : {}) });
+        send(200, { managed: true, ...overview, sync });
         return;
       }
       if (req.method === 'POST' && path === '/api/snowflake-app/verified-queries/send-back/prepare') {

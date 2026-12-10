@@ -789,6 +789,9 @@ export function importSnowflakeSemanticView(layer: SemanticLayer, view: { name: 
       leave('custom_instructions', 'custom instructions', 'instructions for Cortex are not part of the model', 'custom instructions left out: instructions for Cortex are not part of the model');
     } else if (kind === 'CONSTRAINT') {
       for (const name of names.size ? names : new Set(['(unnamed)'])) leave('constraint', name, 'range constraints serve range joins, which ZLens leaves out');
+    } else if (kind === 'EXTENSION' && extras?.verifiedQueries && names.size > 0 && [...names].every((name) => name.toUpperCase() === 'CA')) {
+      // The ZLens app for Snowflake: the CA extension is Snowflake's own marker, added the first time a view is applied
+      // from YAML (as a ZLens send-back script does). It lists the view's names and holds nothing to import.
     } else if (!NOT_MODEL_KINDS.has(kind)) {
       for (const name of names.size ? names : new Set(['(unnamed)'])) leave('other', `${kind} ${name}`, `ZLens does not read ${kind} objects yet`, `${kind} ${name} left out: ZLens does not read ${kind} objects yet`);
     }

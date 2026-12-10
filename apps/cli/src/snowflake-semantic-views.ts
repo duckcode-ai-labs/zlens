@@ -2,6 +2,8 @@ import { loadSemanticLayerFromDir, SnowflakeSemanticProvider, type SnowflakeQuer
 import { join } from 'node:path';
 import { loadSemanticImportManifest, performSemanticImport } from './semantic-import.js';
 import { draftVerifiedQueries, type DraftVerifiedQueriesInput, type DraftVerifiedQueriesResult } from './snowflake-verified-queries.js';
+import { readSendBackRecord } from './snowflake-verified-query-send.js';
+import { isZlensEntryName, recordZlensEntries, summarizeSync, verifiedQuerySync, type SyncAnswerState, type VerifiedQuerySync, type VerifiedQuerySyncSummary } from './snowflake-verified-query-sync.js';
 
 /**
  * IMPORT MY SNOWFLAKE SEMANTIC VIEWS: the ZLens app for Snowflake only
@@ -118,6 +120,11 @@ export interface SemanticViewsImport {
   removedViews: string[];
   /** Only when the import asked for them: the views' verified queries, drafted, each with its check-up. */
   verifiedQueries?: DraftVerifiedQueriesResult;
+  /**
+   * Only when the import asked for verified queries and named the sent answers: whether each certified answer ZLens
+   * sent to these views is in them (snowflake-verified-query-sync.ts).
+   */
+  sync?: { rows: VerifiedQuerySync[]; summary: VerifiedQuerySyncSummary };
 }
 
 /**
@@ -134,7 +141,10 @@ export async function importSemanticViews(input: {
    * Draft each view's verified queries and give them their check-up (snowflake-verified-queries.ts). Off unless
    * given: the views' verified queries are then listed as left out, as the standard import lists them.
    */
-  verifiedQueries?: Omit<DraftVerifiedQueriesInput, 'projectRoot' | 'queries' | 'views'>;
+  verifiedQueries?: Omit<DraftVerifiedQueriesInput, 'projectRoot' | 'queries' | 'views'> & {
+    /** The certified answers ZLens sent, as they stand now: with it, the import also gives their sync status. */
+    sentAnswers?: (path: string) => SyncAnswerState;
+  };
 }): Promise<SemanticViewsImport> {
   const before = loadSemanticImportManifest(input.projectRoot);
   const previous = before?.provider === 'snowflake' ? before.source.views ?? [] : [];
@@ -148,16 +158,28 @@ export async function importSemanticViews(input: {
   });
   const reports = result.manifest.snowflake?.views ?? [];
   const skipped = new Set((result.skippedViews ?? []).map((item) => item.view));
-  const verifiedQueries = input.verifiedQueries
-    ? await draftVerifiedQueries({
-      ...input.verifiedQueries,
+  let verifiedQueries: DraftVerifiedQueriesResult | undefined;
+  let sync: SemanticViewsImport['sync'];
+  if (input.verifiedQueries) {
+    const { sentAnswers, ...checkUp } = input.verifiedQueries;
+    const all = result.verifiedQueries ?? [];
+    // The views read: a view whose files were not written, or that could not be described, gave no verified queries,
+    // so its drafts and the ZLens entries found there before stay as they were.
+    const read = reports.filter((report) => !skipped.has(report.view) && !report.leftOut.some((item) => item.kind === 'view')).map((report) => report.view);
+    // A ZLENS_ entry is a certified answer ZLens sent: its own, never drafted as theirs. It gives the sync status.
+    verifiedQueries = await draftVerifiedQueries({
+      ...checkUp,
       projectRoot: input.projectRoot,
-      queries: result.verifiedQueries ?? [],
-      // The views read: a view whose files were not written, or that could not be described, gave no verified
-      // queries, so the drafts of its verified queries stay as they were.
-      views: reports.filter((report) => !skipped.has(report.view) && !report.leftOut.some((item) => item.kind === 'view')).map((report) => report.view),
-    })
-    : undefined;
+      queries: all.filter((query) => !isZlensEntryName(query.name)),
+      views: read,
+    });
+    const chosen = input.views.map((view) => `${view.database}.${view.schema}.${view.name}`);
+    const entries = recordZlensEntries(input.projectRoot, { read, chosen, queries: all, now: checkUp.now ?? new Date() });
+    if (sentAnswers) {
+      const rows = verifiedQuerySync({ entries, sends: readSendBackRecord(input.projectRoot), answer: sentAnswers, views: chosen });
+      sync = { rows, summary: summarizeSync(rows) };
+    }
+  }
   const unreadableBaseTables: SemanticViewsImport['unreadableBaseTables'] = [];
   if (input.grantedDatabases) {
     const granted = new Set(input.grantedDatabases.map((database) => database.toUpperCase()));
@@ -176,5 +198,6 @@ export async function importSemanticViews(input: {
     unreadableBaseTables,
     removedViews: previous.filter((view) => !input.views.some((chosen) => sameView(chosen, view))).map((view) => `${view.database}.${view.schema}.${view.name}`),
     ...(verifiedQueries ? { verifiedQueries } : {}),
+    ...(sync ? { sync } : {}),
   };
 }

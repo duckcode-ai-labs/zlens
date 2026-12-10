@@ -233,6 +233,22 @@ describe('the importer, switched on by the app only', () => {
     expect(report.notes).toContain('verified query BY_SEMANTIC_VIEW left out: it uses a SEMANTIC_VIEW(...) clause, which the wrapper Cortex Analyst runs verified SQL in cannot define');
   });
 
+  it('Snowflake\'s CA extension (added on the first apply from YAML) is not left out in the app; the standard import names it as before', () => {
+    const ca = row('EXTENSION', 'CA', null, 'VALUE', '{"tables":[{"name":"SALES","facts":[{"name":"LINE_NET_SALES"}]}]}');
+    const app = importSnowflakeSemanticView(new SemanticLayer(), VIEW, [...SALES_DESC, ca], { verifiedQueries: true });
+    expect(app.leftOut.filter((item) => item.kind === 'other')).toEqual([]);
+    expect(app.notes.join(' ')).not.toContain('EXTENSION');
+    // Only the CA extension: any other extension is named as before.
+    const other = importSnowflakeSemanticView(new SemanticLayer(), VIEW, [...SALES_DESC, ca, row('EXTENSION', 'XY', null, 'VALUE', '{}')], { verifiedQueries: true });
+    expect(other.leftOut.filter((item) => item.kind === 'other')).toEqual([
+      { kind: 'other', name: 'EXTENSION CA', reason: 'ZLens does not read EXTENSION objects yet' },
+      { kind: 'other', name: 'EXTENSION XY', reason: 'ZLens does not read EXTENSION objects yet' },
+    ]);
+    const standard = importSnowflakeSemanticView(new SemanticLayer(), VIEW, [...SALES_DESC, ca]);
+    expect(standard.leftOut).toContainEqual({ kind: 'other', name: 'EXTENSION CA', reason: 'ZLens does not read EXTENSION objects yet' });
+    expect(standard.notes).toContain('EXTENSION CA left out: ZLens does not read EXTENSION objects yet');
+  });
+
   it('switched off (the standard import): verified queries are counted and left out with today\'s words, and the report has no verifiedQueries', async () => {
     const report = importSnowflakeSemanticView(new SemanticLayer(), VIEW, SALES_DESC);
     expect(report.leftOut).toContainEqual({ kind: 'verified_query', name: '2 verified queries', reason: 'verified queries are not imported yet' });
