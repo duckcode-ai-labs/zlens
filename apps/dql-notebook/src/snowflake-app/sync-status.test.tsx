@@ -24,7 +24,7 @@ import {
  */
 const t = themes.paper;
 const noop = () => undefined;
-const text = (html: string) => html.replace(/<[^>]+>/g, ' ').replace(/&#x27;|&apos;/g, "'").replace(/&quot;/g, '"').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/\s+/g, ' ').trim();
+const text = (html: string) => html.replace(/<[^>]+>/g, ' ').replace(/&#x27;|&apos;/g, "'").replace(/&quot;/g, '"').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&').replace(/\s+/g, ' ').trim();
 
 const READ_AT = '2026-12-10T12:00:00.000Z';
 const row = (view: string, status: VerifiedQuerySync['status'], overrides: Partial<VerifiedQuerySync> = {}): VerifiedQuerySync => ({
