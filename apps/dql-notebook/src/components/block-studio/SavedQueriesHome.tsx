@@ -5,6 +5,17 @@ import { useNotebook } from '../../store/NotebookStore';
 import type { Theme } from '../../themes/notebook-theme';
 import type { BlockEntry } from '../blocks/block-types';
 import { askedQuestionKey, mostAskedQuestions, type ListedRun } from './most-asked';
+import { useSnowflakeApp } from '../../snowflake-app/snowflake-app-mode';
+import {
+  VERIFIED_QUERY_SOURCE_KIND,
+  VERIFIED_QUERY_STATUS_WORDS,
+  fetchVerifiedQueries,
+  fromSnowflakeRows,
+  verifiedQueryStatusCounts,
+  verifiedQueryViewName,
+  type VerifiedQueryCheck,
+  type VerifiedQueryStatus,
+} from '../../snowflake-app/verified-queries';
 
 /**
  * SAVED QUERIES, opened on the list (the trust flow approved 2026-11-27). Two states only: a draft waits for a
@@ -62,7 +73,12 @@ function importedFileName(path: string | undefined): string | null {
 /** One line on where a saved query came from. */
 export function savedQuerySourceLine(block: Pick<BlockEntry, 'owner' | 'sourceQuestion' | 'importedFrom' | 'automaticDraft'>, askedTimes: number): string {
   const parts: string[] = [];
-  if (block.importedFrom) {
+  if (block.importedFrom?.kind === VERIFIED_QUERY_SOURCE_KIND) {
+    // A Snowflake verified query, drafted by the ZLens app for Snowflake: the semantic view it came from.
+    parts.push('From Snowflake');
+    const view = verifiedQueryViewName(block.importedFrom.path);
+    if (view) parts.push(view);
+  } else if (block.importedFrom) {
     parts.push(`From ${IMPORT_KIND_WORDS[block.importedFrom.kind] ?? 'SQL'}`);
     const file = importedFileName(block.importedFrom.path);
     if (file) parts.push(file);
@@ -173,6 +189,11 @@ export function SavedQueriesHome({
   const [newOpen, setNewOpen] = useState(false);
   const [version, setVersion] = useState(0);
   const newMenuRef = useRef<HTMLDivElement>(null);
+  // The ZLens app for Snowflake only: drafts from the views' verified queries, filtered by their check-up.
+  const snowflakeApp = useSnowflakeApp();
+  const [verified, setVerified] = useState<VerifiedQueryCheck[]>([]);
+  const [fromSnowflake, setFromSnowflake] = useState(false);
+  const [verifiedStatus, setVerifiedStatus] = useState<VerifiedQueryStatus | null>(null);
 
   useEffect(() => {
     // Saving or certifying anywhere changes the list.
@@ -198,6 +219,18 @@ export function SavedQueriesHome({
   }, [version]);
 
   useEffect(() => {
+    if (!snowflakeApp) {
+      setVerified([]);
+      return undefined;
+    }
+    let cancelled = false;
+    void fetchVerifiedQueries().then((entries) => {
+      if (!cancelled) setVerified(entries);
+    });
+    return () => { cancelled = true; };
+  }, [snowflakeApp, version]);
+
+  useEffect(() => {
     if (!openNewMenu) return;
     setNewOpen(true);
     onNewMenuShown?.();
@@ -219,10 +252,30 @@ export function SavedQueriesHome({
     };
   }, [newOpen]);
 
-  const rows = useMemo(
+  const listedRows = useMemo(
     () => (blocks ? savedQueryRows({ blocks, metricDrafts, runs, tab, kind, search }) : []),
     [blocks, metricDrafts, runs, tab, kind, search],
   );
+  // From Snowflake (the app only): the drafts of their verified queries, each with its check-up in its line.
+  const snowflakeDrafts = useMemo(
+    () => (snowflakeApp && blocks ? fromSnowflakeRows(savedQueryRows({ blocks, metricDrafts: [], runs, tab: 'drafts', kind: 'queries' }), blocks, verified, null) : []),
+    [snowflakeApp, blocks, runs, verified],
+  );
+  const showFromSnowflake = snowflakeApp && fromSnowflake && tab === 'drafts';
+  const rows = useMemo(() => {
+    if (!showFromSnowflake || !blocks) return listedRows;
+    const statusesOf = new Map(verified.map((entry) => [entry.objectId, entry.statuses]));
+    const objectIdOf = new Map(blocks.map((block) => [block.path, block.importedFrom?.path ?? '']));
+    return fromSnowflakeRows(savedQueryRows({ blocks, metricDrafts: [], runs, tab: 'drafts', kind: 'queries', search }), blocks, verified, verifiedStatus)
+      .map((row) => {
+        const statuses = statusesOf.get(objectIdOf.get(row.path) ?? '') ?? [];
+        return statuses.length ? { ...row, source: `${row.source} · ${statuses.map((status) => VERIFIED_QUERY_STATUS_WORDS[status]).join(', ')}` } : row;
+      });
+  }, [showFromSnowflake, listedRows, blocks, runs, search, verified, verifiedStatus]);
+  const snowflakeStatusChips = useMemo(() => {
+    const drafted = new Set(snowflakeDrafts.map((row) => blocks?.find((block) => block.path === row.path)?.importedFrom?.path ?? ''));
+    return verifiedQueryStatusCounts(verified.filter((entry) => drafted.has(entry.objectId)));
+  }, [snowflakeDrafts, blocks, verified]);
   const counts = useMemo(() => ({
     drafts: blocks ? savedQueryRows({ blocks, metricDrafts, runs, tab: 'drafts', kind: 'all' }).length : 0,
     certified: blocks ? savedQueryRows({ blocks, metricDrafts, runs, tab: 'certified', kind: 'all' }).length : 0,
@@ -358,11 +411,27 @@ export function SavedQueriesHome({
       {tab === 'drafts' ? (
         <div role="group" aria-label="Show" style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
           {(['all', 'queries', 'metrics'] as const).map((value) => (
-            <button key={value} type="button" aria-pressed={kind === value} onClick={() => setKind(value)} style={chipStyle(kind === value)}>
+            <button key={value} type="button" aria-pressed={kind === value && !showFromSnowflake} onClick={() => { setKind(value); setFromSnowflake(false); }} style={chipStyle(kind === value && !showFromSnowflake)}>
               {value === 'all' ? 'All' : value === 'queries' ? 'Queries' : 'Metrics'}
             </button>
           ))}
+          {snowflakeApp && (snowflakeDrafts.length > 0 || showFromSnowflake) ? (
+            <button type="button" aria-pressed={showFromSnowflake} onClick={() => { setFromSnowflake(true); setVerifiedStatus(null); }} style={chipStyle(showFromSnowflake)}>
+              From Snowflake ({snowflakeDrafts.length})
+            </button>
+          ) : null}
           <span style={{ fontSize: 11.5, color: t.textMuted, marginLeft: 4 }}>Most asked first</span>
+        </div>
+      ) : null}
+      {showFromSnowflake && snowflakeStatusChips.length ? (
+        <div role="group" aria-label="Check-up" style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
+          <span style={{ fontSize: 11.5, color: t.textMuted, marginRight: 2 }}>Check-up:</span>
+          <button type="button" aria-pressed={verifiedStatus === null} onClick={() => setVerifiedStatus(null)} style={chipStyle(verifiedStatus === null)}>Any</button>
+          {snowflakeStatusChips.map(({ status, count }) => (
+            <button key={status} type="button" aria-pressed={verifiedStatus === status} onClick={() => setVerifiedStatus(verifiedStatus === status ? null : status)} style={chipStyle(verifiedStatus === status)}>
+              {VERIFIED_QUERY_STATUS_WORDS[status]} ({count})
+            </button>
+          ))}
         </div>
       ) : null}
 
@@ -374,7 +443,9 @@ export function SavedQueriesHome({
         <div style={{ border: `1px dashed ${t.headerBorder}`, borderRadius: 8, padding: 16, fontSize: 12.5, color: t.textMuted, lineHeight: 1.5 }}>
           {search.trim()
             ? 'Nothing matches that search.'
-            : tab === 'certified'
+            : showFromSnowflake
+              ? 'No draft from Snowflake has that check-up result.'
+              : tab === 'certified'
               ? 'Nothing is certified yet. Open a draft, review what it returns and how it is worked out, then certify it.'
               : 'No drafts. Save an answer from Ask, import the SQL behind your reports, or start a new saved query.'}
         </div>
