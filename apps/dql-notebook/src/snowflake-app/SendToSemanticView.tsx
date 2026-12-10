@@ -207,7 +207,7 @@ export function SendToSemanticView({ blockPath, t }: { blockPath: string; t: The
       overview={overview}
       state={state}
       onPrepare={(view, chosen) => run(view, chosen)}
-      onChoose={(view, deployment) => run(view, action, deployment)}
+      onChoose={(view, deployment) => run(view, overview.answer.certified ? 'send' : 'remove', deployment)}
       onChangeChoice={(view) => setState({ choosing: view })}
       t={t}
     />
