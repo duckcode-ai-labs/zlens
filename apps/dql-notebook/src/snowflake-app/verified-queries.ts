@@ -1,4 +1,5 @@
 import { requestJson } from '../api/client';
+import type { VerifiedQuerySync } from './sync-status';
 
 /**
  * THEIR VERIFIED QUERIES, ON THE PAGE: the ZLens app for Snowflake only.
@@ -166,12 +167,16 @@ export function fromSnowflakeRows<Row extends { path: string; kind: string }>(
   });
 }
 
-/** The check-ups on record, for Saved queries' filter. Empty outside the app. */
-export async function fetchVerifiedQueries(): Promise<VerifiedQueryCheck[]> {
+/**
+ * The check-ups on record, for Saved queries' filter, and the answers ZLens sent to the views with their sync status
+ * (sync-status.ts). Empty outside the app.
+ */
+export async function fetchVerifiedQueries(): Promise<{ queries: VerifiedQueryCheck[]; sync: VerifiedQuerySync[] }> {
   try {
-    return (await requestJson<{ queries?: VerifiedQueryCheck[] }>('/api/snowflake-app/verified-queries')).queries ?? [];
+    const answer = await requestJson<{ queries?: VerifiedQueryCheck[]; sync?: VerifiedQuerySync[] }>('/api/snowflake-app/verified-queries');
+    return { queries: answer.queries ?? [], sync: answer.sync ?? [] };
   } catch {
-    return [];
+    return { queries: [], sync: [] };
   }
 }
 

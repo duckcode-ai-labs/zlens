@@ -16,6 +16,8 @@ import {
   type VerifiedQueryCheck,
   type VerifiedQueryStatus,
 } from '../../snowflake-app/verified-queries';
+import { SentFromZlensList } from '../../snowflake-app/SyncStatus';
+import type { VerifiedQuerySync } from '../../snowflake-app/sync-status';
 
 /**
  * SAVED QUERIES, opened on the list (the trust flow approved 2026-11-27). Two states only: a draft waits for a
@@ -194,6 +196,8 @@ export function SavedQueriesHome({
   const [verified, setVerified] = useState<VerifiedQueryCheck[]>([]);
   const [fromSnowflake, setFromSnowflake] = useState(false);
   const [verifiedStatus, setVerifiedStatus] = useState<VerifiedQueryStatus | null>(null);
+  // The answers ZLens sent to the views (their ZLENS_ entries): listed under From Snowflake with their sync status.
+  const [zlensSync, setZlensSync] = useState<VerifiedQuerySync[]>([]);
 
   useEffect(() => {
     // Saving or certifying anywhere changes the list.
@@ -221,11 +225,14 @@ export function SavedQueriesHome({
   useEffect(() => {
     if (!snowflakeApp) {
       setVerified([]);
+      setZlensSync([]);
       return undefined;
     }
     let cancelled = false;
-    void fetchVerifiedQueries().then((entries) => {
-      if (!cancelled) setVerified(entries);
+    void fetchVerifiedQueries().then(({ queries, sync }) => {
+      if (cancelled) return;
+      setVerified(queries);
+      setZlensSync(sync);
     });
     return () => { cancelled = true; };
   }, [snowflakeApp, version]);
@@ -415,7 +422,7 @@ export function SavedQueriesHome({
               {value === 'all' ? 'All' : value === 'queries' ? 'Queries' : 'Metrics'}
             </button>
           ))}
-          {snowflakeApp && (snowflakeDrafts.length > 0 || showFromSnowflake) ? (
+          {snowflakeApp && (snowflakeDrafts.length > 0 || zlensSync.length > 0 || showFromSnowflake) ? (
             <button type="button" aria-pressed={showFromSnowflake} onClick={() => { setFromSnowflake(true); setVerifiedStatus(null); }} style={chipStyle(showFromSnowflake)}>
               From Snowflake ({snowflakeDrafts.length})
             </button>
@@ -444,7 +451,7 @@ export function SavedQueriesHome({
           {search.trim()
             ? 'Nothing matches that search.'
             : showFromSnowflake
-              ? 'No draft from Snowflake has that check-up result.'
+              ? snowflakeDrafts.length ? 'No draft from Snowflake has that check-up result.' : 'No drafts from Snowflake.'
               : tab === 'certified'
               ? 'Nothing is certified yet. Open a draft, review what it returns and how it is worked out, then certify it.'
               : 'No drafts. Save an answer from Ask, import the SQL behind your reports, or start a new saved query.'}
@@ -456,6 +463,14 @@ export function SavedQueriesHome({
           ))}
         </div>
       )}
+
+      {showFromSnowflake ? (
+        <SentFromZlensList
+          rows={zlensSync}
+          onOpen={(path) => openRow({ key: `query:${path}`, kind: 'query', name: path, source: '', askedTimes: 0, state: 'Certified', path })}
+          t={t}
+        />
+      ) : null}
 
       {tab === 'drafts' ? (
         <div style={{ fontSize: 11.5, color: t.textMuted }}>Drafts aren&apos;t used to answer questions until you certify them.</div>

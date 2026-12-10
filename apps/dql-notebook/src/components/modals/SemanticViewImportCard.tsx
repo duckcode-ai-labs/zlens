@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { requestJson, requestLong } from '../../api/client';
 import { verifiedQueriesImportLine, type VerifiedQueriesSummary } from '../../snowflake-app/verified-queries';
+import { syncImportLine, type VerifiedQuerySync, type VerifiedQuerySyncSummary } from '../../snowflake-app/sync-status';
 import type { themes } from '../../themes/notebook-theme';
 
 /**
@@ -40,6 +41,8 @@ export interface SemanticViewsImportResponse {
   removedViews: string[];
   /** The views' verified queries, drafted, with their check-up (the server drafts them in the app). */
   verifiedQueries?: { summary: VerifiedQueriesSummary; removed?: string[] };
+  /** Whether the answers ZLens sent to these views are in them (the server reads the views' ZLENS_ entries). */
+  sync?: { rows: VerifiedQuerySync[]; summary: VerifiedQuerySyncSummary };
 }
 
 const viewKey = (view: Pick<SemanticViewListed, 'database' | 'schema' | 'name'>) => `${view.database}.${view.schema}.${view.name}`;
@@ -164,6 +167,12 @@ function ImportResult({ t, result }: { t: Theme; result: SemanticViewsImportResp
         <div data-testid="verified-queries-line" style={{ fontSize: 12, color: t.textPrimary, lineHeight: 1.5 }}>
           {verifiedQueriesImportLine(result.verifiedQueries.summary)}
           {result.verifiedQueries.summary.drafted ? <span style={{ color: t.textSecondary }}> Review them in Saved queries » Drafts » From Snowflake. They are drafts until you certify them.</span> : null}
+        </div>
+      ) : null}
+      {result.sync && syncImportLine(result.sync.summary) ? (
+        <div data-testid="verified-queries-sync-line" style={{ fontSize: 12, color: t.textPrimary, lineHeight: 1.5 }}>
+          {syncImportLine(result.sync.summary)}
+          <span style={{ color: t.textSecondary }}> Each certified answer&apos;s page says which view holds which version.</span>
         </div>
       ) : null}
       {result.verifiedQueries?.removed?.length ? (

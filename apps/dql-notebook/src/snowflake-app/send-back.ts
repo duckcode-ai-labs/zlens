@@ -1,4 +1,5 @@
 import { requestJson, requestLong } from '../api/client';
+import type { VerifiedQuerySync } from './sync-status';
 
 /**
  * SEND A CERTIFIED ANSWER BACK TO A SEMANTIC VIEW, ON THE PAGE: the ZLens app for Snowflake only.
@@ -25,6 +26,8 @@ export interface SendBackSend {
 export interface SendBackOverview {
   answer: { path: string; name?: string; certified: boolean; entryName?: string; question?: string };
   views: Array<{ view: string; deployment: SendBackDeployment | null; last: SendBackSend | null; canRemove: boolean }>;
+  /** Whether each view holds what was sent, as the last import read it (sync-status.ts). */
+  sync?: VerifiedQuerySync[];
 }
 
 export interface SendBackResultSample {
@@ -120,7 +123,7 @@ export function shownCell(value: unknown): string {
 export async function fetchSendBack(path: string): Promise<SendBackOverview | null> {
   try {
     const answer = await requestJson<SendBackOverview & { managed?: boolean }>(`/api/snowflake-app/verified-queries/send-back?path=${encodeURIComponent(path)}`);
-    return answer.managed === false ? null : { answer: answer.answer, views: answer.views ?? [] };
+    return answer.managed === false ? null : { answer: answer.answer, views: answer.views ?? [], sync: answer.sync ?? [] };
   } catch {
     return null;
   }

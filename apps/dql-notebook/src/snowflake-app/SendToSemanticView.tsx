@@ -16,6 +16,7 @@ import {
   type SendBackPrepared,
   type SendBackResultSample,
 } from './send-back';
+import { SyncStatusLines } from './SyncStatus';
 
 /**
  * "Send to a semantic view" on a certified saved query's page: the ZLens app for Snowflake only. For each semantic
@@ -132,16 +133,21 @@ export function SendToSemanticViewView({
   t: Theme;
 }) {
   const removable = overview.views.filter((view) => view.canRemove);
-  if (!overview.views.length || (!overview.answer.certified && !removable.length)) return null;
+  const sync = overview.sync ?? [];
+  if (!overview.views.length || (!overview.answer.certified && !removable.length && !sync.length)) return null;
   const views = overview.answer.certified ? overview.views : removable;
   const action: 'send' | 'remove' = overview.answer.certified ? 'send' : 'remove';
   return (
     <div data-testid="send-to-semantic-view">
       <div style={{ fontSize: 11, fontWeight: 700, letterSpacing: '0.05em', textTransform: 'uppercase', color: t.textMuted, marginBottom: 8, fontFamily: t.font }}>Send to a semantic view</div>
-      <div style={{ fontSize: 12, color: t.textMuted, marginBottom: 8, lineHeight: 1.5 }}>
-        {action === 'send' ? SEND_BACK_INTRO : SEND_BACK_REMOVE_INTRO}
-        {action === 'send' && overview.answer.entryName ? ` It is sent as ${overview.answer.entryName}${overview.answer.question ? `, with the question "${overview.answer.question}"` : ''}.` : ''}
-      </div>
+      {/* Whether each view holds what was sent, as the last import read it. */}
+      <SyncStatusLines rows={sync} t={t} />
+      {views.length ? (
+        <div style={{ fontSize: 12, color: t.textMuted, marginBottom: 8, lineHeight: 1.5 }}>
+          {action === 'send' ? SEND_BACK_INTRO : SEND_BACK_REMOVE_INTRO}
+          {action === 'send' && overview.answer.entryName ? ` It is sent as ${overview.answer.entryName}${overview.answer.question ? `, with the question "${overview.answer.question}"` : ''}.` : ''}
+        </div>
+      ) : null}
       <ul style={{ listStyle: 'none', margin: 0, padding: 0, display: 'flex', flexDirection: 'column', gap: 12 }}>
         {views.map((view) => (
           <li key={view.view} data-testid="send-back-view" style={{ fontSize: 12 }}>
