@@ -99,7 +99,7 @@ describe('Saved queries: From Snowflake, with the check-up as chips', () => {
   it('the filter, its chips and the page line are the app\'s only', () => {
     const home = readFileSync(fileURLToPath(new URL('../components/block-studio/SavedQueriesHome.tsx', import.meta.url)), 'utf-8');
     expect(home).toMatch(/const showFromSnowflake = snowflakeApp && fromSnowflake && tab === 'drafts';/);
-    expect(home).toMatch(/\{snowflakeApp && \(snowflakeDrafts\.length > 0 \|\| showFromSnowflake\) \? \(/);
+    expect(home).toMatch(/\{snowflakeApp && \(snowflakeDrafts\.length > 0 \|\| zlensSync\.length > 0 \|\| showFromSnowflake\) \? \(/);
     expect(home).toMatch(/if \(!snowflakeApp\) \{\n\s+setVerified\(\[\]\);/);
     const studio = readFileSync(fileURLToPath(new URL('../components/block-studio/BlockStudio.tsx', import.meta.url)), 'utf-8');
     expect(studio).toMatch(/\{snowflakeApp && blockPath \? <VerifiedQueryProvenance blockPath=\{blockPath\} t=\{t\} \/> : null\}/);
