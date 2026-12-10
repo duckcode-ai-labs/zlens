@@ -153,7 +153,9 @@ export async function importSemanticViews(input: {
       ...input.verifiedQueries,
       projectRoot: input.projectRoot,
       queries: result.verifiedQueries ?? [],
-      views: reports.map((report) => report.view).filter((view) => !skipped.has(view)),
+      // The views read: a view whose files were not written, or that could not be described, gave no verified
+      // queries, so the drafts of its verified queries stay as they were.
+      views: reports.filter((report) => !skipped.has(report.view) && !report.leftOut.some((item) => item.kind === 'view')).map((report) => report.view),
     })
     : undefined;
   const unreadableBaseTables: SemanticViewsImport['unreadableBaseTables'] = [];

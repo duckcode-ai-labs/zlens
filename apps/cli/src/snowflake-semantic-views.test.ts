@@ -284,6 +284,25 @@ describe('verified queries: drafted with a check-up in the app only', () => {
     expect(readFileSync(join(root, 'semantic-layer', 'imports', 'manifest.json'), 'utf-8')).not.toContain('verifiedQueries');
   });
 
+  it('a view that could not be described was not read: the drafts of its verified queries stay', async () => {
+    const root = project();
+    const verifiedQueries = { now: new Date('2026-12-10T12:00:00Z'), run: async () => ({ columns: ['STORE', 'SALES'], rows: [{ STORE: 'North', SALES: 120 }] }) };
+    const first = await importSemanticViews({ executeQuery: metadata(), projectRoot: root, views: [RETAIL], verifiedQueries });
+    expect(first.verifiedQueries!.queries.map((entry) => entry.path)).toEqual(['blocks/_drafts/sales_by_store.dql', 'blocks/_drafts/made_up_column.dql']);
+    // The next import cannot describe the view (a grant was taken away): it gives no verified queries, which does not
+    // mean the view has none.
+    const answer = metadata();
+    const undescribed: SnowflakeQueryExecutor = async (sql) => {
+      if (sql.startsWith('DESC SEMANTIC VIEW "SALES"."RETAIL"."RETAIL_SV"')) throw new Error('Insufficient privileges to operate on semantic view');
+      return answer(sql);
+    };
+    const second = await importSemanticViews({ executeQuery: undescribed, projectRoot: root, views: [RETAIL], verifiedQueries });
+    expect(second.views[0]!.leftOut[0]).toMatchObject({ kind: 'view' });
+    expect(second.verifiedQueries!.removed).toEqual([]);
+    expect(existsSync(join(root, 'blocks', '_drafts', 'sales_by_store.dql'))).toBe(true);
+    expect(existsSync(join(root, 'blocks', '_drafts', 'made_up_column.dql'))).toBe(true);
+  });
+
   it('the app route drafts them, answers their check-ups, and lists the drafts as from Snowflake; a laptop answers 404', async () => {
     const app = await start({
       snowflakeApp: true,
