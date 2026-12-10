@@ -52,10 +52,12 @@ LIMIT \${top_n}
 `;
 
 /** The recorded reading for each unlisted wording: the block, the period as a window, the row count as a limit. */
-const READINGS: Record<string, { reading: string; limit: number; start: string; end: string; expression: string }> = {
+const READINGS: Record<string, { reading: string; limit?: number; start: string; end: string; expression: string }> = {
   'Top 5 customers by number of orders in 1996': { reading: 'Top 5 customers by number of orders in 1996', limit: 5, start: '1996-01-01', end: '1997-01-01', expression: 'in 1996' },
   'Top 10 customers by number of orders from 1995 to 1996': { reading: 'Top 10 customers by number of orders from 1995 to 1996', limit: 10, start: '1995-01-01', end: '1997-01-01', expression: 'from 1995 to 1996' },
   'Which 5 customers placed the most orders in 1994?': { reading: 'The 5 customers who placed the most orders in 1994', limit: 5, start: '1994-01-01', end: '1995-01-01', expression: 'in 1994' },
+  // A reading that drops the count the question states: the question's 10 still runs.
+  'Which 10 customers placed the most orders in 1996?': { reading: 'The customers who placed the most orders in 1996', start: '1996-01-01', end: '1997-01-01', expression: 'in 1996' },
   'Which 5 customers placed the most orders in the first quarter of 1996?': { reading: 'The 5 customers who placed the most orders in Q1 1996', limit: 5, start: '1996-01-01', end: '1996-04-01', expression: 'first quarter of 1996' },
 };
 
@@ -102,7 +104,7 @@ function asker(projectRoot: string) {
       prompts.push(messages[0]?.content ?? '');
       return JSON.stringify({
         version: 1, kind: 'analytics', reading: read.reading, measures: [{ ref: REF }], groupBy: [], display: [], filters: [], unresolved: [],
-        provenance: { [REF]: 'q:customers by number of orders' }, expectedShape: 'ranking', limit: read.limit,
+        provenance: { [REF]: 'q:customers by number of orders' }, expectedShape: 'ranking', ...(read.limit !== undefined ? { limit: read.limit } : {}),
         time: { window: { start: read.start, end: read.end, expression: read.expression } },
       });
     },
@@ -130,7 +132,7 @@ function asker(projectRoot: string) {
 }
 
 describe('a certified saved query answers another year, range and top N through its inputs', () => {
-  it('one session: the listed 1997 question, then 1996, top 10 from 1995 to 1996 and an unlisted rewording for 1994, each Certified with its own values', async () => {
+  it('one session: the listed 1997 question, then 1996, top 10 from 1995 to 1996, an unlisted rewording for 1994 and "Which 10 …" read with no limit, each Certified with its own values', async () => {
     const { ask, prompts } = asker(project());
 
     const own = await ask('Top 5 customers by number of orders in 1997');
@@ -154,8 +156,13 @@ describe('a certified saved query answers another year, range and top N through 
     expect(reworded.ran.at(-1)?.params).toEqual([1994, 1994, 5]);
     expect(reworded.answer).toContain('The saved query ran with from_year = 1994, to_year = 1994 and top_n = 5 (from the question).');
 
+    const counted = await ask('Which 10 customers placed the most orders in 1996?');
+    expect(counted.trust).toBe('certified');
+    expect(counted.ran.at(-1)?.params).toEqual([1996, 1996, 10]);
+    expect(counted.answer).toContain('The saved query ran with from_year = 1996, to_year = 1996 and top_n = 10 (from the question).');
+
     // The reading was told the block's period is set by its inputs; the listed question needed no reading.
-    expect(prompts).toHaveLength(3);
+    expect(prompts).toHaveLength(4);
     expect(prompts[0]).toContain('period set by inputs: year of order_date from from_year to to_year; rows set by input top_n');
   }, 60_000);
 

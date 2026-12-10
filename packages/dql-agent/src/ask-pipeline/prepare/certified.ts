@@ -424,8 +424,10 @@ export function prepareCertified(intent: AnalyticalIntentV1, vocabulary: Vocabul
     const verdict = entails(block, intent, vocabulary);
     // The block is compiled and bound like every other surface runs it. The
     // raw-text path survives only for blocks without template parameters.
-    // The reading fixes the row count and, through the block's period inputs, the period.
-    const given = { ...verdict.inputWindow?.values, ...(intent.limit !== undefined && block.contract?.limitParameter ? { [block.contract.limitParameter]: intent.limit } : {}) };
+    // The reading fixes the row count and, through the block's period inputs, the period. A reading that
+    // dropped the count the question states ("Which 10 customers …") still runs with it.
+    const rows = intent.limit ?? statedValues(question ?? intent.reading).limit;
+    const given = { ...verdict.inputWindow?.values, ...(rows !== undefined && block.contract?.limitParameter ? { [block.contract.limitParameter]: rows } : {}) };
     const prepared = deps.prepareBlock?.(block.ref, { question: intent.reading, ...(Object.keys(given).length ? { parameters: given } : {}) });
     if (prepared && 'error' in prepared) {
       // A named block that cannot be prepared does not end the certified tier

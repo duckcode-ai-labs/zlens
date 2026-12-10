@@ -79,6 +79,12 @@ describe('prepareBlockInvocation', () => {
       expect(values('Top 10 customers by number of orders from 1997 to 1996')).toEqual({ from_year: 1996, to_year: 1997, top_n: 10, customer_tier: 'gold' });
     });
 
+    it('a bare count before the things ranked fills the row count; a count of months or a period never does', () => {
+      expect(values('Which 10 customers placed the most orders from 1995 to 1996')).toEqual({ from_year: 1995, to_year: 1996, top_n: 10, customer_tier: 'gold' });
+      expect(values('Which 3 months had the most orders in 1996')).toMatchObject({ top_n: 5 });
+      expect(values('Customers by number of orders over the last 3 months')).toMatchObject({ top_n: 5 });
+    });
+
     it('an input with "to" or "end" inside a word is not the end of a range', () => {
       const source = RANGE.replace(/customer_tier/g, 'vendor_total');
       expect(values('Customers by number of orders from 1995 to 1996', source)).toMatchObject({ vendor_total: 'gold' });

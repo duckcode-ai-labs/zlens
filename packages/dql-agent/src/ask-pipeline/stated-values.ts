@@ -21,12 +21,49 @@ export interface StatedValues {
   years: number[];
   /** ISO dates (YYYY-MM-DD). */
   dates: string[];
-  /** The row count of "top/bottom/first/last N" (not "last 3 months", which is a period). */
+  /**
+   * The row count: "top/bottom/first/last N" (not "last 3 months", which is a period), or else a bare count
+   * before the things ranked: "which 10 customers …", "show 20 customers by …", "the 3 nations with the most …".
+   */
   limit?: number;
+  /**
+   * A bare count that may be a row count or a period ("which 3 months had the most revenue"): never filled
+   * into an input, and a certified run that returns another number of rows is not certified.
+   */
+  possibleLimit?: number;
 }
 
 const PERIOD_UNIT = /^\s*(?:days?|weeks?|months?|quarters?|years?|seasons?|periods?|hours?|minutes?)\b/i;
 const LIMIT_PHRASE = /\b(top|bottom|first|last)\s+(\d+)\b/gi;
+/** "which 10 customers", "what 3 products", "show (me) 20 customers", "list 5", "give me the 3 largest", "name 3". */
+const COUNT_PHRASE = /\b(?:which|what|show(?:\s+me)?|list|give\s+me|name)\s+(?:the\s+)?(\d+)(?=\s+[a-z])/gi;
+/** "the 3 nations with the most …", "the 5 largest customers": a count before a superlative in the same clause. */
+const RANKED_COUNT = /\bthe\s+(\d+)(?=\s+[a-z][^.?!;]*\b(?:most|least|highest|lowest|largest|biggest|smallest|fewest|best|worst|greatest|top|bottom)\b)/gi;
+/** After a bare count, these make it a share, a rate or an amount, never a number of rows. */
+const NOT_A_COUNT_AFTER = /^\s*(?:percent|percentage|pct|per|times|hundred|thousand|million|billion)\b/i;
+
+/**
+ * The bare count a question states before the things it ranks. A four-digit year ("which 1996 orders") stays
+ * a year; a share or an amount ("which 10 percent") is no count; a count of periods ("which 3 months") may be
+ * either, so it is only a possible row count.
+ */
+function bareCount(text: string): Pick<StatedValues, 'limit' | 'possibleLimit'> {
+  const found = [...text.matchAll(COUNT_PHRASE), ...text.matchAll(RANKED_COUNT)].sort((left, right) => left.index! - right.index!);
+  for (const match of found) {
+    const digits = match[1]!;
+    const count = Number(digits);
+    if (count === 0 || /^(?:19|20)\d{2}$/.test(digits)) continue;
+    const after = text.slice(match.index! + match[0].length);
+    if (NOT_A_COUNT_AFTER.test(after)) continue;
+    return PERIOD_UNIT.test(after) ? { possibleLimit: count } : { limit: count };
+  }
+  return {};
+}
+
+/** The number of rows a question asks for outright ("top 10", "which 10 customers"), for filling a row-count input. */
+export function statedRowCount(text: string): number | undefined {
+  return statedValues(text).limit;
+}
 const DATE_TOKEN = /\b((?:19|20)\d{2}-\d{2}-\d{2})\b/g;
 const YEAR_TOKEN = /\b((?:19|20)\d{2})\b/g;
 /** A four-digit number after these words is an amount or an identifier, not a year ("more than 2000 orders", "#1997"). */
@@ -54,18 +91,20 @@ export function statedValues(text: string): StatedValues {
     if (NOT_A_YEAR_BEFORE.test(before) || NOT_A_YEAR_AFTER.test(after)) continue;
     years.push(Number(match[1]));
   }
-  return { years, dates, ...(limit !== undefined ? { limit } : {}) };
+  const counted = limit === undefined ? bareCount(text) : {};
+  return { years, dates, ...(limit !== undefined ? { limit } : {}), ...counted };
 }
 
 /**
  * The tokens a block's inputs can be filled from, as the question has them:
- * every "top/bottom/first/last N" and every four-digit year or ISO date, in
- * order. A wider net than `statedValues` on purpose: two texts with the same
- * key fill a block's inputs the same way, whatever the filling reads.
+ * every "top/bottom/first/last N", every bare count ("which 10", "the 3")
+ * and every four-digit year or ISO date, in order. A wider net than
+ * `statedValues` on purpose: two texts with the same key fill a block's
+ * inputs the same way, whatever the filling reads.
  */
 export function questionValuesKey(text: string | undefined): string {
   if (!text) return '';
-  return (text.match(/\b(?:top|bottom|first|last)\s+\d+\b|\b(?:19|20)\d{2}(?:-\d{2}-\d{2})?\b/gi) ?? [])
+  return (text.match(/\b(?:top|bottom|first|last)\s+\d+\b|\b(?:which|what|show(?:\s+me)?|list|give\s+me|name|the)\s+(?:the\s+)?\d+(?![\d-])|\b(?:19|20)\d{2}(?:-\d{2}-\d{2})?\b/gi) ?? [])
     .map((token) => token.toLowerCase().replace(/\s+/g, ' '))
     .join(',');
 }
@@ -179,6 +218,13 @@ export function unappliedStatedValues(question: string, run: CertifiedRunValues)
           ? `the question asks for ${stated.limit} rows, but the saved query returns ${run.contract.limit}`
           : `the question asks for ${stated.limit} rows, but the saved query has no input for its row count`);
     }
+  }
+  // A count that may be the number of rows ("which 3 months had the most …"): the rows the query returns are that many, or it is not the answer.
+  if (stated.limit === undefined && stated.possibleLimit !== undefined) {
+    const limitInput = inputs.find((input) => limitNames.has(input.name));
+    const literal = /\blimit\s+(\d+)\b/i.exec(run.sql ?? '')?.[1];
+    const rows = limitInput !== undefined ? Number(limitInput.value) : run.contract?.limit ?? (literal !== undefined ? Number(literal) : undefined);
+    if (rows !== undefined && rows !== stated.possibleLimit) reasons.push(`the question may ask for ${stated.possibleLimit} rows, but the saved query returns ${rows}`);
   }
 
   // 2. No range left half at its default.

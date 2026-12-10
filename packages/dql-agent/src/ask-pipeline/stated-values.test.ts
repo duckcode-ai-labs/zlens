@@ -22,6 +22,8 @@ GROUP BY c.customer_key, c.customer_name
 ORDER BY order_count DESC NULLS LAST, c.customer_key
 LIMIT \${top_n}`;
 const FIXED_SQL = "SELECT customer_key, COUNT(order_key) AS order_count FROM main.orders WHERE order_date >= '1997-01-01' AND order_date < '1998-01-01' GROUP BY customer_key ORDER BY order_count DESC LIMIT 5";
+const NATIONS_SQL = "SELECT nation_key, nation_name, SUM(revenue) AS order_revenue FROM main.order_revenue WHERE order_date >= '1997-01-01' AND order_date < '1998-01-01' GROUP BY nation_key, nation_name ORDER BY order_revenue DESC LIMIT 5";
+const NATIONS_5 = 'Which 5 nations had the most order revenue in 1997?';
 const DEFAULTS = { from_year: 1997, to_year: 1997, top_n: 5 };
 const Q1997 = 'Top 5 customers by number of orders in 1997';
 const Q1996 = 'Top 5 customers by number of orders in 1996';
@@ -96,6 +98,18 @@ describe('what a question states outright', () => {
     ['Revenue for customer id 1997 and order #2001', { years: [], dates: [] }],
     ['Revenue in the 5 nations, 1997.5 average, 1998% growth', { years: [], dates: [] }],
     ['Which adjusters handle the most open claims?', { years: [], dates: [] }],
+    // A bare count before the things ranked is a row count.
+    ['Which 10 customers placed the most orders in 1996?', { years: [1996], dates: [], limit: 10 }],
+    ['What were the 3 nations with the most order revenue?', { years: [], dates: [], limit: 3 }],
+    ['Show me 20 customers by revenue', { years: [], dates: [], limit: 20 }],
+    ['Give me the 3 largest customers by revenue', { years: [], dates: [], limit: 3 }],
+    // A count of periods may be either: never filled, and checked against the rows returned.
+    ['Which 3 months had the most revenue in 1997?', { years: [1997], dates: [], possibleLimit: 3 }],
+    // Ordinary numbers are not row counts.
+    ['Which 10 percent of customers spend the most?', { years: [], dates: [] }],
+    ['Which 2019 orders were the largest?', { years: [2019], dates: [] }],
+    ['Which customers placed more than 10 orders in 1996?', { years: [1996], dates: [] }],
+    ['Orders for the 5 nations in 1997', { years: [1997], dates: [] }],
   ])('%s', (question, expected) => {
     expect(statedValues(question)).toEqual(expected);
   });
@@ -131,6 +145,24 @@ describe('the values a certified run did not apply', () => {
     expect(unappliedStatedValues('Top 3 customers by number of orders in 1997', run({ from_year: 1997, to_year: 1997 }))).toEqual([
       'the question asks for 3 rows, but the saved query ran with top_n = 5',
     ]);
+  });
+
+  it('a bare count ("Which 10 customers …") is a row count the run must return', () => {
+    expect(unappliedStatedValues('Which 10 customers placed the most orders in 1996?', run({ from_year: 1996, to_year: 1996 }))).toEqual([
+      'the question asks for 10 rows, but the saved query ran with top_n = 5',
+    ]);
+    expect(unappliedStatedValues('Which 10 customers placed the most orders in 1996?', run({ from_year: 1996, to_year: 1996, top_n: 10 }))).toEqual([]);
+    // A count of periods is not filled, and the rows the query returns must be that many.
+    expect(unappliedStatedValues('Which 3 months had the most orders in 1997?', run({}, { from_year: 'default', to_year: 'default', top_n: 'default' }))).toEqual([
+      'the question may ask for 3 rows, but the saved query returns 5',
+    ]);
+    expect(unappliedStatedValues('Which 5 months had the most orders in 1997?', run({}, { from_year: 'default', to_year: 'default', top_n: 'default' }))).toEqual([]);
+  });
+
+  it('a literal LIMIT 5 with a literal 1997 answers "Which 5 nations … in 1997?", never "Which 10 nations …"', () => {
+    const fixed = { inputs: [], sql: NATIONS_SQL, contract: extractBlockContract({ name: 'nations', sql: NATIONS_SQL }) };
+    expect(unappliedStatedValues(NATIONS_5, fixed)).toEqual([]);
+    expect(unappliedStatedValues('Which 10 nations had the most order revenue in 1997?', fixed)).toEqual(['the question asks for 10 rows, but the saved query returns 5']);
   });
 
   it('a range left half at its default is another period', () => {
@@ -247,6 +279,36 @@ describe('a certified saved query answers each listed question with the values i
     expect(own.kind === 'answered' && own.candidate.trust).toBe('certified');
     const other = await ask(Q1996);
     expect(other.kind === 'answered' && other.candidate.trust).not.toBe('certified');
+  });
+
+  it('a listed "Which 10 customers …" runs with top_n = 10; a statement prepared for 5 rows is never reused for it', async () => {
+    const Q5 = 'Which 5 customers placed the most orders in 1996?';
+    const Q10 = 'Which 10 customers placed the most orders in 1996?';
+    let last: PreparedCandidate | undefined;
+    const careless: PreparationCache = { get: () => last, set: (_key, value) => { last = value; } };
+    const { ask, ran } = asker({ vocabulary: buildVocabularyIndex(project(RANGE_SQL, [Q5, Q10])), cache: careless });
+    const five = await ask(Q5);
+    expect(five.kind === 'answered' && five.candidate.trust).toBe('certified');
+    expect(ran.at(-1)?.params).toEqual([1996, 1996, 5]);
+    const ten = await ask(Q10);
+    expect(ten.kind === 'answered' && ten.candidate.trust).toBe('certified');
+    expect(ten.receipt.reuse).toBe('none');
+    expect(ran.at(-1)?.params).toEqual([1996, 1996, 10]);
+  });
+
+  it('a query fixed to 1997 and LIMIT 5 answers "Which 5 nations … in 1997?" Certified, and not "Which 10 nations …"', async () => {
+    const name = 'Top nations by order revenue in 1997';
+    const NATIONS_10 = 'Which 10 nations had the most order revenue in 1997?';
+    const vocabulary = buildVocabularyIndex({
+      blocks: [{ name, domain: 'sales', certified: true, sql: NATIONS_SQL, examples: [NATIONS_5, NATIONS_10], contract: extractBlockContract({ name, domain: 'sales', sql: NATIONS_SQL, declaredOutputs: ['nation_key', 'nation_name', 'order_revenue'] }) }],
+      relations: [{ schema: 'main', name: 'order_revenue', columns: [{ name: 'nation_key', dataType: 'INTEGER' }, { name: 'revenue', dataType: 'DOUBLE' }, { name: 'order_date', dataType: 'DATE' }] }],
+    });
+    const { ask } = asker({ vocabulary, prepareBlock: () => ({ sql: NATIONS_SQL, params: [], parameters: [] }) });
+    const five = await ask(NATIONS_5);
+    expect(five.kind === 'answered' && five.candidate.trust).toBe('certified');
+    const ten = await ask(NATIONS_10);
+    expect(ten.kind === 'answered' && ten.candidate.trust).not.toBe('certified');
+    expect(ten.receipt.tiers.find((attempt) => attempt.tier === 'certified')?.detail).toContain('the question asks for 10 rows, but the saved query returns 5');
   });
 
   it('a listed question that states no year or row count runs with the defaults, Certified as before', async () => {

@@ -333,10 +333,12 @@ const EXPECTED_TEST_FILES = 237;
 // prepared statement reused only for a question that states the same values (stated-values.test.ts +25).
 // 3393 with a certified query answering another year, range of years or dates and top N through the inputs that set its
 // period, only when they hold that period exactly (certified-period-inputs.test.ts +27).
-const EXPECTED_TESTS = 3393;
+// 3408 with a bare count before the things ranked ("Which 10 customers …") read as a row count the certified run must
+// return (stated-values.test.ts +13, certified-period-inputs.test.ts +2).
+const EXPECTED_TESTS = 3408;
 // The heavy lane's share of EXPECTED_TESTS (catalog.test.ts 77 + project-state.test.ts 4), pinned so
 // a lane run on its own (CI runs the two lanes as separate steps) is audited as exactly as both together.
-// The ordinary lane's share is the difference: 3312.
+// The ordinary lane's share is the difference: 3327.
 const EXPECTED_HEAVY_TESTS = 81;
 
 const LANES = ['all', 'ordinary', 'heavy'];

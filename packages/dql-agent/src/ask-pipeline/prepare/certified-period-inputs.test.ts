@@ -166,6 +166,15 @@ describe('a certified block answers another period or top N through its inputs',
     expect(prepared.candidates[0]!.sql).toMatch(/o\.order_date >= \$1 AND o\.order_date < \$2/);
   });
 
+  it('"Which 10 customers …" runs with top_n = 10, and "Which 5 … in 1994" with 5 and 1994, when the reading has no limit of its own', () => {
+    const ten = 'Which 10 customers placed the most orders in 1996?';
+    expect(certifiedFor(YEARS, reading({ reading: 'Customers with the most orders in 1996', ...inYears(1996, 1996) }), ten).prepared.candidates.map((candidate) => candidate.params)).toEqual([[1996, 1996, 10]]);
+    const five = 'Which 5 customers placed the most orders in 1994?';
+    const { prepared } = certifiedFor(YEARS, reading({ reading: 'Customers with the most orders in 1994', ...inYears(1994, 1994) }), five);
+    expect(prepared.candidates.map((candidate) => candidate.params)).toEqual([[1994, 1994, 5]]);
+    expect(prepared.candidates[0]!.inputs).toContainEqual({ name: 'top_n', value: 5, source: 'question' });
+  });
+
   it('a quarter onto date inputs runs that quarter', () => {
     const question = 'Top 5 customers by number of orders from 1996-04-01 to 1996-06-30';
     const { prepared } = certifiedFor(DAYS, reading({ reading: question, limit: 5, time: { window: { start: '1996-04-01', end: '1996-07-01' } } }), question);
@@ -227,6 +236,12 @@ describe('a certified block answers another period or top N through its inputs',
 
     it('a literal LIMIT 5 asked for the top 10', () => {
       const question = 'Top 10 customers by number of orders in 1996';
+      expect(refusedFor(FIVE, reading({ reading: question, limit: 10, ...inYears(1996, 1996) }), question)).toContain('the block returns 5 rows; the question asks for 10');
+    });
+
+    it('"Which 10 customers …" on a literal LIMIT 5, the reading with or without a limit', () => {
+      const question = 'Which 10 customers placed the most orders in 1996?';
+      expect(refusedFor(FIVE, reading({ reading: 'Customers with the most orders in 1996', ...inYears(1996, 1996) }), question)).toContain('the question asks for 10 rows, but the saved query returns 5');
       expect(refusedFor(FIVE, reading({ reading: question, limit: 10, ...inYears(1996, 1996) }), question)).toContain('the block returns 5 rows; the question asks for 10');
     });
 
