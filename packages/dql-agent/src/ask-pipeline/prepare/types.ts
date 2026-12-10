@@ -38,6 +38,8 @@ export interface PreparedCandidate {
   fixedWindow?: { column: string; start: string; end: string };
   /** The certified block's recorded `owner`; absent when the block names none. */
   sourceOwner?: string;
+  /** The certified block's inputs as this candidate bound them (`source` says where each value came from). */
+  inputs?: Array<{ name: string; value: unknown; source: string }>;
   engine?: string;
   /** Certified block outputs matched by meaning to the question's refs: the rows are described under those refs, not the block's own column names. */
   outputRefs?: Array<{ output: string; ref: string }>;
@@ -288,7 +290,7 @@ export interface PrepareInput {
   explorationOptIn?: boolean;
   /** Tiers whose candidate already failed an execution proof for this intent. */
   excludeTiers?: PrepareTier[];
-  /** The question as asked, for the drafting tier. */
+  /** The question as asked, for the drafting tier and for the values a certified answer must apply. */
   question?: string;
   /** Run the review-required SQL tier automatically when nothing governed prepares (the default); false keeps it opt-in. */
   explorationAuto?: boolean;

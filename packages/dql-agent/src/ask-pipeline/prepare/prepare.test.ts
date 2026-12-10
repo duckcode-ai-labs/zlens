@@ -337,7 +337,8 @@ describe('derived metrics across relations', () => {
 describe('a certified block runs through the prepared-block contract', () => {
   const keyed = intent({ measures: [{ ref: 'block:commerce.beverage_by_customer_id' }], expectedShape: 'ranking' });
   it('the compiled SQL and bound parameters are the candidate; applied predicates continue the numbering', () => {
-    const prepared = prepareCertified(keyed, vocabulary, { ...deps, prepareBlock: () => ({ sql: 'SELECT customer_id, SUM(product_price) AS beverage_revenue FROM dev.order_items WHERE year BETWEEN $1 AND $2 GROUP BY customer_id LIMIT $3', params: [2016, 2017, 10], parameters: [{ name: 'season_start', position: 1, value: 2016, source: 'default' }, { name: 'season_end', position: 2, value: 2017, source: 'default' }, { name: 'top_n', position: 3, value: 10, source: 'question' }] }) });
+    // The reading states the row count the question filled top_n with.
+    const prepared = prepareCertified({ ...keyed, reading: 'Top 10 customers by beverage revenue' }, vocabulary, { ...deps, prepareBlock: () => ({ sql: 'SELECT customer_id, SUM(product_price) AS beverage_revenue FROM dev.order_items WHERE year BETWEEN $1 AND $2 GROUP BY customer_id LIMIT $3', params: [2016, 2017, 10], parameters: [{ name: 'season_start', position: 1, value: 2016, source: 'default' }, { name: 'season_end', position: 2, value: 2017, source: 'default' }, { name: 'top_n', position: 3, value: 10, source: 'question' }] }) });
     expect(prepared.candidates).toHaveLength(1);
     expect(prepared.candidates[0]!.sql).toMatch(/BETWEEN \$1 AND \$2/);
     expect(prepared.candidates[0]!.params).toEqual([2016, 2017, 10]);

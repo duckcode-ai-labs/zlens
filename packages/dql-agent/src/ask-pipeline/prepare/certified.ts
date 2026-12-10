@@ -2,6 +2,7 @@ import { groupsByLabelsOnly, sameTable } from '@zlens/core';
 import { parseScopePredicates, type BlockContractMeasure, type BlockContractPredicate } from '../block-contract.js';
 import type { AnalyticalIntentV1 } from '../intent.js';
 import type { VocabularyEntry, VocabularyIndex } from '../vocabulary.js';
+import { unappliedStatedValues } from '../stated-values.js';
 import type { PrepareDeps, PreparedCandidate, PreparedRefusal } from './types.js';
 
 /**
@@ -329,7 +330,24 @@ export interface CertifiedPreparation {
   fallbacks: PreparedCandidate[];
 }
 
-export function prepareCertified(intent: AnalyticalIntentV1, vocabulary: VocabularyIndex, deps: PrepareDeps): CertifiedPreparation {
+/**
+ * The values the question states that this certified run would not apply
+ * (see `unappliedStatedValues`), read from the block as it was bound for this
+ * question. Shared by a fresh preparation and a reused one.
+ */
+export function certifiedRunUnapplied(question: string, intent: AnalyticalIntentV1, block: VocabularyEntry | undefined, run: { inputs?: PreparedCandidate['inputs']; applied?: unknown[]; sql?: string }): string[] {
+  return unappliedStatedValues(question, {
+    inputs: run.inputs ?? [],
+    ...(run.applied?.length ? { applied: run.applied } : {}),
+    ...(block?.sql || run.sql ? { sql: block?.sql || run.sql } : {}),
+    ...(block?.contract ? { contract: block.contract } : {}),
+    ...(intent.time?.window ? { window: intent.time.window } : {}),
+    ...(intent.limit !== undefined ? { limit: intent.limit } : {}),
+    ...(intent.reading && intent.reading.trim() !== question.trim() ? { filledFrom: intent.reading } : {}),
+  });
+}
+
+export function prepareCertified(intent: AnalyticalIntentV1, vocabulary: VocabularyIndex, deps: PrepareDeps, question?: string): CertifiedPreparation {
   const blocks = vocabulary.entries.filter((entry) => entry.kind === 'block' && entry.certified);
   if (blocks.length === 0) return { candidates: [], refusals: [{ tier: 'certified', code: 'no_certified_block', message: 'the project has no certified block', repairable: false }], fallbacks: [] };
   const candidates: PreparedCandidate[] = [];
@@ -388,6 +406,19 @@ export function prepareCertified(intent: AnalyticalIntentV1, vocabulary: Vocabul
         else if (predicate.op === 'is_false') applied.push(`block.${quoted} = FALSE`);
         else applied.push(`block.${quoted} ${({ neq: '<>', gt: '>', gte: '>=', lt: '<', lte: '<=' } as Record<string, string>)[predicate.op] ?? '='} ${bind(value)}`);
       }
+      // THE VALUES THE QUESTION STATES ARE THE VALUES IT RUNS WITH. A year, a
+      // date or a row count the question states that the block was not bound
+      // to (and is not already fixed to) makes these rows another question's:
+      // the block is not the answer, and the run says which value it missed.
+      const inputs = prepared ? [...new Map(prepared.parameters.map((parameter) => [parameter.name, { name: parameter.name, value: parameter.value, source: parameter.source }])).values()] : [];
+      const unapplied = certifiedRunUnapplied(question ?? intent.reading, intent, block, { inputs, applied: params.slice(prepared ? prepared.params.length : 0), sql: rawSource ?? prepared?.sql });
+      if (unapplied.length) {
+        const why = `${block.ref}: ${unapplied.join('; ')}`;
+        const others = named.includes(block.ref) && blocks.some((other) => !named.includes(other.ref));
+        refusals.push({ tier: 'certified', code: 'block_not_applicable', message: why, repairable: others, detail: { unapplied } });
+        notUsed.push(why);
+        continue;
+      }
       if (intent.time?.window && verdict.windowColumn) {
         const quoted = `"${verdict.windowColumn.replace(/"/g, '""')}"`;
         applied.push(`block.${quoted} >= ${bind(intent.time.window.start)}`, `block.${quoted} < ${bind(intent.time.window.end)}`);
@@ -395,6 +426,7 @@ export function prepareCertified(intent: AnalyticalIntentV1, vocabulary: Vocabul
       const sql = applied.length ? `SELECT * FROM (\n${source.trim().replace(/;\s*$/, '')}\n) AS block\nWHERE ${applied.join(' AND ')}` : source;
       const candidate: PreparedCandidate = {
         tier: 'certified', trust: 'certified', sql, ...(params.length ? { params } : {}), sourceRef: block.ref, ...(block.owner ? { sourceOwner: block.owner } : {}),
+        ...(inputs.length ? { inputs } : {}),
         ...(verdict.fixedWindow ? { fixedWindow: verdict.fixedWindow } : {}),
         // The DQL the answer ran is the certified block itself, as it is saved.
         ...(prepared && 'source' in prepared && prepared.source ? { artifact: { kind: 'certified_block', name: block.name, source: prepared.source, ...(prepared.sourcePath ? { sourcePath: prepared.sourcePath } : {}), persistence: 'saved', trustState: 'certified', compiledSql: sql } } : {}),
