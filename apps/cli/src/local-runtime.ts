@@ -97,6 +97,7 @@ import { LONG_REQUEST_PATH, answerLongRequest, handleLongRequestPoll, longReques
 import { ANALYSIS_CELL_FIELDS_PATH, ANALYSIS_CELL_RUN_PATH, describeAnalysisSource, runAnalysisCell, type AnalysisCellDeps } from './notebook-analysis-cells.js';
 import { chosenViews as chosenSemanticViews, importSemanticViews as importSnowflakeSemanticViews, listSemanticViews as listSnowflakeSemanticViews } from './snowflake-semantic-views.js';
 import { readVerifiedQueriesRecord, summarizeVerifiedQueries, VERIFIED_QUERY_LIMITS, verifiedQueryForBlock, type DraftVerifiedQueriesInput } from './snowflake-verified-queries.js';
+import { certifiedAnswerToSend, certifiedQuestionOf, parseSendBackViewKey, prepareSendBack, readAnswerFiles, readSemanticViewYamlSql, readSendBackRecord, rememberDeployment, sendBackBlockPath, sendBackOverview, sendBackViewKey, type SendBackDeployment } from './snowflake-verified-query-send.js';
 import { IdleSuspender, SnowflakeAppSettings, chooseDatabase, countsAsUse, idleSuspendFromEnv, snowflakeAppSettingsFromEnv, snowflakeAppSetupPage, stoppingEventFrame, tellPagesOnStopSignal, type SnowflakeAppQuery, type SnowflakeAppSettingsOptions, type ZLensStoppingNotice } from './snowflake-app-settings.js';
 import { SnowflakeAppBackups } from './snowflake-app-backups.js';
 import { HistoryService } from './history/history-service.js';
@@ -17184,6 +17185,140 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
       }
       const record = readVerifiedQueriesRecord(projectRoot);
       send(200, { managed: true, importedAt: record?.importedAt ?? null, queries: record?.queries ?? [], summary: summarizeVerifiedQueries(record?.queries ?? []) });
+      return;
+    }
+
+    // Send a certified answer back to a semantic view the app imported (the app for Snowflake only;
+    // snowflake-verified-query-send.ts). ZLens never changes the view: it reads the view's YAML and runs the
+    // before-send test (read-only, capped), then returns a script for the view's owner to run, or the entry for
+    // their Git repository. GET lists the views and this answer's sends; POST .../prepare prepares one.
+    if (path === '/api/snowflake-app/verified-queries/send-back' || path === '/api/snowflake-app/verified-queries/send-back/prepare') {
+      const send = (status: number, body: unknown) => {
+        res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(serializeJSON(body));
+      };
+      if (!snowflakeApp) {
+        send(404, { managed: false, error: 'Sending certified answers to a semantic view is part of the ZLens app for Snowflake.' });
+        return;
+      }
+      const importedViews = () => {
+        const manifest = loadSemanticImportManifest(projectRoot);
+        return manifest?.provider === 'snowflake' ? manifest.source.views ?? [] : [];
+      };
+      const answerBlock = (blockPath: string) => Object.values(safeBuildProjectManifest(projectRoot).blocks ?? {}).find((block) => block.filePath === blockPath);
+      if (req.method === 'GET' && path === '/api/snowflake-app/verified-queries/send-back') {
+        const blockPath = sendBackBlockPath(url.searchParams.get('path'));
+        if (!blockPath) {
+          send(400, { error: 'Name a saved query: ?path=blocks/....dql' });
+          return;
+        }
+        const block = answerBlock(blockPath);
+        const record = readSendBackRecord(projectRoot);
+        const name = block?.name ?? [...record.sends].reverse().find((sent) => sent.answer.path === blockPath)?.answer.name;
+        const question = block ? certifiedQuestionOf(block) : undefined;
+        send(200, { managed: true, ...sendBackOverview(projectRoot, { path: blockPath, ...(name ? { name } : {}), certified: block?.status === 'certified', ...(question ? { question } : {}), views: importedViews() }) });
+        return;
+      }
+      if (req.method === 'POST' && path === '/api/snowflake-app/verified-queries/send-back/prepare') {
+        await answerLongRequest(req, res as unknown as ServerResponse, async () => {
+          const body = await readJSON(req).catch(() => ({})) as { path?: unknown; view?: unknown; deployment?: unknown; action?: unknown };
+          const blockPath = sendBackBlockPath(body.path);
+          if (!blockPath) return { status: 400, body: { error: 'Name a saved query: path is blocks/....dql.' } };
+          const asked = typeof body.view === 'string' ? parseSendBackViewKey(body.view) : undefined;
+          const view = asked ? importedViews().find((candidate) => sendBackViewKey(candidate).toUpperCase() === sendBackViewKey(asked).toUpperCase()) : undefined;
+          if (!view) return { status: 400, body: { error: 'Choose one of the semantic views this app imported.' } };
+          const key = sendBackViewKey(view);
+          const who = snowflakeSignedInUser();
+          // How the view is kept (D13): asked once, then remembered for the view.
+          if (body.deployment === 'git' || body.deployment === 'snowflake') rememberDeployment(projectRoot, key, body.deployment, who);
+          const deployment: SendBackDeployment | undefined = readSendBackRecord(projectRoot).views[key]?.deployment;
+          if (!deployment) return { status: 200, body: { managed: true, status: 'needs_deployment', view: key } };
+
+          const block = answerBlock(blockPath);
+          const files = readAnswerFiles(projectRoot, blockPath);
+          let change: Parameters<typeof prepareSendBack>[0]['change'];
+          if (body.action === 'remove') {
+            if (block?.status === 'certified') return { status: 200, body: { managed: true, status: 'refused', view: key, reason: 'It is still certified. Send it again instead of removing it.' } };
+            const name = block?.name ?? [...readSendBackRecord(projectRoot).sends].reverse().find((sent) => sent.answer.path === blockPath)?.answer.name ?? blockPath;
+            change = { kind: 'remove', answer: { path: blockPath, name } };
+          } else {
+            if (!block || !files) return { status: 404, body: { error: 'That saved query is not in the project.' } };
+            let compiled: { sql: string } | { reason: string };
+            try {
+              const validation = validateBlockStudioSource(files.source, semanticLayer);
+              const sql = validation.executableSql?.trim().replace(/;\s*$/, '');
+              const problem = validation.diagnostics.find((diagnostic) => diagnostic.severity === 'error');
+              compiled = validation.parameters?.length ? { reason: 'it takes parameters, and a verified query cannot' }
+                : !sql || problem ? { reason: problem ? `it does not compile: ${problem.message.replace(/\.$/, '')}` : 'it has no SQL to run' }
+                  : { sql };
+            } catch (error) {
+              compiled = { reason: `it does not compile: ${(error instanceof Error ? error.message : String(error)).split('\n')[0]}` };
+            }
+            // The certified version, as the saved query's History shows it (V15).
+            let certifiedVersion: number | undefined;
+            if (snowflakeHistory) {
+              await snowflakeHistory.idle();
+              try {
+                certifiedVersion = snowflakeHistory.item(blockPath).versions.find((row) => row.state === 'certified')?.version;
+              } catch {
+                certifiedVersion = undefined;
+              }
+            }
+            const question = certifiedQuestionOf(block);
+            const eligible = certifiedAnswerToSend({
+              path: blockPath,
+              name: block.name,
+              ...(block.status ? { status: block.status } : {}),
+              ...(question ? { question } : {}),
+              source: files.source,
+              companion: files.companion,
+              compiled,
+              ...(certifiedVersion ? { certifiedVersion } : {}),
+            });
+            if ('refused' in eligible) return { status: 200, body: { managed: true, status: 'refused', view: key, reason: eligible.refused } };
+            change = { kind: 'send', answer: eligible.answer };
+          }
+
+          const connection = requireActiveConnection();
+          const signal = longRequestSignal();
+          const prepared = await prepareSendBack({
+            projectRoot,
+            view,
+            deployment,
+            change,
+            defaults: {
+              ...(typeof connection.database === 'string' && connection.database ? { database: connection.database.toUpperCase() } : {}),
+              ...(typeof connection.schema === 'string' && connection.schema ? { schema: connection.schema.toUpperCase() } : {}),
+            },
+            ...(who ? { preparedBy: who } : {}),
+            // The only read of the view: its YAML, with the statement the import uses.
+            readYaml: async () => {
+              const rows = (await executor.executeQuery(readSemanticViewYamlSql(view), [], {}, connection)).rows as Array<Record<string, unknown>>;
+              const row = rows[0] ?? {};
+              const value = row.VIEW_YAML ?? row.view_yaml ?? Object.values(row)[0];
+              if (typeof value !== 'string') throw new Error('Snowflake returned no YAML for the view');
+              return value;
+            },
+            // The before-send test's runs: read-only (the app's guard) and capped as the verified-query check-up is.
+            run: async (sql) => {
+              const refused = readOnlySqlValidationError(sql, 'A verified query', connection.driver);
+              if (refused) throw new Error(refused);
+              const result = await executor.executePositional(sql, [], connection, {
+                maxRows: VERIFIED_QUERY_LIMITS.maxRows,
+                maxBytes: 16 * 1024 * 1024,
+                batchSize: VERIFIED_QUERY_LIMITS.maxRows,
+                deadlineMs: VERIFIED_QUERY_LIMITS.deadlineMs,
+                purpose: 'data',
+                ...(signal ? { signal } : {}),
+              });
+              return { columns: result.columns.map((column) => column.name), rows: result.rows as Array<Record<string, unknown>>, ...(result.truncated ? { truncated: true } : {}) };
+            },
+          });
+          return { status: 200, body: { managed: true, ...prepared } };
+        }, { serialize: serializeJSON });
+        return;
+      }
+      send(405, { error: 'Use GET to list the views, and POST .../prepare to prepare a send.' });
       return;
     }
 

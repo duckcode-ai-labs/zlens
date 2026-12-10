@@ -129,6 +129,8 @@ function actionFor(method: string, path: string): DqlAction {
     || /^\/api\/apps\/[^/]+\/dashboards\/[^/]+\/approve-semantic$/.test(path)
     // Approving a metric draft makes it answer, labelled From Metrics.
     || path === '/api/semantic-layer/metric-drafts/approve'
+    // Sending a certified answer to a Snowflake semantic view says, in the view, who verified it: an approver's.
+    || path === '/api/snowflake-app/verified-queries/send-back/prepare'
   )) return 'dataset.certify';
   if (!read && /^\/api\/agent\/hints\/[^/]+(\/(review|lifecycle))?$/.test(path)) return 'hint.review';
   // Ask observability (the list of recent questions and a trace's detail) is the steward's screen: people who

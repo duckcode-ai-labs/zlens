@@ -214,7 +214,7 @@ const WRITE_WORDS = /\b(INSERT|UPDATE|DELETE|MERGE|CREATE|ALTER|DROP|GRANT|REVOK
 const escapeRegExp = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 /** The CTE that stands for a logical table: `__sales` for SALES, as Cortex Analyst writes it; quoted otherwise. */
-function cteName(table: string): string {
+export function cteName(table: string): string {
   return SIMPLE_UPPER.test(table) ? `__${table.toLowerCase()}` : `"__${table.replace(/"/g, '""')}"`;
 }
 

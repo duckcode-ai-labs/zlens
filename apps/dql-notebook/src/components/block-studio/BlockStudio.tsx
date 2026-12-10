@@ -81,6 +81,7 @@ import { CertificationReportLines, certificationReportView, DiffersSinceCertifie
 import { EngineBlockNote } from '../engine/EngineChangeNotice';
 import { isSnowflakeApp, useSnowflakeApp } from '../../snowflake-app/snowflake-app-mode';
 import { VerifiedQueryProvenance } from '../../snowflake-app/VerifiedQueryProvenance';
+import { SendToSemanticView } from '../../snowflake-app/SendToSemanticView';
 import { importableUpload, importUploadAccept, uploadAsBase64, usePowerBiWholeReport } from './powerbi-whole-report-mode';
 import { builderQueryWords, editedSavedQueryTags, importAddSqlStep, importContextHint, importDraftWords, importEmptyMessage, importHelpLine, importSourceModes, noDomainLabel, savedQueryDomainWords, savedQueryFolderWords, savedQueryTagsShown, sourceEditorWords, sqlConvertHint, sqlPlaceholder } from '../../snowflake-app/snowflake-app-words';
 import { SQLCellEditor } from '../cells/SQLCellEditor';
@@ -3491,6 +3492,9 @@ export function BlockDetailView({
             ) : null}
           </div>
         </div>
+
+        {/* The app only: send a certified answer to a semantic view the app imported (or remove one withdrawn). */}
+        {snowflakeApp && blockPath && !proposed ? <SendToSemanticView blockPath={blockPath} t={t} /> : null}
       </div>
     </div>
   );

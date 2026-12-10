@@ -386,9 +386,13 @@ function shownValue(value: unknown): string {
  * Their answer next to the certified one: the same values (rows in any order, columns by position, numbers to 12
  * significant digits) or how they differ. A difference only in rounding still differs; the detail says so.
  */
-export function compareWithCertified(theirs: VerifiedQueryResult, certified: VerifiedQueryResult): { same: boolean; detail: string } {
+export function compareWithCertified(
+  theirs: VerifiedQueryResult,
+  certified: VerifiedQueryResult,
+  labels: { theirs: string; certified: string } = { theirs: 'Their answer', certified: 'the certified saved query' },
+): { same: boolean; detail: string } {
   if (theirs.columns.length !== certified.columns.length) {
-    return { same: false, detail: `Their answer has ${theirs.columns.length} column${theirs.columns.length === 1 ? '' : 's'}; the certified saved query returns ${certified.columns.length}.` };
+    return { same: false, detail: `${labels.theirs} has ${theirs.columns.length} column${theirs.columns.length === 1 ? '' : 's'}; ${labels.certified} returns ${certified.columns.length}.` };
   }
   const left = rowKeys(theirs);
   const right = rowKeys(certified);
@@ -397,10 +401,10 @@ export function compareWithCertified(theirs: VerifiedQueryResult, certified: Ver
   }
   let detail: string;
   if (theirs.rows.length === 1 && certified.rows.length === 1 && theirs.columns.length === 1) {
-    detail = `Their answer is ${shownValue(theirs.rows[0]![theirs.columns[0]!])}; the certified saved query gives ${shownValue(certified.rows[0]![certified.columns[0]!])}.`;
+    detail = `${labels.theirs} is ${shownValue(theirs.rows[0]![theirs.columns[0]!])}; ${labels.certified} gives ${shownValue(certified.rows[0]![certified.columns[0]!])}.`;
   } else {
     const differing = Math.max(unmatched(left, right), unmatched(right, left));
-    detail = `Their answer has ${left.length} row${left.length === 1 ? '' : 's'} and the certified saved query ${right.length}; ${differing} ${differing === 1 ? 'row differs' : 'rows differ'}.`;
+    detail = `${labels.theirs} has ${left.length} row${left.length === 1 ? '' : 's'} and ${labels.certified} ${right.length}; ${differing} ${differing === 1 ? 'row differs' : 'rows differ'}.`;
   }
   const roundedLeft = rowKeys(theirs, 'cents');
   const roundedRight = rowKeys(certified, 'cents');

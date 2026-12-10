@@ -54,6 +54,8 @@ export type { SemanticLayerProviderConfig, SemanticLayerResult, RepoResolveResul
 export { DbtProvider, CubejsProvider, SnowflakeSemanticProvider, SNOWFLAKE_SEMI_ADDITIVE_METRIC_TYPE, snowflakeMetricFacts } from './providers/index.js';
 export type { SnowflakeQueryExecutor, SnowflakeQueryResult, SnowflakeSemanticViewRef, SnowflakeSemanticProviderOptions, SnowflakeViewReport, SnowflakeLeftOut, SnowflakeMetricFacts, SnowflakeNonAdditiveDimension } from './providers/index.js';
 export type { SnowflakeVerifiedQuery } from './providers/index.js';
+export { mapCertifiedSqlToView, semanticViewYamlModel, wrapVerifiedQuerySql } from './providers/index.js';
+export type { MapCertifiedSqlResult, SemanticViewYamlModel } from './providers/index.js';
 export type { ImportPreview, ImportValidationResult } from './providers/provider.js';
 export { getDialect, listDialectDrivers, describeDialectForPrompt, sqlFlavor, sqlFlavorForModel, ATHENA_DUCKDB_FLAVOR, sortsNullsFirstDescending, orderDirectionSql, withNullsLastWhenDescending } from './sql-dialect.js';
 export type { SQLDialect } from './sql-dialect.js';

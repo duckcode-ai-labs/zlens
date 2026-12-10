@@ -1,0 +1,240 @@
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import type { Server } from 'node:http';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import type { QueryExecutor, QueryResult } from '@zlens/connectors';
+import { certifiedSourceSha256 } from '@zlens/core';
+import { startLocalServer } from './local-runtime.js';
+import type { SnowflakeAppQuery } from './snowflake-app-settings.js';
+
+/**
+ * The send-back routes: the ZLens app for Snowflake only. A laptop install answers 404 and sends nothing to the
+ * warehouse. In the app, a certified saved query is prepared for a semantic view the app imported: the view's YAML is
+ * read, the answer is written in the view's names and tested, and a script (or a Git snippet) comes back. The view
+ * itself is never changed: the only statements sent are the YAML read and the two read-only test runs. Made-up names;
+ * no live account.
+ */
+const VIEW_YAML = `name: RETAIL_SV
+description: 'Store sales'
+tables:
+- name: STORE_SALES
+  base_table:
+    database: SALES
+    schema: RETAIL
+    table: STORE_SALES
+  primary_key:
+    columns:
+    - SALE_ID
+  dimensions:
+  - name: STORE
+    expr: STORE_NAME
+    data_type: VARCHAR(16777216)
+    access_modifier: public_access
+  facts:
+  - name: SALE_AMOUNT
+    expr: AMOUNT
+    data_type: NUMBER(12,2)
+    access_modifier: public_access
+tags:
+- name:
+    database: SALES
+    schema: RETAIL
+    tag: OWNER_TEAM
+  value: retail
+verified_queries:
+- name: THEIR_SALES
+  sql: SELECT SUM(sale_amount) AS sales FROM __store_sales
+  question: What were sales?
+  verified_at: 1765000000
+  use_as_onboarding_question: false
+`;
+
+const BLOCK = 'block "sales_by_store" {\n    domain = "retail"\n    type = "custom"\n    status = "certified"\n    owner = "jsmith"\n    description = "Sales by store"\n    examples = [{ question = "What were sales by store?" }]\n    query = """\nSELECT STORE_NAME, SUM(AMOUNT) AS total FROM SALES.RETAIL.STORE_SALES GROUP BY STORE_NAME\n"""\n}\n';
+const COMPANION = `name: sales_by_store
+block: sales_by_store
+reviewStatus: certified
+certification:
+  certifiedBy: jsmith
+  certifiedByName: Jo Smith
+  certifiedAt: '2026-12-09T08:00:00.000Z'
+  via: block-studio
+  rules: oss
+  sourceSha256: ${certifiedSourceSha256(BLOCK)}
+`;
+const IMPORT_MANIFEST = JSON.stringify({
+  version: 1,
+  mode: 'imported',
+  provider: 'snowflake',
+  importedAt: '2026-12-09T07:00:00.000Z',
+  source: { views: [{ database: 'SALES', schema: 'RETAIL', name: 'RETAIL_SV' }] },
+  warnings: [],
+  generatedFiles: [],
+  objects: [],
+});
+
+const roots: string[] = [];
+const servers: Server[] = [];
+afterEach(async () => {
+  await Promise.all(servers.splice(0).map((server) => new Promise<void>((done) => { server.closeAllConnections?.(); server.close(() => done()); })));
+  for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
+});
+
+const column = (name: string, type: 'string' | 'number') => ({ name, type, driverType: type === 'string' ? 'TEXT' : 'NUMBER' });
+
+/** The warehouse the app reads: the view's YAML, and the two runs of the before-send test. Anything else is noted. */
+function appWarehouse(options: { viewTotals?: number[] } = {}) {
+  const statements: string[] = [];
+  const run = async (sql: string): Promise<QueryResult> => {
+    if (sql.includes('CURRENT_ACCOUNT()')) return { columns: [], rows: [{ DQL_ACCOUNT: 'ORG-TEST', DQL_DATABASE: 'SALES', DQL_ROLE: 'APP', DQL_WAREHOUSE: 'WH' }], rowCount: 1, executionTimeMs: 1 };
+    if (sql.startsWith('SELECT SYSTEM$READ_YAML_FROM_SEMANTIC_VIEW(')) {
+      statements.push(sql);
+      return { columns: [column('VIEW_YAML', 'string')], rows: [{ VIEW_YAML }], rowCount: 1, executionTimeMs: 1 };
+    }
+    if (sql.startsWith('WITH __store_sales AS (')) {
+      statements.push(sql);
+      const [north, south] = options.viewTotals ?? [120, 80];
+      return { columns: [column('STORE_NAME', 'string'), column('TOTAL', 'number')], rows: [{ STORE_NAME: 'North', TOTAL: north }, { STORE_NAME: 'South', TOTAL: south }], rowCount: 2, executionTimeMs: 1 };
+    }
+    if (sql.includes('FROM SALES.RETAIL.STORE_SALES GROUP BY STORE_NAME')) {
+      statements.push(sql);
+      return { columns: [column('STORE_NAME', 'string'), column('TOTAL', 'number')], rows: [{ STORE_NAME: 'South', TOTAL: 80 }, { STORE_NAME: 'North', TOTAL: 120 }], rowCount: 2, executionTimeMs: 1 };
+    }
+    if (/SEMANTIC|CREATE|ALTER|EXECUTE IMMEDIATE|CALL /i.test(sql)) statements.push(sql);
+    return { columns: [], rows: [], rowCount: 0, executionTimeMs: 1 };
+  };
+  const executor = {
+    executePositional: (sql: string) => run(sql),
+    executeQuery: (sql: string) => run(sql),
+    disconnect: async () => undefined,
+  } as unknown as QueryExecutor;
+  return { executor, statements };
+}
+
+const appSettings: SnowflakeAppQuery = (async (sql: string) => {
+  if (sql.includes('GET_CONFIGURATION_VALUE')) return [{ V: 'jsmith' }];
+  if (sql.startsWith('SHOW TERSE DATABASES')) return [{ name: 'ZLENS_APP', kind: 'STANDARD' }, { name: 'SALES', kind: 'STANDARD' }];
+  if (sql.startsWith('SHOW TERSE SCHEMAS IN DATABASE')) return [{ name: 'RETAIL' }];
+  if (sql.startsWith('SHOW TERSE OBJECTS IN SCHEMA')) return [{ name: 'STORE_SALES' }];
+  return [];
+}) as SnowflakeAppQuery;
+
+async function start(options: { snowflakeApp: boolean; viewTotals?: number[] }) {
+  const root = mkdtempSync(join(tmpdir(), 'zlens-send-back-routes-'));
+  roots.push(root);
+  const files: Record<string, string> = {
+    'blocks/sales_by_store.dql': BLOCK,
+    'semantic-layer/blocks/sales_by_store.yaml': COMPANION,
+    'semantic-layer/imports/manifest.json': IMPORT_MANIFEST,
+  };
+  for (const [path, content] of Object.entries(files)) {
+    mkdirSync(join(root, path, '..'), { recursive: true });
+    writeFileSync(join(root, path), content);
+  }
+  writeFileSync(join(root, 'dql.config.json'), JSON.stringify(options.snowflakeApp
+    ? { project: 'sf', connections: { default: { driver: 'snowflake', account: 'test-account', username: 'app', database: 'SALES' } } }
+    : { project: 'laptop', connections: { default: { driver: 'duckdb', filepath: ':memory:' } } }));
+  const warehouse = appWarehouse({ ...(options.viewTotals ? { viewTotals: options.viewTotals } : {}) });
+  const port = await startLocalServer({
+    rootDir: root, projectRoot: root, executor: warehouse.executor, preferredPort: 0, host: '127.0.0.1',
+    ...(options.snowflakeApp
+      ? { snowflakeIngress: {}, snowflakeAppSettings: { userConfiguration: 'ZLENS_USER', appName: 'ZLENS_APP', ttlMs: 0 }, snowflakeAppQuery: appSettings }
+      : {}),
+    captureServer: (created) => { servers.push(created); },
+  });
+  const call = (path: string, init: RequestInit = {}) => fetch(`http://127.0.0.1:${port}${path}`, { ...init, headers: { 'Sf-Context-Current-User': 'JSMITH', 'Content-Type': 'application/json', ...(init.headers ?? {}) } });
+  const prepare = async (body: Record<string, unknown>) => {
+    const response = await call('/api/snowflake-app/verified-queries/send-back/prepare', { method: 'POST', body: JSON.stringify({ path: 'blocks/sales_by_store.dql', view: 'SALES.RETAIL.RETAIL_SV', ...body }) });
+    return { status: response.status, body: await response.json() as Record<string, unknown> };
+  };
+  return { root, call, prepare, warehouse };
+}
+
+describe('sending a certified answer back to a semantic view: the routes', () => {
+  it('a laptop install answers 404, writes nothing and sends nothing to the warehouse (standard OSS unchanged)', async () => {
+    const laptop = await start({ snowflakeApp: false });
+    const listed = await laptop.call('/api/snowflake-app/verified-queries/send-back?path=blocks/sales_by_store.dql');
+    expect(listed.status).toBe(404);
+    expect(await listed.json()).toMatchObject({ managed: false });
+    const prepared = await laptop.prepare({ deployment: 'snowflake' });
+    expect(prepared.status).toBe(404);
+    expect(prepared.body).toMatchObject({ managed: false });
+    expect(laptop.warehouse.statements).toEqual([]);
+    expect(existsSync(join(laptop.root, '.dql', 'local', 'snowflake-send-back.json'))).toBe(false);
+  });
+
+  it('asks once how the view is kept, then prepares the script: the YAML read and two read-only runs, nothing else', async () => {
+    const app = await start({ snowflakeApp: true });
+    const overview = await (await app.call('/api/snowflake-app/verified-queries/send-back?path=blocks/sales_by_store.dql')).json() as Record<string, unknown>;
+    expect(overview).toMatchObject({
+      managed: true,
+      answer: { path: 'blocks/sales_by_store.dql', name: 'sales_by_store', entryName: 'ZLENS_SALES_BY_STORE', certified: true, question: 'What were sales by store?' },
+      views: [{ view: 'SALES.RETAIL.RETAIL_SV', deployment: null, last: null, canRemove: false }],
+    });
+
+    expect(await app.prepare({})).toEqual({ status: 200, body: { managed: true, status: 'needs_deployment', view: 'SALES.RETAIL.RETAIL_SV' } });
+    expect(app.warehouse.statements).toEqual([]);
+
+    const prepared = await app.prepare({ deployment: 'snowflake' });
+    expect(prepared.status).toBe(200);
+    expect(prepared.body).toMatchObject({
+      managed: true,
+      status: 'ready',
+      view: 'SALES.RETAIL.RETAIL_SV',
+      deployment: 'snowflake',
+      action: 'add',
+      entryName: 'ZLENS_SALES_BY_STORE',
+      entry: {
+        name: 'ZLENS_SALES_BY_STORE',
+        question: 'What were sales by store?',
+        sql: 'SELECT store AS STORE_NAME, SUM(sale_amount) AS total FROM __store_sales GROUP BY store',
+        verified_at: 1796803200,
+        verified_by: 'Jo Smith via ZLens, Certified v1',
+      },
+      test: { same: true, detail: 'Both return the same 2 rows.' },
+    });
+    const script = prepared.body.script as string;
+    expect(script).toContain('EXECUTE IMMEDIATE $$');
+    expect(script).toContain('SELECT SHA2(SYSTEM$READ_YAML_FROM_SEMANTIC_VIEW(\'"SALES"."RETAIL"."RETAIL_SV"\'), 256) INTO :read_hash;');
+    expect(script).toContain("CALL SYSTEM$CREATE_SEMANTIC_VIEW_FROM_YAML('SALES.RETAIL', 'name: RETAIL_SV");
+    expect(script).not.toContain('OWNER_TEAM');
+    // The view is never changed by ZLens: the statements are the YAML read and the two test runs.
+    expect(app.warehouse.statements).toEqual([
+      'SELECT SYSTEM$READ_YAML_FROM_SEMANTIC_VIEW(\'"SALES"."RETAIL"."RETAIL_SV"\') AS VIEW_YAML',
+      expect.stringMatching(/^WITH __store_sales AS \(\n {2}SELECT\n {4}AMOUNT AS sale_amount,\n {4}STORE_NAME AS store,\n {4}SALE_ID\n {2}FROM SALES\.RETAIL\.STORE_SALES\n\)\nSELECT store AS STORE_NAME/),
+      expect.stringMatching(/^SELECT STORE_NAME, SUM\(AMOUNT\) AS total FROM SALES\.RETAIL\.STORE_SALES GROUP BY STORE_NAME/),
+    ]);
+    expect(app.warehouse.statements).toHaveLength(3);
+    expect(app.warehouse.statements.some((sql) => /CREATE|ALTER|CALL |EXECUTE IMMEDIATE/i.test(sql))).toBe(false);
+
+    // The choice is remembered for the view; the send is recorded in the app's own state.
+    const record = JSON.parse(readFileSync(join(app.root, '.dql', 'local', 'snowflake-send-back.json'), 'utf-8')) as { views: Record<string, unknown>; sends: Array<Record<string, unknown>> };
+    expect(record.views['SALES.RETAIL.RETAIL_SV']).toMatchObject({ deployment: 'snowflake', chosenBy: 'JSMITH' });
+    expect(record.sends).toMatchObject([{ view: 'SALES.RETAIL.RETAIL_SV', entry: 'ZLENS_SALES_BY_STORE', action: 'add', mode: 'script', answer: { path: 'blocks/sales_by_store.dql', version: 1 }, preparedBy: 'JSMITH' }]);
+    const again = await (await app.call('/api/snowflake-app/verified-queries/send-back?path=blocks/sales_by_store.dql')).json() as { views: Array<Record<string, unknown>> };
+    expect(again.views[0]).toMatchObject({ deployment: 'snowflake', last: { action: 'add', mode: 'script' } });
+    // The model files are untouched: the choice is not written there.
+    expect(readFileSync(join(app.root, 'semantic-layer', 'imports', 'manifest.json'), 'utf-8')).toBe(IMPORT_MANIFEST);
+  }, 30_000);
+
+  it('refuses when the answer in the view\'s names returns something else, and shows both', async () => {
+    const app = await start({ snowflakeApp: true, viewTotals: [125, 80] });
+    const prepared = await app.prepare({ deployment: 'git' });
+    expect(prepared.body).toMatchObject({
+      status: 'refused',
+      reason: 'The test before sending did not pass: in the view\'s names it does not return what the certified answer returns.',
+      test: { same: false, view: { rows: [{ STORE_NAME: 'North', TOTAL: 125 }, { STORE_NAME: 'South', TOTAL: 80 }] }, certified: { rowCount: 2 } },
+    });
+    expect(prepared.body.script).toBeUndefined();
+  }, 30_000);
+
+  it('a view kept in Git gets the entry and the DDL clause; a view the app did not import is refused', async () => {
+    const app = await start({ snowflakeApp: true });
+    const prepared = await app.prepare({ deployment: 'git' });
+    expect(prepared.body).toMatchObject({ status: 'ready', deployment: 'git', git: { fileName: 'zlens_sales_by_store.yaml' } });
+    expect((prepared.body.git as { ddl: string }).ddl).toContain("QUESTION 'What were sales by store?'");
+    expect(prepared.body.script).toBeUndefined();
+    const other = await app.prepare({ view: 'SALES.PUBLIC.OTHER_SV', deployment: 'git' });
+    expect(other).toEqual({ status: 400, body: { error: 'Choose one of the semantic views this app imported.' } });
+  }, 30_000);
+});
