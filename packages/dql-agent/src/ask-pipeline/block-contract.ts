@@ -66,11 +66,31 @@ export interface BlockContractV1 {
    * that NAMES the block be compared with the period it is fixed to.
    */
   periods?: Array<{ column: string; start: string; end: string }>;
+  /**
+   * Periods the WHERE clause bounds on a date column by the block's own
+   * inputs, so a question may set them. Read in exactly three shapes:
+   * `YEAR(d) = ${a}` and `YEAR(d) BETWEEN ${a} AND ${b}` (`unit: 'year'`:
+   * the inputs hold calendar years, both ends included, `start` = `end` for
+   * one year) and `d >= ${a} AND d < ${b}` (`unit: 'day'`: the inputs hold
+   * dates, the start included and the end excluded). `where` is the WHERE
+   * text each was read from, which also stays in `scopeUnparsed`.
+   */
+  periodInputs?: BlockContractPeriodInput[];
   grain?: string;
   entities: string[];
   relations: string[];
   /** True when the SQL was simple enough to read structurally; false means only declared fields are trustworthy. */
   structural: boolean;
+}
+
+export interface BlockContractPeriodInput {
+  column: string;
+  unit: 'year' | 'day';
+  /** The input that holds the first year or the first day. */
+  start: string;
+  /** The input that holds the last year (included) or the day after the period (excluded). */
+  end: string;
+  where: string[];
 }
 
 export interface BlockDeclarationLike {
@@ -149,13 +169,17 @@ const nextDay = (date: string): string => {
   const [year, month, day] = date.split('-').map(Number) as [number, number, number];
   return new Date(Date.UTC(year, month - 1, day + 1)).toISOString().slice(0, 10);
 };
+/** The calendar year of a date column: `EXTRACT(YEAR FROM d)`, `YEAR(d)` or `DATE_PART('year', d)`, the column in group 1, 2 or 3. */
+const YEAR_OF = String.raw`(?:extract\s*\(\s*year\s+from\s+([A-Za-z_"][\w."]*)\s*\)|year\s*\(\s*([A-Za-z_"][\w."]*)\s*\)|date_part\s*\(\s*'year'\s*,\s*([A-Za-z_"][\w."]*)\s*\))`;
+/** A block input in its SQL, `${name}`, the name in the group. */
+const INPUT = String.raw`\$\{\s*([A-Za-z_][A-Za-z0-9_]*)\s*\}`;
 
 /** The periods a WHERE clause fixes on a date column, as half-open ISO date windows. */
 export function fixedPeriods(where: string | undefined, predicates: BlockContractPredicate[] = []): Array<{ column: string; start: string; end: string }> {
   const periods: Array<{ column: string; start: string; end: string }> = [];
   for (const part of where ? splitAnd(where) : []) {
     const text = part.trim().replace(/\s+/g, ' ');
-    const yearOf = String.raw`(?:extract\s*\(\s*year\s+from\s+([A-Za-z_"][\w."]*)\s*\)|year\s*\(\s*([A-Za-z_"][\w."]*)\s*\)|date_part\s*\(\s*'year'\s*,\s*([A-Za-z_"][\w."]*)\s*\))`;
+    const yearOf = YEAR_OF;
     const between = new RegExp(`^${yearOf}\\s+between\\s+(\\d{4})\\s+and\\s+(\\d{4})$`, 'i').exec(text);
     if (between) {
       periods.push({ column: lastSegment(between[1] ?? between[2] ?? between[3]!).replace(/"/g, ''), start: `${between[4]}-01-01`, end: `${Number(between[5]) + 1}-01-01` });
@@ -183,6 +207,80 @@ export function fixedPeriods(where: string | undefined, predicates: BlockContrac
   }
   for (const [column, bounds] of byColumn) if (bounds.start && bounds.end) periods.push({ column, start: bounds.start, end: bounds.end });
   return periods;
+}
+
+/**
+ * The periods a WHERE clause bounds by the block's own inputs, in the three
+ * shapes `BlockContractV1.periodInputs` names. Only inputs the block
+ * declares, each bounding one period; only one period per column, on a column
+ * no literal restricts as well (`literalColumns`). Anything else is not read.
+ */
+export function inputPeriods(where: string | undefined, parameters: string[], literalColumns: string[] = []): BlockContractPeriodInput[] {
+  const read: BlockContractPeriodInput[] = [];
+  const columnOf = (text: string) => lastSegment(text).replace(/"/g, '');
+  const bounds = new Map<string, { start?: string; end?: string; where: string[] }>();
+  for (const part of where ? splitAnd(where) : []) {
+    const text = part.replace(/\s+/g, ' ');
+    const between = new RegExp(`^${YEAR_OF}\\s+between\\s+${INPUT}\\s+and\\s+${INPUT}$`, 'i').exec(text);
+    if (between) {
+      read.push({ column: columnOf(between[1] ?? between[2] ?? between[3]!), unit: 'year', start: between[4]!, end: between[5]!, where: [part] });
+      continue;
+    }
+    const single = new RegExp(`^${YEAR_OF}\\s*=\\s*${INPUT}$`, 'i').exec(text);
+    if (single) {
+      read.push({ column: columnOf(single[1] ?? single[2] ?? single[3]!), unit: 'year', start: single[4]!, end: single[4]!, where: [part] });
+      continue;
+    }
+    // `d >= ${a}` and `d < ${b}`: two parts on one column, the end excluded.
+    const bound = new RegExp(`^([A-Za-z_"][\\w."]*)\\s*(>=|<)\\s*${INPUT}$`).exec(text);
+    if (bound) {
+      const column = columnOf(bound[1]!);
+      const entry = bounds.get(column.toLowerCase()) ?? { where: [] };
+      if (bound[2] === '>=') entry.start = bound[3]!;
+      else entry.end = bound[3]!;
+      entry.where.push(part);
+      bounds.set(column.toLowerCase(), entry);
+    }
+  }
+  for (const entry of bounds.values()) {
+    if (entry.start && entry.end && entry.where.length === 2) read.push({ column: columnOf(/^([A-Za-z_"][\w."]*)/.exec(entry.where[0]!)![1]!), unit: 'day', start: entry.start, end: entry.end, where: entry.where });
+  }
+  const declared = new Set(parameters);
+  const inputs = read.flatMap((period) => (period.start === period.end ? [period.start] : [period.start, period.end]));
+  const columns = read.map((period) => period.column.toLowerCase());
+  const literal = new Set(literalColumns.map((column) => column.toLowerCase()));
+  return read.filter((period) => declared.has(period.start) && declared.has(period.end)
+    && (period.unit === 'year' || period.start !== period.end)
+    && inputs.filter((name) => name === period.start || name === period.end).length === (period.start === period.end ? 1 : 2)
+    && columns.filter((column) => column === period.column.toLowerCase()).length === 1
+    && !literal.has(period.column.toLowerCase()));
+}
+
+/** `2025-01-01`, or that day at midnight: the day; anything else (a time of day, a word) is not a whole day. */
+const wholeDay = (value: string): string | undefined => {
+  const text = value.trim();
+  return /^\d{4}-\d{2}-\d{2}(?:[ T]00:00(?::00(?:\.0+)?)?)?$/.test(text) ? text.slice(0, 10) : undefined;
+};
+
+/**
+ * The values a block's period inputs take for a half-open window
+ * [start, end), or why they cannot hold exactly that window. Year inputs
+ * take whole calendar years only (a year pair its first and last year, a
+ * single year input one year); day inputs take the window's own two days,
+ * the end already excluded as `d < ${end}` excludes it.
+ */
+export function periodInputValues(period: BlockContractPeriodInput, window: { start: string; end: string }): { values: Record<string, number | string> } | { reason: string } {
+  const start = wholeDay(window.start);
+  const end = wholeDay(window.end);
+  const inputs = period.start === period.end ? period.start : `${period.start} and ${period.end}`;
+  if (!start || !end) return { reason: `${window.start} up to ${window.end} is not whole days, which ${inputs} cannot hold` };
+  if (start >= end) return { reason: `${window.start} up to ${window.end} ends before it starts` };
+  if (period.unit === 'day') return { values: { [period.start]: start, [period.end]: end } };
+  if (!start.endsWith('-01-01') || !end.endsWith('-01-01')) return { reason: `${inputs} hold whole years, and ${start} up to ${end} is not whole years` };
+  const first = Number(start.slice(0, 4));
+  const last = Number(end.slice(0, 4)) - 1;
+  if (period.start === period.end) return first === last ? { values: { [period.start]: first } } : { reason: `${inputs} holds one year, and the question asks for ${first} to ${last}` };
+  return { values: { [period.start]: first, [period.end]: last } };
 }
 
 /** Read the promise a block makes. Declared metadata always wins over what the SQL suggests. */
@@ -217,6 +315,7 @@ export function extractBlockContract(block: BlockDeclarationLike): BlockContract
   const having = isSimple ? clause(body, 'HAVING', ['ORDER BY', 'LIMIT']) : undefined;
   const scope = parseScopePredicates(where);
   const periods = fixedPeriods(where, scope.predicates);
+  const periodInputs = inputPeriods(where, parameterNames, [...periods.map((period) => period.column), ...scope.predicates.map((predicate) => predicate.column)]);
   const plainItems = items.filter((item) => !item.aggregate);
   // The grain is what the SQL really groups by, not what it selects: a GROUP BY
   // wider than the plain SELECT items returns more rows than the contract states.
@@ -255,7 +354,8 @@ export function extractBlockContract(block: BlockDeclarationLike): BlockContract
     ...(orderBy
       ? {
         orderBy: splitTopLevel(orderBy, ',').map((part) => {
-          const match = part.match(/^(.*?)(?:\s+(asc|desc))?$/i);
+          // Where the empty values sort (`DESC NULLS LAST`) is not the direction.
+          const match = part.replace(/\s+nulls\s+(?:first|last)$/i, '').match(/^(.*?)(?:\s+(asc|desc))?$/i);
           return { column: lastSegment((match?.[1] ?? part).trim()), direction: (match?.[2]?.toLowerCase() === 'desc' ? 'desc' : 'asc') as 'asc' | 'desc' };
         }),
       }
@@ -263,6 +363,7 @@ export function extractBlockContract(block: BlockDeclarationLike): BlockContract
     ...(limit ? { limit } : {}),
     ...(limitParameter && parameterNames.includes(limitParameter) ? { limitParameter } : {}),
     ...(periods.length ? { periods } : {}),
+    ...(periodInputs.length ? { periodInputs } : {}),
     ...(block.grain ? { grain: block.grain } : {}),
     entities: block.entities ?? [],
     relations,

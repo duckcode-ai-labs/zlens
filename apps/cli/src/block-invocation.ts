@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { statedRowCount } from '@zlens/agent';
 import {
   NodeKind,
   Parser,
@@ -89,9 +90,12 @@ function endsRange(name: string): boolean {
 function inferQuestionValues(question: string, definitions: BlockParameterDefinition[], limitNames: Set<string> = new Set()): Record<string, unknown> {
   const out: Record<string, unknown> = {};
   const lower = question.toLowerCase();
-  const topN = /\b(?:top|bottom|first|last)\s+(\d+)\b/i.exec(question)?.[1];
-  const years = Array.from(question.matchAll(/\b(19\d{2}|20\d{2})\b/g)).map((match) => Number(match[1]));
-  const dates = Array.from(question.matchAll(/\b(20\d{2}-\d{2}-\d{2})\b/g)).map((match) => match[1]);
+  // "top 10", "first 5" and a bare count before the things ranked ("which 10 customers"), read as Ask's
+  // certified guard reads them; "last 3 months" is a period, and "which 3 months" is never filled.
+  const topN = statedRowCount(question);
+  // Earliest first: "from 1997 to 1996" starts a range at 1996 and ends it at 1997, never runs backwards.
+  const years = Array.from(question.matchAll(/\b(19\d{2}|20\d{2})\b/g)).map((match) => Number(match[1])).sort((left, right) => left - right);
+  const dates = Array.from(question.matchAll(/\b(20\d{2}-\d{2}-\d{2})\b/g)).map((match) => match[1]!).sort();
 
   // Inference legitimately overrides a block DEFAULT — "top 3" against a block
   // declaring `top_n = 10` must return 3. It is scoped to values the question
@@ -101,7 +105,7 @@ function inferQuestionValues(question: string, definitions: BlockParameterDefini
     // A row-count input takes the question's "top N" and nothing else. It is
     // never a year or a date: "from 1995 to 1996" once ran as LIMIT 1996.
     if (definition.name === 'top_n' || definition.binding?.kind === 'limit' || limitNames.has(definition.name)) {
-      if (topN) out[definition.name] = Number(topN);
+      if (topN !== undefined) out[definition.name] = topN;
       continue;
     }
     const startsRange = definition.name.includes('start') || definition.name.includes('from');

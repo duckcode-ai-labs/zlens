@@ -40,6 +40,8 @@ export interface PreparedCandidate {
   sourceOwner?: string;
   /** The certified block's inputs as this candidate bound them (`source` says where each value came from). */
   inputs?: Array<{ name: string; value: unknown; source: string }>;
+  /** The time window the certified block's own period inputs were set to, and the values they took (`periodInputValues`). */
+  inputWindow?: { column: string; start: string; end: string; values: Record<string, number | string> };
   engine?: string;
   /** Certified block outputs matched by meaning to the question's refs: the rows are described under those refs, not the block's own column names. */
   outputRefs?: Array<{ output: string; ref: string }>;
