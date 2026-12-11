@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, isAbsolute, join, normalize } from 'node:path';
-import { addCertifiedLineColumn, blockCompanionRelativePath, certifiedSourceState, mapCertifiedSqlToView, semanticViewYamlModel, wrapVerifiedQuerySql, type SemanticViewYamlModel } from '@zlens/core';
+import { addCertifiedLineColumn, blockCompanionRelativePath, certifiedSourceState, mapCertifiedSqlToView, semanticViewYamlModel, withoutTrailingDots, wrapVerifiedQuerySql, type SemanticViewYamlModel } from '@zlens/core';
 import { readCompanionCertification } from './certification-receipt.js';
 import { dump as dumpYaml, load as loadYaml } from 'js-yaml';
 import { compareWithCertified, VERIFIED_QUERY_LIMITS, type VerifiedQueryResult } from './snowflake-verified-queries.js';
@@ -487,7 +487,7 @@ export function sendBackScript(input: {
   const schema = `${simpleName(input.view.database)}.${simpleName(input.view.schema)}`;
   const what = input.action === 'remove'
     ? `removes verified query ${input.entryName} (the answer "${oneLine(input.answer.name)}" ${input.answer.heldReason
-      ? `is held: ${oneLine(input.answer.heldReason).replace(/[.\s]+$/, '')}` : 'is no longer certified'})`
+      ? `is held: ${withoutTrailingDots(oneLine(input.answer.heldReason))}` : 'is no longer certified'})`
     : `${input.action === 'add' ? 'adds' : 'replaces'} verified query ${input.entryName} (the certified answer "${oneLine(input.answer.name)}"${input.answer.version ? `, Certified v${input.answer.version}` : ''})`;
   const done = input.action === 'remove' ? `removed ${input.entryName} from ${key}` : `${input.action === 'add' ? 'added' : 'replaced'} ${input.entryName} in ${key}`;
   return [

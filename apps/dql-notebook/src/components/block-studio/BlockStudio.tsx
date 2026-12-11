@@ -3109,7 +3109,10 @@ function heldDay(iso: string | undefined): string | null {
 /** The ZLens app for Snowflake: what the keep-right check found broken in a certified answer, in plain words. */
 export function keepRightHeldLine(hold: { reason: string; foundAt?: string }): string {
   const day = heldDay(hold.foundAt);
-  const reason = hold.reason.trim().replace(/[.\s]*$/, '.');
+  // A loop, not a regular expression: trims the dots and spaces at the end in time linear in the reason's length.
+  let end = hold.reason.length;
+  while (end > 0 && (hold.reason[end - 1] === '.' || hold.reason[end - 1]!.trim() === '')) end -= 1;
+  const reason = `${hold.reason.slice(0, end).trim()}.`;
   return `Held: ${reason}${day ? ` Found ${day}.` : ''} Not served as certified until it is certified again or a check finds it fixed.`;
 }
 
