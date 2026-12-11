@@ -59,8 +59,22 @@ export function certifiedAnswerHoldsGeneration(): number {
   return holdsGeneration;
 }
 
+/**
+ * Text without the dots and whitespace at its end. A loop, not a regular expression: a reason is text read from the
+ * app's table, and a backtracking pattern on a long run of dots and spaces would take time growing with its square.
+ */
+export function withoutTrailingDots(text: string): string {
+  let end = text.length;
+  while (end > 0) {
+    const char = text[end - 1]!;
+    if (char !== '.' && char.trim() !== '') break;
+    end -= 1;
+  }
+  return text.slice(0, end);
+}
+
 /** The sentence a held certified saved query's diagnostics use. */
 export function heldCertifiedMessage(blockName: string, hold: CertifiedAnswerHold): string {
-  return `certified saved query "${blockName}" is held by the keep-right check: ${hold.reason.replace(/[.\s]+$/, '')}. `
+  return `certified saved query "${blockName}" is held by the keep-right check: ${withoutTrailingDots(hold.reason)}. `
     + 'It is not served as certified until it is certified again or a check finds it fixed.';
 }

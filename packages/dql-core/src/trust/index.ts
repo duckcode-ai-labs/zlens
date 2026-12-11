@@ -33,6 +33,7 @@ export {
 export type { CertifiedSourceState, BlockCheckRecord } from './certification-source.js';
 export {
   setCertifiedAnswerHolds,
+  withoutTrailingDots,
   certifiedAnswerHold,
   certifiedAnswerHolds,
   certifiedAnswerHoldsGeneration,

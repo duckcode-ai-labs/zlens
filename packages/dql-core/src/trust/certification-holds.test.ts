@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { buildManifest } from '../manifest/builder.js';
 import { certifiedSourceSha256 } from './certification-source.js';
-import { certifiedAnswerHold, certifiedAnswerHolds, certifiedAnswerHoldsGeneration, setCertifiedAnswerHolds } from './certification-holds.js';
+import { certifiedAnswerHold, certifiedAnswerHolds, certifiedAnswerHoldsGeneration, heldCertifiedMessage, setCertifiedAnswerHolds, withoutTrailingDots } from './certification-holds.js';
 
 /**
  * Held certified answers (the ZLens app for Snowflake only): a certified saved query the keep-right check holds is
@@ -58,5 +58,21 @@ describe('held certified answers', () => {
     expect(setCertifiedAnswerHolds(root, {})).toBe(true);
     expect(certifiedAnswerHolds(root)).toEqual({});
     expect(buildManifest({ projectRoot: root }).blocks.Revenue!.status).toBe('certified');
+  });
+});
+
+describe('the held message', () => {
+  it('ends the reason with one full stop, in time linear in its length', () => {
+    expect(heldCertifiedMessage('Revenue', { reason: 'Column AMOUNT in SALES is now text. . .  ' }))
+      .toBe('certified saved query "Revenue" is held by the keep-right check: Column AMOUNT in SALES is now text. It is not served as certified until it is certified again or a check finds it fixed.');
+    expect(withoutTrailingDots('a b . \n\t.')).toBe('a b');
+    expect(withoutTrailingDots('...')).toBe('');
+    expect(withoutTrailingDots('')).toBe('');
+    // A long run of dots and spaces that does not end the text: no backtracking.
+    const long = `x${'. '.repeat(100_000)}y`;
+    const started = Date.now();
+    expect(withoutTrailingDots(long)).toBe(long);
+    expect(withoutTrailingDots(`${long}. . `)).toBe(long);
+    expect(Date.now() - started).toBeLessThan(500);
   });
 });

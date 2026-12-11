@@ -903,14 +903,17 @@ $$;
 -- filters), not a frozen number. The check re-runs each certified answer inside Snowflake, as the app, with the inputs
 -- it was certified with, and looks for a break in that logic. A number that grows or dips never holds an answer. Only
 -- a break holds it, and only when the check is sure:
---   stopped_running  the re-run fails to compile, or fails on its data (a table dropped, access removed, a value it
---                    reads no longer fits). A time-out, a warehouse problem or an error it cannot place holds nothing.
+--   stopped_running  the re-run fails to compile (a table dropped, access removed: SQLSTATE class 42), or fails to
+--                    read a value as the type it reads it as (22018, a value not recognized as a number; 22007, a
+--                    date or time not recognized). Any other data error (division by zero, a number out of range,
+--                    ...), a time-out, a warehouse problem or an error it cannot place holds nothing: not checked.
 --   column_changed   a column it references is gone, or its type family changed (number, text, date or time, boolean,
 --                    other). Precision or length is not a break, and a column it does not read never counts.
 --   join_doubles     a join key side that was unique when it was approved now has duplicates (NULL keys ignored), so
 --                    the join counts rows twice. Only a many-to-one join it does not also filter is watched.
---   now_empty        no rows, or one row of empty values, where it had rows. Only for answers with no relative date:
---                    an empty current month is normal.
+--   now_empty        no rows, or one row of empty values, where it had rows. Only for an answer about a past period
+--                    (no relative date, every date before this month, UTC), at the baseline and now: an answer with
+--                    no date, or about the current period (open tickets, overdue invoices, this month), may be empty.
 -- One change only tells the approver, as a note, and never holds: an answer about a past period (no relative date,
 -- every date before this month, UTC) whose row count changed or a numeric column's total moved by more than 1%.
 -- Everything else is ok. The check needs no AI call, and no privilege the app does not have.
@@ -1020,8 +1023,18 @@ const errorWords = (r) => String(r.message || '')
   .slice(0, 300);
 const sqlstate = String(run.sqlstate || '');
 const environment = /warehouse|resource monitor|quota|time ?out|timeout|cancel|incident|internal error|lock|too many|concurren|suspend|session/i;
-const logicBreak = run.state === 'error' && (sqlstate.slice(0, 2) === '42' || sqlstate.slice(0, 2) === '22')
+// A break in its logic: it no longer compiles (class 42: a table dropped, access removed, a name gone), or a value is
+// no longer read as the type it reads it as (22018: not recognized as a number; 22007: not a date or time). Any other
+// data error (22012 division by zero, 22003 a number out of range, ...) can come from live data or growth: not a hold.
+const valueNoLongerFits = sqlstate === '22018' || sqlstate === '22007';
+const logicBreak = run.state === 'error' && (sqlstate.slice(0, 2) === '42' || valueNoLongerFits)
   && !environment.test(String(run.message || ''));
+// Text without the dots and spaces at its end; a loop, so a long run of them costs no more than its length.
+const trimEnd = (text) => {
+  let end = text.length;
+  while (end > 0 && (text[end - 1] === '.' || /\s/.test(text[end - 1]))) end -= 1;
+  return text.slice(0, end);
+};
 
 // 1. A column it references is gone, or its type family changed.
 if (parsed && base.column_types && now.column_types) {
@@ -1044,7 +1057,7 @@ if (parsed && base.column_types && now.column_types) {
 if (logicBreak && base.ran === true) {
   const words = sqlstate.slice(0, 2) === '42' ? errorWords(run) : '';
   return held('stopped_running', words
-    ? 'It stopped running: ' + words.replace(/[.\s]+$/, '') + '.'
+    ? 'It stopped running: ' + trimEnd(words) + '.'
     : 'It stopped running: a value in the data it reads no longer fits how it reads it (Snowflake error ' + (run.code || sqlstate) + ').');
 }
 
@@ -1072,8 +1085,9 @@ if (run.state === 'error') {
   return { outcome: 'not_checked', detail: 'Not checked this time: Snowflake could not run it (error ' + (run.code || sqlstate || '?') + ').' };
 }
 
-// 4. It returns nothing, where it returned rows. An answer with a relative date may be empty this month: skipped.
-if (parsed && watch.relative !== true && run.state === 'ok' && base.had_rows === true) {
+// 4. It returns nothing, where it returned rows: only for an answer about a past period, then and now. An answer with
+//    no date, or about the current period, may be legitimately empty (open tickets, overdue invoices, this month).
+if (parsed && watch.relative !== true && base.past === true && now.past === true && run.state === 'ok' && base.had_rows === true) {
   const rows = Number(run.rows);
   if (rows === 0 || (rows === 1 && Number(run.filled) === 0)) {
     return held('now_empty', 'It returns nothing now, where it returned rows when it was approved.');
@@ -1104,8 +1118,8 @@ return { outcome: 'ok' };
 $$;
 
 -- The check. For each certified answer offered to agents (or the one named), least recently checked first, at most
--- 100 per run, one run at a time, no new answer after 45 minutes and no new query after 55 (a task stops at 60 by
--- default; the rest go first next time):
+-- 100 per run, one run at a time, no new answer after 12 minutes and no new query after 14 (about a quarter credit
+-- at most on an X-Small warehouse; the rest go first next time):
 -- 1. No baseline for its current version: take it (a re-run with its certified inputs, its columns, its key counts,
 --    the change tokens, the totals when it is about a past period). first_check: never judged on a first check.
 -- 2. The change test: SYSTEM$LAST_CHANGE_COMMIT_TIME of each table it reads. None moved and its last full re-run is
@@ -1317,7 +1331,8 @@ BEGIN
 
   IF (last_answer >= 0) THEN
   FOR i IN 0 TO last_answer DO
-    IF (DATEDIFF('second', run_start, CURRENT_TIMESTAMP()) > 2700) THEN
+    -- After 12 minutes no new answer starts; the rest go first next time.
+    IF (DATEDIFF('second', run_start, CURRENT_TIMESTAMP()) > 720) THEN
       stopped_early := TRUE;
       BREAK;
     END IF;
@@ -1542,8 +1557,8 @@ BEGIN
             job_binds := GET(job, 'binds')::INTEGER;
             job_value := NULL;
             job_start := CURRENT_TIMESTAMP();
-            -- After 55 minutes no new query starts (a task stops at 60 by default): not run, so not judged.
-            IF (DATEDIFF('second', run_start, CURRENT_TIMESTAMP()) > 3300) THEN
+            -- After 14 minutes no new query starts: not run, so not judged (with the 60 second cap, a run ends by 15).
+            IF (DATEDIFF('second', run_start, CURRENT_TIMESTAMP()) > 840) THEN
               stopped_early := TRUE;
               job_out := OBJECT_CONSTRUCT('state', 'timeout');
             ELSE
