@@ -451,11 +451,14 @@ A certified answer is approved logic, not a frozen number. The keep-right check 
 inside Snowflake, as the app, with the inputs it was certified with, and looks for a break in that logic. A number
 that grows or dips never holds an answer. Only a break holds it:
 
-- it stops running (a table it reads was dropped, or a value it reads no longer fits);
+- it stops running: a table it reads was dropped or its access removed, or a value is no longer recognized as the
+  number or date it reads it as (division by zero, a number out of range or any other data error holds nothing);
 - a column it references is gone, or changed from a number to text, a date or another kind of value (a change of
   size or precision does not count);
 - a join key that was unique when it was approved now has duplicates, so the join counts rows twice;
-- it returns nothing where it returned rows, for an answer with no relative date such as "this month".
+- it returns nothing where it returned rows, for an answer about a past period (every date it filters on is before
+  this month). An answer with no date, such as open tickets or overdue invoices, or about the current period, may be
+  empty, and is never held for it.
 
 An answer about a past period (every date it filters on is before this month) whose total moved by more than 1%, or
 whose row count changed, is only a note to the approver, never a hold. A time-out, a warehouse problem or an error the
@@ -464,8 +467,9 @@ check cannot place holds nothing: the answer is "not checked" that time. When un
 The first check of each certified version is its baseline: the type of each column it references, its join key
 counts, whether it returned rows, and for a past period its row count and the total of each numeric column (numbers,
 never rows). After that, an answer is re-run only when a table it reads changed, or once a week. The check runs at
-most 100 answers at a time, the least recently checked first, and stops any query after 60 seconds. It needs no AI
-call. ZLens runs it when it starts (if the last check is over a day old), once a day while it runs, right after an
+most 100 answers at a time, the least recently checked first, and stops any query after 60 seconds. It starts no new
+answer after 12 minutes and no new query after 14, so a run ends within about 15 minutes; the rest go first next
+time. It needs no AI call. ZLens runs it when it starts (if the last check is over a day old), once a day while it runs, right after an
 answer is certified, and from **Check now** on Saved queries. It runs while ZLens is stopped too, so you can run it
 yourself as `app_admin`:
 
@@ -506,10 +510,13 @@ The app is free. Snowflake bills your account for what it uses:
   launcher tab once ZLens is open;
 - the list of certified answers above: a short write on that warehouse when ZLens starts (none while
   there is no certified answer), and when a saved query is certified or withdrawn;
-- the keep-right check: once a day at most, on the app's warehouse, a re-run of each certified answer whose
-  tables changed (or once a week), each query stopped after 60 seconds; nothing while there is no certified answer.
-  The first check of a new certified version also counts the rows of each join key it uses. Check now on Saved
-  queries shows the warehouse time of the last check;
+- the keep-right check, on the app's warehouse: once a day while ZLens runs, plus Check now and right after a
+  certify. Each day it runs once each certified answer whose tables changed. On an active account tables change
+  every day, so that is most of your certified answers. The first check of a new certified version also counts the
+  rows of each join key it uses. A run stops starting work after 12 to 14 minutes and ends within about 15, about a
+  quarter credit at most on an extra-small warehouse. A quiet day, when no table changed, is about a minute. An
+  answer whose tables did not change is re-run once a week. Nothing runs while there is no certified answer. Check
+  now on Saved queries shows the warehouse time of the last check;
 - the agent tools: a few short queries for each call, as the person asking, on the tools' warehouse (the
   app's own unless an admin set another); no compute pool and no AI call by ZLens. Opening the "Use in
   your agents" page reads one row of the app's own table on the app's warehouse;
