@@ -19,7 +19,7 @@ import { answerLongRequest } from '../long-request.js';
 import { logUnderReference, plainFailureMessage } from '../host/plain-errors.js';
 import { beginVisit, readWhatChangedState, writeWhatChangedState } from './store.js';
 import { ledgerSeriesSource, planWatched, seriesFromResult, type ResultLike, type WatchedReading } from './watched.js';
-import { buildWhatChanged, WHAT_CHANGED_MAX_WATCHED, type WatchedSeriesV1, type WhatChangedResultV1 } from './what-changed.js';
+import { buildWhatChanged, WHAT_CHANGED_MAX_WATCHED, type WatchedSeriesV1, type WhatChangedKeepRightV1, type WhatChangedResultV1 } from './what-changed.js';
 
 /** Readings run at most this many at a time on the customer's warehouse. */
 export const WHAT_CHANGED_PARALLEL_READINGS = 2;
@@ -38,6 +38,11 @@ export interface WhatChangedDeps {
   runCertifiedQuery(name: string): Promise<ResultLike>;
   /** Runs one governed semantic query written as a DQL semantic block. */
   runSemanticSource(source: string, name: string): Promise<ResultLike>;
+  /**
+   * The ZLens app for Snowflake: the keep-right check's held answers and approver notes, from the app's own table.
+   * Absent everywhere else. A failed read leaves them out of this check.
+   */
+  keepRight?(): Promise<WhatChangedKeepRightV1[]>;
   now?(): Date;
 }
 
@@ -153,9 +158,19 @@ export async function runWhatChangedCheck(deps: WhatChangedDeps, reason: 'open' 
       if (room > 0) { series.push(entry); room -= 1; } else capLeft += 1;
     }
   }
+  let keepRight: WhatChangedKeepRightV1[] | undefined;
+  if (deps.keepRight) {
+    try {
+      keepRight = await deps.keepRight();
+    } catch (error) {
+      logUnderReference('What changed: the keep-right outcomes could not be read', error);
+      keepRight = undefined;
+    }
+  }
   const result = buildWhatChanged({
     series,
     alerts: plan.alerts,
+    ...(keepRight ? { keepRight } : {}),
     unreadable,
     capLeft,
     ...(visit.since ? { since: visit.since } : {}),

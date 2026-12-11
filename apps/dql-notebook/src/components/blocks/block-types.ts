@@ -40,6 +40,11 @@ export interface BlockEntry {
   askedTimes?: number;
   /** The file an import read it from: `tableau-workbook`, `powerbi-project`, or SQL. */
   importedFrom?: { kind: string; path?: string };
+  /**
+   * The ZLens app for Snowflake: the keep-right check holds this certified answer (its logic broke). Its status is
+   * then pending_recertification; Saved queries lists it under Certified as held.
+   */
+  keepRightHold?: { reason: string; foundAt?: string; version?: number };
 }
 
 /**

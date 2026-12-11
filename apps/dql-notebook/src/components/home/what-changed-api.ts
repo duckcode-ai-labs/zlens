@@ -12,16 +12,18 @@ import { requestLong } from '../../api/client';
 export type WhatChangedSource =
   | { kind: 'certified_query'; name: string; path: string }
   | { kind: 'forecast_ledger'; metric: string }
-  | { kind: 'app_monitor'; appId: string; appName: string; pageId: string; pageTitle: string; scheduleId: string; monitorId: string };
+  | { kind: 'app_monitor'; appId: string; appName: string; pageId: string; pageTitle: string; scheduleId: string; monitorId: string }
+  // The keep-right check (item 3): a certified answer held because its logic broke, or a note about a past period.
+  | { kind: 'keep_right'; name: string; path?: string };
 
 export interface WhatChangedItem {
   id: string;
-  kind: 'unusual' | 'forecast_missed' | 'alert';
+  kind: 'unusual' | 'forecast_missed' | 'alert' | 'held' | 'past_changed';
   numberId: string;
   label: string;
   period?: { period: string; label: string };
   moved: string;
-  trust: 'governed' | 'alert';
+  trust: 'governed' | 'alert' | 'held' | 'note';
   line?: { id: string; words: string; sentence: string };
   notes: string[];
   source: WhatChangedSource;

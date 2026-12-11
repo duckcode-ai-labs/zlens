@@ -335,6 +335,7 @@ import {
   blockCompanionRelativePath as coreBlockCompanionRelativePath,
   certifiedBlockFileState,
   certifiedAnswerHold,
+  certifiedAnswerHolds,
   certifiedAnswerHoldsGeneration,
   setCertifiedAnswerHolds,
   meaningfulDatabaseName,
@@ -976,6 +977,7 @@ import { powerBiWholeReportEnabled } from './bi-import/powerbi-whole-report.js';
 import { notInThisDataResult, offersAnalysisFollowUps, withAnalysisFollowUps } from './advanced-analytics-ask.js';
 import { appendForecastLedger, readForecastLedger } from './forecast-ledger-store.js';
 import { handleWhatChangedRoute } from './what-changed/check.js';
+import type { WhatChangedKeepRightV1 } from './what-changed/what-changed.js';
 import { approveForecastRecipe, certifyRecipe, readForecastRecipe, readRecipe, signFinding, signedFindingFor, withAnalysisFields } from './analysis-certification.js';
 import type { AnalyticalIntentV1 } from '@zlens/agent';
 import {
@@ -16240,6 +16242,31 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
     opts.keepRight?.capture?.(keepRight);
     keepRight.startDaily();
   }
+  const keepRightReadStatementsFor = () => (snowflakeAppOptions?.appName ? keepRightReadStatements(snowflakeAppOptions.appName) : null);
+  /** "What changed" (item 3): the held answers and approver notes, read once from the app's table; the holds are kept too. */
+  const keepRightForWhatChanged = async (): Promise<WhatChangedKeepRightV1[]> => {
+    const reads = keepRightReadStatementsFor();
+    if (!keepRight || !reads) return [];
+    if (connection?.driver !== 'snowflake') throw new Error('ZLens is not connected to Snowflake yet.');
+    const answers = keepRightAnswersFrom(await snowflakeAppQuery(reads.answers));
+    keepRight.applyAnswers(answers);
+    const pathOf = new Map(Object.values(safeBuildProjectManifest(projectRoot).blocks ?? {}).map((block) => [block.name, block.filePath]));
+    return answers
+      .filter((answer) => answer.outcome === 'held' || answer.outcome === 'note')
+      .map((answer) => {
+        const path = pathOf.get(answer.name);
+        return {
+          name: answer.name,
+          ...(path ? { path } : {}),
+          version: answer.version,
+          outcome: answer.outcome as 'held' | 'note',
+          detail: answer.detail,
+          foundAt: answer.foundAt,
+          oldTotals: answer.oldTotals,
+          newTotals: answer.newTotals,
+        };
+      });
+  };
   const certifiedAnswersList = snowflakeApp && snowflakeAppOptions?.appName
     ? new CertifiedAnswersList({
       appName: snowflakeAppOptions.appName,
@@ -17525,7 +17552,9 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
           tools = { read: 'failed', error: error instanceof Error ? error.message : String(error) };
         }
       }
-      send(200, { managed: true, ...agentToolsPage({ appName, list: certifiedAnswersList.status(), rows, tools }) });
+      // The keep-right check's holds, as ZLens last read them (no query): "N held" in Where things stand.
+      const held = keepRight ? Object.keys(certifiedAnswerHolds(projectRoot)) : undefined;
+      send(200, { managed: true, ...agentToolsPage({ appName, list: certifiedAnswersList.status(), rows, tools, ...(held ? { held } : {}) }) });
       return;
     }
 
@@ -21650,6 +21679,8 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
         ledger: () => readForecastLedger(projectRoot),
         runCertifiedQuery: (name) => executeCertifiedBlockByNameForAgent(name, { rowLimit: whatChangedRowLimit }, true),
         runSemanticSource: (source, name) => executeDqlArtifactSourceForAgent(source, { name, reviewRequired: false }, { rowLimit: whatChangedRowLimit }),
+        // The app for Snowflake (item 3): held answers and approver notes, read from the keep-right check's table.
+        ...(keepRight && keepRightReadStatementsFor() ? { keepRight: () => keepRightForWhatChanged() } : {}),
       });
       if (handled) return;
     }
@@ -30420,8 +30451,10 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
                 const declaredStatus = statusMatch?.[1] ?? 'draft';
                 // The ZLens app for Snowflake: a certified answer the keep-right check holds is listed the same way,
                 // with what broke (the list of holds is empty everywhere else).
-                const keepRightHold = declaredStatus === 'certified' ? certifiedAnswerHold(projectRoot, nameMatch?.[1]) : null;
-                const status = declaredStatus === 'certified' && (keepRightHold || certifiedBlockFileState(projectRoot, relPath, source, companionRegistry).state === 'changed')
+                // An edit since certification comes first, as in the manifest: the hold is for the certified logic.
+                const editedSinceCertified = declaredStatus === 'certified' && certifiedBlockFileState(projectRoot, relPath, source, companionRegistry).state === 'changed';
+                const keepRightHold = declaredStatus === 'certified' && !editedSinceCertified ? certifiedAnswerHold(projectRoot, nameMatch?.[1]) : null;
+                const status = declaredStatus === 'certified' && (keepRightHold || editedSinceCertified)
                   ? 'pending_recertification'
                   : declaredStatus;
                 const companionPath = servedBranch && status === 'certified' ? coreBlockCompanionRelativePath(projectRoot, relPath, companionRegistry) : null;

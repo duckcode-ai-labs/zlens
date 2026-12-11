@@ -65,7 +65,24 @@ export const WHAT_CHANGED_WHEN_TEXT = 'Computed when the app opens, not while it
 export type WhatChangedSourceV1 =
   | { kind: 'certified_query'; name: string; path: string }
   | { kind: 'forecast_ledger'; metric: string }
-  | { kind: 'app_monitor'; appId: string; appName: string; pageId: string; pageTitle: string; scheduleId: string; monitorId: string };
+  | { kind: 'app_monitor'; appId: string; appName: string; pageId: string; pageTitle: string; scheduleId: string; monitorId: string }
+  | { kind: 'keep_right'; name: string; path?: string };
+
+/**
+ * The ZLens app for Snowflake (item 3): one certified answer the keep-right check holds (its logic broke), or one
+ * about a past period with a note for its approver (a past total moved by more than 1%). Read from the app's own
+ * table; never a number that grew or dipped.
+ */
+export interface WhatChangedKeepRightV1 {
+  name: string;
+  path?: string;
+  version: number | null;
+  outcome: 'held' | 'note';
+  detail: string | null;
+  foundAt: string | null;
+  oldTotals?: Record<string, number> | null;
+  newTotals?: Record<string, number> | null;
+}
 
 /** One number with a series to read: a certified saved query's measure, or a forecast series from the ledger. */
 export interface WatchedSeriesV1 {
@@ -106,14 +123,17 @@ export interface WhatChangedFollowUpV1 {
 
 export interface WhatChangedItemV1 {
   id: string;
-  kind: 'unusual' | 'forecast_missed' | 'alert';
+  kind: 'unusual' | 'forecast_missed' | 'alert' | 'held' | 'past_changed';
   numberId: string;
   label: string;
   period?: { period: string; label: string };
-  /** How the number moved: one sentence, every figure computed. */
+  /** How the number moved: one sentence, every figure computed. For the keep-right check: what it found. */
   moved: string;
-  /** The first trust label: a series check is never Certified; an alert is the person's own rule. */
-  trust: 'governed' | 'alert';
+  /**
+   * The first trust label: a series check is never Certified; an alert is the person's own rule. The keep-right
+   * check: held (not certified now), or a note on an answer that is still certified.
+   */
+  trust: 'governed' | 'alert' | 'held' | 'note';
   /** The second label line that applies, with its sentence. */
   line?: { id: AnalysisLineId; words: string; sentence: string };
   /** More that applies (a forecast's track record, a period left out). */
@@ -327,6 +347,53 @@ function forecastLandings(series: WatchedSeriesV1, complete: Array<{ period: str
   });
 }
 
+const totalWords = (value: number) => new Intl.NumberFormat('en-US', { maximumFractionDigits: 2 }).format(value);
+
+/** "NET_SALES 1,204,330 to 1,229,880; rows 1,204 to 1,230": the totals that moved, at most three. */
+function movedTotals(oldTotals: Record<string, number> | null | undefined, newTotals: Record<string, number> | null | undefined): string | null {
+  if (!oldTotals || !newTotals) return null;
+  const moved = Object.keys(newTotals)
+    .filter((key) => typeof oldTotals[key] === 'number' && typeof newTotals[key] === 'number' && oldTotals[key] !== newTotals[key])
+    .sort((left, right) => (left === 'rows' ? 1 : 0) - (right === 'rows' ? 1 : 0) || left.localeCompare(right))
+    .slice(0, 3)
+    .map((key) => `${key === 'rows' ? 'rows' : key} ${totalWords(oldTotals[key]!)} to ${totalWords(newTotals[key]!)}`);
+  return moved.length ? moved.join('; ') : null;
+}
+
+/** A sentence that ends once: "Column X is now text" and "Column X is now text." both end with one full stop. */
+const sentence = (text: string) => `${text.trim().replace(/[.\s]+$/, '')}.`;
+
+function keepRightItem(entry: WhatChangedKeepRightV1): WhatChangedItemV1 {
+  const found = entry.foundAt ? ` Found ${visitDayWords(entry.foundAt)}.` : '';
+  const source = { kind: 'keep_right' as const, name: entry.name, ...(entry.path ? { path: entry.path } : {}) };
+  const key = `keep-right:${entry.name}:v${entry.version ?? ''}:${entry.outcome}:${entry.foundAt ?? ''}`;
+  if (entry.outcome === 'held') {
+    return {
+      id: key,
+      kind: 'held',
+      numberId: `keep-right:${entry.name}`,
+      label: entry.name,
+      moved: `Held: ${sentence(entry.detail ?? 'Its logic broke since it was approved')}${found}`,
+      trust: 'held',
+      notes: ['Not served as certified, to people or agents, until it is certified again or a later check finds it fixed.'],
+      source,
+      followUps: [],
+    };
+  }
+  const totals = movedTotals(entry.oldTotals, entry.newTotals);
+  return {
+    id: key,
+    kind: 'past_changed',
+    numberId: `keep-right:${entry.name}`,
+    label: entry.name,
+    moved: `A past period it reports changed since it was approved${totals ? `: ${totals}` : ''}.${found}`,
+    trust: 'note',
+    notes: ['A note for its approver. It is still certified: its logic did not change.'],
+    source,
+    followUps: [],
+  };
+}
+
 function alertItem(alert: WatchedAlertV1): WhatChangedItemV1 {
   const line = alert.condition.kind === 'outside_expected_range' ? resolveAnalysisLine('unusual_vs_history', alert.message) : undefined;
   const when = alert.lastRunAt ? ` on its scheduled run of ${visitDayWords(alert.lastRunAt)}` : '';
@@ -355,6 +422,8 @@ export interface BuildWhatChangedInput {
   since?: string;
   /** Item ids listed at the previous visit (new or still standing): an item is new when it is not among them. */
   seenBefore?: ReadonlySet<string>;
+  /** The ZLens app for Snowflake: held answers and approver notes from the keep-right check. */
+  keepRight?: ReadonlyArray<WhatChangedKeepRightV1>;
   queries: number;
   now: Date;
 }
@@ -405,13 +474,21 @@ export function buildWhatChanged(input: BuildWhatChangedInput): WhatChangedResul
   items.sort(order);
   stillStanding.sort(order);
 
+  // The keep-right check (the app for Snowflake): held answers first, approver notes last. Not numbers watched.
+  const heldItems = (input.keepRight ?? []).filter((entry) => entry.outcome === 'held').map(keepRightItem);
+  const noteItems = (input.keepRight ?? []).filter((entry) => entry.outcome === 'note').map(keepRightItem);
+  for (const item of heldItems.reverse()) (seen.has(item.id) ? stillStanding : items).unshift(item);
+  for (const item of noteItems) (seen.has(item.id) ? stillStanding : items).push(item);
+
   const total = input.series.length + input.alerts.length + (input.unreadable?.length ?? 0);
   const checked = checkedNumbers.size + alertsChecked;
   const standOut = standingNumbers.size;
   const numbers = (count: number) => `${count} number${count === 1 ? '' : 's'}`;
-  const summary = total === 0
+  const heldCount = (input.keepRight ?? []).filter((entry) => entry.outcome === 'held').length;
+  const heldWords = heldCount ? ` ${heldCount === 1 ? '1 certified answer is' : `${heldCount} certified answers are`} held: ${heldCount === 1 ? 'its' : 'their'} logic broke.` : '';
+  const summary = (total === 0
     ? 'Nothing is watched yet. Certify a saved query with a date, set an alert on an App page, or ask for a forecast, and it is checked here.'
-    : `Checked ${numbers(checked)} you watch${checked < total ? ` (of ${total})` : ''}. ${standOut === 0 ? 'Nothing stands out.' : `${standOut} stand${standOut === 1 ? 's' : ''} out.`}`;
+    : `Checked ${numbers(checked)} you watch${checked < total ? ` (of ${total})` : ''}. ${standOut === 0 ? 'Nothing stands out.' : `${standOut} stand${standOut === 1 ? 's' : ''} out.`}`) + heldWords;
   const sinceWords = input.since ? ` since your last visit on ${visitDayWords(input.since)}` : '';
   const nothing = items.length
     ? undefined

@@ -39,7 +39,7 @@ afterEach(async () => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
 
-async function start(mode: 'app' | 'laptop' | 'sign-in-only', options: { holdCalls?: boolean; held?: boolean } = {}) {
+async function start(mode: 'app' | 'laptop' | 'sign-in-only', options: { holdCalls?: boolean; held?: boolean; advancedAnalytics?: boolean } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'zlens-keep-right-'));
   roots.push(root);
   const files: Record<string, string> = { 'blocks/sales_by_year.dql': CERTIFIED, 'semantic-layer/blocks/sales_by_year.yaml': COMPANION };
@@ -100,6 +100,7 @@ async function start(mode: 'app' | 'laptop' | 'sign-in-only', options: { holdCal
     snowflakeAppQuery: appQuery,
     certifiedAnswersList: { refreshDelayMs: 0, capture: (captured) => { list = captured; } },
     keepRight: { capture: (captured) => { keepRight = captured; } },
+    ...(options.advancedAnalytics !== undefined ? { advancedAnalytics: options.advancedAnalytics } : {}),
     captureServer: (created) => { servers.push(created); },
   });
   const call = (path: string, init: RequestInit = {}) => fetch(`http://127.0.0.1:${port}${path}`, { ...init, headers: { 'Sf-Context-Current-User': 'JSMITH', 'Content-Type': 'application/json', ...(init.headers ?? {}) } });
@@ -161,6 +162,27 @@ describe('the keep-right check, in the server', () => {
     expect(JSON.parse(readFileSync(join(app.root, '.dql', 'local', 'keep-right.json'), 'utf-8')).holds).toEqual({
       sales_by_year: { reason: 'Column AMOUNT in STORE_SALES is now text.', foundAt: '2026-12-14T06:00:00.000Z', version: 1 },
     });
+  });
+
+  it('counts it held on Use in your agents, with the optional daily task of their own, and lists it in What changed', async () => {
+    const app = await start('app', { advancedAnalytics: true });
+    await vi.waitFor(async () => {
+      const library = await (await app.call('/api/blocks/library')).json() as { blocks: Array<Record<string, unknown>> };
+      expect(library.blocks.find((block) => block.name === 'sales_by_year')?.keepRightHold).toBeDefined();
+    }, { timeout: 10_000, interval: 100 });
+    const page = await (await app.call('/api/snowflake-app/agent-tools')).json() as { held?: { count: number; names: string[] }; snippets: { dailyCheck?: string } };
+    expect(page.held).toEqual({ count: 1, names: ['sales_by_year'] });
+    expect(page.snippets.dailyCheck).toContain("  CALL ZLENS_APP.APP_PUBLIC.KEEP_RIGHT_CHECK(NULL, 'task');");
+    expect(page.snippets.dailyCheck).toContain('  WAREHOUSE = ZLENS_APP_WH');
+    const checked = await (await app.call('/api/what-changed/check', { method: 'POST', body: JSON.stringify({ reason: 'open' }) })).json() as { result: { items: Array<Record<string, unknown>>; text: { summary: string } } };
+    expect(checked.result.items).toEqual([expect.objectContaining({
+      kind: 'held',
+      label: 'sales_by_year',
+      moved: 'Held: Column AMOUNT in STORE_SALES is now text. Found 14 Dec 2026.',
+      trust: 'held',
+      source: { kind: 'keep_right', name: 'sales_by_year', path: 'blocks/sales_by_year.dql' },
+    })]);
+    expect(checked.result.text.summary).toContain('1 certified answer is held: its logic broke.');
   });
 
   it('serves the answer as certified when the check finds nothing broken', async () => {

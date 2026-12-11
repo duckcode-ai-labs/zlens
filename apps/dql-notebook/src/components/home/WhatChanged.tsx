@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Activity, AlertTriangle, BellRing, Loader2, RefreshCw } from 'lucide-react';
+import { Activity, AlertTriangle, BellRing, Info, Loader2, RefreshCw, ShieldAlert } from 'lucide-react';
 import { useAdvancedAnalytics } from '../agent/advanced-analytics-mode';
 import { loadWhatChanged, type WhatChangedItem, type WhatChangedPhase, type WhatChangedResult } from './what-changed-api';
 
@@ -59,17 +59,35 @@ function sourceWords(item: WhatChangedItem): string {
   const { source } = item;
   if (source.kind === 'certified_query') return `From the certified saved query ${source.name}`;
   if (source.kind === 'forecast_ledger') return 'From a forecast given in Ask';
+  if (source.kind === 'keep_right') return `The keep-right check, on the saved query ${source.name}`;
   return `${source.appName} · ${source.pageTitle}`;
 }
 
+/** The first label on an item. */
+function trustWords(item: WhatChangedItem): string {
+  if (item.trust === 'alert') return 'Alert you set';
+  if (item.trust === 'held') return 'Not certified now';
+  if (item.trust === 'note') return 'Note for the approver';
+  return 'From Metrics';
+}
+
+/** An item still listed from before, in a few words. */
+function stillWords(item: WhatChangedItem): string {
+  if (item.kind === 'alert') return 'alert you set';
+  if (item.kind === 'forecast_missed') return `forecast for ${item.period?.label ?? 'its period'}`;
+  if (item.kind === 'held') return 'held';
+  if (item.kind === 'past_changed') return 'note for the approver';
+  return item.period?.label ?? '';
+}
+
 function ItemRow({ item, onAsk, onOpenApp }: { item: WhatChangedItem; onAsk: (question: string) => void; onOpenApp?: (appId: string, pageId?: string) => void }): JSX.Element {
-  const Icon = item.kind === 'alert' ? BellRing : item.kind === 'forecast_missed' ? AlertTriangle : Activity;
+  const Icon = item.kind === 'alert' ? BellRing : item.kind === 'forecast_missed' ? AlertTriangle : item.kind === 'held' ? ShieldAlert : item.kind === 'past_changed' ? Info : Activity;
   return (
     <li data-what-changed-item={item.kind} style={{ listStyle: 'none', display: 'flex', flexDirection: 'column', gap: 4, padding: '8px 0', borderTop: '1px solid var(--border-subtle)' }}>
       <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
         <Icon size={13} aria-hidden="true" style={{ color: 'var(--accent)', flexShrink: 0 }} />
         <span style={{ fontWeight: 650, fontSize: 13 }}>{item.label}{item.period ? ` · ${item.period.label}` : ''}</span>
-        <span style={chip}>{item.trust === 'alert' ? 'Alert you set' : 'From Metrics'}</span>
+        <span style={chip}>{trustWords(item)}</span>
         {item.line ? <span style={chip} data-analysis-line={item.line.id}>{item.line.words}</span> : null}
       </div>
       <span style={{ fontSize: 13, lineHeight: 1.45, color: 'var(--text-primary)' }}>{item.moved}</span>
@@ -98,7 +116,7 @@ function ResultBody({ result, onAsk, onOpenApp }: { result: WhatChangedResult; o
         </ul>
       ) : null}
       {result.stillStanding.length ? (
-        <span style={muted}>Still standing out from before: {result.stillStanding.map((item) => `${item.label} (${item.kind === 'alert' ? 'alert you set' : item.kind === 'forecast_missed' ? `forecast for ${item.period?.label ?? 'its period'}` : item.period?.label ?? ''})`).join(', ')}.</span>
+        <span style={muted}>Still standing out from before: {result.stillStanding.map((item) => `${item.label} (${stillWords(item)})`).join(', ')}.</span>
       ) : null}
       {result.belowCorrection.length ? (
         <span style={muted} data-what-changed-below-correction>

@@ -474,9 +474,10 @@ CALL ZLENS_APP.app_public.keep_right_check();
 CALL ZLENS_APP.app_public.keep_right_check('Net sales by channel');
 ```
 
-**A held answer** is not called certified anywhere ZLens controls. In ZLens, Ask, Apps, notebooks and Saved
-queries treat it as a certified saved query edited after its certification: waiting to be certified again, with
-what broke. `find_certified_answers` still lists it, marked held with the reason, and `run_certified_answer` returns
+**A held answer** is not called certified anywhere ZLens controls. In ZLens, Ask, Apps and notebooks treat it as a
+certified saved query edited after its certification: waiting to be certified again. Saved queries lists it under
+Certified as held, with what broke and when, and **Edit**, **Certify again** and **Withdraw**. "What changed since your
+last visit" lists it too, and **Use in your agents** counts the held answers. `find_certified_answers` still lists it, marked held with the reason, and `run_certified_answer` returns
 status `held` with the reason, without running it: no number and no Certified line. Certifying it again (a new
 version) clears the hold; so does a later check that finds it fixed. If it was sent to one of your semantic views,
 ZLens offers the view's owner a removal script with the reason, and never runs it. The holds are readable by anyone
@@ -487,6 +488,14 @@ SELECT name, version, held, held_reason, held_since
 FROM ZLENS_APP.app_public.certified_answer_holds
 WHERE held;
 ```
+
+A past-period note shows only on the answer's card in Saved queries and in "What changed", for its approver. Saved
+queries shows the last check's time and its warehouse time beside **Check now**.
+
+**On days nobody opens ZLens**, nothing runs the check unless your admin makes a daily task of their own that calls
+it. **Use in your agents** gives the lines to make, pause and drop one, in a database of yours, on the app's
+warehouse. The task is yours: you see it, you pay for it and you stop it. The app owns no task and asks for no
+task privilege.
 
 It runs on the warehouse in use, and does nothing on a call within a day of the last full check when ZLens starts
 or makes its daily call. The outcomes are kept in the app's own `core.keep_right` table, the baselines in

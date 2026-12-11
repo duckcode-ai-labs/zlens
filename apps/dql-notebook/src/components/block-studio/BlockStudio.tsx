@@ -229,6 +229,9 @@ export function BlockStudio() {
   // One-shot: how the NEXT block open should present. 'builder' skips the
   // read-only detail overview when the user just created the block from an answer.
   const openIntentRef = useRef<'builder' | null>(null);
+  // The app for Snowflake, from a held answer on Saved queries: Edit opens that saved query in the builder; Certify
+  // again opens it there and starts the usual certification. Used by the next open only, and only for that path.
+  const heldOpenRef = useRef<{ path: string; intent: 'builder' | 'certify' } | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [identityGapNotice, setIdentityGapNotice] = useState<string | null>(null);
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
@@ -604,9 +607,12 @@ export function BlockStudio() {
   // asked to build on it, so honour that intent for exactly one open.
   useEffect(() => {
     if (!state.activeBlockPath) return;
-    if (openIntentRef.current === 'builder') {
+    const heldOpen = heldOpenRef.current?.path === state.activeBlockPath ? heldOpenRef.current : null;
+    heldOpenRef.current = null;
+    if (openIntentRef.current === 'builder' || heldOpen) {
       openIntentRef.current = null;
       setEditorMode(parseBlockFields(state.blockStudioDraft)?.blockType === 'semantic' ? 'visual' : 'source');
+      if (heldOpen?.intent === 'certify') void handleCertify();
       return;
     }
     if (state.activeBlockPath) setEditorMode('detail');
@@ -791,6 +797,12 @@ export function BlockStudio() {
     } catch (error) {
       setCatalogError(error instanceof Error ? error.message : 'Could not open this saved query.');
     }
+  };
+
+  /** The app for Snowflake, from a held answer on Saved queries: open it in the builder, or open it and certify again. */
+  const openSavedBlockWithIntent = (path: string, intent: 'builder' | 'certify') => {
+    heldOpenRef.current = { path, intent };
+    void openSavedBlock({ name: path.split('/').pop()?.replace(/\.dql$/, '') ?? path, path } as BlockEntry);
   };
 
   const completePendingWorkspaceNavigation = () => {
@@ -1858,6 +1870,8 @@ export function BlockStudio() {
                 setWorkspaceMode('import');
                 void api.getBlockStudioImport(importId).then(setImportSession).catch(() => undefined);
               }}
+              onEditSavedQuery={readOnlyBlocks ? undefined : (path) => openSavedBlockWithIntent(path, 'builder')}
+              onCertifySavedQuery={readOnlyBlocks ? undefined : (path) => openSavedBlockWithIntent(path, 'certify')}
               readOnlyReason={readOnlyBlocksReason}
               openNewMenu={newMenuRequested}
               onNewMenuShown={() => setNewMenuRequested(false)}
