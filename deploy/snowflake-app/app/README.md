@@ -367,7 +367,9 @@ ORDER BY name;
 ```
 
 In the certified SQL, each input is a `?` marker, and `binds` names the input for each marker, so a value
-is always passed separately and never written into the SQL. A certified answer whose inputs cannot be
+is passed separately and never written into the SQL. The one exception is a row count after `LIMIT`, which
+Snowflake does not take as a bind: the run tool writes it in as a whole number it has checked, from 1 to 1000.
+A certified answer whose inputs cannot be
 passed that way, or that has no question, is listed with `offered` false and the reason. If ZLens cannot
 write the list, certifying and withdrawing keep working and ZLens logs one warning.
 

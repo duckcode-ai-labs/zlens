@@ -114,7 +114,7 @@ describe('the agent tools in the setup script', () => {
     expect(body).toContain('checked := OBJECT_INSERT(checked, input_name, txt::VARIANT, TRUE);');
   });
 
-  it('binds values with USING, one branch per shape, and never builds SQL from an input', () => {
+  it('binds values with USING, one branch per count, and writes only a checked row count into the SQL', () => {
     const body = code(run.body);
     // Text variables for years and dates, one number for the row count.
     for (let place = 1; place <= CERTIFIED_ANSWER_MAX_BINDS; place += 1) {
@@ -124,38 +124,41 @@ describe('the agent tools in the setup script', () => {
     expect(body).not.toMatch(/\n {2}s9 /);
     expect(body).toMatch(/\n {2}row_limit NUMBER;\n/);
     expect(body).toContain(`IF (k > ${CERTIFIED_ANSWER_MAX_BINDS}) THEN`);
-    // Each marker's value is the checked one; the row count is also kept as a number, in one place only.
+    // Each marker's value is the checked one; the row count is kept apart as a number, in one place only, and leaves
+    // the bound list.
     expect(body).toMatch(/input_name := GET\(bind_names, p - 1\)::VARCHAR;\n\s+txt := GET\(checked, input_name\)::VARCHAR;/);
-    expect(body).toMatch(/IF \(GET\(kinds, input_name\)::VARCHAR = 'row_count'\) THEN\n\s+IF \(r > 0\) THEN\n\s+RETURN OBJECT_CONSTRUCT\('status', 'refused'[^\n]*\n\s+END IF;\n\s+r := p;\n\s+row_limit := TO_NUMBER\(txt\);/);
-    // One branch for every count of markers (0 to the most) and place of the row count (none, or 1 to the count).
+    expect(body).toMatch(/IF \(GET\(kinds, input_name\)::VARCHAR = 'row_count'\) THEN\n\s+IF \(r > 0\) THEN\n\s+RETURN OBJECT_CONSTRUCT\('status', 'refused'[^\n]*\n\s+END IF;\n\s+r := p;\n\s+row_limit := TO_NUMBER\(txt\);\n\s+ELSE\n\s+vals := ARRAY_APPEND\(vals, txt::VARIANT\);\n\s+END IF;/);
+    // Snowflake takes no bind after LIMIT: the one LIMIT ? place gets the checked whole number, made again from a
+    // NUMBER; not exactly one such place is refused. Nothing else from an input is written into the SQL.
+    const sqlText = [...body.matchAll(/\bsql_text := ([^;]*);/g)].map((match) => match[1]!);
+    expect(sqlText).toEqual([
+      "GET(ans, 'sql_text')::VARCHAR",
+      "REGEXP_REPLACE(sql_text, 'LIMIT[[:space:]]+[?]', 'LIMIT ' || TO_VARCHAR(row_limit::INTEGER), 1, 0, 'i')",
+    ]);
+    expect(body).toMatch(/IF \(r > 0\) THEN\n\s+IF \(REGEXP_COUNT\(sql_text, 'LIMIT\[\[:space:\]\]\+\[\?\]', 1, 'i'\) <> 1\) THEN\n\s+RETURN OBJECT_CONSTRUCT\('status', 'refused'[^\n]*\n\s+END IF;\n\s+sql_text := REGEXP_REPLACE[^\n]*\n\s+k := k - 1;\n\s+END IF;/);
+    // One branch for every count of bound markers, 0 to the most.
     const branches = new Map([...body.matchAll(/WHEN (\d+) THEN rs := \(EXECUTE IMMEDIATE :wrapped(?: USING \(([^)]*)\))?\);/g)].map((match) => [Number(match[1]), match[2] ?? '']));
     const expected = new Map<number, string>();
     for (let count = 0; count <= CERTIFIED_ANSWER_MAX_BINDS; count += 1) {
-      for (let rowCount = 0; rowCount <= count; rowCount += 1) {
-        if (count === 0) {
-          expected.set(0, '');
-          continue;
-        }
-        expected.set(count * 10 + rowCount, Array.from({ length: count }, (_, index) => (index + 1 === rowCount ? 'row_limit' : `s${index + 1}`)).join(', '));
-      }
+      expected.set(count, Array.from({ length: count }, (_, index) => `s${index + 1}`).join(', '));
     }
-    expect(expected.size).toBe(45);
     expect(branches).toEqual(expected);
-    expect(body).toContain('CASE (k * 10 + r)');
+    expect(body).toContain('CASE (k)');
     // Every statement it runs is the stored SQL, wrapped: no other EXECUTE IMMEDIATE, and none with values in it.
-    expect(body.match(/EXECUTE IMMEDIATE/g)).toHaveLength(45);
-    expect(body.match(/EXECUTE IMMEDIATE :wrapped(?: USING \((?:s[1-8]|row_limit)(?:, (?:s[1-8]|row_limit))*\))?\);/g)).toHaveLength(45);
+    expect(body.match(/EXECUTE IMMEDIATE/g)).toHaveLength(CERTIFIED_ANSWER_MAX_BINDS + 1);
+    expect(body.match(/EXECUTE IMMEDIATE :wrapped(?: USING \(s[1-8](?:, s[1-8])*\))?\);/g)).toHaveLength(CERTIFIED_ANSWER_MAX_BINDS + 1);
     const assignments = [...body.matchAll(/\bwrapped := ([^;]*);/g)].map((match) => match[1]!);
-    expect(assignments).toEqual(["'SELECT OBJECT_CONSTRUCT_KEEP_NULL(*) AS answer_row FROM (' || CHR(10) || GET(ans, 'sql_text')::VARCHAR || CHR(10) || ') LIMIT 51'"]);
+    expect(assignments).toEqual(["'SELECT OBJECT_CONSTRUCT_KEEP_NULL(*) AS answer_row FROM (' || CHR(10) || sql_text || CHR(10) || ') LIMIT 51'"]);
     for (const name of ['txt', 'raw', 'given', 'inputs', 'checked', 'vals', 'row_limit', 'input_name', 'for_inputs', ...Array.from({ length: 8 }, (_, index) => `s${index + 1}`)]) {
       expect(assignments[0]).not.toMatch(new RegExp(`\\b${name}\\b`));
+      expect(sqlText[0]).not.toMatch(new RegExp(`\\b${name}\\b`));
     }
   });
 
   it('caps the rows at 50 of 51 and the result well under 32 KB, and says when it cut them', () => {
     const body = code(run.body);
     // A line end on each side of the stored SQL: a last line that is a comment ends before the wrapper's ) LIMIT 51.
-    expect(body).toContain("FROM (' || CHR(10) || GET(ans, 'sql_text')::VARCHAR || CHR(10) || ') LIMIT 51'");
+    expect(body).toContain("FROM (' || CHR(10) || sql_text || CHR(10) || ') LIMIT 51'");
     expect(body).toMatch(/seen := seen \+ 1;\n\s+IF \(seen > 50\) THEN\n\s+cut := 'rows';\n\s+BREAK;/);
     const budget = /budget := (\d+) - OCTET_LENGTH\(TO_JSON\(OBJECT_CONSTRUCT\('answer', answer_name, 'question', GET\(ans, 'question'\),\n\s+'inputs', checked, 'line', line\)\)\);/.exec(body);
     expect(Number(budget?.[1])).toBeLessThanOrEqual(24 * 1024);
