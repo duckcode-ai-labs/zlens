@@ -83,6 +83,8 @@ export interface KeepRightRun {
   queryMs: number | null;
   stoppedEarly: boolean;
   tokenError: string | null;
+  /** The first table whose columns it could not list (that table was judged on nothing), and why. */
+  columnError: string | null;
   error: string | null;
 }
 
@@ -113,7 +115,7 @@ export function keepRightReadStatements(appName: string): { answers: string; las
   if (!outcomes || !runs || !listed) return null;
   return {
     answers: `SELECT k.name, k.version, k.checked_at, k.outcome, k.reason, k.detail, k.tables_changed, k.old_totals, k.new_totals, k.found_at FROM ${outcomes} k JOIN ${listed} c ON c.name = k.name AND c.version = k.version ORDER BY k.name`,
-    lastRun: `SELECT started_at, ended_at, run_trigger, only_name, looked_at, rerun, held, noted, elapsed_ms, query_ms, stopped_early, token_error, error FROM ${runs} WHERE ended_at IS NOT NULL ORDER BY started_at DESC LIMIT 1`,
+    lastRun: `SELECT started_at, ended_at, run_trigger, only_name, looked_at, rerun, held, noted, elapsed_ms, query_ms, stopped_early, token_error, column_error, error FROM ${runs} WHERE ended_at IS NOT NULL ORDER BY started_at DESC LIMIT 1`,
   };
 }
 
@@ -197,6 +199,7 @@ export function keepRightRunFrom(rows: Array<Record<string, unknown>>): KeepRigh
     queryMs: count(field(row, 'query_ms')),
     stoppedEarly: stopped === true || stopped === 'true' || stopped === 1,
     tokenError: text(field(row, 'token_error')),
+    columnError: text(field(row, 'column_error')),
     error: text(field(row, 'error')),
   };
 }

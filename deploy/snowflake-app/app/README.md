@@ -599,7 +599,8 @@ on and the names of the databases granted to the app; it reads none of your data
   certified SQL, and no data values. In its `core.agent_tools` table: the warehouse the agent tools use, and whether
   their MCP server was made. In its `core.keep_right`, `core.keep_right_baselines` and `core.keep_right_runs` tables:
   the keep-right check above, its outcomes, its baselines (column types, key counts, and for a past period its row
-  count and totals; never rows) and its runs. All of it stays until the app is uninstalled; uninstalling deletes it.
+  count and totals; never rows) and its runs (with the first change token and the first column list each run could
+  not read, as Snowflake's error names them). All of it stays until the app is uninstalled; uninstalling deletes it.
 - **Agent tools.** The two procedures and the MCP server above run inside Snowflake and call nothing outside it.
   The run tool reads data as the person asking, never as the app. ZLens keeps no record of who asked what; your
   `QUERY_HISTORY` shows each query under the person's role.

@@ -58,7 +58,10 @@ describe('the keep-right statements', () => {
     ]);
     expect(keepRightRunFrom([])).toBeNull();
     expect(keepRightRunFrom([{ STARTED_AT: '2026-12-14T06:00:00Z', ENDED_AT: '2026-12-14T06:01:00Z', RUN_TRIGGER: 'daily', LOOKED_AT: 4, RERUN: 2, HELD: 0, NOTED: 1, ELAPSED_MS: 60000, QUERY_MS: 4200, STOPPED_EARLY: false }]))
-      .toMatchObject({ trigger: 'daily', lookedAt: 4, rerun: 2, held: 0, noted: 1, queryMs: 4200, stoppedEarly: false, error: null });
+      .toMatchObject({ trigger: 'daily', lookedAt: 4, rerun: 2, held: 0, noted: 1, queryMs: 4200, stoppedEarly: false, columnError: null, error: null });
+    // A column list it could not read is shown, so it can be seen whether the column check works.
+    expect(keepRightRunFrom([{ ENDED_AT: '2026-12-14T06:01:00Z', COLUMN_ERROR: 'SALES.RETAIL.STORE_SALES: Insufficient privileges' }]))
+      .toMatchObject({ columnError: 'SALES.RETAIL.STORE_SALES: Insufficient privileges', tokenError: null });
     expect(keepRightResultFrom([{ KEEP_RIGHT_CHECK: '{"status":"done","looked_at":3,"rerun":1,"held":1,"notes":0,"query_ms":900}' }]))
       .toEqual({ status: 'done', lookedAt: 3, rerun: 1, held: 1, notes: 0, queryMs: 900 });
     expect(keepRightResultFrom([{ KEEP_RIGHT_CHECK: { status: 'skipped', last_run_at: '2026-12-14T06:00:00Z' } }]))
