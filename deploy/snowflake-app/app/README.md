@@ -419,6 +419,13 @@ CALL ZLENS_APP.app_public.set_agent_tools_warehouse('MY_WH');
 app then installs and upgrades as usual without its server, and an agent can still name the two procedures as its
 tools.
 
+**The "Use in your agents" page.** In ZLens, Saved queries » Certified » **Use in your agents** gives all of this
+filled in for your app: the grants for your admin, with the caller grants for the tables your certified answers read,
+the entries for your agent's spec (the MCP server first, then the two procedures by name), and the lines for its
+instructions. It also says how many answers are in the list, which are not offered to agents and why, whether
+Snowflake made the MCP server, and which warehouse the tools run on. ZLens applies none of it. It does not check the
+app's caller grants; the page gives your admin the lines to check them.
+
 ### What it costs to run
 
 The app is free. Snowflake bills your account for what it uses:
@@ -433,7 +440,8 @@ The app is free. Snowflake bills your account for what it uses:
 - the list of certified answers above: a short write on that warehouse when ZLens starts (none while
   there is no certified answer), and when a saved query is certified or withdrawn;
 - the agent tools: a few short queries for each call, as the person asking, on the tools' warehouse (the
-  app's own unless an admin set another); no compute pool and no AI call by ZLens;
+  app's own unless an admin set another); no compute pool and no AI call by ZLens. Opening the "Use in
+  your agents" page reads one row of the app's own table on the app's warehouse;
 - Cortex: the questions asked, and search by meaning;
 - storage: the app's 10Gi block volume, the daily snapshots ZLens keeps of it (the newest 7), and
   any backups you copy to your own stage, all billed as Snowflake storage.

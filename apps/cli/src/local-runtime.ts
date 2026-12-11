@@ -104,6 +104,7 @@ import { SnowflakeAppBackups } from './snowflake-app-backups.js';
 import { HistoryService } from './history/history-service.js';
 import type { IndexedCommit } from './history/history-index.js';
 import { CertifiedAnswersList, certifiedAnswerRow, type CertifiedAnswerRow } from './snowflake-certified-answers.js';
+import { AGENT_TOOLS_PAGE_ROUTE, agentToolsPage, agentToolsRecordFrom, agentToolsRecordStatement, type AgentToolsRecordRead } from './snowflake-agent-tools-page.js';
 import { HISTORY_ROUTE_PREFIX, handleHistoryRequest } from './history/history-routes.js';
 import { ZLENS_AUTHOR } from './history/history-store.js';
 import { NATIVE_CONNECTOR_PACKAGES, connectorBindingError, isNativeConnectorPackage, repairConnectorBinding, seedConnectorAllowScripts } from './connector-native.js';
@@ -17432,6 +17433,49 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
         return;
       }
       send(405, { error: 'Use GET to list the views, and POST .../prepare to prepare a send.' });
+      return;
+    }
+
+    // Use in your agents (the app for Snowflake only; snowflake-agent-tools-page.ts): the grants, agent spec and
+    // instruction lines to copy, with the app's name filled in. ZLens applies none of it. It reads the list of
+    // certified answers as the container keeps it, and one row of the app's own core.agent_tools: the tools'
+    // warehouse and whether Snowflake made their MCP server. Off the switch, the path answers 404 and reads nothing.
+    if (path === AGENT_TOOLS_PAGE_ROUTE) {
+      const send = (status: number, body: unknown) => {
+        res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(serializeJSON(body));
+      };
+      if (!snowflakeApp) {
+        send(404, { managed: false, error: 'Using certified answers in your agents is part of the ZLens app for Snowflake.' });
+        return;
+      }
+      if (req.method !== 'GET') {
+        send(405, { error: 'Use GET.' });
+        return;
+      }
+      const appName = snowflakeAppOptions?.appName;
+      const recordStatement = appName ? agentToolsRecordStatement(appName) : null;
+      if (!appName || !recordStatement || !certifiedAnswersList) {
+        send(409, { managed: true, error: 'ZLens does not know this app\'s name, so it cannot fill in what to copy.' });
+        return;
+      }
+      let rows: CertifiedAnswerRow[] = [];
+      try {
+        rows = await currentCertifiedAnswerRows();
+      } catch (error) {
+        console.warn(`[zlens] Use in your agents could not list the certified answers: ${error instanceof Error ? error.message : String(error)}`);
+      }
+      let tools: AgentToolsRecordRead;
+      if (connection?.driver !== 'snowflake') {
+        tools = { read: 'failed', error: 'ZLens is not connected to Snowflake yet.' };
+      } else {
+        try {
+          tools = { read: 'ok', record: agentToolsRecordFrom(await snowflakeAppQuery(recordStatement)) };
+        } catch (error) {
+          tools = { read: 'failed', error: error instanceof Error ? error.message : String(error) };
+        }
+      }
+      send(200, { managed: true, ...agentToolsPage({ appName, list: certifiedAnswersList.status(), rows, tools }) });
       return;
     }
 

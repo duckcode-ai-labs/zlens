@@ -17,6 +17,7 @@ import {
   type VerifiedQueryStatus,
 } from '../../snowflake-app/verified-queries';
 import { SentFromZlensList } from '../../snowflake-app/SyncStatus';
+import { UseInYourAgents, UseInYourAgentsEntry } from '../../snowflake-app/UseInYourAgents';
 import type { VerifiedQuerySync } from '../../snowflake-app/sync-status';
 
 /**
@@ -198,6 +199,8 @@ export function SavedQueriesHome({
   const [verifiedStatus, setVerifiedStatus] = useState<VerifiedQueryStatus | null>(null);
   // The answers ZLens sent to the views (their ZLENS_ entries): listed under From Snowflake with their sync status.
   const [zlensSync, setZlensSync] = useState<VerifiedQuerySync[]>([]);
+  // The app only: "Use in your agents", opened from the Certified tab.
+  const [agentsOpen, setAgentsOpen] = useState(false);
 
   useEffect(() => {
     // Saving or certifying anywhere changes the list.
@@ -352,6 +355,8 @@ export function SavedQueriesHome({
     onBlankSql && { label: 'Blank SQL query', detail: 'Start from an empty query.', Icon: Code2, action: onBlankSql },
   ].filter((option): option is NonNullable<typeof option> => Boolean(option));
 
+  if (snowflakeApp && agentsOpen) return <UseInYourAgents onBack={() => setAgentsOpen(false)} t={t} />;
+
   return (
     <div data-testid="saved-queries-home" style={{ height: '100%', overflow: 'auto', padding: 22, display: 'grid', gap: 12, alignContent: 'start', background: t.appBg, fontFamily: t.font }}>
       <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 16, flexWrap: 'wrap' }}>
@@ -414,6 +419,8 @@ export function SavedQueriesHome({
           />
         </label>
       </div>
+
+      {snowflakeApp && tab === 'certified' ? <UseInYourAgentsEntry onOpen={() => setAgentsOpen(true)} t={t} /> : null}
 
       {tab === 'drafts' ? (
         <div role="group" aria-label="Show" style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
