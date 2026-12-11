@@ -85,16 +85,25 @@ describe('the keep-right judge', () => {
       .toMatchObject({ detail: 'Column SOLD_AT in Store "A" is now a number.' });
   });
 
-  it('holds an empty answer only when it had rows and has no relative date', () => {
-    expect(judge(baseline(), now(ok(0)))).toEqual({ outcome: 'held', reason: 'now_empty', detail: 'It returns nothing now, where it returned rows when it was approved.' });
+  it('holds an empty answer only when it is about a past period, then and now, and had rows', () => {
+    const past = baseline({ past: true });
+    const pastNow = (run: Facts) => now(run, { past: true });
+    const pastChecks = checks({ latestDate: '2024-12-31' });
+    expect(judge(past, pastNow(ok(0)), pastChecks)).toEqual({ outcome: 'held', reason: 'now_empty', detail: 'It returns nothing now, where it returned rows when it was approved.' });
     // One row of empty values (a total over nothing) is empty too.
-    expect(judge(baseline(), now(ok(1, { filled: 0 })))).toMatchObject({ outcome: 'held', reason: 'now_empty' });
+    expect(judge(past, pastNow(ok(1, { filled: 0 })), pastChecks)).toMatchObject({ outcome: 'held', reason: 'now_empty' });
+    // An answer with no date at all ("open support tickets by priority", "overdue invoices") may be empty: ok.
+    expect(judge(baseline(), now(ok(0)))).toEqual({ outcome: 'ok' });
+    expect(judge(baseline(), now(ok(1, { filled: 0 })))).toEqual({ outcome: 'ok' });
     // An empty current month is normal.
     expect(judge(baseline(), now(ok(0)), checks({ relative: true }))).toEqual({ outcome: 'ok' });
+    // A past period at the baseline, but not now (or the other way round): not judged as empty.
+    expect(judge(past, now(ok(0)), pastChecks)).toEqual({ outcome: 'ok' });
+    expect(judge(baseline(), pastNow(ok(0)), pastChecks)).toEqual({ outcome: 'ok' });
     // Empty when it was approved too.
-    expect(judge(baseline({ had_rows: false }), now(ok(0)))).toEqual({ outcome: 'ok' });
+    expect(judge(baseline({ past: true, had_rows: false }), pastNow(ok(0)), pastChecks)).toEqual({ outcome: 'ok' });
     // SQL ZLens could not read: never judged as empty.
-    expect(judge(baseline(), now(ok(0)), { parsed: false })).toEqual({ outcome: 'ok' });
+    expect(judge(past, pastNow(ok(0)), { parsed: false })).toEqual({ outcome: 'ok' });
   });
 
   it('holds a join whose unique side now has duplicates, only on a side it watches', () => {
@@ -119,6 +128,26 @@ describe('the keep-right judge', () => {
     const dataError = judge(baseline(), now({ state: 'error', code: 100038, sqlstate: '22018', message: "Numeric value 'n/a' is not recognized" }));
     expect(dataError).toEqual({ outcome: 'held', reason: 'stopped_running', detail: 'It stopped running: a value in the data it reads no longer fits how it reads it (Snowflake error 100038).' });
     expect(String(dataError.detail)).not.toContain('n/a');
+    // A date or time no longer recognized (22007) is a break too.
+    expect(judge(baseline(), now({ state: 'error', code: 100040, sqlstate: '22007', message: "Date '31/12/2024' is not recognized" }))).toMatchObject({ outcome: 'held', reason: 'stopped_running' });
+    // Not when it did not run when approved.
+    expect(judge(baseline({ ran: null }), now({ state: 'error', code: 100038, sqlstate: '22018', message: "Numeric value 'n/a' is not recognized" }))).toMatchObject({ outcome: 'not_checked' });
+    // The error's own words end with one full stop, however many dots and spaces it ended with.
+    expect(judge(baseline(), now({ state: 'error', code: 2003, sqlstate: '42S02', message: "Object 'X' does not exist. . .   " }))).toMatchObject({ detail: "It stopped running: Object 'X' does not exist." });
+  });
+
+  it('never holds for other data errors, which live data or growth can cause: division by zero, a number out of range', () => {
+    expect(judge(baseline(), now({ state: 'error', code: 100051, sqlstate: '22012', message: 'Division by zero' }))).toEqual({ outcome: 'not_checked', detail: 'Not checked this time: Snowflake could not run it (error 100051).' });
+    expect(judge(baseline(), now({ state: 'error', code: 100046, sqlstate: '22003', message: 'Number out of representable range: type FIXED[SB16](38,0){nullable=true}, value 1e+39' }))).toMatchObject({ outcome: 'not_checked' });
+    expect(judge(baseline(), now({ state: 'error', code: 100097, sqlstate: '22000', message: 'Something about the data' }))).toMatchObject({ outcome: 'not_checked' });
+  });
+
+  it('trims the end of an error in time that grows with its length only', () => {
+    const long = `Object 'X' does not exist${'. '.repeat(50_000)}x`;
+    const started = Date.now();
+    judge(baseline(), now({ state: 'error', code: 2003, sqlstate: '42S02', message: long }));
+    expect(Date.now() - started).toBeLessThan(1_000);
+    expect(judgeText).not.toMatch(/\[\.\\s\]\+\$/);
   });
 
   it('never holds for a time-out, the warehouse, an error it cannot place, or an answer that did not run when approved', () => {
@@ -132,6 +161,14 @@ describe('the keep-right judge', () => {
     // Nothing it can read: ok, never a hold.
     expect(judgeFunction('', '', '')).toEqual({ outcome: 'ok' });
     expect(judgeFunction('not json', '{', 'null')).toEqual({ outcome: 'ok' });
+  });
+
+  it('stops starting answers after 12 minutes and queries after 14, so a run ends by about 15 minutes', () => {
+    const procedure = setup.slice(setup.indexOf('CREATE OR REPLACE PROCEDURE app_public.keep_right_check('), setup.indexOf('GRANT USAGE ON PROCEDURE app_public.keep_right_check('));
+    expect(procedure).toContain("IF (DATEDIFF('second', run_start, CURRENT_TIMESTAMP()) > 720) THEN");
+    expect(procedure).toContain("IF (DATEDIFF('second', run_start, CURRENT_TIMESTAMP()) > 840) THEN");
+    expect(procedure).not.toMatch(/> (2700|3300)\)/);
+    expect(setup).toContain('no new answer after 12 minutes and no new query after 14');
   });
 
   it('is a pure function: no SQL, no Snowflake calls, nothing outside the facts it is given', () => {
