@@ -303,8 +303,10 @@ describe('a held answer at the agent tools, in setup.sql', () => {
     expect(find).toContain("IFF(h.line IS NULL, s0.answer, OBJECT_INSERT(s0.answer::OBJECT, 'held', h.line)) AS answer");
     expect(find).toContain("WHERE k.outcome = 'held'");
     expect(find).toContain('h.version = s0.answer:version::NUMBER');
-    expect(find).toContain("' It is not certified now. Do not run it, and do not call a result certified.'");
+    // find and run say the same about a held answer.
+    expect(find).toContain("' It is not certified now. Do not call any result for it certified.'");
     const run = body('run_certified_answer');
+    expect(run).toContain("' It is not certified now. Do not call any result for it certified.'");
     expect(run).toContain('FROM app_public.certified_answer_holds h');
     expect(run).toMatch(/RETURN OBJECT_CONSTRUCT\('status', 'held', 'answer', answer_name, 'reason', held_reason, 'held_since', held_since,/);
     // Checked before anything runs, and nothing it returns for a hold carries rows or a Certified line.

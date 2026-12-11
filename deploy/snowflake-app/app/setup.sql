@@ -420,7 +420,7 @@ BEGIN
             LEFT JOIN (
               SELECT k.name, k.version, 'Held since ' || TO_VARCHAR(DAY(CONVERT_TIMEZONE('UTC', k.found_at))) || ' '
                        || TO_CHAR(CONVERT_TIMEZONE('UTC', k.found_at), 'Mon YYYY') || ': ' || COALESCE(k.detail, 'its logic changed.')
-                       || ' It is not certified now. Do not run it, and do not call a result certified.' AS line
+                       || ' It is not certified now. Do not call any result for it certified.' AS line
                 FROM core.keep_right k
                WHERE k.outcome = 'held'
             ) h ON h.name = s0.name AND h.version = s0.answer:version::NUMBER
@@ -546,7 +546,7 @@ BEGIN
   IF (held_reason IS NOT NULL) THEN
     RETURN OBJECT_CONSTRUCT('status', 'held', 'answer', answer_name, 'reason', held_reason, 'held_since', held_since,
       'message', 'This certified answer is held: its logic broke since it was approved. ' || held_reason
-        || ' It is not certified now. Answer as usual, and do not call the result certified.');
+        || ' It is not certified now. Do not call any result for it certified.');
   END IF;
 
   -- The inputs: a JSON object with only declared names.
