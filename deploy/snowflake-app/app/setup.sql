@@ -439,7 +439,9 @@ GRANT USAGE ON PROCEDURE app_public.find_certified_answers(VARCHAR) TO APPLICATI
 --
 -- Caps: the SQL is wrapped to return at most 51 rows, and at most 50 come back, with rows_cut. Rows are also cut so the
 -- whole result stays under about 24 KB, well under the 32 KB an agent reads of a tool's result, and cut_note says so.
--- The Certified line names the certified question, its version, the inputs used, who approved it and the day.
+-- The Certified line names the answer (its name in ZLens, not its example question, which may state another year or
+-- count), its version, the inputs used, who approved it and the day: "Certified: Top customers by net sales in a year
+-- (v2), for year 2024, top_n 5. Approved by DATA_LEAD, 11 Dec 2026."
 CREATE OR REPLACE PROCEDURE app_public.run_certified_answer(answer_name VARCHAR, inputs VARCHAR DEFAULT '{}')
 RETURNS VARIANT
 LANGUAGE SQL
@@ -608,7 +610,8 @@ BEGIN
   s7 := GET(vals, 6)::VARCHAR;
   s8 := GET(vals, 7)::VARCHAR;
 
-  line := 'Certified: ' || COALESCE(GET(ans, 'question')::VARCHAR, answer_name) || ' (v' || COALESCE(GET(ans, 'version')::VARCHAR, '?') || ')'
+  -- The answer's own name (its row was found by it), never its example question, which may state another year or N.
+  line := 'Certified: ' || answer_name || ' (v' || COALESCE(GET(ans, 'version')::VARCHAR, '?') || ')'
     || for_inputs || '. Approved by ' || COALESCE(GET(ans, 'approver')::VARCHAR, '?') || ', '
     || COALESCE(GET(ans, 'certified_on')::VARCHAR, '?') || '.';
   budget := 24000 - OCTET_LENGTH(TO_JSON(OBJECT_CONSTRUCT('answer', answer_name, 'question', GET(ans, 'question'),
@@ -796,6 +799,8 @@ $$;
 
 -- For an admin: the warehouse the agent tools run on. An empty name (or NULL) goes back to the app's own <app>_WH.
 -- The choice is kept in core.agent_tools, so upgrades keep it, and the MCP server is made again with it at once.
+-- Moving to another warehouse takes back app_user's USAGE on <app>_WH, so the call that moves back fails with "No
+-- warehouse is selected" (090240) when it runs on <app>_WH (live check, 11 Dec 2026). The answer to a move says so.
 CREATE OR REPLACE PROCEDURE app_public.set_agent_tools_warehouse(warehouse_name VARCHAR)
 RETURNS VARCHAR
 LANGUAGE SQL
@@ -825,7 +830,8 @@ BEGIN
     RETURN 'The agent tools run on the app''s own warehouse, ' || app_wh || '.';
   END IF;
   IF (made = 'created') THEN
-    RETURN 'The agent tools now run on ' || wh || '. Grant it to the roles that ask, and to the app as a caller grant: GRANT CALLER USAGE ON WAREHOUSE ' || wh || ' TO APPLICATION ' || CURRENT_DATABASE() || ';';
+    RETURN 'The agent tools now run on ' || wh || '. Grant it to the roles that ask, and to the app as a caller grant: GRANT CALLER USAGE ON WAREHOUSE ' || wh || ' TO APPLICATION ' || CURRENT_DATABASE() || ';'
+      || ' To move back later, run set_agent_tools_warehouse('''') while using a warehouse of your own, not ' || app_wh || '.';
   END IF;
   RETURN 'Saved: the agent tools are to run on ' || IFF(wh = '', app_wh, wh) || '. Snowflake did not make their MCP server again now ('
     || COALESCE(why, 'no reason given') || '). The app tries again at its next upgrade. Agents that name the two procedures as their tools are not affected.';

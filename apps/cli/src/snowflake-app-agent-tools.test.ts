@@ -175,10 +175,13 @@ describe('the agent tools in the setup script', () => {
 
   it('gives the Certified line in the fixed form, and no number when the role cannot read the data', () => {
     const body = code(run.body);
-    // "Certified: <question> (v<n>)[, for <input> <value>]. Approved by <approver>, <D Mon YYYY>."
+    // "Certified: <name> (v<n>)[, for <input> <value>]. Approved by <approver>, <D Mon YYYY>." The answer's own name
+    // (D19), never its example question, which may state another year or N than the inputs used.
     expect(body).toContain("'certified_on', TO_VARCHAR(DAY(a.certified_at)) || ' ' || TO_CHAR(a.certified_at, 'Mon YYYY'),");
     expect(body).toContain("for_inputs := for_inputs || IFF(for_inputs = '', ', for ', ', ') || input_name || ' ' || txt;");
-    expect(body).toContain("line := 'Certified: ' || COALESCE(GET(ans, 'question')::VARCHAR, answer_name) || ' (v' || COALESCE(GET(ans, 'version')::VARCHAR, '?') || ')'\n    || for_inputs || '. Approved by ' || COALESCE(GET(ans, 'approver')::VARCHAR, '?') || ', '\n    || COALESCE(GET(ans, 'certified_on')::VARCHAR, '?') || '.';");
+    expect(body).toContain("line := 'Certified: ' || answer_name || ' (v' || COALESCE(GET(ans, 'version')::VARCHAR, '?') || ')'\n    || for_inputs || '. Approved by ' || COALESCE(GET(ans, 'approver')::VARCHAR, '?') || ', '\n    || COALESCE(GET(ans, 'certified_on')::VARCHAR, '?') || '.';");
+    expect(body).toContain('WHERE a.name = :answer_name;');
+    expect(body.slice(body.indexOf('line := '), body.indexOf('budget := '))).not.toContain("'question'");
     expect(body).toContain("'note', 'Give the user the number and this Certified line word for word.');");
     // A privilege error: no_access, the fixed line, and no rows. A warehouse error is not called a privilege error.
     const handler = body.slice(body.indexOf('WHEN OTHER THEN', body.indexOf('FOR rec IN c DO')));
@@ -261,6 +264,11 @@ describe('the agent tools in the setup script', () => {
     expect(set).toMatch(/MERGE INTO core\.agent_tools t\n\s+USING \(SELECT 1 AS id\) s ON t\.id = s\.id\n\s+WHEN MATCHED THEN UPDATE SET chosen_warehouse = NULLIF\(:wh, ''\), chosen_at = CURRENT_TIMESTAMP\(\)/);
     expect(set.indexOf('CALL core.make_agent_tools();')).toBeGreaterThan(set.indexOf('MERGE INTO core.agent_tools'));
     expect(set).toContain('GRANT CALLER USAGE ON WAREHOUSE');
+    // D20: the move took back app_user's use of the app's own warehouse, so the answer says where to call from to go
+    // back. Only a move to another warehouse says it.
+    const moved = /IF \(made = 'created'\) THEN\n\s+RETURN ([^;]*;[^;]*);\n/.exec(set)?.[1] ?? '';
+    expect(moved).toContain("|| ' To move back later, run set_agent_tools_warehouse('''') while using a warehouse of your own, not ' || app_wh || '.'");
+    expect(set.match(/To move back later/g)).toHaveLength(1);
     expect(setup).toContain('GRANT USAGE ON PROCEDURE app_public.set_agent_tools_warehouse(VARCHAR) TO APPLICATION ROLE app_admin;');
     expect(setup).not.toMatch(/ON PROCEDURE app_public\.set_agent_tools_warehouse\(VARCHAR\) TO APPLICATION ROLE app_user/);
     expect(setup).not.toMatch(/ON PROCEDURE core\.make_agent_tools/);
@@ -272,6 +280,9 @@ describe('the agent tools in the setup script', () => {
     expect(section).toMatch(/```sql\nCALL ZLENS_APP\.app_public\.find_certified_answers\('[^']+'\);\nCALL ZLENS_APP\.app_public\.run_certified_answer\('[^']+', '\{"year": \d{4}\}'\);\n```/);
     expect(section).toMatch(/```sql\nGRANT CALLER USAGE ON WAREHOUSE MY_WH TO APPLICATION ZLENS_APP;\nCALL ZLENS_APP\.app_public\.set_agent_tools_warehouse\('MY_WH'\);\n```/);
     expect(section).toContain('Certified: Net sales by channel (v2), for year 2024. Approved by Finance lead, 10 Dec 2026.');
+    expect(section).toContain('It names the answer, not its');
+    expect(section).toContain("CALL ZLENS_APP.app_public.run_certified_answer('Net sales by channel', '{\"year\": 2024}');");
+    expect(section).toContain("run\n`set_agent_tools_warehouse('')` while using a warehouse of your own, not `ZLENS_APP_WH`");
     expect(section).toContain('restricted caller');
     expect(section).toContain('feature policy');
     expect(readme.slice(readme.indexOf('## Privileges'), readme.indexOf('## What ZLens reaches'))).toContain('one MCP server');
