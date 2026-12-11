@@ -19,6 +19,9 @@ import type { SendBackRecord, SendBackRecordSend } from './snowflake-verified-qu
  *   deploy from Git did not carry it).
  * - Older version: the view holds what ZLens sent for an earlier certified version.
  * - Changed in Snowflake: the view's entry is not what ZLens sent; each field that differs is named.
+ * - Certified line out of date: the view holds what ZLens sent, but not with the Certified line the answer has now
+ *   (D18 a). Either it was sent before ZLens wrote the line as a column of its verified queries, or the answer was
+ *   certified again since (another approver or day). Sending it again puts the line right.
  * - No longer certified: the view still holds the entry of an answer that is no longer certified (or no longer in
  *   the project), so it can be removed.
  * - Not sent from here: a `ZLENS_` entry this app has no record of sending (another ZLens app, or lost app state).
@@ -60,6 +63,7 @@ export type VerifiedQuerySyncStatus =
   | 'in_sync'
   | 'not_applied'
   | 'older_version'
+  | 'line_out_of_date'
   | 'changed_in_snowflake'
   | 'not_certified'
   | 'not_sent_here';
@@ -72,6 +76,8 @@ export interface SyncAnswerState {
   name?: string;
   /** Its certified version in History, when History has one. */
   version?: number;
+  /** The Certified line it is sent with now (verifiedQueryCertifiedLine), when that is known. */
+  certifiedLine?: string;
 }
 
 export interface VerifiedQuerySyncDifference {
@@ -107,6 +113,12 @@ export interface VerifiedQuerySync {
   /** Not sent from here: the question and "verified by" the view holds. */
   question?: string;
   verifiedBy?: string;
+  /** Certified line out of date: the line the view's entry was sent with (none when sent before ZLens wrote one). */
+  sentLine?: string;
+  /** Certified line out of date: the line the answer is sent with now. */
+  certifiedLine?: string;
+  /** Certified line out of date: it was prepared again since, with a line, and the view does not hold that yet. */
+  sentAgain?: boolean;
 }
 
 export interface VerifiedQuerySyncSummary {
@@ -114,6 +126,7 @@ export interface VerifiedQuerySyncSummary {
   inSync: number;
   notApplied: number;
   olderVersion: number;
+  lineOutOfDate: number;
   changedInSnowflake: number;
   notCertified: number;
   notSentHere: number;
@@ -275,7 +288,20 @@ export function verifiedQuerySync(input: {
         rows.push({ ...withView, status: 'changed_in_snowflake', differences: syncDifferences(puts.at(-1)!, inView) });
       } else {
         const older = matched.answer.version !== undefined && certifiedVersion !== undefined && matched.answer.version < certifiedVersion;
-        rows.push({ ...withView, status: older ? 'older_version' : 'in_sync' });
+        // What ZLens sends now carries the Certified line (D18 a): a send from before it, or one for a line the answer
+        // no longer has (certified again by someone else or on another day), is not what ZLens would send now.
+        const lineOff = !older && (!matched.certifiedLine || (state.certifiedLine !== undefined && matched.certifiedLine !== state.certifiedLine));
+        if (lineOff) {
+          rows.push({
+            ...withView,
+            status: 'line_out_of_date',
+            ...(matched.certifiedLine ? { sentLine: matched.certifiedLine } : {}),
+            ...(state.certifiedLine ? { certifiedLine: state.certifiedLine } : {}),
+            ...(last !== matched && last.action !== 'remove' && last.certifiedLine ? { sentAgain: true } : {}),
+          });
+        } else {
+          rows.push({ ...withView, status: older ? 'older_version' : 'in_sync' });
+        }
       }
     }
   }
@@ -298,6 +324,7 @@ export function summarizeSync(rows: VerifiedQuerySync[]): VerifiedQuerySyncSumma
     inSync: count('in_sync'),
     notApplied: count('not_applied'),
     olderVersion: count('older_version'),
+    lineOutOfDate: count('line_out_of_date'),
     changedInSnowflake: count('changed_in_snowflake'),
     notCertified: count('not_certified'),
     notSentHere: count('not_sent_here'),

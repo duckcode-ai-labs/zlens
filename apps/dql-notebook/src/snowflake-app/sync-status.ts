@@ -12,6 +12,7 @@ export type VerifiedQuerySyncStatus =
   | 'in_sync'
   | 'not_applied'
   | 'older_version'
+  | 'line_out_of_date'
   | 'changed_in_snowflake'
   | 'not_certified'
   | 'not_sent_here';
@@ -36,6 +37,12 @@ export interface VerifiedQuerySync {
   differences?: VerifiedQuerySyncDifference[];
   question?: string;
   verifiedBy?: string;
+  /** Certified line out of date: the line the view's entry was sent with (none when sent before ZLens wrote one). */
+  sentLine?: string;
+  /** Certified line out of date: the line the answer is sent with now. */
+  certifiedLine?: string;
+  /** Certified line out of date: prepared again since, and not in the view yet. */
+  sentAgain?: boolean;
 }
 
 export interface VerifiedQuerySyncSummary {
@@ -43,6 +50,7 @@ export interface VerifiedQuerySyncSummary {
   inSync: number;
   notApplied: number;
   olderVersion: number;
+  lineOutOfDate: number;
   changedInSnowflake: number;
   notCertified: number;
   notSentHere: number;
@@ -53,6 +61,7 @@ export const VERIFIED_QUERY_SYNC_WORDS: Record<VerifiedQuerySyncStatus, string> 
   in_sync: 'In sync',
   not_applied: 'Not applied yet',
   older_version: 'Older version',
+  line_out_of_date: 'Certified line out of date',
   changed_in_snowflake: 'Changed in Snowflake',
   not_certified: 'No longer certified',
   not_sent_here: 'Not sent from here',
@@ -82,6 +91,8 @@ export function syncPhrase(row: VerifiedQuerySync): string {
       return 'not applied yet';
     case 'older_version':
       return `older version: it holds Certified v${row.viewVersion ?? '?'}, and v${row.certifiedVersion ?? '?'} is certified`;
+    case 'line_out_of_date':
+      return row.sentLine ? 'its Certified line is out of date' : 'sent without the Certified line';
     case 'changed_in_snowflake':
       return 'changed in Snowflake';
     case 'not_certified':
@@ -142,6 +153,11 @@ export function syncDetail(row: VerifiedQuerySync): string | null {
       return row.lastSend && row.lastSend.action !== 'remove' && (row.lastSend.version ?? 0) > (row.viewVersion ?? 0)
         ? `${preparedWords(row)} and is not applied yet.`
         : `Prepare it again to send v${row.certifiedVersion ?? '?'}.`;
+    case 'line_out_of_date':
+      if (row.sentAgain) return `${preparedWords(row)} and is not applied yet.`;
+      return row.sentLine
+        ? `It was sent with "${row.sentLine}"${row.certifiedLine ? `, and the answer is now "${row.certifiedLine}"` : ''}. Prepare it again to send the new line.`
+        : 'It was sent before ZLens added the Certified line to its verified queries, so an agent that answers from it gives no line. Prepare it again to send it with the line.';
     case 'changed_in_snowflake':
       return `${row.entry} in the view is not what ZLens sent. Prepare it again to put the certified answer back, or ask who changed it.`;
     case 'not_certified':
@@ -160,6 +176,7 @@ export function syncImportLine(summary: VerifiedQuerySyncSummary): string | null
     summary.inSync ? `${summary.inSync} in sync` : '',
     summary.notApplied ? `${summary.notApplied} not applied yet` : '',
     summary.olderVersion ? `${summary.olderVersion} older version${summary.olderVersion === 1 ? '' : 's'}` : '',
+    summary.lineOutOfDate ? `${summary.lineOutOfDate} with the Certified line out of date` : '',
     summary.changedInSnowflake ? `${summary.changedInSnowflake} changed in Snowflake` : '',
     summary.notCertified ? `${summary.notCertified} no longer certified` : '',
     summary.notSentHere ? `${summary.notSentHere} not sent from here` : '',

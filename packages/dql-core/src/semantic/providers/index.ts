@@ -8,6 +8,6 @@ export { CubejsProvider } from './cubejs-provider.js';
 export { SnowflakeSemanticProvider, SNOWFLAKE_SEMI_ADDITIVE_METRIC_TYPE, snowflakeMetricFacts } from './snowflake-provider.js';
 export type { SnowflakeQueryExecutor, SnowflakeQueryResult, SnowflakeSemanticViewRef, SnowflakeSemanticProviderOptions, SnowflakeViewReport, SnowflakeLeftOut, SnowflakeMetricFacts, SnowflakeNonAdditiveDimension } from './snowflake-provider.js';
 export type { SnowflakeVerifiedQuery } from './snowflake-verified-queries.js';
-export { mapCertifiedSqlToView, semanticViewYamlModel } from './snowflake-verified-query-send.js';
+export { addCertifiedLineColumn, CERTIFIED_LINE_COLUMN, mapCertifiedSqlToView, semanticViewYamlModel } from './snowflake-verified-query-send.js';
 export { wrapVerifiedQuerySql } from './snowflake-verified-queries.js';
-export type { MapCertifiedSqlResult, SemanticViewYamlModel } from './snowflake-verified-query-send.js';
+export type { CertifiedLineColumnResult, MapCertifiedSqlResult, SemanticViewYamlModel } from './snowflake-verified-query-send.js';

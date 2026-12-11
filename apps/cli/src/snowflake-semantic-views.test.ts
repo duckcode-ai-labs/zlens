@@ -58,7 +58,7 @@ const RETAIL_AFTER_SEND_DESC = [
   ...RETAIL_DESC.filter((item) => item.object_name !== 'MADE_UP_COLUMN'),
   row('EXTENSION', 'CA', null, 'VALUE', '{"tables":[{"name":"STORE_SALES","dimensions":[{"name":"STORE"}],"facts":[{"name":"SALE_AMOUNT"}],"metrics":[{"name":"TOTAL_SALES"}]}]}'),
   row('AI_VERIFIED_QUERY', 'ZLENS_SALES_BY_STORE', null, 'QUESTION', 'What were sales by store'),
-  row('AI_VERIFIED_QUERY', 'ZLENS_SALES_BY_STORE', null, 'SQL', 'SELECT store AS store_name, SUM(sale_amount) AS total FROM __store_sales GROUP BY store'),
+  row('AI_VERIFIED_QUERY', 'ZLENS_SALES_BY_STORE', null, 'SQL', "SELECT store AS store_name, SUM(sale_amount) AS total, 'Certified: sales_by_store (v1). Approved by Jo Smith, 9 Dec 2026.' AS certified FROM __store_sales GROUP BY store"),
   row('AI_VERIFIED_QUERY', 'ZLENS_SALES_BY_STORE', null, 'VERIFIED_AT', '1796803200'),
   row('AI_VERIFIED_QUERY', 'ZLENS_SALES_BY_STORE', null, 'VERIFIED_BY', 'Jo Smith via ZLens, Certified v1'),
   row('AI_VERIFIED_QUERY', 'ZLENS_SALES_BY_STORE', null, 'ONBOARDING_QUESTION', 'FALSE'),
@@ -362,7 +362,8 @@ describe('verified queries: drafted with a check-up in the app only', () => {
         view: 'SALES.RETAIL.RETAIL_SENT_SV', entry: 'ZLENS_SALES_BY_STORE', action: 'add', mode: 'script',
         answer: { path: 'blocks/sales_by_store.dql', name: 'sales_by_store', question: 'What were sales by store', version: 1, certifiedAt: '2026-12-09T08:00:00.000Z' },
         preparedAt: '2026-12-09T09:00:00.000Z', preparedBy: 'JSMITH', yamlSha256: 'a'.repeat(64), sentYamlSha256: 'b'.repeat(64),
-        sql: 'SELECT store AS store_name, SUM(sale_amount) AS total FROM __store_sales GROUP BY store', verifiedBy: 'Jo Smith via ZLens, Certified v1', verifiedAt: 1796803200,
+        sql: "SELECT store AS store_name, SUM(sale_amount) AS total, 'Certified: sales_by_store (v1). Approved by Jo Smith, 9 Dec 2026.' AS certified FROM __store_sales GROUP BY store",
+        verifiedBy: 'Jo Smith via ZLens, Certified v1', verifiedAt: 1796803200, certifiedLine: 'Certified: sales_by_store (v1). Approved by Jo Smith, 9 Dec 2026.',
       }],
     };
     const app = await start({ snowflakeApp: true, files: { 'blocks/sales_by_store.dql': block, '.dql/local/snowflake-send-back.json': JSON.stringify(sent) } });

@@ -36,8 +36,12 @@ const project = () => {
 
 const VIEW = 'DEMO_DB.ERP.SALES_SV';
 const READ_AT = '2026-12-10T12:00:00.000Z';
-const SQL_V1 = "SELECT SUM(line_net_sales) AS net_sales FROM __sales WHERE order_date >= '2025-01-01' AND order_date < '2025-04-01'";
-const SQL_V2 = "SELECT ROUND(SUM(line_net_sales), 2) AS net_sales FROM __sales WHERE order_date >= '2025-01-01' AND order_date < '2025-04-01'";
+// What ZLens sends carries the Certified line as a column (D18 a). SQL_BEFORE is a send from before that.
+const LINE_V1 = 'Certified: net_sales_q1 (v1). Approved by Finance lead, 9 Dec 2026.';
+const LINE_V2 = 'Certified: net_sales_q1 (v2). Approved by Finance lead, 10 Dec 2026.';
+const SQL_V1 = `SELECT SUM(line_net_sales) AS net_sales, '${LINE_V1}' AS certified FROM __sales WHERE order_date >= '2025-01-01' AND order_date < '2025-04-01'`;
+const SQL_V2 = `SELECT ROUND(SUM(line_net_sales), 2) AS net_sales, '${LINE_V2}' AS certified FROM __sales WHERE order_date >= '2025-01-01' AND order_date < '2025-04-01'`;
+const SQL_BEFORE = "SELECT SUM(line_net_sales) AS net_sales FROM __sales WHERE order_date >= '2025-01-01' AND order_date < '2025-04-01'";
 const QUESTION = 'What was net sales in the first quarter of 2025?';
 
 const send = (overrides: Partial<SendBackRecordSend> & { version?: number } = {}): SendBackRecordSend => {
@@ -55,8 +59,14 @@ const send = (overrides: Partial<SendBackRecordSend> & { version?: number } = {}
     sql: version === 1 ? SQL_V1 : SQL_V2,
     verifiedBy: `Finance lead via ZLens, Certified v${version}`,
     verifiedAt: version === 1 ? 1796803200 : 1796900000,
+    certifiedLine: version === 1 ? LINE_V1 : LINE_V2,
     ...rest,
   };
+};
+/** A send made before ZLens wrote the Certified line: no line, and SQL without the column. */
+const sendBefore = (overrides: Partial<SendBackRecordSend> = {}): SendBackRecordSend => {
+  const { certifiedLine: _none, ...plain } = send({ sql: SQL_BEFORE, ...overrides });
+  return plain;
 };
 const inView = (overrides: Partial<ViewZlensEntry> = {}): ViewZlensEntry => ({
   name: 'ZLENS_NET_SALES_Q1', question: QUESTION, sql: SQL_V1, verifiedBy: 'Finance lead via ZLens, Certified v1', verifiedAt: 1796803200, ...overrides,
@@ -66,7 +76,11 @@ const held = (entries: ViewZlensEntry[], extra: { readAt?: string; lastSeen?: Re
   views: { [extra.view ?? VIEW]: { readAt: extra.readAt ?? READ_AT, entries, lastSeen: extra.lastSeen ?? Object.fromEntries(entries.map((entry) => [entry.name.toUpperCase(), extra.readAt ?? READ_AT])) } },
 });
 const sends = (...items: SendBackRecordSend[]): SendBackRecord => ({ version: 1, views: {}, sends: items });
-const certified = (version?: number): (path: string) => SyncAnswerState => () => ({ exists: true, certified: true, name: 'net_sales_q1', ...(version ? { version } : {}) });
+/** Certified now, at this version, with its line (the one ZLens sends now; none without History). */
+const certified = (version?: number, line?: string): (path: string) => SyncAnswerState => () => {
+  const certifiedLine = line ?? { 1: LINE_V1, 2: LINE_V2 }[version ?? 0];
+  return { exists: true, certified: true, name: 'net_sales_q1', ...(version ? { version } : {}), ...(certifiedLine ? { certifiedLine } : {}) };
+};
 
 describe('the status of each answer ZLens sent, per view', () => {
   it('In sync: the view holds what ZLens sent for the certified version', () => {
@@ -184,7 +198,54 @@ describe('the status of each answer ZLens sent, per view', () => {
     // Renamed: sent as ZLENS_NET_SALES_Q1, then as ZLENS_Q1_NET_SALES. Only the new name is expected in the view.
     const renamed = verifiedQuerySync({ entries: held([]), sends: sends(send(), send({ entry: 'ZLENS_Q1_NET_SALES' })), answer: certified(1) });
     expect(renamed.map((row) => row.entry)).toEqual(['ZLENS_Q1_NET_SALES']);
-    expect(summarizeSync(rows)).toEqual({ total: 2, inSync: 1, notApplied: 1, olderVersion: 0, changedInSnowflake: 0, notCertified: 0, notSentHere: 0 });
+    expect(summarizeSync(rows)).toEqual({ total: 2, inSync: 1, notApplied: 1, olderVersion: 0, lineOutOfDate: 0, changedInSnowflake: 0, notCertified: 0, notSentHere: 0 });
+  });
+
+  it('Certified line out of date: sent before ZLens wrote the line, until it is sent again and applied', () => {
+    const old = inView({ sql: SQL_BEFORE });
+    const rows = verifiedQuerySync({ entries: held([old]), sends: sends(sendBefore()), answer: certified(1) });
+    expect(rows).toEqual([{
+      view: VIEW,
+      entry: 'ZLENS_NET_SALES_Q1',
+      status: 'line_out_of_date',
+      answer: { path: 'blocks/net_sales_q1.dql', name: 'net_sales_q1' },
+      certifiedVersion: 1,
+      viewVersion: 1,
+      lastSend: { action: 'add', mode: 'script', version: 1, preparedAt: '2026-12-10T09:00:00.000Z', preparedBy: 'JSMITH' },
+      readAt: READ_AT,
+      certifiedLine: LINE_V1,
+    }]);
+    // Without History the line now is not known: a send without one is still out of date.
+    expect(verifiedQuerySync({ entries: held([old]), sends: sends(sendBefore()), answer: certified() })[0]).toMatchObject({ status: 'line_out_of_date' });
+    // Prepared again with the line, not applied yet: the view still holds the old entry.
+    const again = verifiedQuerySync({ entries: held([old]), sends: sends(sendBefore(), send({ action: 'replace', preparedAt: '2026-12-11T09:00:00.000Z' })), answer: certified(1) })[0]!;
+    expect(again).toMatchObject({ status: 'line_out_of_date', sentAgain: true, lastSend: { action: 'replace' } });
+    expect(again.sentLine).toBeUndefined();
+    // Applied: in sync.
+    expect(verifiedQuerySync({ entries: held([inView()]), sends: sends(sendBefore(), send({ action: 'replace' })), answer: certified(1) })[0]).toMatchObject({ status: 'in_sync', viewVersion: 1 });
+  });
+
+  it('Certified line out of date: certified again by someone else or on another day, at the same version', () => {
+    const now = 'Certified: net_sales_q1 (v1). Approved by Dana Lee, 11 Dec 2026.';
+    const rows = verifiedQuerySync({ entries: held([inView()]), sends: sends(send()), answer: certified(1, now) });
+    expect(rows[0]).toMatchObject({ status: 'line_out_of_date', sentLine: LINE_V1, certifiedLine: now, viewVersion: 1, certifiedVersion: 1 });
+    expect(rows[0]!.sentAgain).toBeUndefined();
+    // A new certified version says more: older version.
+    expect(verifiedQuerySync({ entries: held([inView()]), sends: sends(send()), answer: certified(2) })[0]).toMatchObject({ status: 'older_version' });
+    // Sent again with the new line and applied: in sync.
+    const resent = send({ action: 'replace', sql: SQL_V1.replace(LINE_V1, now), certifiedLine: now, verifiedBy: 'Dana Lee via ZLens, Certified v1', verifiedAt: 1796990000 });
+    const applied = inView({ sql: resent.sql!, verifiedBy: resent.verifiedBy!, verifiedAt: 1796990000 });
+    expect(verifiedQuerySync({ entries: held([applied]), sends: sends(send(), resent), answer: certified(1, now) })[0]).toMatchObject({ status: 'in_sync' });
+  });
+
+  it('an entry whose SQL could not carry the line: in sync while its line is the answer\'s, out of date once certified again', () => {
+    const plain = send({ sql: SQL_BEFORE, lineLeftOut: 'it combines queries with UNION, INTERSECT or EXCEPT' });
+    const entries = held([inView({ sql: SQL_BEFORE })]);
+    expect(verifiedQuerySync({ entries, sends: sends(plain), answer: certified(1) })[0]).toMatchObject({ status: 'in_sync' });
+    expect(verifiedQuerySync({ entries, sends: sends(plain), answer: certified(1, 'Certified: net_sales_q1 (v1). Approved by Dana Lee, 11 Dec 2026.') })[0]).toMatchObject({ status: 'line_out_of_date', sentLine: LINE_V1 });
+    // Counted on their own.
+    const rows = verifiedQuerySync({ entries: held([inView({ sql: SQL_BEFORE })]), sends: sends(sendBefore()), answer: certified(1) });
+    expect(summarizeSync(rows)).toMatchObject({ total: 1, inSync: 0, lineOutOfDate: 1 });
   });
 
   it('reads the version and the ZLENS_ prefix as Snowflake gives them', () => {

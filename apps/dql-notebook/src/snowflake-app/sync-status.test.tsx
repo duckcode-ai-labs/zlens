@@ -40,7 +40,7 @@ const row = (view: string, status: VerifiedQuerySync['status'], overrides: Parti
 const FINANCE = 'DEMO_DB.FIN.FINANCE_SV';
 const SALES = 'DEMO_DB.ERP.SALES_SV';
 const summary = (overrides: Partial<VerifiedQuerySyncSummary>): VerifiedQuerySyncSummary => ({
-  total: 0, inSync: 0, notApplied: 0, olderVersion: 0, changedInSnowflake: 0, notCertified: 0, notSentHere: 0, ...overrides,
+  total: 0, inSync: 0, notApplied: 0, olderVersion: 0, lineOutOfDate: 0, changedInSnowflake: 0, notCertified: 0, notSentHere: 0, ...overrides,
 });
 
 describe('the words', () => {
@@ -74,6 +74,23 @@ describe('the words', () => {
       .toBe('The script to remove ZLENS_NET_SALES_Q1 was prepared on 10 Dec 2026 and is not applied yet.');
     expect(syncDetail(row(SALES, 'not_sent_here', { answer: undefined, lastSend: undefined, verifiedBy: 'Ana via ZLens, Certified v3' })))
       .toBe("This app has no record of sending it: another ZLens app may have, or this app's own state was reset. Verified by: Ana via ZLens, Certified v3.");
+  });
+
+  it('Certified line out of date: sent before ZLens wrote the line, or certified again since, or prepared again', () => {
+    const before = row(SALES, 'line_out_of_date', { viewVersion: 1, certifiedLine: 'Certified: net_sales_q1 (v1). Approved by Dana Lee, 9 Dec 2026.' });
+    expect(syncSummaryLine([before])).toBe('SALES_SV: sent without the Certified line.');
+    expect(syncDetail(before)).toBe('It was sent before ZLens added the Certified line to its verified queries, so an agent that answers from it gives no line. Prepare it again to send it with the line.');
+    const again = row(SALES, 'line_out_of_date', {
+      viewVersion: 1,
+      sentLine: 'Certified: net_sales_q1 (v1). Approved by Dana Lee, 9 Dec 2026.',
+      certifiedLine: 'Certified: net_sales_q1 (v1). Approved by Ana Diaz, 11 Dec 2026.',
+    });
+    expect(syncSummaryLine([again])).toBe('SALES_SV: its Certified line is out of date.');
+    expect(syncDetail(again)).toBe('It was sent with "Certified: net_sales_q1 (v1). Approved by Dana Lee, 9 Dec 2026.", and the answer is now "Certified: net_sales_q1 (v1). Approved by Ana Diaz, 11 Dec 2026.". Prepare it again to send the new line.');
+    expect(syncDetail(row(SALES, 'line_out_of_date', { sentAgain: true, lastSend: { action: 'replace', mode: 'script', version: 1, preparedAt: '2026-12-11T09:00:00.000Z' } })))
+      .toBe('The script to replace ZLENS_NET_SALES_Q1 (Certified v1) was prepared on 11 Dec 2026 and is not applied yet.');
+    expect(syncImportLine(summary({ total: 3, inSync: 1, lineOutOfDate: 2 }))).toBe("ZLens's answers in these views: 1 in sync, 2 with the Certified line out of date.");
+    for (const value of [syncDetail(before), syncDetail(again), syncSummaryLine([before, again])]) expect(value).not.toMatch(/[\u2014\u2013]/);
   });
 
   it('Changed in Snowflake shows the difference, field by field', () => {
@@ -147,13 +164,15 @@ describe('the check-up list and the import card', () => {
       row(FINANCE, 'in_sync', { viewVersion: 1 }),
       row(SALES, 'older_version', { viewVersion: 1, certifiedVersion: 2 }),
       row(SALES, 'not_sent_here', { entry: 'ZLENS_MARGIN', answer: undefined, lastSend: undefined }),
+      row(FINANCE, 'line_out_of_date', { entry: 'ZLENS_MARGIN_Q1', viewVersion: 1 }),
     ]} onOpen={noop} t={t} />);
     const shown = text(html);
+    expect(shown).toContain('FINANCE_SV · ZLENS_MARGIN_Q1 · net_sales_q1 : Certified line out of date. It was sent before ZLens added the Certified line to its verified queries');
     expect(shown).toContain("Sent from ZLens Certified answers ZLens sent to these views, as the last import read each view. They are ZLens's own, not drafts.");
     expect(shown).toContain('FINANCE_SV · ZLENS_NET_SALES_Q1 · net_sales_q1 : In sync. Certified v1.');
     expect(shown).toContain('SALES_SV · ZLENS_NET_SALES_Q1 · net_sales_q1 : Older version. It holds Certified v1, and v2 is certified. Prepare it again to send v2.');
     expect(shown).toContain('SALES_SV · ZLENS_MARGIN : Not sent from here.');
-    expect(html.match(/data-testid="sent-from-zlens-row"/g)).toHaveLength(3);
+    expect(html.match(/data-testid="sent-from-zlens-row"/g)).toHaveLength(4);
     expect(renderToStaticMarkup(<SentFromZlensList rows={[]} onOpen={noop} t={t} />)).toBe('');
   });
 

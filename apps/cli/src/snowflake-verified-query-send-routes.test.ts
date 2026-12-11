@@ -187,7 +187,8 @@ describe('sending a certified answer back to a semantic view: the routes', () =>
       entry: {
         name: 'ZLENS_SALES_BY_STORE',
         question: 'What were sales by store?',
-        sql: 'SELECT store AS STORE_NAME, SUM(sale_amount) AS total FROM __store_sales GROUP BY store',
+        // The Certified line rides along as a constant column (D18 a); the test ran the answer without it.
+        sql: "SELECT store AS STORE_NAME, SUM(sale_amount) AS total, 'Certified: sales_by_store (v1). Approved by Jo Smith, 9 Dec 2026.' AS certified FROM __store_sales GROUP BY store",
         verified_at: 1796803200,
         verified_by: 'Jo Smith via ZLens, Certified v1',
       },
@@ -201,7 +202,7 @@ describe('sending a certified answer back to a semantic view: the routes', () =>
     // The view is never changed by ZLens: the statements are the YAML read and the two test runs.
     expect(app.warehouse.statements).toEqual([
       'SELECT SYSTEM$READ_YAML_FROM_SEMANTIC_VIEW(\'"SALES"."RETAIL"."RETAIL_SV"\') AS VIEW_YAML',
-      expect.stringMatching(/^WITH __store_sales AS \(\n {2}SELECT\n {4}AMOUNT AS sale_amount,\n {4}STORE_NAME AS store,\n {4}SALE_ID\n {2}FROM SALES\.RETAIL\.STORE_SALES\n\)\nSELECT store AS STORE_NAME/),
+      expect.stringMatching(/^WITH __store_sales AS \(\n {2}SELECT\n {4}AMOUNT AS sale_amount,\n {4}STORE_NAME AS store,\n {4}SALE_ID\n {2}FROM SALES\.RETAIL\.STORE_SALES\n\)\nSELECT store AS STORE_NAME, SUM\(sale_amount\) AS total FROM __store_sales GROUP BY store$/),
       expect.stringMatching(/^SELECT STORE_NAME, SUM\(AMOUNT\) AS total FROM SALES\.RETAIL\.STORE_SALES GROUP BY STORE_NAME/),
     ]);
     expect(app.warehouse.statements).toHaveLength(3);
@@ -210,7 +211,8 @@ describe('sending a certified answer back to a semantic view: the routes', () =>
     // The choice is remembered for the view; the send is recorded in the app's own state.
     const record = JSON.parse(readFileSync(join(app.root, '.dql', 'local', 'snowflake-send-back.json'), 'utf-8')) as { views: Record<string, unknown>; sends: Array<Record<string, unknown>> };
     expect(record.views['SALES.RETAIL.RETAIL_SV']).toMatchObject({ deployment: 'snowflake', chosenBy: 'JSMITH' });
-    expect(record.sends).toMatchObject([{ view: 'SALES.RETAIL.RETAIL_SV', entry: 'ZLENS_SALES_BY_STORE', action: 'add', mode: 'script', answer: { path: 'blocks/sales_by_store.dql', version: 1 }, preparedBy: 'JSMITH' }]);
+    expect(record.sends).toMatchObject([{ view: 'SALES.RETAIL.RETAIL_SV', entry: 'ZLENS_SALES_BY_STORE', action: 'add', mode: 'script', answer: { path: 'blocks/sales_by_store.dql', version: 1 }, preparedBy: 'JSMITH', certifiedLine: 'Certified: sales_by_store (v1). Approved by Jo Smith, 9 Dec 2026.' }]);
+    expect(record.sends[0]!.lineLeftOut).toBeUndefined();
     const again = await (await app.call('/api/snowflake-app/verified-queries/send-back?path=blocks/sales_by_store.dql')).json() as { views: Array<Record<string, unknown>> };
     expect(again.views[0]).toMatchObject({ deployment: 'snowflake', last: { action: 'add', mode: 'script' } });
     // The model files are untouched: the choice is not written there.
@@ -241,6 +243,27 @@ describe('sending a certified answer back to a semantic view: the routes', () =>
     // Someone edits it in Snowflake.
     writeRead([{ name: entry.name, question: entry.question, sql: `${entry.sql} HAVING SUM(sale_amount) > 0`, verifiedBy: entry.verified_by, verifiedAt: entry.verified_at }], '2026-12-31T00:00:00.000Z');
     expect(await page()).toEqual([expect.objectContaining({ status: 'changed_in_snowflake', differences: [expect.objectContaining({ field: 'sql' })] })]);
+
+    // An entry sent before ZLens wrote the Certified line (its record has none, its SQL no column): out of date.
+    const before = entry.sql.replace(", 'Certified: sales_by_store (v1). Approved by Jo Smith, 9 Dec 2026.' AS certified", '');
+    const recordPath = join(app.root, '.dql', 'local', 'snowflake-send-back.json');
+    const record = JSON.parse(readFileSync(recordPath, 'utf-8')) as { sends: Array<Record<string, unknown>> };
+    const withLine = readFileSync(recordPath, 'utf-8');
+    writeFileSync(recordPath, JSON.stringify({ ...record, sends: record.sends.map(({ certifiedLine: _line, ...send }) => ({ ...send, sql: before })) }));
+    writeRead([{ name: entry.name, question: entry.question, sql: before, verifiedBy: entry.verified_by, verifiedAt: entry.verified_at }], '2026-12-31T00:00:00.000Z');
+    expect(await page()).toEqual([expect.objectContaining({ status: 'line_out_of_date', viewVersion: 1, certifiedLine: 'Certified: sales_by_store (v1). Approved by Jo Smith, 9 Dec 2026.' })]);
+    expect((await page())[0]!.sentLine).toBeUndefined();
+
+    // Sent with the line and applied; then certified again by someone else on another day, at the same version.
+    writeFileSync(recordPath, withLine);
+    writeRead([{ name: entry.name, question: entry.question, sql: entry.sql, verifiedBy: entry.verified_by, verifiedAt: entry.verified_at }], '2026-12-31T00:00:00.000Z');
+    expect(await page()).toEqual([expect.objectContaining({ status: 'in_sync' })]);
+    writeFileSync(join(app.root, 'semantic-layer', 'blocks', 'sales_by_store.yaml'), COMPANION.replace('certifiedByName: Jo Smith', 'certifiedByName: Ana Diaz').replace("'2026-12-09T08:00:00.000Z'", "'2026-12-12T08:00:00.000Z'"));
+    expect(await page()).toEqual([expect.objectContaining({
+      status: 'line_out_of_date',
+      sentLine: 'Certified: sales_by_store (v1). Approved by Jo Smith, 9 Dec 2026.',
+      certifiedLine: 'Certified: sales_by_store (v1). Approved by Ana Diaz, 12 Dec 2026.',
+    })]);
     // Reading what the imports found asks nothing of the warehouse.
     expect(app.warehouse.statements).toHaveLength(3);
   }, 30_000);

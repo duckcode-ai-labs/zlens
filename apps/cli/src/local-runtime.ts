@@ -97,13 +97,14 @@ import { LONG_REQUEST_PATH, answerLongRequest, handleLongRequestPoll, longReques
 import { ANALYSIS_CELL_FIELDS_PATH, ANALYSIS_CELL_RUN_PATH, describeAnalysisSource, runAnalysisCell, type AnalysisCellDeps } from './notebook-analysis-cells.js';
 import { chosenViews as chosenSemanticViews, importSemanticViews as importSnowflakeSemanticViews, listSemanticViews as listSnowflakeSemanticViews } from './snowflake-semantic-views.js';
 import { readVerifiedQueriesRecord, summarizeVerifiedQueries, VERIFIED_QUERY_LIMITS, verifiedQueryForBlock, type DraftVerifiedQueriesInput } from './snowflake-verified-queries.js';
-import { certifiedAnswerToSend, certifiedQuestionOf, parseSendBackViewKey, prepareSendBack, readAnswerFiles, readSemanticViewYamlSql, readSendBackRecord, rememberDeployment, sendBackBlockPath, sendBackOverview, sendBackViewKey, type SendBackDeployment } from './snowflake-verified-query-send.js';
+import { certifiedAnswerToSend, certifiedQuestionOf, parseSendBackViewKey, prepareSendBack, readAnswerFiles, readSemanticViewYamlSql, readSendBackRecord, rememberDeployment, sendBackBlockPath, sendBackOverview, sendBackViewKey, verifiedQueryCertifiedLine, type SendBackDeployment } from './snowflake-verified-query-send.js';
 import { readZlensEntriesRecord, summarizeSync, syncForAnswer, verifiedQuerySync, type SyncAnswerState } from './snowflake-verified-query-sync.js';
 import { IdleSuspender, SnowflakeAppSettings, chooseDatabase, countsAsUse, idleSuspendFromEnv, snowflakeAppSettingsFromEnv, snowflakeAppSetupPage, stoppingEventFrame, tellPagesOnStopSignal, type SnowflakeAppQuery, type SnowflakeAppSettingsOptions, type ZLensStoppingNotice } from './snowflake-app-settings.js';
 import { SnowflakeAppBackups } from './snowflake-app-backups.js';
 import { HistoryService } from './history/history-service.js';
 import type { IndexedCommit } from './history/history-index.js';
 import { CertifiedAnswersList, certifiedAnswerRow, type CertifiedAnswerRow } from './snowflake-certified-answers.js';
+import { AGENT_TOOLS_PAGE_ROUTE, agentToolsPage, agentToolsRecordFrom, agentToolsRecordStatement, type AgentToolsRecordRead } from './snowflake-agent-tools-page.js';
 import { HISTORY_ROUTE_PREFIX, handleHistoryRequest } from './history/history-routes.js';
 import { ZLENS_AUTHOR } from './history/history-store.js';
 import { NATIVE_CONNECTOR_PACKAGES, connectorBindingError, isNativeConnectorPackage, repairConnectorBinding, seedConnectorAllowScripts } from './connector-native.js';
@@ -17143,8 +17144,9 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
 
     /**
      * The certified answers ZLens sent to semantic views, as they stand now (the app for Snowflake only): still in the
-     * project or not, certified or not, and their certified version in History. Read from the project and History;
-     * nothing is asked of the warehouse.
+     * project or not, certified or not, their certified version in History, and the Certified line a send carries now
+     * (D18 a: its name, that version, and who certified it when, from its certification record). Read from the project
+     * and History; nothing is asked of the warehouse.
      */
     const snowflakeSentAnswers = async (): Promise<(blockPath: string) => SyncAnswerState> => {
       const blocks = new Map(Object.values(safeBuildProjectManifest(projectRoot).blocks ?? {}).map((block) => [block.filePath, block]));
@@ -17158,7 +17160,14 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
         } catch {
           version = undefined;
         }
-        return { exists: true, certified: block.status === 'certified', name: block.name, ...(version ? { version } : {}) };
+        const certified = block.status === 'certified';
+        let certifiedLine: string | undefined;
+        if (certified && version) {
+          const receipt = readCompanionCertification(readAnswerFiles(projectRoot, blockPath)?.companion);
+          const approver = receipt ? receipt.certifiedByName ?? receipt.certifiedBy : undefined;
+          if (receipt && approver) certifiedLine = verifiedQueryCertifiedLine({ name: block.name, version, approver, certifiedAt: receipt.certifiedAt });
+        }
+        return { exists: true, certified, name: block.name, ...(version ? { version } : {}), ...(certifiedLine ? { certifiedLine } : {}) };
       };
     };
     /** Whether each sent answer is in the views the app imports now, as the imports last read them. */
@@ -17432,6 +17441,49 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
         return;
       }
       send(405, { error: 'Use GET to list the views, and POST .../prepare to prepare a send.' });
+      return;
+    }
+
+    // Use in your agents (the app for Snowflake only; snowflake-agent-tools-page.ts): the grants, agent spec and
+    // instruction lines to copy, with the app's name filled in. ZLens applies none of it. It reads the list of
+    // certified answers as the container keeps it, and one row of the app's own core.agent_tools: the tools'
+    // warehouse and whether Snowflake made their MCP server. Off the switch, the path answers 404 and reads nothing.
+    if (path === AGENT_TOOLS_PAGE_ROUTE) {
+      const send = (status: number, body: unknown) => {
+        res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(serializeJSON(body));
+      };
+      if (!snowflakeApp) {
+        send(404, { managed: false, error: 'Using certified answers in your agents is part of the ZLens app for Snowflake.' });
+        return;
+      }
+      if (req.method !== 'GET') {
+        send(405, { error: 'Use GET.' });
+        return;
+      }
+      const appName = snowflakeAppOptions?.appName;
+      const recordStatement = appName ? agentToolsRecordStatement(appName) : null;
+      if (!appName || !recordStatement || !certifiedAnswersList) {
+        send(409, { managed: true, error: 'ZLens does not know this app\'s name, so it cannot fill in what to copy.' });
+        return;
+      }
+      let rows: CertifiedAnswerRow[] = [];
+      try {
+        rows = await currentCertifiedAnswerRows();
+      } catch (error) {
+        console.warn(`[zlens] Use in your agents could not list the certified answers: ${error instanceof Error ? error.message : String(error)}`);
+      }
+      let tools: AgentToolsRecordRead;
+      if (connection?.driver !== 'snowflake') {
+        tools = { read: 'failed', error: 'ZLens is not connected to Snowflake yet.' };
+      } else {
+        try {
+          tools = { read: 'ok', record: agentToolsRecordFrom(await snowflakeAppQuery(recordStatement)) };
+        } catch (error) {
+          tools = { read: 'failed', error: error instanceof Error ? error.message : String(error) };
+        }
+      }
+      send(200, { managed: true, ...agentToolsPage({ appName, list: certifiedAnswersList.status(), rows, tools }) });
       return;
     }
 
