@@ -93,10 +93,12 @@ export function agentToolsServerLine(server: AgentToolsPageData['server']): stri
 export function agentToolsWarehouseLine(warehouse: AgentToolsPageData['warehouse']): string {
   if (!warehouse.known) return `The specs below name the app's own warehouse, ${warehouse.name}. If an admin chose another one for the tools, use that one.`;
   if (warehouse.chosen) return `The tools run on ${warehouse.name}, which an admin chose. Its grants are with the others below.`;
-  const refused = warehouse.ownWarehouseGrant && warehouse.ownWarehouseGrant !== 'granted'
-    ? ` The app could not let app_user use it (${warehouse.ownWarehouseGrant.replace(/^refused:\s*/i, '').replace(/\.\s*$/, '')}): choose one of your warehouses for the tools instead.`
-    : '';
-  return `The tools run on the app's own warehouse, ${warehouse.name}.${refused}`;
+  if (warehouse.ownWarehouseGrant && warehouse.ownWarehouseGrant !== 'granted') {
+    return `The tools run on the app's own warehouse, ${warehouse.name}. The app could not let app_user use it (${warehouse.ownWarehouseGrant.replace(/^refused:\s*/i, '').replace(/\.\s*$/, '')}): choose one of your warehouses for the tools instead.`;
+  }
+  // D21: the default needs nothing from the customer. The live check (11 Dec 2026) saw the tools' calls and every query
+  // in them on this warehouse; the asker's own warehouse only ran Snowflake's skill lookups for the agent.
+  return `The tools run on the app's own warehouse, ${warehouse.name}: X-Small, suspended after a minute without use. Nothing to set up.`;
 }
 
 /** Table names ZLens could not write a grant for; null when there are none. */

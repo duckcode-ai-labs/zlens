@@ -60,6 +60,10 @@ function Section({ title, children, t }: { title: string; children: React.ReactN
   );
 }
 
+/** An admin chose another warehouse, or the app could not let app_user use its own: the warehouse is then not optional. */
+const warehouseNeedsAction = (warehouse: AgentToolsPageData['warehouse']) =>
+  warehouse.chosen || Boolean(warehouse.ownWarehouseGrant && warehouse.ownWarehouseGrant !== 'granted');
+
 /** The page itself, from what the server returned. */
 export function UseInYourAgentsView({ data, t }: { data: AgentToolsPageData; t: Theme }) {
   const { snippets } = data;
@@ -90,7 +94,6 @@ export function UseInYourAgentsView({ data, t }: { data: AgentToolsPageData; t: 
         <Snippet label="Grants" text={snippets.grants} t={t} />
         {snippets.schemaGrants ? <Snippet label="Or, per schema" text={snippets.schemaGrants} t={t} /> : null}
         {unreadable ? <p role="status" style={{ ...line, color: t.warning }}>{unreadable}</p> : null}
-        <Snippet label="The tools' warehouse" text={snippets.warehouseOption} t={t} />
         <Snippet label="Check the caller grants" note={AGENT_TOOLS_CALLER_GRANTS_NOTE} text={snippets.check} t={t} />
       </Section>
 
@@ -106,6 +109,11 @@ export function UseInYourAgentsView({ data, t }: { data: AgentToolsPageData; t: 
 
       <Section title="3. The agent's instructions" t={t}>
         <Snippet label="Instruction lines" note="Add them to the agent's instructions (orchestration, in its spec)." text={snippets.instructions} t={t} />
+      </Section>
+
+      {/* D21: the app's own warehouse needs nothing, so choosing another is an option after the steps, not a step. */}
+      <Section title={warehouseNeedsAction(data.warehouse) ? "The tools' warehouse" : 'Optional: another warehouse for the tools'} t={t}>
+        <Snippet label="The tools' warehouse" text={snippets.warehouseOption} t={t} />
       </Section>
 
       <div data-testid="agent-tools-exact-wording" style={{ fontSize: 12, color: t.textMuted, lineHeight: 1.55, maxWidth: 760 }}>{data.exactWordingNote}</div>

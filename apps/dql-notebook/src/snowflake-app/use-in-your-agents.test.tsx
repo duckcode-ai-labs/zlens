@@ -67,7 +67,7 @@ describe('the status lines', () => {
   });
 
   it('the warehouse: the app\'s own, one an admin chose, a grant the app could not make, not known', () => {
-    expect(agentToolsWarehouseLine(DATA.warehouse)).toBe("The tools run on the app's own warehouse, ZLENS_APP_WH.");
+    expect(agentToolsWarehouseLine(DATA.warehouse)).toBe("The tools run on the app's own warehouse, ZLENS_APP_WH: X-Small, suspended after a minute without use. Nothing to set up.");
     expect(agentToolsWarehouseLine({ name: 'ANALYTICS_WH', chosen: true, known: true })).toBe('The tools run on ANALYTICS_WH, which an admin chose. Its grants are with the others below.');
     expect(agentToolsWarehouseLine({ name: 'ZLENS_APP_WH', chosen: false, known: true, ownWarehouseGrant: 'refused: Insufficient privileges.' }))
       .toBe("The tools run on the app's own warehouse, ZLENS_APP_WH. The app could not let app_user use it (Insufficient privileges): choose one of your warehouses for the tools instead.");
@@ -102,6 +102,19 @@ describe('the page', () => {
     // In this order: the MCP server before the procedures.
     expect(page.indexOf('mcp_servers:')).toBeLessThan(page.indexOf('tools: - tool_spec:'));
     expect(page.match(/Copy/g)?.length).toBe(8);
+    // D21: the app's own warehouse needs nothing, so another one is an option after the three steps, not inside step 1.
+    expect(page).toContain('Optional: another warehouse for the tools');
+    expect(page.indexOf('Optional: another warehouse for the tools')).toBeGreaterThan(page.indexOf("3. The agent's instructions"));
+    expect(page.indexOf("SET_AGENT_TOOLS_WAREHOUSE('MY_WH')")).toBeGreaterThan(page.indexOf("3. The agent's instructions"));
+  });
+
+  it('the warehouse is a step, not an option, when an admin chose one or the app could not let app_user use its own', () => {
+    const chosen = text(renderToStaticMarkup(<UseInYourAgentsView data={{ ...DATA, warehouse: { name: 'ANALYTICS_WH', chosen: true, known: true } }} t={t} />));
+    expect(chosen).not.toContain('Optional: another warehouse');
+    expect(chosen).toContain("The tools' warehouse");
+    const refusedGrant = text(renderToStaticMarkup(<UseInYourAgentsView data={{ ...DATA, warehouse: { ...DATA.warehouse, ownWarehouseGrant: 'refused: Insufficient privileges.' } }} t={t} />));
+    expect(refusedGrant).not.toContain('Optional: another warehouse');
+    expect(refusedGrant).not.toContain('Nothing to set up');
   });
 
   it('a refused server says to use the procedures; no table names it could not grant, no extra line', () => {
