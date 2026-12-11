@@ -384,7 +384,9 @@ two procedures as its tools; MCP clients such as Claude reach the server through
   none fits, it says so, and the agent answers as usual without calling the result certified.
 - `run_certified_answer` runs one by name, with values for its inputs, and returns its rows (at most 50) with its
   Certified line, for example "Certified: Net sales by channel (v2), for year 2024. Approved by Finance lead, 10 Dec 2026."
-  The agent is told to give the number and that line word for word.
+  The line names the answer, its version, the inputs used, who approved it and the day. It names the answer, not its
+  example question, which may state another year or count. The agent is told to give the number and that line word
+  for word.
 
 The tools run inside Snowflake, also while ZLens is stopped, and ZLens makes no AI call for them. The run tool runs
 the certified SQL as the person asking (restricted caller's rights): a role that cannot read a table gets no number
@@ -394,7 +396,7 @@ SQL. A tool's answer stays well under the 32 KB an agent reads of it, and says w
 
 ```sql
 CALL ZLENS_APP.app_public.find_certified_answers('What were net sales by channel last year?');
-CALL ZLENS_APP.app_public.run_certified_answer('net_sales_by_channel', '{"year": 2024}');
+CALL ZLENS_APP.app_public.run_certified_answer('Net sales by channel', '{"year": 2024}');
 ```
 
 The roles you granted the app role (step 3 of the quick start) may use them. Because the run tool reads data as the
@@ -416,6 +418,10 @@ back to the app's own warehouse. The roles that ask need USAGE on your warehouse
 GRANT CALLER USAGE ON WAREHOUSE MY_WH TO APPLICATION ZLENS_APP;
 CALL ZLENS_APP.app_public.set_agent_tools_warehouse('MY_WH');
 ```
+
+Moving the tools to your warehouse takes back `app_user`'s use of `ZLENS_APP_WH`. So to move back later, run
+`set_agent_tools_warehouse('')` while using a warehouse of your own, not `ZLENS_APP_WH`: on that one the call fails
+with "No warehouse is selected".
 
 **If a feature policy blocks MCP servers.** A Snowflake feature policy can stop apps from creating MCP servers. The
 app then installs and upgrades as usual without its server, and an agent can still name the two procedures as its
