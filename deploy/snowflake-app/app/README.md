@@ -500,7 +500,7 @@ queries shows the last check's time and its warehouse time beside **Check now**.
 
 **On days nobody opens ZLens**, nothing runs the check unless your admin makes a daily task of their own that calls
 it. **Use in your agents** gives the lines to make, pause and drop one, in a database of yours, on the app's
-warehouse. The task is yours: you see it, you pay for it and you stop it. The app owns no task and asks for no
+warehouse; they set `USER_TASK_TIMEOUT_MS = 900000`, the same 15 minutes ZLens's own call has. The task is yours: you see it, you pay for it and you stop it. The app owns no task and asks for no
 task privilege.
 
 It runs on the warehouse in use, and does nothing on a call within a day of the last full check when ZLens starts

@@ -109,7 +109,7 @@ describe('the card on a certified answer', () => {
 
   it('ok, unchanged, a first check or not checked show nothing', () => {
     for (const outcome of ['ok', 'unchanged', 'first_check', 'not_checked']) {
-      expect(renderToStaticMarkup(<KeepRightCard answer={answer({ outcome, detail: 'Not checked this time: it took longer than 60 seconds.' })} onEdit={noop} t={t} />)).toBe('');
+      expect(renderToStaticMarkup(<KeepRightCard answer={answer({ outcome, detail: 'Not checked this time: it did not finish.' })} onEdit={noop} t={t} />)).toBe('');
     }
   });
 });

@@ -381,10 +381,12 @@ export function keepRightTaskSnippet(input: { appName: string; warehouse: string
       ? [`GRANT USAGE ON WAREHOUSE ${input.warehouse} TO ROLE ${TASK_ROLE};`]
       : [`-- The app's warehouse, ${input.warehouse}, comes with the app role while the agent tools run on it.`]),
     '',
-    '-- 2. As that role: the task, every day at 06:00 UTC, and start it.',
+    '-- 2. As that role: the task, every day at 06:00 UTC, and start it. A run stops after 15 minutes; an answer',
+    '-- still running then is not checked that day.',
     `CREATE OR REPLACE TASK ${task}`,
     `  WAREHOUSE = ${input.warehouse}`,
     "  SCHEDULE = 'USING CRON 0 6 * * * UTC'",
+    '  USER_TASK_TIMEOUT_MS = 900000',
     "  COMMENT = 'Calls the ZLens keep-right check once a day.'",
     'AS',
     `  CALL ${app}.APP_PUBLIC.KEEP_RIGHT_CHECK(NULL, 'task');`,
