@@ -428,12 +428,14 @@ GRANT USAGE ON PROCEDURE app_public.find_certified_answers(VARCHAR) TO APPLICATI
 -- app_public.certified_answers, never core.
 --
 -- Inputs: only the ones the answer declares, each checked against its kind and limits (a year or a row count is a
--- whole number, a date is YYYY-MM-DD), with its default when it is left out; anything else is refused. Values are bound
--- with EXECUTE IMMEDIATE ... USING and never written into the SQL. USING takes a fixed list of variables, so there is
--- one branch per shape: k bind markers (0 to 8), with the row count, if there is one, at place r (key k * 10 + r).
--- Dates and years are bound as text (s1 to s8; the stored SQL casts them with TO_DATE(?, 'YYYY-MM-DD') and
--- TO_NUMBER(?)), a row count as a number (row_limit, after LIMIT). A row count in two places is refused (ZLens lists
--- such an answer as not offered).
+-- whole number, a date is YYYY-MM-DD), with its default when it is left out; anything else is refused. Dates and years
+-- are bound as text with EXECUTE IMMEDIATE ... USING (s1 to s8; the stored SQL casts them with TO_DATE(?, 'YYYY-MM-DD')
+-- and TO_NUMBER(?)) and never written into the SQL. USING takes a fixed list of variables, so there is one branch per
+-- count of markers (0 to 8). A row count is the one exception: Snowflake takes no bind marker after LIMIT ("Invalid row
+-- count '?' in limit clause", live check 11 Dec 2026), so its one LIMIT ? place is written as LIMIT and the checked
+-- whole number, made again from a NUMBER (digits only, 1 to 1000), and its marker leaves the bound list. A row count
+-- in two places, or a stored SQL without exactly one LIMIT ? place for it, is refused (ZLens lists the first as not
+-- offered).
 --
 -- Caps: the SQL is wrapped to return at most 51 rows, and at most 50 come back, with rows_cut. Rows are also cut so the
 -- whole result stays under about 24 KB, well under the 32 KB an agent reads of a tool's result, and cut_note says so.
@@ -475,6 +477,7 @@ DECLARE
   s7 VARCHAR;
   s8 VARCHAR;
   row_limit NUMBER;
+  sql_text VARCHAR;
   line VARCHAR;
   budget INTEGER;
   wrapped VARCHAR;
@@ -572,7 +575,7 @@ BEGIN
     END FOR;
   END IF;
 
-  -- The value for each bind marker, in order: text in s1 to s8, and the row count also as a number.
+  -- The value for each bind marker, in order: text in s1 to s8; the row count kept apart, as a number.
   k := ARRAY_SIZE(bind_names);
   IF (k > 8) THEN
     RETURN OBJECT_CONSTRUCT('status', 'refused', 'message', 'This certified answer has more than 8 input places in its SQL, more than this tool can pass. Answer as usual, and do not call the result certified.');
@@ -591,8 +594,9 @@ BEGIN
         END IF;
         r := p;
         row_limit := TO_NUMBER(txt);
+      ELSE
+        vals := ARRAY_APPEND(vals, txt::VARIANT);
       END IF;
-      vals := ARRAY_APPEND(vals, txt::VARIANT);
     END FOR;
   END IF;
   s1 := GET(vals, 0)::VARCHAR;
@@ -610,55 +614,28 @@ BEGIN
   budget := 24000 - OCTET_LENGTH(TO_JSON(OBJECT_CONSTRUCT('answer', answer_name, 'question', GET(ans, 'question'),
     'inputs', checked, 'line', line)));
 
-  -- The certified SQL as stored, wrapped: a line end on each side, so a last line that is a comment ends there.
-  wrapped := 'SELECT OBJECT_CONSTRUCT_KEEP_NULL(*) AS answer_row FROM (' || CHR(10) || GET(ans, 'sql_text')::VARCHAR || CHR(10) || ') LIMIT 51';
+  -- The certified SQL as stored; a row count goes in its one LIMIT ? place as the checked whole number (see above).
+  sql_text := GET(ans, 'sql_text')::VARCHAR;
+  IF (r > 0) THEN
+    IF (REGEXP_COUNT(sql_text, 'LIMIT[[:space:]]+[?]', 1, 'i') <> 1) THEN
+      RETURN OBJECT_CONSTRUCT('status', 'refused', 'message', 'Its row count place could not be found in its SQL, so this tool cannot pass it. Answer as usual, and do not call the result certified.');
+    END IF;
+    sql_text := REGEXP_REPLACE(sql_text, 'LIMIT[[:space:]]+[?]', 'LIMIT ' || TO_VARCHAR(row_limit::INTEGER), 1, 0, 'i');
+    k := k - 1;
+  END IF;
+  -- Wrapped: a line end on each side, so a last line that is a comment ends there.
+  wrapped := 'SELECT OBJECT_CONSTRUCT_KEEP_NULL(*) AS answer_row FROM (' || CHR(10) || sql_text || CHR(10) || ') LIMIT 51';
   BEGIN
-    CASE (k * 10 + r)
+    CASE (k)
       WHEN 0 THEN rs := (EXECUTE IMMEDIATE :wrapped);
-      WHEN 10 THEN rs := (EXECUTE IMMEDIATE :wrapped USING (s1));
-      WHEN 11 THEN rs := (EXECUTE IMMEDIATE :wrapped USING (row_limit));
-      WHEN 20 THEN rs := (EXECUTE IMMEDIATE :wrapped USING (s1, s2));
-      WHEN 21 THEN rs := (EXECUTE IMMEDIATE :wrapped USING (row_limit, s2));
-      WHEN 22 THEN rs := (EXECUTE IMMEDIATE :wrapped USING (s1, row_limit));
-      WHEN 30 THEN rs := (EXECUTE IMMEDIATE :wrapped USING (s1, s2, s3));
-      WHEN 31 THEN rs := (EXECUTE IMMEDIATE :wrapped USING (row_limit, s2, s3));
-      WHEN 32 THEN rs := (EXECUTE IMMEDIATE :wrapped USING (s1, row_limit, s3));
-      WHEN 33 THEN rs := (EXECUTE IMMEDIATE :wrapped USING (s1, s2, row_limit));
-      WHEN 40 THEN rs := (EXECUTE IMMEDIATE :wrapped USING (s1, s2, s3, s4));
-      WHEN 41 THEN rs := (EXECUTE IMMEDIATE :wrapped USING (row_limit, s2, s3, s4));
-      WHEN 42 THEN rs := (EXECUTE IMMEDIATE :wrapped USING (s1, row_limit, s3, s4));
-      WHEN 43 THEN rs := (EXECUTE IMMEDIATE :wrapped USING (s1, s2, row_limit, s4));
-      WHEN 44 THEN rs := (EXECUTE IMMEDIATE :wrapped USING (s1, s2, s3, row_limit));
-      WHEN 50 THEN rs := (EXECUTE IMMEDIATE :wrapped USING (s1, s2, s3, s4, s5));
-      WHEN 51 THEN rs := (EXECUTE IMMEDIATE :wrapped USING (row_limit, s2, s3, s4, s5));
-      WHEN 52 THEN rs := (EXECUTE IMMEDIATE :wrapped USING (s1, row_limit, s3, s4, s5));
-      WHEN 53 THEN rs := (EXECUTE IMMEDIATE :wrapped USING (s1, s2, row_limit, s4, s5));
-      WHEN 54 THEN rs := (EXECUTE IMMEDIATE :wrapped USING (s1, s2, s3, row_limit, s5));
-      WHEN 55 THEN rs := (EXECUTE IMMEDIATE :wrapped USING (s1, s2, s3, s4, row_limit));
-      WHEN 60 THEN rs := (EXECUTE IMMEDIATE :wrapped USING (s1, s2, s3, s4, s5, s6));
-      WHEN 61 THEN rs := (EXECUTE IMMEDIATE :wrapped USING (row_limit, s2, s3, s4, s5, s6));
-      WHEN 62 THEN rs := (EXECUTE IMMEDIATE :wrapped USING (s1, row_limit, s3, s4, s5, s6));
-      WHEN 63 THEN rs := (EXECUTE IMMEDIATE :wrapped USING (s1, s2, row_limit, s4, s5, s6));
-      WHEN 64 THEN rs := (EXECUTE IMMEDIATE :wrapped USING (s1, s2, s3, row_limit, s5, s6));
-      WHEN 65 THEN rs := (EXECUTE IMMEDIATE :wrapped USING (s1, s2, s3, s4, row_limit, s6));
-      WHEN 66 THEN rs := (EXECUTE IMMEDIATE :wrapped USING (s1, s2, s3, s4, s5, row_limit));
-      WHEN 70 THEN rs := (EXECUTE IMMEDIATE :wrapped USING (s1, s2, s3, s4, s5, s6, s7));
-      WHEN 71 THEN rs := (EXECUTE IMMEDIATE :wrapped USING (row_limit, s2, s3, s4, s5, s6, s7));
-      WHEN 72 THEN rs := (EXECUTE IMMEDIATE :wrapped USING (s1, row_limit, s3, s4, s5, s6, s7));
-      WHEN 73 THEN rs := (EXECUTE IMMEDIATE :wrapped USING (s1, s2, row_limit, s4, s5, s6, s7));
-      WHEN 74 THEN rs := (EXECUTE IMMEDIATE :wrapped USING (s1, s2, s3, row_limit, s5, s6, s7));
-      WHEN 75 THEN rs := (EXECUTE IMMEDIATE :wrapped USING (s1, s2, s3, s4, row_limit, s6, s7));
-      WHEN 76 THEN rs := (EXECUTE IMMEDIATE :wrapped USING (s1, s2, s3, s4, s5, row_limit, s7));
-      WHEN 77 THEN rs := (EXECUTE IMMEDIATE :wrapped USING (s1, s2, s3, s4, s5, s6, row_limit));
-      WHEN 80 THEN rs := (EXECUTE IMMEDIATE :wrapped USING (s1, s2, s3, s4, s5, s6, s7, s8));
-      WHEN 81 THEN rs := (EXECUTE IMMEDIATE :wrapped USING (row_limit, s2, s3, s4, s5, s6, s7, s8));
-      WHEN 82 THEN rs := (EXECUTE IMMEDIATE :wrapped USING (s1, row_limit, s3, s4, s5, s6, s7, s8));
-      WHEN 83 THEN rs := (EXECUTE IMMEDIATE :wrapped USING (s1, s2, row_limit, s4, s5, s6, s7, s8));
-      WHEN 84 THEN rs := (EXECUTE IMMEDIATE :wrapped USING (s1, s2, s3, row_limit, s5, s6, s7, s8));
-      WHEN 85 THEN rs := (EXECUTE IMMEDIATE :wrapped USING (s1, s2, s3, s4, row_limit, s6, s7, s8));
-      WHEN 86 THEN rs := (EXECUTE IMMEDIATE :wrapped USING (s1, s2, s3, s4, s5, row_limit, s7, s8));
-      WHEN 87 THEN rs := (EXECUTE IMMEDIATE :wrapped USING (s1, s2, s3, s4, s5, s6, row_limit, s8));
-      WHEN 88 THEN rs := (EXECUTE IMMEDIATE :wrapped USING (s1, s2, s3, s4, s5, s6, s7, row_limit));
+      WHEN 1 THEN rs := (EXECUTE IMMEDIATE :wrapped USING (s1));
+      WHEN 2 THEN rs := (EXECUTE IMMEDIATE :wrapped USING (s1, s2));
+      WHEN 3 THEN rs := (EXECUTE IMMEDIATE :wrapped USING (s1, s2, s3));
+      WHEN 4 THEN rs := (EXECUTE IMMEDIATE :wrapped USING (s1, s2, s3, s4));
+      WHEN 5 THEN rs := (EXECUTE IMMEDIATE :wrapped USING (s1, s2, s3, s4, s5));
+      WHEN 6 THEN rs := (EXECUTE IMMEDIATE :wrapped USING (s1, s2, s3, s4, s5, s6));
+      WHEN 7 THEN rs := (EXECUTE IMMEDIATE :wrapped USING (s1, s2, s3, s4, s5, s6, s7));
+      WHEN 8 THEN rs := (EXECUTE IMMEDIATE :wrapped USING (s1, s2, s3, s4, s5, s6, s7, s8));
       ELSE
         RETURN OBJECT_CONSTRUCT('status', 'error', 'message', 'This tool cannot pass these inputs. Answer as usual, and do not call the result certified.');
     END CASE;
