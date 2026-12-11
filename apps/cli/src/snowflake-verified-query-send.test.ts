@@ -271,6 +271,14 @@ describe('the script', () => {
     expect(decodeLiteral(scriptStringLiteral("a'b\\c$$d$$$e$"))).toBe("a'b\\c$$d$$$e$");
   });
 
+  it('says why in a removal script for an answer the keep-right check holds (the app for Snowflake), and not otherwise', () => {
+    const yaml = 'name: SALES_SV\n';
+    const held = sendBackScript({ view: VIEW, readYamlSha256: 'ab12', yaml, action: 'remove', entryName: 'ZLENS_X', answer: { name: 'x', heldReason: 'Column AMOUNT in SALES is now text.' }, preparedAt: '2026-12-14T10:00:00.000Z' });
+    expect(held).toContain('-- What it does: removes verified query ZLENS_X (the answer "x" is held: Column AMOUNT in SALES is now text). Nothing else in the view changes.');
+    const withdrawn = sendBackScript({ view: VIEW, readYamlSha256: 'ab12', yaml, action: 'remove', entryName: 'ZLENS_X', answer: { name: 'x' }, preparedAt: '2026-12-14T10:00:00.000Z' });
+    expect(withdrawn).toContain('-- What it does: removes verified query ZLENS_X (the answer "x" is no longer certified). Nothing else in the view changes.');
+  });
+
   it('checks the view is the one ZLens read, then applies it, in one block a worksheet runs', () => {
     const yaml = "name: SALES_SV\nverified_queries:\n- name: ZLENS_X\n  question: It's $$1?\n  sql: SELECT 'a\\b' AS x\n";
     const script = sendBackScript({

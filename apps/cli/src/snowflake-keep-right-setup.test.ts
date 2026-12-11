@@ -194,3 +194,43 @@ describe('the keep-right check in setup.sql', () => {
     expect(architecture).not.toContain('The app has no UDFs');
   });
 });
+
+describe('a held answer at the agent tools, in setup.sql', () => {
+  const body = (name: string) => setup.slice(setup.indexOf(`CREATE OR REPLACE PROCEDURE app_public.${name}(`), setup.indexOf(`GRANT USAGE ON PROCEDURE app_public.${name}(`));
+
+  it('shows each listed answer\'s hold to app_user in a view: held, the reason in plain words, when; no totals', () => {
+    expect(setup).toMatch(/CREATE OR REPLACE VIEW app_public\.certified_answer_holds AS\n\s+SELECT c\.name, c\.version, COALESCE\(k\.outcome = 'held', FALSE\) AS held,\n\s+IFF\(k\.outcome = 'held', k\.detail, NULL\) AS held_reason, IFF\(k\.outcome = 'held', k\.found_at, NULL\) AS held_since\n\s+FROM core\.certified_answers c\n\s+LEFT JOIN core\.keep_right k ON k\.name = c\.name AND k\.version = c\.version;/);
+    expect(setup).toContain('GRANT SELECT ON VIEW app_public.certified_answer_holds TO APPLICATION ROLE app_user;');
+    const view = setup.slice(setup.indexOf('CREATE OR REPLACE VIEW app_public.certified_answer_holds'), setup.indexOf('GRANT SELECT ON VIEW app_public.certified_answer_holds'));
+    expect(view).not.toMatch(/totals|row_count|tokens/);
+    // After the tables it reads.
+    expect(setup.indexOf('CREATE OR REPLACE VIEW app_public.certified_answer_holds')).toBeGreaterThan(setup.indexOf('CREATE TABLE IF NOT EXISTS core.keep_right ('));
+  });
+
+  it('lists a held answer in find, marked held with the reason, and never runs one in run', () => {
+    const find = body('find_certified_answers');
+    expect(find).toContain("IFF(h.line IS NULL, s0.answer, OBJECT_INSERT(s0.answer::OBJECT, 'held', h.line)) AS answer");
+    expect(find).toContain("WHERE k.outcome = 'held'");
+    expect(find).toContain('h.version = s0.answer:version::NUMBER');
+    expect(find).toContain("' It is not certified now. Do not run it, and do not call a result certified.'");
+    const run = body('run_certified_answer');
+    expect(run).toContain('FROM app_public.certified_answer_holds h');
+    expect(run).toMatch(/RETURN OBJECT_CONSTRUCT\('status', 'held', 'answer', answer_name, 'reason', held_reason, 'held_since', held_since,/);
+    // Checked before anything runs, and nothing it returns for a hold carries rows or a Certified line.
+    expect(run.indexOf("'status', 'held'")).toBeLessThan(run.indexOf('EXECUTE IMMEDIATE'));
+    const heldReturn = run.slice(run.indexOf("RETURN OBJECT_CONSTRUCT('status', 'held'"), run.indexOf('END IF;', run.indexOf("RETURN OBJECT_CONSTRUCT('status', 'held'")));
+    expect(heldReturn).not.toMatch(/'rows'|'line'|Certified:/);
+  });
+
+  it('says so in both tool descriptions, in one short clause each', () => {
+    expect(setup).toContain('One marked held is not certified now, so do not run it.');
+    expect(setup).toContain('or status held with the reason when its logic broke.');
+  });
+
+  it('records a hold and a release in History\'s change log', () => {
+    const procedure = body('keep_right_check');
+    expect(procedure).toContain('INSERT INTO core.history_log (commit_id, changed_at, changed_by, item, kind, version, change, certified)');
+    expect(procedure).toContain("IFF(:outcome = 'held', 'held: ' || COALESCE(:reason, ''), 'released'), FALSE);");
+    expect(readme).toContain('a row when the keep-right check holds a certified answer');
+  });
+});

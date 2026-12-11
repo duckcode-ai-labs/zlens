@@ -84,7 +84,7 @@ describe('the agent tools in the setup script', () => {
     expect(body).toMatch(/IF \(NOT COALESCE\(GET\(ans, 'offered'\)::BOOLEAN, FALSE\) OR GET\(ans, 'sql_text'\) IS NULL\) THEN\n\s+RETURN OBJECT_CONSTRUCT\('status', 'refused', 'message', 'This certified answer is not offered to agents\. '\n\s+\|\| COALESCE\(GET\(ans, 'reason'\)::VARCHAR, ''\)/);
     expect(body.indexOf("'This certified answer is not offered to agents. '")).toBeLessThan(body.indexOf('EXECUTE IMMEDIATE'));
     // The statuses it gives, and no other.
-    expect(new Set([...body.matchAll(/'status', '(\w+)'/g)].map((match) => match[1]))).toEqual(new Set(['unknown_answer', 'refused', 'error', 'no_access', 'certified']));
+    expect(new Set([...body.matchAll(/'status', '(\w+)'/g)].map((match) => match[1]))).toEqual(new Set(['unknown_answer', 'refused', 'held', 'error', 'no_access', 'certified']));
   });
 
   it('checks every input before binding: a JSON object, declared names only, each kind\'s form and limits, defaults', () => {

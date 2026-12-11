@@ -3099,6 +3099,20 @@ const CERTIFICATION_SURFACE_LABELS: Record<string, string> = {
 export const BLOCK_TESTS_HINT = 'Optional. Certify runs them: a declared test must pass, and a column test must hold on every row.';
 
 /** Why a certified block shows Recertify: its source changed after the receipt was written. */
+/** "14 Dec 2026", in UTC; null when there is no date. */
+function heldDay(iso: string | undefined): string | null {
+  const at = iso ? new Date(iso) : null;
+  if (!at || Number.isNaN(at.getTime())) return null;
+  return `${at.getUTCDate()} ${['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][at.getUTCMonth()]} ${at.getUTCFullYear()}`;
+}
+
+/** The ZLens app for Snowflake: what the keep-right check found broken in a certified answer, in plain words. */
+export function keepRightHeldLine(hold: { reason: string; foundAt?: string }): string {
+  const day = heldDay(hold.foundAt);
+  const reason = hold.reason.trim().replace(/[.\s]*$/, '.');
+  return `Held: ${reason}${day ? ` Found ${day}.` : ''} Not served as certified until it is certified again or a check finds it fixed.`;
+}
+
 export const CERTIFIED_SOURCE_CHANGED_LINE = 'Edited after it was certified: this source no longer matches its certification receipt, so Ask treats the saved query as needing recertification. Open it in the builder and Re-certify.';
 
 /** The Certify button's words: under a host that certifies through review, it proposes. */
@@ -3305,7 +3319,7 @@ export function BlockDetailView({
           <div style={{ flex: 1, minWidth: 0 }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: 9, flexWrap: 'wrap' }}>
               <span style={{ fontSize: 17, fontWeight: 700, color: t.textPrimary, fontFamily: t.fontMono, letterSpacing: '-0.01em', overflowWrap: 'anywhere', minWidth: 0 }}>{name}</span>
-              {metadata?.reviewStatus ? <BlockStatusBadge status={certified && metadata.certificationSourceChanged ? 'pending_recertification' : proposed ? 'proposed' : metadata.reviewStatus} t={t} /> : null}
+              {metadata?.reviewStatus ? <BlockStatusBadge status={certified && (metadata.certificationSourceChanged || metadata.keepRightHold) ? 'pending_recertification' : proposed ? 'proposed' : metadata.reviewStatus} t={t} /> : null}
               <DiffersSinceCertifiedBadge since={comparedSince} />
               {certified && !proposed ? <EngineBlockNote name={name} /> : null}
               {metadata?.reviewStatus === 'deprecated' ? (
@@ -3336,6 +3350,12 @@ export function BlockDetailView({
               <div data-testid="block-certification-source-changed" role="status" style={{ display: 'flex', alignItems: 'flex-start', gap: 6, fontSize: 12, color: 'var(--status-warning)', marginTop: 6 }}>
                 <AlertTriangle size={13} style={{ flexShrink: 0, marginTop: 1 }} />
                 <span>{CERTIFIED_SOURCE_CHANGED_LINE}</span>
+              </div>
+            ) : null}
+            {certified && !metadata?.certificationSourceChanged && metadata?.keepRightHold ? (
+              <div data-testid="block-keep-right-held" role="status" style={{ display: 'flex', alignItems: 'flex-start', gap: 6, fontSize: 12, color: 'var(--status-warning)', marginTop: 6 }}>
+                <AlertTriangle size={13} style={{ flexShrink: 0, marginTop: 1 }} />
+                <span>{keepRightHeldLine(metadata.keepRightHold)}</span>
               </div>
             ) : null}
           </div>

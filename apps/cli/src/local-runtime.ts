@@ -97,7 +97,7 @@ import { LONG_REQUEST_PATH, answerLongRequest, handleLongRequestPoll, longReques
 import { ANALYSIS_CELL_FIELDS_PATH, ANALYSIS_CELL_RUN_PATH, describeAnalysisSource, runAnalysisCell, type AnalysisCellDeps } from './notebook-analysis-cells.js';
 import { chosenViews as chosenSemanticViews, importSemanticViews as importSnowflakeSemanticViews, listSemanticViews as listSnowflakeSemanticViews } from './snowflake-semantic-views.js';
 import { readVerifiedQueriesRecord, summarizeVerifiedQueries, VERIFIED_QUERY_LIMITS, verifiedQueryForBlock, type DraftVerifiedQueriesInput } from './snowflake-verified-queries.js';
-import { certifiedAnswerToSend, certifiedQuestionOf, parseSendBackViewKey, prepareSendBack, readAnswerFiles, readSemanticViewYamlSql, readSendBackRecord, rememberDeployment, sendBackBlockPath, sendBackOverview, sendBackViewKey, verifiedQueryCertifiedLine, type SendBackDeployment } from './snowflake-verified-query-send.js';
+import { certifiedAnswerToSend, certifiedQuestionOf, lastSentEntry, parseSendBackViewKey, prepareSendBack, readAnswerFiles, readSemanticViewYamlSql, readSendBackRecord, rememberDeployment, sendBackBlockPath, sendBackOverview, sendBackViewKey, verifiedQueryCertifiedLine, type SendBackDeployment } from './snowflake-verified-query-send.js';
 import { readZlensEntriesRecord, summarizeSync, syncForAnswer, verifiedQuerySync, type SyncAnswerState } from './snowflake-verified-query-sync.js';
 import { IdleSuspender, SnowflakeAppSettings, chooseDatabase, countsAsUse, idleSuspendFromEnv, snowflakeAppSettingsFromEnv, snowflakeAppSetupPage, stoppingEventFrame, tellPagesOnStopSignal, type SnowflakeAppQuery, type SnowflakeAppSettingsOptions, type ZLensStoppingNotice } from './snowflake-app-settings.js';
 import { SnowflakeAppBackups } from './snowflake-app-backups.js';
@@ -334,6 +334,9 @@ import {
   resolveDashboardDateFilter,
   blockCompanionRelativePath as coreBlockCompanionRelativePath,
   certifiedBlockFileState,
+  certifiedAnswerHold,
+  certifiedAnswerHoldsGeneration,
+  setCertifiedAnswerHolds,
   meaningfulDatabaseName,
   sentenceCaseName,
   DBT_SOURCES_CATALOG,
@@ -6054,6 +6057,9 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
         signatureHash.update(`${input}\0missing\n`);
       }
     }
+    // Held certified answers (the app for Snowflake) change what the manifest serves without changing a file.
+    const holdsGeneration = certifiedAnswerHoldsGeneration();
+    if (holdsGeneration > 0) signatureHash.update(`holds\0${holdsGeneration}\n`);
     const signature = signatureHash.digest('hex');
     const previousId = projectSnapshots.current()?.snapshotId;
     const snapshot = projectSnapshots.refresh(signature, () => buildManifest({ projectRoot, dbtManifestPath }));
@@ -16168,8 +16174,10 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
   // History, as "Send to a semantic view" reads it. Off the switch, nothing exists to write.
   const currentCertifiedAnswerRows = async (): Promise<CertifiedAnswerRow[]> => {
     if (snowflakeHistory) await snowflakeHistory.idle();
+    // A held answer stays listed (the tools mark it held), certified as it was.
     const blocks = Object.values(safeBuildProjectManifest(projectRoot).blocks ?? {})
-      .filter((block) => block.status === 'certified' && block.filePath.endsWith('.dql') && !block.filePath.startsWith('.dql/'));
+      .filter((block) => (block.status === 'certified' || (block.keepRightHold && !block.certificationSourceChanged))
+        && block.filePath.endsWith('.dql') && !block.filePath.startsWith('.dql/'));
     const rows: CertifiedAnswerRow[] = [];
     for (const block of blocks) {
       const files = readAnswerFiles(projectRoot, block.filePath);
@@ -16194,7 +16202,7 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
       const question = certifiedQuestionOf(block);
       const row = certifiedAnswerRow({
         name: block.name,
-        ...(block.status ? { status: block.status } : {}),
+        ...(block.keepRightHold ? { status: 'certified' } : block.status ? { status: block.status } : {}),
         ...(question ? { question } : {}),
         ...(block.description ? { description: block.description } : {}),
         source: files.source,
@@ -16218,6 +16226,14 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
       ready: () => connection?.driver === 'snowflake',
       stateFile: join(projectRoot, '.dql', 'local', 'keep-right.json'),
       ...(opts.keepRight?.dailyMs ? { dailyMs: opts.keepRight.dailyMs } : {}),
+      // A held answer is served as not certified (Ask, Apps, notebooks, Saved queries), as an edited one is.
+      onHolds: (holds) => {
+        if (!setCertifiedAnswerHolds(projectRoot, holds)) return;
+        // Search and the governed catalog are built from the manifest too: build them again with the holds.
+        projectSnapshots.invalidate();
+        invalidateAgentProjectState(projectRoot);
+        scheduleProjectRefresh('the keep-right check changed which certified answers are held');
+      },
     })
     : undefined;
   if (keepRight) {
@@ -17386,7 +17402,9 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
           if (body.action === 'remove') {
             if (block?.status === 'certified') return { status: 200, body: { managed: true, status: 'refused', view: key, reason: 'It is still certified. Send it again instead of removing it.' } };
             const name = block?.name ?? [...readSendBackRecord(projectRoot).sends].reverse().find((sent) => sent.answer.path === blockPath)?.answer.name ?? blockPath;
-            change = { kind: 'remove', answer: { path: blockPath, name } };
+            // Held by the keep-right check (the app for Snowflake): the script says what broke.
+            const held = block?.keepRightHold?.reason;
+            change = { kind: 'remove', answer: { path: blockPath, name }, ...(held ? { heldReason: held } : {}) };
           } else {
             if (!block || !files) return { status: 404, body: { error: 'That saved query is not in the project.' } };
             let compiled: { sql: string } | { reason: string };
@@ -17552,7 +17570,21 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
       try {
         const answers = keepRightAnswersFrom(await snowflakeAppQuery(reads.answers));
         const lastRun = keepRightRunFrom(await snowflakeAppQuery(reads.lastRun));
-        send(200, { managed: true, read: 'ok', running: keepRight.running(), answers, lastRun, lastResult: keepRight.lastResult() ?? null });
+        keepRight.applyAnswers(answers);
+        // A held answer sent to a semantic view (item 1): the views its entry is in, for a removal script the view's
+        // owner may apply. ZLens never runs it.
+        const record = readSendBackRecord(projectRoot);
+        const pathOf = new Map(Object.values(safeBuildProjectManifest(projectRoot).blocks ?? {}).map((block) => [block.name, block.filePath]));
+        const withViews = answers.map((answer) => {
+          const blockPath = answer.outcome === 'held' ? pathOf.get(answer.name) : undefined;
+          if (!blockPath) return answer;
+          const sentTo = [...new Set(record.sends.filter((sent) => sent.answer.path === blockPath).map((sent) => sent.view))]
+            .map((view) => lastSentEntry(record, view, blockPath))
+            .filter((sent): sent is NonNullable<typeof sent> => Boolean(sent))
+            .map((sent) => ({ view: sent.view, entry: sent.entry }));
+          return { ...answer, path: blockPath, ...(sentTo.length ? { sentTo } : {}) };
+        });
+        send(200, { managed: true, read: 'ok', running: keepRight.running(), answers: withViews, lastRun, lastResult: keepRight.lastResult() ?? null });
       } catch (error) {
         send(200, { managed: true, read: 'failed', error: error instanceof Error ? error.message : String(error), running: keepRight.running(), answers: [], lastRun: null });
       }
@@ -30386,7 +30418,10 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
                 // A certified block edited after its receipt is listed as Ask
                 // sees it: waiting to be certified again.
                 const declaredStatus = statusMatch?.[1] ?? 'draft';
-                const status = declaredStatus === 'certified' && certifiedBlockFileState(projectRoot, relPath, source, companionRegistry).state === 'changed'
+                // The ZLens app for Snowflake: a certified answer the keep-right check holds is listed the same way,
+                // with what broke (the list of holds is empty everywhere else).
+                const keepRightHold = declaredStatus === 'certified' ? certifiedAnswerHold(projectRoot, nameMatch?.[1]) : null;
+                const status = declaredStatus === 'certified' && (keepRightHold || certifiedBlockFileState(projectRoot, relPath, source, companionRegistry).state === 'changed')
                   ? 'pending_recertification'
                   : declaredStatus;
                 const companionPath = servedBranch && status === 'certified' ? coreBlockCompanionRelativePath(projectRoot, relPath, companionRegistry) : null;
@@ -30411,6 +30446,7 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
                   ...(replacedByMatch ? { replacedBy: replacedByMatch[1] } : {}),
                   ...(deprecatedOnMatch ? { deprecatedOn: deprecatedOnMatch[1] } : {}),
                   ...(certificationProposed ? { certificationProposed } : {}),
+                  ...(keepRightHold ? { keepRightHold } : {}),
                   ...(/(^|\/)_drafts\//.test(relPath) && automaticAskDraftState(source, stat.mtimeMs) === 'untouched' ? { automaticDraft: true } : {}),
                   ...(questionMatch?.[1]?.trim() ? { sourceQuestion: questionMatch[1].replace(/\\(.)/g, '$1').trim() } : {}),
                   ...(askedMatch ? { askedTimes: Number(askedMatch[1]) } : {}),
@@ -36298,6 +36334,7 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
     if (certifiedAnswersStart) clearTimeout(certifiedAnswersStart);
     certifiedAnswersList?.stop();
     keepRight?.stop();
+    if (keepRight) setCertifiedAnswerHolds(projectRoot, {});
     snowflakeHistory?.stop();
     unregisterServerHooks(scope.id);
     unregisterRelatedFields();
@@ -46352,6 +46389,8 @@ export function openBlockStudioDocument(
     reviewStatus?: string;
     /** A certified source edited after its certification receipt was written; Ask treats it as pending recertification. */
     certificationSourceChanged?: boolean;
+    /** The ZLens app for Snowflake: the keep-right check holds this certified answer; treated as pending recertification. */
+    keepRightHold?: { reason: string; foundAt?: string; version?: number };
     /** Certified on the branch being served: under a host that certifies through review, not reviewed yet. */
     certificationProposed?: boolean;
     sourceFingerprint: string;
@@ -46399,6 +46438,9 @@ export function openBlockStudioDocument(
     ...(certificationReceipt ? { certification: certificationReceipt } : {}),
     ...(certificationReceipt && certifiedBlockFileState(projectRoot, normalizedPath, source).state === 'changed'
       ? { certificationSourceChanged: true }
+      : {}),
+    ...(blockSourceStatus(source) === 'certified' && certifiedAnswerHold(projectRoot, parsedMetadata.name || companion?.name || fileName)
+      ? { keepRightHold: { ...certifiedAnswerHold(projectRoot, parsedMetadata.name || companion?.name || fileName)! } }
       : {}),
     ...(certificationReceipt?.branch && certificationReceipt.branch === currentGitBranch(projectRoot)
       ? { certificationProposed: true }

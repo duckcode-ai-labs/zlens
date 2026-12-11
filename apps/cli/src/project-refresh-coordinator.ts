@@ -1,4 +1,5 @@
 import { Worker } from 'node:worker_threads';
+import { certifiedAnswerHolds } from '@zlens/core';
 import {
   LocalOperationCoordinator,
   type LocalOperation,
@@ -134,8 +135,10 @@ function runRefreshWorker(
   report: (progress: Partial<LocalOperationProgress>) => void,
 ): Promise<ProjectRefreshWorkerResult> {
   return new Promise((resolve, reject) => {
+    // The ZLens app for Snowflake: the holds as they are now go with it (none anywhere else, so nothing is added).
+    const holds = certifiedAnswerHolds(input.projectRoot);
     const worker = new Worker(new URL('./project-refresh-worker.js', import.meta.url), {
-      workerData: input,
+      workerData: Object.keys(holds).length ? { ...input, holds } : input,
     });
     let settled = false;
     const finish = (callback: () => void) => {

@@ -1244,6 +1244,11 @@ export interface BlockStudioMetadata {
    * recertification until it is certified again.
    */
   certificationSourceChanged?: boolean;
+  /**
+   * The ZLens app for Snowflake: the keep-right check holds this certified answer (its logic broke), so it is treated
+   * as pending recertification, with what broke and when it was found.
+   */
+  keepRightHold?: { reason: string; foundAt?: string; version?: number };
   /** Certified on the branch being served: under a host that certifies through review, not reviewed yet. */
   certificationProposed?: boolean;
   /** Fingerprint of the source that was opened; used for save/certify conflict checks. */

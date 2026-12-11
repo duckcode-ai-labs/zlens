@@ -26,7 +26,7 @@ export const AGENT_TOOLS_PAGE_ROUTE = '/api/snowflake-app/agent-tools';
 export const AGENT_TOOL_SPECS = {
   find_certified_answers: {
     procedure: 'FIND_CERTIFIED_ANSWERS',
-    description: 'Finds certified answers: numbers that a named person in the company reviewed and approved. Call this first for any question that asks for a number, with the question as the user asked it. It returns up to 20 candidates with their question, inputs, version and approver, or says there is none. If one fits, call run_certified_answer with its name. If none fits, answer as usual and do not call the result certified.',
+    description: 'Finds certified answers: numbers that a named person in the company reviewed and approved. Call this first for any question that asks for a number, with the question as the user asked it. It returns up to 20 candidates with their question, inputs, version and approver, or says there is none. One marked held is not certified now, so do not run it. If one fits, call run_certified_answer with its name. If none fits, answer as usual and do not call the result certified.',
     properties: {
       asked: { type: 'string', description: 'The question as the user asked it.' },
     },
@@ -34,7 +34,7 @@ export const AGENT_TOOL_SPECS = {
   },
   run_certified_answer: {
     procedure: 'RUN_CERTIFIED_ANSWER',
-    description: 'Runs one certified answer by its name from find_certified_answers, with values for its inputs, as the person asking. It returns the rows and a Certified line. Give the user the number and the Certified line word for word. If its status is not certified, give no number from it and do not call any answer certified.',
+    description: 'Runs one certified answer by its name from find_certified_answers, with values for its inputs, as the person asking. It returns the rows and a Certified line, or status held with the reason when its logic broke. Give the user the number and the Certified line word for word. If its status is not certified, give no number from it and do not call any answer certified.',
     properties: {
       answer_name: { type: 'string', description: 'The name of one answer from find_certified_answers.' },
       inputs: { type: 'string', description: 'Values for its inputs, as a JSON object of input names and values, for example {"year": 2024} or {"start_date": "2024-01-01", "top_n": 10}. Use {} when it has none.' },

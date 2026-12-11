@@ -32,6 +32,14 @@ export {
 } from './certification-source.js';
 export type { CertifiedSourceState, BlockCheckRecord } from './certification-source.js';
 export {
+  setCertifiedAnswerHolds,
+  certifiedAnswerHold,
+  certifiedAnswerHolds,
+  certifiedAnswerHoldsGeneration,
+  heldCertifiedMessage,
+} from './certification-holds.js';
+export type { CertifiedAnswerHold } from './certification-holds.js';
+export {
   termCertificationFingerprint,
   termCertificationReceiptPath,
   readTermCertificationReceipts,

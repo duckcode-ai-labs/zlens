@@ -79,6 +79,7 @@ import { loadDomainPackageRegistry } from './domain-package-registry.js';
 import type { DomainPackageRegistryResult } from './domain-package-registry.js';
 import { buildManifestKnowledgeGraph, compactManifestKnowledgeGraph } from './knowledge-graph.js';
 import { certifiedBlockFileState, changedSinceCertifiedMessage } from '../trust/certification-source.js';
+import { certifiedAnswerHold, heldCertifiedMessage } from '../trust/certification-holds.js';
 import { termCertificationState, termNotCertifiedMessage } from '../trust/term-certification.js';
 import { loadManifestKnowledgeSkills, manifestKnowledgeSkillInputFiles } from './knowledge-skills.js';
 
@@ -1015,7 +1016,16 @@ function markChangedSinceCertified(
   const { state, companionPath } = certifiedBlockFileState(projectRoot, block.filePath, source, {
     packageForPath: (filePath) => registry().packageForPath(filePath),
   });
-  if (state !== 'changed') return;
+  if (state !== 'changed') {
+    // The ZLens app for Snowflake: a certified saved query the keep-right check holds is treated the same way. The
+    // list of holds is empty everywhere else (certification-holds.ts).
+    const hold = certifiedAnswerHold(projectRoot, block.name);
+    if (!hold) return;
+    block.status = 'pending_recertification';
+    block.keepRightHold = { ...hold };
+    diagnostics?.push({ kind: 'resolve', filePath: block.filePath, severity: 'warning', message: heldCertifiedMessage(block.name, hold) });
+    return;
+  }
   block.status = 'pending_recertification';
   block.certificationSourceChanged = true;
   diagnostics?.push({

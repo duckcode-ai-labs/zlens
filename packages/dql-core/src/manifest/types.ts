@@ -392,6 +392,11 @@ export interface ManifestBlock {
   status?: string;
   /** True when the source declares `certified` but was edited after its certification receipt was written. */
   certificationSourceChanged?: boolean;
+  /**
+   * The ZLens app for Snowflake only: the keep-right check holds this certified saved query (its logic broke), so it
+   * is `pending_recertification` here, with what broke and when. Absent everywhere else.
+   */
+  keepRightHold?: { reason: string; foundAt?: string; version?: number };
   blockType?: string;
   /** Raw SQL from the block's query */
   sql: string;
