@@ -41,6 +41,7 @@ import {
 import {
   resolveAnalysisLine,
   seriesFigureText,
+  withoutTrailingDots,
   type AnalysisLineId,
   type AppMonitorCondition,
   type SeriesTileGrain,
@@ -361,7 +362,7 @@ function movedTotals(oldTotals: Record<string, number> | null | undefined, newTo
 }
 
 /** A sentence that ends once: "Column X is now text" and "Column X is now text." both end with one full stop. */
-const sentence = (text: string) => `${text.trim().replace(/[.\s]+$/, '')}.`;
+const sentence = (text: string) => `${withoutTrailingDots(text).trim()}.`;
 
 function keepRightItem(entry: WhatChangedKeepRightV1): WhatChangedItemV1 {
   const found = entry.foundAt ? ` Found ${visitDayWords(entry.foundAt)}.` : '';

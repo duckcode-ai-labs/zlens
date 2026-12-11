@@ -94,8 +94,12 @@ function keepRightTime(iso: string | null | undefined): string | null {
   return `${day}, ${String(at.getUTCHours()).padStart(2, '0')}:${String(at.getUTCMinutes()).padStart(2, '0')} UTC`;
 }
 
-/** A sentence that ends once. */
-const sentence = (text: string) => `${text.trim().replace(/[.\s]+$/, '')}.`;
+/** A sentence that ends once. A loop, not a regular expression: linear in the text's length (it comes from the app). */
+const sentence = (text: string) => {
+  let end = text.length;
+  while (end > 0 && (text[end - 1] === '.' || text[end - 1]!.trim() === '')) end -= 1;
+  return `${text.slice(0, end).trim()}.`;
+};
 
 /** The held line on a card: "Held: Column NET_SALES in SALES_LINES is now text. Found 14 Dec 2026." */
 export function keepRightHeldLine(answer: Pick<KeepRightAnswer, 'detail' | 'foundAt'>): string {
