@@ -130,9 +130,11 @@ describe('the snippets, for a sample app', () => {
   });
 
   it('the warehouse grant only when an admin chose their own warehouse; the choice as an option otherwise', () => {
+    // D20: both forms say to move back while using a warehouse of their own, not the app's.
     expect(own.warehouseOption).toBe([
       "-- Optional, as app_admin: run the tools on one of your warehouses instead of the app's own, ZLENS_APP_WH.",
       '-- The call answers with the grant to run next, and this page then adds it to the grants above.',
+      "-- To move back later, run ZLENS_APP.APP_PUBLIC.SET_AGENT_TOOLS_WAREHOUSE('') while using a warehouse of your own, not ZLENS_APP_WH.",
       "CALL ZLENS_APP.APP_PUBLIC.SET_AGENT_TOOLS_WAREHOUSE('MY_WH');",
     ].join('\n'));
     const chosen = agentToolsSnippets({ appName: 'ZLENS_APP', warehouse: 'ANALYTICS_WH', warehouseChosen: true, schemas, now: NOW });
@@ -142,7 +144,11 @@ describe('the snippets, for a sample app', () => {
       'GRANT CALLER USAGE ON WAREHOUSE ANALYTICS_WH TO APPLICATION ZLENS_APP;',
       'GRANT USAGE ON WAREHOUSE ANALYTICS_WH TO ROLE <your_role>;',
     ]);
-    expect(chosen.warehouseOption).toBe("-- As app_admin: the tools go back to the app's own warehouse, ZLENS_APP_WH.\nCALL ZLENS_APP.APP_PUBLIC.SET_AGENT_TOOLS_WAREHOUSE('');");
+    expect(chosen.warehouseOption).toBe([
+      "-- As app_admin: the tools go back to the app's own warehouse, ZLENS_APP_WH.",
+      '-- Run it while using a warehouse of your own, not ZLENS_APP_WH: your roles lost the use of it when the tools moved.',
+      "CALL ZLENS_APP.APP_PUBLIC.SET_AGENT_TOOLS_WAREHOUSE('');",
+    ].join('\n'));
   });
 
   it('lines to check the caller grants, and one answer to try with values for its inputs', () => {
@@ -195,8 +201,20 @@ describe('the snippets, for a sample app', () => {
     expect(Object.values(chosen.tool_resources).map((resource) => resource.execution_environment.warehouse)).toEqual(['ANALYTICS_WH', 'ANALYTICS_WH']);
   });
 
-  it('the instruction lines', () => {
-    expect(own.instructions).toBe('Before answering a question with a number, call find_certified_answers. If one fits, call run_certified_answer and give its Certified line word for word. If none fits, say the answer is not certified.');
+  it('the instruction lines: "not certified" only after find found nothing that fits; a Certified line a result carries is given', () => {
+    expect(own.instructions).toBe('Before answering a question with a number, call find_certified_answers. If one fits, call run_certified_answer and give its Certified line word for word. If a result already carries a Certified line (a column named certified), give that line word for word. Say an answer is not certified only when find_certified_answers was called and nothing fit.');
+    // D18 b: no sentence calls an answer not certified unless find was called and nothing fit.
+    const sentences = own.instructions.split(/(?<=\.)\s+/);
+    expect(sentences.filter((sentence) => /not certified/.test(sentence))).toEqual(['Say an answer is not certified only when find_certified_answers was called and nothing fit.']);
+    expect(own.instructions).not.toMatch(/If none fits/);
+  });
+
+  it('the exact-wording note: the verified query carries the Certified line as a column; an older send has none until sent again', () => {
+    expect(EXACT_WORDING_NOTE).toBe('A question worded exactly as a certified answer that ZLens sent to one of your semantic views is answered from that view\'s verified query: the same certified number, with its Certified line as a column named certified. An answer sent before ZLens added that column has no line until you send it again from its page.');
+    // The app's readme says the same.
+    const readme = readFileSync(join(APP_DIR, 'README.md'), 'utf8').replace(/\s+/g, ' ');
+    expect(readme).toContain('The agent says an answer is not certified only when `find_certified_answers` was called and nothing fit.');
+    expect(readme).toContain('which carries the Certified line in that column; one sent before ZLens added the column has none until it is sent again.');
   });
 
   it('with no table yet: the app role, and a line saying the grants come once an answer reads a table', () => {

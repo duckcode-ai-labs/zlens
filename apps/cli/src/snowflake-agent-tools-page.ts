@@ -43,11 +43,20 @@ export const AGENT_TOOL_SPECS = {
   },
 } as const;
 
-/** The lines for the agent's instructions (D11). */
-export const AGENT_INSTRUCTION_LINES = 'Before answering a question with a number, call find_certified_answers. If one fits, call run_certified_answer and give its Certified line word for word. If none fits, say the answer is not certified.';
+/**
+ * The lines for the agent's instructions (D11, reworded by D18 b). A question worded exactly as a ZLens verified query in
+ * their semantic view is answered from that query without find being called (live check, 11 Dec 2026), so the lines
+ * say "not certified" only after find was called and nothing fit, and have the agent give a Certified line a result
+ * already carries (the verified query's column named certified, D18 a).
+ */
+export const AGENT_INSTRUCTION_LINES = 'Before answering a question with a number, call find_certified_answers. If one fits, call run_certified_answer and give its Certified line word for word. If a result already carries a Certified line (a column named certified), give that line word for word. Say an answer is not certified only when find_certified_answers was called and nothing fit.';
 
-/** D16 (a): a question worded exactly as a ZLens verified query in their semantic view does not reach the tools. */
-export const EXACT_WORDING_NOTE = 'A question worded exactly as a certified answer that ZLens sent to one of your semantic views is answered from that view\'s verified query: the same certified number, but without the Certified line.';
+/**
+ * D16 (a), then D18 (a): a question worded exactly as a ZLens verified query in their semantic view is answered from
+ * that verified query, not through the tools. ZLens sends it with the Certified line as a column named certified; one
+ * sent before that has no line until it is sent again.
+ */
+export const EXACT_WORDING_NOTE = 'A question worded exactly as a certified answer that ZLens sent to one of your semantic views is answered from that view\'s verified query: the same certified number, with its Certified line as a column named certified. An answer sent before ZLens added that column has no line until you send it again from its page.';
 
 /** The app's record of its agent tools, row 1 of `core.agent_tools`. */
 export interface AgentToolsRecord {
@@ -270,14 +279,18 @@ export function agentToolsSnippets(input: {
     ].join('\n')
     : null;
 
+  // D20: moving the tools takes back app_user's use of the app's own warehouse, so the call that moves back fails with
+  // "No warehouse is selected" when it runs there. Both forms say where to run it from.
   const warehouseOption = input.warehouseChosen
     ? [
       `-- As app_admin: the tools go back to the app's own warehouse, ${ownWarehouse}.`,
+      `-- Run it while using a warehouse of your own, not ${ownWarehouse}: your roles lost the use of it when the tools moved.`,
       `CALL ${proc('SET_AGENT_TOOLS_WAREHOUSE')}('');`,
     ].join('\n')
     : [
       `-- Optional, as app_admin: run the tools on one of your warehouses instead of the app's own, ${ownWarehouse}.`,
       '-- The call answers with the grant to run next, and this page then adds it to the grants above.',
+      `-- To move back later, run ${proc('SET_AGENT_TOOLS_WAREHOUSE')}('') while using a warehouse of your own, not ${ownWarehouse}.`,
       `CALL ${proc('SET_AGENT_TOOLS_WAREHOUSE')}('MY_WH');`,
     ].join('\n');
 

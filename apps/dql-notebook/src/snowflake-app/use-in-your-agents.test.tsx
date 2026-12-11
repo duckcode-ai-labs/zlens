@@ -35,13 +35,13 @@ const DATA: AgentToolsPageData = {
   snippets: {
     grants: '-- Once, by your Snowflake admin.\nGRANT APPLICATION ROLE ZLENS_APP.APP_USER TO ROLE <your_role>;\nGRANT CALLER SELECT ON TABLE SALES.RETAIL.STORE_SALES TO APPLICATION ZLENS_APP;',
     schemaGrants: 'GRANT INHERITED CALLER SELECT ON ALL TABLES IN SCHEMA SALES.RETAIL TO APPLICATION ZLENS_APP;',
-    warehouseOption: "CALL ZLENS_APP.APP_PUBLIC.SET_AGENT_TOOLS_WAREHOUSE('MY_WH');",
+    warehouseOption: "-- To move back later, run ZLENS_APP.APP_PUBLIC.SET_AGENT_TOOLS_WAREHOUSE('') while using a warehouse of your own, not ZLENS_APP_WH.\nCALL ZLENS_APP.APP_PUBLIC.SET_AGENT_TOOLS_WAREHOUSE('MY_WH');",
     check: 'SHOW CALLER GRANTS ON TABLE SALES.RETAIL.STORE_SALES;',
     mcpSpec: 'mcp_servers:\n  - server_spec:\n      name: "ZLENS_APP.APP_PUBLIC.ZLENS_TOOLS"',
     procedureSpec: 'tools:\n  - tool_spec:\n      type: "generic"\n      name: "find_certified_answers"',
-    instructions: 'Before answering a question with a number, call find_certified_answers. If one fits, call run_certified_answer and give its Certified line word for word. If none fits, say the answer is not certified.',
+    instructions: 'Before answering a question with a number, call find_certified_answers. If one fits, call run_certified_answer and give its Certified line word for word. If a result already carries a Certified line (a column named certified), give that line word for word. Say an answer is not certified only when find_certified_answers was called and nothing fit.',
   },
-  exactWordingNote: "A question worded exactly as a certified answer that ZLens sent to one of your semantic views is answered from that view's verified query: the same certified number, but without the Certified line.",
+  exactWordingNote: "A question worded exactly as a certified answer that ZLens sent to one of your semantic views is answered from that view's verified query: the same certified number, with its Certified line as a column named certified. An answer sent before ZLens added that column has no line until you send it again from its page.",
 };
 
 describe('the status lines', () => {
@@ -90,11 +90,14 @@ describe('the page', () => {
     expect(page).toContain('GRANT APPLICATION ROLE ZLENS_APP.APP_USER TO ROLE <your_role>;');
     expect(page).toContain('GRANT INHERITED CALLER SELECT ON ALL TABLES IN SCHEMA SALES.RETAIL');
     expect(page).toContain("CALL ZLENS_APP.APP_PUBLIC.SET_AGENT_TOOLS_WAREHOUSE('MY_WH');");
+    // D20: beside the warehouse option, where to run the call that moves back.
+    expect(page).toContain("To move back later, run ZLENS_APP.APP_PUBLIC.SET_AGENT_TOOLS_WAREHOUSE('') while using a warehouse of your own, not ZLENS_APP_WH.");
     expect(page).toContain("ZLens does not check the app's caller grants.");
     expect(page).toContain('SHOW CALLER GRANTS ON TABLE SALES.RETAIL.STORE_SALES;');
     expect(page).toContain('name: "ZLENS_APP.APP_PUBLIC.ZLENS_TOOLS"');
     expect(page).toContain('name: "find_certified_answers"');
     expect(page).toContain('Before answering a question with a number, call find_certified_answers.');
+    expect(page).toContain('Say an answer is not certified only when find_certified_answers was called and nothing fit.');
     expect(page).toContain(DATA.exactWordingNote);
     // In this order: the MCP server before the procedures.
     expect(page.indexOf('mcp_servers:')).toBeLessThan(page.indexOf('tools: - tool_spec:'));

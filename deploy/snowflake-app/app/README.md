@@ -434,6 +434,13 @@ instructions. It also says how many answers are in the list, which are not offer
 Snowflake made the MCP server, and which warehouse the tools run on. ZLens applies none of it. It does not check the
 app's caller grants; the page gives your admin the lines to check them.
 
+The instruction lines tell the agent to call `find_certified_answers` before it answers with a number, and to give
+a Certified line word for word: the run tool's, or one a result already carries in a column named `certified`. The
+agent says an answer is not certified only when `find_certified_answers` was called and nothing fit. A question
+worded exactly as a certified answer ZLens sent to one of your semantic views is answered from that view's verified
+query, which carries the Certified line in that column; one sent before ZLens added the column has none until it is
+sent again.
+
 ### What it costs to run
 
 The app is free. Snowflake bills your account for what it uses:
