@@ -10,4 +10,6 @@ export type { SnowflakeQueryExecutor, SnowflakeQueryResult, SnowflakeSemanticVie
 export type { SnowflakeVerifiedQuery } from './snowflake-verified-queries.js';
 export { addCertifiedLineColumn, CERTIFIED_LINE_COLUMN, mapCertifiedSqlToView, semanticViewYamlModel } from './snowflake-verified-query-send.js';
 export { wrapVerifiedQuerySql } from './snowflake-verified-queries.js';
+export { keepRightChecks, KEEP_RIGHT_MAX_JOINS } from './snowflake-keep-right-checks.js';
+export type { KeepRightChecks, KeepRightJoinSide } from './snowflake-keep-right-checks.js';
 export type { CertifiedLineColumnResult, MapCertifiedSqlResult, SemanticViewYamlModel } from './snowflake-verified-query-send.js';

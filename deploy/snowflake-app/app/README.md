@@ -370,8 +370,10 @@ In the certified SQL, each input is a `?` marker, and `binds` names the input fo
 is passed separately and never written into the SQL. The one exception is a row count after `LIMIT`, which
 Snowflake does not take as a bind: the run tool writes it in as a whole number it has checked, from 1 to 1000.
 A certified answer whose inputs cannot be
-passed that way, or that has no question, is listed with `offered` false and the reason. If ZLens cannot
-write the list, certifying and withdrawing keep working and ZLens logs one warning.
+passed that way, or that has no question, is listed with `offered` false and the reason. For the keep-right
+check below, an offered answer's `checks` column names the tables and columns it reads, its joins, whether it uses a
+relative date, and the latest date it filters on. If ZLens cannot write the list, certifying and withdrawing keep
+working and ZLens logs one warning.
 
 ### Certified answers in your agents
 
@@ -441,6 +443,40 @@ worded exactly as a certified answer ZLens sent to one of your semantic views is
 query, which carries the Certified line in that column; one sent before ZLens added the column has none until it is
 sent again.
 
+### The keep-right check
+
+A certified answer is approved logic, not a frozen number. The keep-right check re-runs each certified answer
+inside Snowflake, as the app, with the inputs it was certified with, and looks for a break in that logic. A number
+that grows or dips never holds an answer. Only a break holds it:
+
+- it stops running (a table it reads was dropped, or a value it reads no longer fits);
+- a column it references is gone, or changed from a number to text, a date or another kind of value (a change of
+  size or precision does not count);
+- a join key that was unique when it was approved now has duplicates, so the join counts rows twice;
+- it returns nothing where it returned rows, for an answer with no relative date such as "this month".
+
+An answer about a past period (every date it filters on is before this month) whose total moved by more than 1%, or
+whose row count changed, is only a note to the approver, never a hold. A time-out, a warehouse problem or an error the
+check cannot place holds nothing: the answer is "not checked" that time. When unsure, the check does not hold.
+
+The first check of each certified version is its baseline: the type of each column it references, its join key
+counts, whether it returned rows, and for a past period its row count and the total of each numeric column (numbers,
+never rows). After that, an answer is re-run only when a table it reads changed, or once a week. The check runs at
+most 100 answers at a time, the least recently checked first, and stops any query after 60 seconds. It needs no AI
+call. ZLens runs it when it starts (if the last check is over a day old), once a day while it runs, right after an
+answer is certified, and from **Check now** on Saved queries. It runs while ZLens is stopped too, so you can run it
+yourself as `app_admin`:
+
+```sql
+CALL ZLENS_APP.app_public.keep_right_check();
+CALL ZLENS_APP.app_public.keep_right_check('Net sales by channel');
+```
+
+It runs on the warehouse in use, and does nothing on a call within a day of the last full check when ZLens starts
+or makes its daily call. The outcomes are kept in the app's own `core.keep_right` table, the baselines in
+`core.keep_right_baselines` and each run in `core.keep_right_runs`; nobody is granted these tables. ZLens shows the
+outcomes on its own pages.
+
 ### What it costs to run
 
 The app is free. Snowflake bills your account for what it uses:
@@ -454,6 +490,10 @@ The app is free. Snowflake bills your account for what it uses:
   launcher tab once ZLens is open;
 - the list of certified answers above: a short write on that warehouse when ZLens starts (none while
   there is no certified answer), and when a saved query is certified or withdrawn;
+- the keep-right check: once a day at most, on the app's warehouse, a re-run of each certified answer whose
+  tables changed (or once a week), each query stopped after 60 seconds; nothing while there is no certified answer.
+  The first check of a new certified version also counts the rows of each join key it uses. Check now on Saved
+  queries shows the warehouse time of the last check;
 - the agent tools: a few short queries for each call, as the person asking, on the tools' warehouse (the
   app's own unless an admin set another); no compute pool and no AI call by ZLens. Opening the "Use in
   your agents" page reads one row of the app's own table on the app's warehouse;
@@ -523,7 +563,9 @@ on and the names of the databases granted to the app; it reads none of your data
   of the project from before each upgrade. In the app's own `core.history_log` table: the change log above.
   In its `core.certified_answers` table: the list of certified answers above, with their questions and
   certified SQL, and no data values. In its `core.agent_tools` table: the warehouse the agent tools use, and whether
-  their MCP server was made. All of it stays until the app is uninstalled; uninstalling deletes it.
+  their MCP server was made. In its `core.keep_right`, `core.keep_right_baselines` and `core.keep_right_runs` tables:
+  the keep-right check above, its outcomes, its baselines (column types, key counts, and for a past period its row
+  count and totals; never rows) and its runs. All of it stays until the app is uninstalled; uninstalling deletes it.
 - **Agent tools.** The two procedures and the MCP server above run inside Snowflake and call nothing outside it.
   The run tool reads data as the person asking, never as the app. ZLens keeps no record of who asked what; your
   `QUERY_HISTORY` shows each query under the person's role.

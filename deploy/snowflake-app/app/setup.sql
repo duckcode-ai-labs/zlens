@@ -334,9 +334,14 @@ CREATE TABLE IF NOT EXISTS core.certified_answers (
   not_offered_reason VARCHAR,
   written_at TIMESTAMP_TZ
 );
+-- What the keep-right check (below) watches in each answer, worked out by ZLens from its certified SQL when it writes
+-- the row: the columns it references per table, its equality joins per side, whether it uses a relative date, and the
+-- latest date it filters up to with its inputs at their defaults. Names and one date, never data values. Added to an
+-- existing table on upgrade.
+ALTER TABLE core.certified_answers ADD COLUMN IF NOT EXISTS checks VARIANT;
 -- The stored form, for the tools that bind inputs (set on every install and upgrade, so it always matches this
 -- version). The certified SQL keeps every character as certified except each input place, which is a ? bind marker.
-ALTER TABLE core.certified_answers SET COMMENT = 'Certified answers for agents, one row per certified saved query, written by the ZLens container. Definitions only, never data values. sql_text: the certified SQL with each input place as a ? bind marker: TO_NUMBER(?) for a year, TO_DATE(?, ''YYYY-MM-DD'') for a date, and a bare ? after LIMIT for a row count. binds: the input name for each ?, in order (an input used twice is named twice; at most 8). The run tool binds a year or a date as text (VARCHAR: digits, or YYYY-MM-DD) and a row count as a number (NUMBER); a row count in more than one place is not offered. Values are never written into sql_text. inputs: each input in declared order, with name, kind (year, date or row_count), type, min, max, required, default and description. offered FALSE: a certified answer the tools must not run, with not_offered_reason and no sql_text.';
+ALTER TABLE core.certified_answers SET COMMENT = 'Certified answers for agents, one row per certified saved query, written by the ZLens container. Definitions only, never data values. sql_text: the certified SQL with each input place as a ? bind marker: TO_NUMBER(?) for a year, TO_DATE(?, ''YYYY-MM-DD'') for a date, and a bare ? after LIMIT for a row count. binds: the input name for each ?, in order (an input used twice is named twice; at most 8). The run tool binds a year or a date as text (VARCHAR: digits, or YYYY-MM-DD) and a row count as a number (NUMBER); a row count in more than one place is not offered. Values are never written into sql_text. inputs: each input in declared order, with name, kind (year, date or row_count), type, min, max, required, default and description. offered FALSE: a certified answer the tools must not run, with not_offered_reason and no sql_text. checks: what the keep-right check watches (tables and the columns it references, joins by side, relative, latestDate), or {"parsed": false} when ZLens could not read the SQL.';
 
 -- What the agent tools read. The run tool runs with the asker's own rights (restricted caller's rights), and such code
 -- cannot read the app's core schema, so it reads this view, granted to app_user. Everyone with the app role can
@@ -862,6 +867,838 @@ EXCEPTION
     RETURN 'The agent tools server was not made: ' || why;
 END;
 $$;
+
+-- The keep-right check: a certified answer is approved logic (these tables, these columns, these joins, these
+-- filters), not a frozen number. The check re-runs each certified answer inside Snowflake, as the app, with the inputs
+-- it was certified with, and looks for a break in that logic. A number that grows or dips never holds an answer. Only
+-- a break holds it, and only when the check is sure:
+--   stopped_running  the re-run fails to compile, or fails on its data (a table dropped, access removed, a value it
+--                    reads no longer fits). A time-out, a warehouse problem or an error it cannot place holds nothing.
+--   column_changed   a column it references is gone, or its type family changed (number, text, date or time, boolean,
+--                    other). Precision or length is not a break, and a column it does not read never counts.
+--   join_doubles     a join key side that was unique when it was approved now has duplicates (NULL keys ignored), so
+--                    the join counts rows twice. Only a many-to-one join it does not also filter is watched.
+--   now_empty        no rows, or one row of empty values, where it had rows. Only for answers with no relative date:
+--                    an empty current month is normal.
+-- One change only tells the approver, as a note, and never holds: an answer about a past period (no relative date,
+-- every date before this month, UTC) whose row count changed or a numeric column's total moved by more than 1%.
+-- Everything else is ok. The check needs no AI call, and no privilege the app does not have.
+--
+-- Three tables, kept through upgrades, with no grant on any of them; ZLens shows their outcomes in its own pages.
+-- What the approver's version looked like, per answer name and version, taken at its first check (right after it is
+-- certified): for each table it reads, the columns it references and their type family; each join key side, with its
+-- row and distinct key counts and whether the check watches it; whether it returned rows; the change token of each
+-- table; and, for an answer about a past period only, its row count and the total of each numeric column (numbers,
+-- never rows).
+CREATE TABLE IF NOT EXISTS core.keep_right_baselines (
+  name VARCHAR,
+  version NUMBER,
+  taken_at TIMESTAMP_TZ,
+  column_types VARIANT,
+  join_keys VARIANT,
+  ran BOOLEAN,
+  had_rows BOOLEAN,
+  tokens VARIANT,
+  past BOOLEAN,
+  row_count NUMBER,
+  totals VARIANT
+);
+-- The latest outcome per answer: unchanged (nothing it reads changed), ok, first_check (its baseline was taken),
+-- held, note, or not_checked (it could not be checked this time; a hold or a note stays as it was). For held, the
+-- reason (stopped_running, column_changed, join_doubles, now_empty) and a plain-words detail; for note, the reason
+-- past_changed with the old and new totals. found_at: when the current hold or note was first found. rerun_at and
+-- tokens: the last full re-run and the change tokens it saw.
+CREATE TABLE IF NOT EXISTS core.keep_right (
+  name VARCHAR,
+  version NUMBER,
+  checked_at TIMESTAMP_TZ,
+  outcome VARCHAR,
+  reason VARCHAR,
+  detail VARCHAR,
+  tables_changed VARIANT,
+  old_totals VARIANT,
+  new_totals VARIANT,
+  found_at TIMESTAMP_TZ,
+  rerun_at TIMESTAMP_TZ,
+  tokens VARIANT,
+  run_id VARCHAR
+);
+-- Each run: when it started and ended, what started it (start, daily, check_now, task, certify), how many answers it
+-- looked at and re-ran, how many it held and noted, its elapsed time and the time its queries ran on the warehouse,
+-- whether a change token could not be read, and an error if the run failed.
+CREATE TABLE IF NOT EXISTS core.keep_right_runs (
+  run_id VARCHAR,
+  started_at TIMESTAMP_TZ,
+  ended_at TIMESTAMP_TZ,
+  run_trigger VARCHAR,
+  only_name VARCHAR,
+  looked_at NUMBER,
+  rerun NUMBER,
+  held NUMBER,
+  noted NUMBER,
+  elapsed_ms NUMBER,
+  query_ms NUMBER,
+  stopped_early BOOLEAN,
+  token_error VARCHAR,
+  error VARCHAR
+);
+
+-- The judge: what the facts of one check mean, against the baseline. A pure function of the numbers and names it is
+-- given (no SQL, no rows); ZLens's tests run this same text. Holds come first, most specific first; then a note for a
+-- past period; else ok. When unsure, it does not hold.
+CREATE OR REPLACE FUNCTION core.keep_right_judge(base_facts VARCHAR, now_facts VARCHAR, checks VARCHAR)
+RETURNS VARIANT
+LANGUAGE JAVASCRIPT
+AS
+$$
+// keep-right-judge: start
+const read = (value) => {
+  if (value === undefined || value === null) return {};
+  if (typeof value === 'string') {
+    try { return JSON.parse(value) || {}; } catch (e) { return {}; }
+  }
+  return value;
+};
+const base = read(BASE_FACTS);
+const now = read(NOW_FACTS);
+const watch = read(CHECKS);
+const parsed = watch.parsed === true;
+const run = now.run || { state: 'skipped' };
+const shortName = (table) => {
+  const parts = String(table).match(/"(?:[^"]|"")+"|[^."]+/g) || [String(table)];
+  return parts[parts.length - 1].replace(/^"|"$/g, '').replace(/""/g, '"');
+};
+const familyWords = { number: 'a number', text: 'text', 'date or time': 'a date or time', boolean: 'true or false', other: 'another type' };
+const held = (reason, detail) => ({ outcome: 'held', reason: reason, detail: detail });
+// The error's own words for a compile error (names only), never for a data error (its message can quote a value).
+const errorWords = (r) => String(r.message || '')
+  .replace(/SQL compilation error:?/gi, ' ')
+  .replace(/error line \d+ at position \d+/gi, ' ')
+  .replace(/\s+/g, ' ')
+  .trim()
+  .slice(0, 300);
+const sqlstate = String(run.sqlstate || '');
+const environment = /warehouse|resource monitor|quota|time ?out|timeout|cancel|incident|internal error|lock|too many|concurren|suspend|session/i;
+const logicBreak = run.state === 'error' && (sqlstate.slice(0, 2) === '42' || sqlstate.slice(0, 2) === '22')
+  && !environment.test(String(run.message || ''));
+
+// 1. A column it references is gone, or its type family changed.
+if (parsed && base.column_types && now.column_types) {
+  for (const table of Object.keys(base.column_types)) {
+    const before = base.column_types[table];
+    const after = now.column_types[table];
+    if (!before || !after) continue;
+    for (const column of Object.keys(before)) {
+      const was = before[column];
+      if (!was || was === 'absent') continue;
+      const is = after[column];
+      if (is === undefined || is === null) continue;
+      if (is === 'absent') return held('column_changed', 'Column ' + column + ' in ' + shortName(table) + ' is gone.');
+      if (is !== was) return held('column_changed', 'Column ' + column + ' in ' + shortName(table) + ' is now ' + (familyWords[is] || is) + '.');
+    }
+  }
+}
+
+// 2. It stops running, where it ran when it was approved.
+if (logicBreak && base.ran === true) {
+  const words = sqlstate.slice(0, 2) === '42' ? errorWords(run) : '';
+  return held('stopped_running', words
+    ? 'It stopped running: ' + words.replace(/[.\s]+$/, '') + '.'
+    : 'It stopped running: a value in the data it reads no longer fits how it reads it (Snowflake error ' + (run.code || sqlstate) + ').');
+}
+
+// 3. A join key that was unique now has duplicates.
+if (parsed && Array.isArray(base.join_keys) && Array.isArray(now.join_keys)) {
+  for (let j = 0; j < base.join_keys.length; j += 1) {
+    const sides = (base.join_keys[j] && base.join_keys[j].sides) || [];
+    const nowSides = (now.join_keys[j] && now.join_keys[j].sides) || [];
+    for (let s = 0; s < sides.length; s += 1) {
+      const side = sides[s];
+      const current = nowSides[s];
+      if (!side || side.watch !== true || !current) continue;
+      if (typeof current.n !== 'number' || typeof current.d !== 'number') continue;
+      if (current.n > current.d) {
+        return held('join_doubles', 'The join on ' + (side.columns || []).join(', ') + ' in ' + shortName(side.table)
+          + ' now matches more than one row, so it can count rows twice.');
+      }
+    }
+  }
+}
+
+// Not run this time (a time-out, the warehouse, an error it cannot place): nothing more to judge.
+if (run.state === 'timeout') return { outcome: 'not_checked', detail: 'Not checked this time: it took longer than 60 seconds.' };
+if (run.state === 'error') {
+  return { outcome: 'not_checked', detail: 'Not checked this time: Snowflake could not run it (error ' + (run.code || sqlstate || '?') + ').' };
+}
+
+// 4. It returns nothing, where it returned rows. An answer with a relative date may be empty this month: skipped.
+if (parsed && watch.relative !== true && run.state === 'ok' && base.had_rows === true) {
+  const rows = Number(run.rows);
+  if (rows === 0 || (rows === 1 && Number(run.filled) === 0)) {
+    return held('now_empty', 'It returns nothing now, where it returned rows when it was approved.');
+  }
+}
+
+// A note for the approver, never a hold: a past period moved by more than 1%, or its row count changed.
+if (base.past === true && now.past === true && run.state === 'ok' && base.totals && run.totals) {
+  const oldTotals = { rows: Number(base.row_count) };
+  const newTotals = { rows: Number(run.rows) };
+  let moved = oldTotals.rows !== newTotals.rows;
+  for (const column of Object.keys(base.totals)) {
+    if (!(column in run.totals)) continue;
+    const was = Number(base.totals[column]);
+    const is = Number(run.totals[column]);
+    if (!isFinite(was) || !isFinite(is)) continue;
+    oldTotals[column] = was;
+    newTotals[column] = is;
+    const change = was === 0 ? (is === 0 ? 0 : Infinity) : Math.abs(is - was) / Math.abs(was);
+    if (change > 0.01) moved = true;
+  }
+  if (moved) {
+    return { outcome: 'note', reason: 'past_changed', detail: 'A past period changed since it was approved.', old_totals: oldTotals, new_totals: newTotals };
+  }
+}
+return { outcome: 'ok' };
+// keep-right-judge: end
+$$;
+
+-- The check. For each certified answer offered to agents (or the one named), least recently checked first, at most
+-- 100 per run, one run at a time, no new answer after 45 minutes and no new query after 55 (a task stops at 60 by
+-- default; the rest go first next time):
+-- 1. No baseline for its current version: take it (a re-run with its certified inputs, its columns, its key counts,
+--    the change tokens, the totals when it is about a past period). first_check: never judged on a first check.
+-- 2. The change test: SYSTEM$LAST_CHANGE_COMMIT_TIME of each table it reads. None moved and its last full re-run is
+--    under 7 days old: unchanged, no re-run. A token that cannot be read counts as moved, with a re-run at most once a
+--    day, and the run records it.
+-- 3. The re-run: its certified SQL with its default inputs, bound as values the way run_certified_answer binds them,
+--    then the judge above.
+-- The cap of 60 seconds per query: an owner's rights procedure cannot set STATEMENT_TIMEOUT_IN_SECONDS (it uses the
+-- caller's), and the app's warehouse also runs ZLens and the agent tools, so each query runs as an asynchronous child
+-- job (ASYNC), its status is read every second (SYSTEM$GET_RESULTSET_STATUS), and it is cancelled (CANCEL) at 60
+-- seconds. A cancelled query is "not checked", never a hold.
+-- Run by ZLens when it starts (if the last run is over a day old), once a day while it runs, right after an answer is
+-- certified (certify: only answers with no baseline), from Check now on Saved queries, and by a daily task an admin
+-- may make in their own database (task). start and daily do nothing when a run ended in the last 23 hours. It runs on
+-- the warehouse in use: ZLens's is the app's own; a task's is the one the task names. With no certified answers it
+-- returns at once, without a warehouse. Granted to app_admin only: it spends warehouse time.
+CREATE OR REPLACE PROCEDURE app_public.keep_right_check(only_name VARCHAR DEFAULT NULL, run_trigger VARCHAR DEFAULT 'check_now')
+RETURNS VARIANT
+LANGUAGE SQL
+EXECUTE AS OWNER
+AS
+$$
+DECLARE
+  trig VARCHAR;
+  this_run VARCHAR;
+  first_run VARCHAR;
+  run_start TIMESTAMP_TZ;
+  last_full TIMESTAMP_TZ;
+  listed NUMBER DEFAULT NULL;
+  shown RESULTSET;
+  todo ARRAY;
+  last_answer INTEGER;
+  looked INTEGER DEFAULT 0;
+  reran INTEGER DEFAULT 0;
+  held_count INTEGER DEFAULT 0;
+  note_count INTEGER DEFAULT 0;
+  query_ms INTEGER DEFAULT 0;
+  stopped_early BOOLEAN DEFAULT FALSE;
+  token_error VARCHAR DEFAULT NULL;
+  run_error VARCHAR;
+  name_pattern VARCHAR DEFAULT '("([^"]|"")+"|[A-Za-z_][A-Za-z0-9_$]*)[.]("([^"]|"")+"|[A-Za-z_][A-Za-z0-9_$]*)[.]("([^"]|"")+"|[A-Za-z_][A-Za-z0-9_$]*)';
+  -- One answer.
+  ans VARIANT;
+  aname VARCHAR;
+  aversion NUMBER;
+  checks VARIANT;
+  parsed BOOLEAN;
+  is_past BOOLEAN;
+  prev VARIANT;
+  baseline VARIANT;
+  tables_read ARRAY;
+  tname VARCHAR;
+  tok VARCHAR;
+  tokens OBJECT;
+  token_failed BOOLEAN;
+  prev_tokens VARIANT;
+  changed ARRAY;
+  rerun_ms NUMBER;
+  now_ms NUMBER;
+  due BOOLEAN;
+  -- What the re-run found.
+  cur_cols OBJECT;
+  all_cols OBJECT;
+  table_cols OBJECT;
+  check_tables ARRAY;
+  refs ARRAY;
+  cname VARCHAR;
+  dtype VARCHAR;
+  keys_now ARRAY;
+  key_sides ARRAY;
+  side VARIANT;
+  side_cols ARRAY;
+  watched BOOLEAN;
+  col_list VARCHAR;
+  not_null VARCHAR;
+  -- Jobs: the re-run first (when it can run), then each key count; each capped at 60 seconds.
+  jobs ARRAY;
+  results ARRAY;
+  job VARIANT;
+  q VARCHAR;
+  job_binds INTEGER;
+  res RESULTSET;
+  job_state VARCHAR;
+  job_value VARIANT;
+  job_start TIMESTAMP_TZ;
+  waited VARCHAR;
+  job_out VARIANT;
+  -- The certified inputs at their defaults, bound as run_certified_answer binds them.
+  declared VARIANT;
+  bind_names VARIANT;
+  defaults OBJECT;
+  kinds OBJECT;
+  vals ARRAY;
+  missing_default BOOLEAN;
+  input_name VARCHAR;
+  row_places INTEGER;
+  row_limit NUMBER;
+  sql_text VARCHAR;
+  wrapped VARCHAR;
+  s1 VARCHAR;
+  s2 VARCHAR;
+  s3 VARCHAR;
+  s4 VARCHAR;
+  s5 VARCHAR;
+  s6 VARCHAR;
+  s7 VARCHAR;
+  s8 VARCHAR;
+  run_facts VARIANT;
+  run_value VARIANT;
+  counts OBJECT;
+  side_a VARIANT;
+  side_b VARIANT;
+  count_a VARIANT;
+  count_b VARIANT;
+  watch_a BOOLEAN;
+  watch_b BOOLEAN;
+  cur_cols_txt VARCHAR;
+  keys_txt VARCHAR;
+  totals_txt VARCHAR;
+  baseline_txt VARCHAR;
+  now_txt VARCHAR;
+  checks_txt VARCHAR;
+  -- The outcome.
+  verdict VARIANT;
+  outcome VARCHAR;
+  reason VARCHAR;
+  detail VARCHAR;
+  old_totals_txt VARCHAR;
+  new_totals_txt VARCHAR;
+  changed_txt VARCHAR;
+  tokens_txt VARCHAR;
+  keep_verdict BOOLEAN;
+  did_rerun BOOLEAN;
+  had_rows BOOLEAN;
+  row_count NUMBER;
+  ran BOOLEAN;
+  answer_error VARCHAR;
+BEGIN
+  trig := LOWER(TRIM(COALESCE(run_trigger, 'check_now')));
+  IF (trig NOT IN ('start', 'daily', 'check_now', 'task', 'certify')) THEN
+    RETURN OBJECT_CONSTRUCT('status', 'refused', 'message', 'run_trigger must be start, daily, check_now, task or certify.');
+  END IF;
+
+  -- No certified answers: nothing to check, and the warehouse is not woken for it (SHOW needs none).
+  BEGIN
+    shown := (EXECUTE IMMEDIATE 'SHOW TABLES LIKE ''CERTIFIED_ANSWERS'' IN SCHEMA core');
+    LET sc CURSOR FOR shown;
+    FOR shown_row IN sc DO
+      listed := shown_row."rows";
+    END FOR;
+  EXCEPTION
+    WHEN OTHER THEN
+      listed := NULL;
+  END;
+  IF (listed = 0) THEN
+    RETURN OBJECT_CONSTRUCT('status', 'nothing', 'message', 'There are no certified answers to check.');
+  END IF;
+
+  -- start and daily: once a day is enough, whoever ran it (ZLens, Check now, or an admin's task).
+  IF (trig IN ('start', 'daily')) THEN
+    SELECT MAX(started_at) INTO :last_full
+      FROM core.keep_right_runs
+     WHERE ended_at IS NOT NULL AND error IS NULL AND only_name IS NULL AND run_trigger <> 'certify';
+    IF (last_full IS NOT NULL AND last_full > DATEADD('hour', -23, CURRENT_TIMESTAMP())) THEN
+      RETURN OBJECT_CONSTRUCT('status', 'skipped', 'message', 'The last check ran less than a day ago.',
+        'last_run_at', TO_VARCHAR(CONVERT_TIMEZONE('UTC', last_full), 'YYYY-MM-DD"T"HH24:MI:SS.FF3"Z"'));
+    END IF;
+  END IF;
+
+  -- One run at a time: the earliest unfinished run of the last 3 hours goes on, a later one gives way.
+  this_run := UUID_STRING();
+  run_start := CURRENT_TIMESTAMP();
+  INSERT INTO core.keep_right_runs (run_id, started_at, run_trigger, only_name) VALUES (:this_run, :run_start, :trig, :only_name);
+  SELECT ANY_VALUE(r.run_id) INTO :first_run
+    FROM (SELECT run_id FROM core.keep_right_runs
+           WHERE ended_at IS NULL AND started_at > DATEADD('hour', -3, CURRENT_TIMESTAMP())
+           ORDER BY started_at, run_id LIMIT 1) r;
+  IF (first_run IS NOT NULL AND first_run <> this_run) THEN
+    DELETE FROM core.keep_right_runs WHERE run_id = :this_run;
+    RETURN OBJECT_CONSTRUCT('status', 'busy', 'message', 'A check is already running. One runs at a time; this one did not start.');
+  END IF;
+
+  -- Housekeeping: outcomes and baselines of answers no longer certified as they were, and runs older than 90 days.
+  DELETE FROM core.keep_right WHERE name NOT IN (SELECT name FROM core.certified_answers WHERE name IS NOT NULL);
+  DELETE FROM core.keep_right_baselines b
+   WHERE NOT EXISTS (SELECT 1 FROM core.certified_answers c WHERE c.name = b.name AND c.version = b.version);
+  DELETE FROM core.keep_right_runs WHERE started_at < DATEADD('day', -90, CURRENT_TIMESTAMP());
+
+  -- The answers to look at: least recently checked first, at most 100. certify: only those with no baseline yet.
+  SELECT ARRAY_AGG(t.item) WITHIN GROUP (ORDER BY t.pos) INTO :todo
+    FROM (
+      SELECT ROW_NUMBER() OVER (ORDER BY k.checked_at ASC NULLS FIRST, a.name) AS pos,
+             OBJECT_CONSTRUCT('name', a.name, 'version', a.version, 'sql_text', a.sql_text, 'binds', a.binds,
+               'inputs', a.inputs, 'tables_read', a.tables_read, 'checks', a.checks,
+               'prev', IFF(k.name IS NULL, NULL, OBJECT_CONSTRUCT('version', k.version, 'outcome', k.outcome,
+                 'rerun_ms', DATE_PART(EPOCH_MILLISECOND, k.rerun_at), 'tokens', k.tokens)),
+               'baseline', IFF(b.name IS NULL, NULL, OBJECT_CONSTRUCT('column_types', b.column_types,
+                 'join_keys', b.join_keys, 'ran', b.ran, 'had_rows', b.had_rows, 'tokens', b.tokens, 'past', b.past,
+                 'row_count', b.row_count, 'totals', b.totals))) AS item
+        FROM core.certified_answers a
+        LEFT JOIN core.keep_right k ON k.name = a.name
+        LEFT JOIN core.keep_right_baselines b ON b.name = a.name AND b.version = a.version AND COALESCE(b.ran, TRUE)
+       WHERE COALESCE(a.offered, FALSE) AND a.sql_text IS NOT NULL AND a.version IS NOT NULL
+         AND (:only_name IS NULL OR a.name = :only_name)
+         AND (:trig <> 'certify' OR b.name IS NULL)
+      QUALIFY pos <= 100
+    ) t;
+  last_answer := COALESCE(ARRAY_SIZE(todo), 0) - 1;
+
+  IF (last_answer >= 0) THEN
+  FOR i IN 0 TO last_answer DO
+    IF (DATEDIFF('second', run_start, CURRENT_TIMESTAMP()) > 2700) THEN
+      stopped_early := TRUE;
+      BREAK;
+    END IF;
+    ans := GET(todo, i);
+    aname := GET(ans, 'name')::VARCHAR;
+    aversion := GET(ans, 'version')::NUMBER;
+    looked := looked + 1;
+    BEGIN
+      checks := GET(ans, 'checks');
+      parsed := COALESCE(GET(checks, 'parsed')::BOOLEAN, FALSE);
+      -- About a past period: no relative date, and every date it filters on is before this month (UTC).
+      is_past := parsed AND NOT COALESCE(GET(checks, 'relative')::BOOLEAN, FALSE)
+        AND COALESCE(TRY_TO_DATE(GET(checks, 'latestDate')::VARCHAR, 'YYYY-MM-DD')
+          < DATE_TRUNC('MONTH', CONVERT_TIMEZONE('UTC', CURRENT_TIMESTAMP())::DATE), FALSE);
+      prev := GET(ans, 'prev');
+      IF (prev IS NOT NULL AND GET(prev, 'version')::NUMBER <> aversion) THEN
+        prev := NULL;  -- a new version: its old outcome no longer applies
+      END IF;
+      baseline := GET(ans, 'baseline');
+      -- The tables it reads, as its checks name them (quoted where a name needs it); else as the list names them.
+      IF (parsed AND GET(checks, 'tables') IS NOT NULL AND ARRAY_SIZE(OBJECT_KEYS(GET(checks, 'tables')::OBJECT)) > 0) THEN
+        tables_read := OBJECT_KEYS(GET(checks, 'tables')::OBJECT);
+      ELSE
+        tables_read := COALESCE(GET(ans, 'tables_read')::ARRAY, ARRAY_CONSTRUCT());
+      END IF;
+
+      -- 1. The change tokens of what it reads.
+      tokens := OBJECT_CONSTRUCT();
+      token_failed := FALSE;
+      IF (ARRAY_SIZE(tables_read) > 0) THEN
+        FOR t IN 0 TO ARRAY_SIZE(tables_read) - 1 DO
+          tname := GET(tables_read, t)::VARCHAR;
+          BEGIN
+            SELECT SYSTEM$LAST_CHANGE_COMMIT_TIME(:tname)::VARCHAR INTO :tok;
+            tokens := OBJECT_INSERT(tokens, tname, TO_VARIANT(tok), TRUE);
+          EXCEPTION
+            WHEN OTHER THEN
+              token_failed := TRUE;
+              token_error := COALESCE(token_error, LEFT(SQLERRM, 300));
+          END;
+        END FOR;
+      END IF;
+      prev_tokens := GET(prev, 'tokens');
+      rerun_ms := GET(prev, 'rerun_ms')::NUMBER;
+      now_ms := DATE_PART(EPOCH_MILLISECOND, CURRENT_TIMESTAMP());
+      changed := NULL;
+      IF (baseline IS NULL) THEN
+        due := TRUE;
+      ELSEIF (token_failed OR prev_tokens IS NULL) THEN
+        due := (rerun_ms IS NULL OR now_ms - rerun_ms >= 86400000);
+      ELSE
+        changed := ARRAY_CONSTRUCT();
+        IF (ARRAY_SIZE(tables_read) > 0) THEN
+          FOR t IN 0 TO ARRAY_SIZE(tables_read) - 1 DO
+            tname := GET(tables_read, t)::VARCHAR;
+            IF (COALESCE(GET(prev_tokens, tname)::VARCHAR, '') <> COALESCE(GET(tokens, tname)::VARCHAR, '')) THEN
+              changed := ARRAY_APPEND(changed, tname);
+            END IF;
+          END FOR;
+        END IF;
+        due := (ARRAY_SIZE(changed) > 0 OR rerun_ms IS NULL OR now_ms - rerun_ms >= 7 * 86400000);
+      END IF;
+      changed_txt := TO_JSON(changed);
+      tokens_txt := TO_JSON(tokens);
+      old_totals_txt := NULL;
+      new_totals_txt := NULL;
+      reason := NULL;
+      detail := NULL;
+
+      IF (NOT due) THEN
+        outcome := 'unchanged';
+        did_rerun := FALSE;
+      ELSE
+        -- 2. Its columns, as Snowflake lists them (SHOW COLUMNS needs no warehouse). Not listed: not judged.
+        cur_cols := OBJECT_CONSTRUCT();
+        IF (parsed AND GET(checks, 'tables') IS NOT NULL) THEN
+          check_tables := OBJECT_KEYS(GET(checks, 'tables')::OBJECT);
+          IF (ARRAY_SIZE(check_tables) > 0) THEN
+            FOR t IN 0 TO ARRAY_SIZE(check_tables) - 1 DO
+              tname := GET(check_tables, t)::VARCHAR;
+              refs := COALESCE(GET(GET(checks, 'tables'), tname)::ARRAY, ARRAY_CONSTRUCT());
+              IF (ARRAY_SIZE(refs) > 0 AND REGEXP_LIKE(tname, name_pattern)) THEN
+                BEGIN
+                  all_cols := OBJECT_CONSTRUCT();
+                  LET col_rs RESULTSET := (EXECUTE IMMEDIATE 'SHOW COLUMNS IN ' || :tname);
+                  LET cc CURSOR FOR col_rs;
+                  FOR col IN cc DO
+                    dtype := UPPER(COALESCE(GET(TRY_PARSE_JSON(col."data_type"), 'type')::VARCHAR, ''));
+                    all_cols := OBJECT_INSERT(all_cols, col."column_name",
+                      TO_VARIANT(IFF(dtype IN ('FIXED', 'REAL', 'NUMBER', 'FLOAT', 'DECFLOAT'), 'number',
+                        IFF(dtype IN ('TEXT', 'VARCHAR', 'STRING'), 'text',
+                        IFF(dtype IN ('DATE', 'TIME', 'TIMESTAMP', 'TIMESTAMP_LTZ', 'TIMESTAMP_NTZ', 'TIMESTAMP_TZ'), 'date or time',
+                        IFF(dtype = 'BOOLEAN', 'boolean', 'other'))))), TRUE);
+                  END FOR;
+                  IF (ARRAY_SIZE(OBJECT_KEYS(all_cols)) > 0) THEN
+                    table_cols := OBJECT_CONSTRUCT();
+                    FOR r IN 0 TO ARRAY_SIZE(refs) - 1 DO
+                      cname := GET(refs, r)::VARCHAR;
+                      table_cols := OBJECT_INSERT(table_cols, cname, COALESCE(GET(all_cols, cname), TO_VARIANT('absent')), TRUE);
+                    END FOR;
+                    cur_cols := OBJECT_INSERT(cur_cols, tname, table_cols, TRUE);
+                  END IF;
+                EXCEPTION
+                  WHEN OTHER THEN
+                    NULL;
+                END;
+              END IF;
+            END FOR;
+          END IF;
+        END IF;
+
+        -- 3. The jobs. The re-run: the certified SQL with each input at its default, bound as a value.
+        jobs := ARRAY_CONSTRUCT();
+        missing_default := FALSE;
+        declared := COALESCE(GET(ans, 'inputs'), PARSE_JSON('[]'));
+        bind_names := COALESCE(GET(ans, 'binds'), PARSE_JSON('[]'));
+        defaults := OBJECT_CONSTRUCT();
+        kinds := OBJECT_CONSTRUCT();
+        vals := ARRAY_CONSTRUCT();
+        row_places := 0;
+        row_limit := NULL;
+        IF (ARRAY_SIZE(declared) > 0) THEN
+          FOR p IN 0 TO ARRAY_SIZE(declared) - 1 DO
+            input_name := GET(GET(declared, p), 'name')::VARCHAR;
+            IF (GET(GET(declared, p), 'default') IS NULL OR IS_NULL_VALUE(GET(GET(declared, p), 'default'))) THEN
+              missing_default := TRUE;
+            ELSE
+              defaults := OBJECT_INSERT(defaults, input_name, TO_VARIANT(GET(GET(declared, p), 'default')::VARCHAR), TRUE);
+              kinds := OBJECT_INSERT(kinds, input_name, GET(GET(declared, p), 'kind'), TRUE);
+            END IF;
+          END FOR;
+        END IF;
+        sql_text := GET(ans, 'sql_text')::VARCHAR;
+        IF (NOT missing_default AND ARRAY_SIZE(bind_names) <= 8) THEN
+          IF (ARRAY_SIZE(bind_names) > 0) THEN
+            FOR p IN 0 TO ARRAY_SIZE(bind_names) - 1 DO
+              input_name := GET(bind_names, p)::VARCHAR;
+              IF (GET(defaults, input_name) IS NULL) THEN
+                missing_default := TRUE;
+              ELSEIF (GET(kinds, input_name)::VARCHAR = 'row_count') THEN
+                row_places := row_places + 1;
+                row_limit := TRY_TO_NUMBER(GET(defaults, input_name)::VARCHAR);
+              ELSE
+                vals := ARRAY_APPEND(vals, GET(defaults, input_name));
+              END IF;
+            END FOR;
+          END IF;
+          IF (row_places > 0) THEN
+            IF (row_places = 1 AND row_limit IS NOT NULL AND REGEXP_COUNT(sql_text, 'LIMIT[[:space:]]+[?]', 1, 'i') = 1) THEN
+              sql_text := REGEXP_REPLACE(sql_text, 'LIMIT[[:space:]]+[?]', 'LIMIT ' || TO_VARCHAR(row_limit::INTEGER), 1, 0, 'i');
+            ELSE
+              missing_default := TRUE;
+            END IF;
+          END IF;
+        ELSE
+          missing_default := TRUE;
+        END IF;
+        IF (NOT missing_default) THEN
+          -- One row back: the row count, how many values its first row has, and for a past period each numeric
+          -- column's total. Never a row.
+          wrapped := 'WITH zlens_keep_right AS (SELECT OBJECT_CONSTRUCT_KEEP_NULL(*) AS o FROM (' || CHR(10) || sql_text || CHR(10) || '))'
+            || ' SELECT OBJECT_CONSTRUCT(''rows'', (SELECT COUNT(*) FROM zlens_keep_right),'
+            || ' ''filled'', (SELECT COUNT_IF(NOT IS_NULL_VALUE(f.value)) FROM (SELECT o FROM zlens_keep_right LIMIT 1) x, LATERAL FLATTEN(INPUT => x.o) f)'
+            || IFF(is_past, ', ''totals'', (SELECT OBJECT_AGG(s.k, s.total::VARIANT) FROM (SELECT f.key AS k, SUM(f.value::FLOAT) AS total'
+              || ' FROM zlens_keep_right, LATERAL FLATTEN(INPUT => zlens_keep_right.o) f'
+              || ' WHERE IS_INTEGER(f.value) OR IS_DECIMAL(f.value) OR IS_DOUBLE(f.value) GROUP BY f.key) s)', '')
+            || ') AS v';
+          jobs := ARRAY_APPEND(jobs, OBJECT_CONSTRUCT('kind', 'run', 'q', wrapped, 'binds', ARRAY_SIZE(vals)));
+        END IF;
+        s1 := GET(vals, 0)::VARCHAR;
+        s2 := GET(vals, 1)::VARCHAR;
+        s3 := GET(vals, 2)::VARCHAR;
+        s4 := GET(vals, 3)::VARCHAR;
+        s5 := GET(vals, 4)::VARCHAR;
+        s6 := GET(vals, 5)::VARCHAR;
+        s7 := GET(vals, 6)::VARCHAR;
+        s8 := GET(vals, 7)::VARCHAR;
+
+        -- The key counts: every side at the baseline; after that only the sides the check watches.
+        key_sides := ARRAY_CONSTRUCT();
+        IF (parsed) THEN
+          IF (baseline IS NULL) THEN
+            IF (GET(checks, 'joins') IS NOT NULL AND ARRAY_SIZE(GET(checks, 'joins')::ARRAY) > 0) THEN
+              FOR j IN 0 TO ARRAY_SIZE(GET(checks, 'joins')::ARRAY) - 1 DO
+                key_sides := ARRAY_APPEND(key_sides, GET(GET(GET(checks, 'joins'), j), 'sides'));
+              END FOR;
+            END IF;
+          ELSEIF (GET(baseline, 'join_keys') IS NOT NULL AND ARRAY_SIZE(GET(baseline, 'join_keys')::ARRAY) > 0) THEN
+            FOR j IN 0 TO ARRAY_SIZE(GET(baseline, 'join_keys')::ARRAY) - 1 DO
+              key_sides := ARRAY_APPEND(key_sides, GET(GET(GET(baseline, 'join_keys'), j), 'sides'));
+            END FOR;
+          END IF;
+          IF (ARRAY_SIZE(key_sides) > 0) THEN
+            FOR j IN 0 TO ARRAY_SIZE(key_sides) - 1 DO
+              FOR s IN 0 TO 1 DO
+                side := GET(GET(key_sides, j), s);
+                tname := GET(side, 'table')::VARCHAR;
+                side_cols := COALESCE(GET(side, 'columns')::ARRAY, ARRAY_CONSTRUCT());
+                watched := (baseline IS NULL OR COALESCE(GET(side, 'watch')::BOOLEAN, FALSE));
+                IF (watched AND tname IS NOT NULL AND REGEXP_LIKE(tname, name_pattern) AND ARRAY_SIZE(side_cols) BETWEEN 1 AND 8) THEN
+                  col_list := '';
+                  not_null := '';
+                  FOR c IN 0 TO ARRAY_SIZE(side_cols) - 1 DO
+                    cname := '"' || REPLACE(GET(side_cols, c)::VARCHAR, '"', '""') || '"';
+                    col_list := col_list || IFF(c = 0, '', ', ') || cname;
+                    not_null := not_null || IFF(c = 0, '', ' AND ') || cname || ' IS NOT NULL';
+                  END FOR;
+                  jobs := ARRAY_APPEND(jobs, OBJECT_CONSTRUCT('kind', 'key', 'join', j, 'side', s, 'binds', 0,
+                    'q', 'SELECT OBJECT_CONSTRUCT(''n'', COUNT_IF(' || not_null || '), ''d'', COUNT(DISTINCT ' || col_list || ')) AS v FROM ' || tname));
+                END IF;
+              END FOR;
+            END FOR;
+          END IF;
+        END IF;
+
+        -- Each job as an asynchronous child job, cancelled at 60 seconds.
+        results := ARRAY_CONSTRUCT();
+        IF (ARRAY_SIZE(jobs) > 0) THEN
+          FOR jb IN 0 TO ARRAY_SIZE(jobs) - 1 DO
+            job := GET(jobs, jb);
+            q := GET(job, 'q')::VARCHAR;
+            job_binds := GET(job, 'binds')::INTEGER;
+            job_value := NULL;
+            job_start := CURRENT_TIMESTAMP();
+            -- After 55 minutes no new query starts (a task stops at 60 by default): not run, so not judged.
+            IF (DATEDIFF('second', run_start, CURRENT_TIMESTAMP()) > 3300) THEN
+              stopped_early := TRUE;
+              job_out := OBJECT_CONSTRUCT('state', 'timeout');
+            ELSE
+            BEGIN
+              CASE (job_binds)
+                WHEN 0 THEN res := ASYNC (EXECUTE IMMEDIATE :q);
+                WHEN 1 THEN res := ASYNC (EXECUTE IMMEDIATE :q USING (s1));
+                WHEN 2 THEN res := ASYNC (EXECUTE IMMEDIATE :q USING (s1, s2));
+                WHEN 3 THEN res := ASYNC (EXECUTE IMMEDIATE :q USING (s1, s2, s3));
+                WHEN 4 THEN res := ASYNC (EXECUTE IMMEDIATE :q USING (s1, s2, s3, s4));
+                WHEN 5 THEN res := ASYNC (EXECUTE IMMEDIATE :q USING (s1, s2, s3, s4, s5));
+                WHEN 6 THEN res := ASYNC (EXECUTE IMMEDIATE :q USING (s1, s2, s3, s4, s5, s6));
+                WHEN 7 THEN res := ASYNC (EXECUTE IMMEDIATE :q USING (s1, s2, s3, s4, s5, s6, s7));
+                ELSE res := ASYNC (EXECUTE IMMEDIATE :q USING (s1, s2, s3, s4, s5, s6, s7, s8));
+              END CASE;
+              job_state := SYSTEM$GET_RESULTSET_STATUS(res);
+              WHILE (job_state NOT IN ('SUCCESS', 'FAILED_WITH_ERROR', 'FAILED_WITH_INCIDENT', 'ABORTED', 'DISCONNECTED')
+                  AND DATEDIFF('second', job_start, CURRENT_TIMESTAMP()) < 60) DO
+                SELECT SYSTEM$WAIT(1) INTO :waited;
+                job_state := SYSTEM$GET_RESULTSET_STATUS(res);
+              END WHILE;
+              IF (job_state NOT IN ('SUCCESS', 'FAILED_WITH_ERROR', 'FAILED_WITH_INCIDENT', 'ABORTED', 'DISCONNECTED')) THEN
+                CANCEL res;
+                job_out := OBJECT_CONSTRUCT('state', 'timeout');
+              ELSE
+                AWAIT res;
+                LET jc CURSOR FOR res;
+                FOR jr IN jc DO
+                  job_value := jr.v;
+                END FOR;
+                job_out := OBJECT_CONSTRUCT('state', 'ok', 'v', job_value);
+              END IF;
+            EXCEPTION
+              WHEN OTHER THEN
+                job_out := OBJECT_CONSTRUCT('state', 'error', 'code', SQLCODE, 'sqlstate', SQLSTATE, 'message', LEFT(SQLERRM, 1000));
+            END;
+            END IF;
+            query_ms := query_ms + DATEDIFF('millisecond', job_start, CURRENT_TIMESTAMP());
+            results := ARRAY_APPEND(results, OBJECT_INSERT(job_out::OBJECT, 'job', job, TRUE));
+          END FOR;
+        END IF;
+
+        -- The facts, from the jobs.
+        run_facts := OBJECT_CONSTRUCT('state', 'skipped');
+        counts := OBJECT_CONSTRUCT();
+        IF (ARRAY_SIZE(results) > 0) THEN
+          FOR jb IN 0 TO ARRAY_SIZE(results) - 1 DO
+            job_out := GET(results, jb);
+            IF (GET(GET(job_out, 'job'), 'kind')::VARCHAR = 'run') THEN
+              run_value := GET(job_out, 'v');
+              run_facts := OBJECT_CONSTRUCT('state', GET(job_out, 'state'), 'rows', GET(run_value, 'rows'),
+                'filled', GET(run_value, 'filled'), 'totals', GET(run_value, 'totals'), 'code', GET(job_out, 'code'),
+                'sqlstate', GET(job_out, 'sqlstate'), 'message', GET(job_out, 'message'));
+              reran := reran + 1;
+            ELSEIF (GET(job_out, 'state')::VARCHAR = 'ok') THEN
+              counts := OBJECT_INSERT(counts, TO_VARCHAR(GET(GET(job_out, 'job'), 'join')::INTEGER) || ':'
+                || TO_VARCHAR(GET(GET(job_out, 'job'), 'side')::INTEGER), GET(job_out, 'v'), TRUE);
+            END IF;
+          END FOR;
+        END IF;
+        -- Each join's two sides with their counts. At the baseline a side is watched when it was unique, the other
+        -- side had duplicates (a many-to-one join), and the answer does not also filter its table.
+        keys_now := ARRAY_CONSTRUCT();
+        IF (ARRAY_SIZE(key_sides) > 0) THEN
+          FOR j IN 0 TO ARRAY_SIZE(key_sides) - 1 DO
+            side_a := GET(GET(key_sides, j), 0);
+            side_b := GET(GET(key_sides, j), 1);
+            count_a := GET(counts, TO_VARCHAR(j) || ':0');
+            count_b := GET(counts, TO_VARCHAR(j) || ':1');
+            IF (baseline IS NULL) THEN
+              watch_a := COALESCE(GET(count_a, 'n')::NUMBER > 0 AND GET(count_a, 'n')::NUMBER = GET(count_a, 'd')::NUMBER
+                AND GET(count_b, 'n')::NUMBER > GET(count_b, 'd')::NUMBER AND NOT COALESCE(GET(side_a, 'filtered')::BOOLEAN, FALSE), FALSE);
+              watch_b := COALESCE(GET(count_b, 'n')::NUMBER > 0 AND GET(count_b, 'n')::NUMBER = GET(count_b, 'd')::NUMBER
+                AND GET(count_a, 'n')::NUMBER > GET(count_a, 'd')::NUMBER AND NOT COALESCE(GET(side_b, 'filtered')::BOOLEAN, FALSE), FALSE);
+            ELSE
+              watch_a := COALESCE(GET(side_a, 'watch')::BOOLEAN, FALSE);
+              watch_b := COALESCE(GET(side_b, 'watch')::BOOLEAN, FALSE);
+            END IF;
+            keys_now := ARRAY_APPEND(keys_now, OBJECT_CONSTRUCT('sides', ARRAY_CONSTRUCT(
+              OBJECT_CONSTRUCT('table', GET(side_a, 'table'), 'columns', GET(side_a, 'columns'), 'filtered', GET(side_a, 'filtered'),
+                'watch', watch_a, 'n', GET(count_a, 'n'), 'd', GET(count_a, 'd')),
+              OBJECT_CONSTRUCT('table', GET(side_b, 'table'), 'columns', GET(side_b, 'columns'), 'filtered', GET(side_b, 'filtered'),
+                'watch', watch_b, 'n', GET(count_b, 'n'), 'd', GET(count_b, 'd')))));
+          END FOR;
+        END IF;
+        cur_cols_txt := TO_JSON(cur_cols);
+        keys_txt := TO_JSON(keys_now);
+        totals_txt := TO_JSON(GET(run_facts, 'totals'));
+
+        IF (baseline IS NULL) THEN
+          -- 4a. The baseline.
+          ran := IFF(GET(run_facts, 'state')::VARCHAR = 'ok', TRUE, IFF(GET(run_facts, 'state')::VARCHAR = 'skipped', NULL, FALSE));
+          row_count := GET(run_facts, 'rows')::NUMBER;
+          had_rows := IFF(ran, row_count > 0 AND NOT (row_count = 1 AND GET(run_facts, 'filled')::NUMBER = 0), NULL);
+          MERGE INTO core.keep_right_baselines t
+            USING (SELECT :aname AS name, :aversion AS version) s ON t.name = s.name AND t.version = s.version
+            WHEN MATCHED THEN UPDATE SET taken_at = CURRENT_TIMESTAMP(), column_types = PARSE_JSON(:cur_cols_txt),
+              join_keys = PARSE_JSON(:keys_txt), ran = :ran, had_rows = :had_rows, tokens = PARSE_JSON(:tokens_txt),
+              past = :is_past, row_count = IFF(:is_past, :row_count, NULL), totals = IFF(:is_past, PARSE_JSON(:totals_txt), NULL)
+            WHEN NOT MATCHED THEN INSERT (name, version, taken_at, column_types, join_keys, ran, had_rows, tokens, past, row_count, totals)
+              VALUES (:aname, :aversion, CURRENT_TIMESTAMP(), PARSE_JSON(:cur_cols_txt), PARSE_JSON(:keys_txt), :ran, :had_rows,
+                PARSE_JSON(:tokens_txt), :is_past, IFF(:is_past, :row_count, NULL), IFF(:is_past, PARSE_JSON(:totals_txt), NULL));
+          DELETE FROM core.keep_right_baselines WHERE name = :aname AND version <> :aversion;
+          outcome := 'first_check';
+          did_rerun := COALESCE(ran, TRUE);
+          IF (NOT did_rerun) THEN
+            detail := IFF(GET(run_facts, 'state')::VARCHAR = 'timeout',
+              'Its first check could not run it within 60 seconds. ZLens tries again at the next check.',
+              'Its first check could not run it. ZLens tries again at the next check.');
+          END IF;
+        ELSE
+          -- 4b. The judge.
+          baseline_txt := TO_JSON(baseline);
+          now_txt := TO_JSON(OBJECT_CONSTRUCT('column_types', cur_cols, 'join_keys', keys_now, 'run', run_facts, 'past', is_past));
+          checks_txt := TO_JSON(checks);
+          SELECT core.keep_right_judge(:baseline_txt, :now_txt, :checks_txt) INTO :verdict;
+          outcome := GET(verdict, 'outcome')::VARCHAR;
+          reason := GET(verdict, 'reason')::VARCHAR;
+          detail := GET(verdict, 'detail')::VARCHAR;
+          old_totals_txt := TO_JSON(GET(verdict, 'old_totals'));
+          new_totals_txt := TO_JSON(GET(verdict, 'new_totals'));
+          did_rerun := (outcome <> 'not_checked');
+        END IF;
+      END IF;
+
+      -- 5. The outcome. Unchanged or not checked leaves a hold or a note as it was.
+      keep_verdict := (outcome IN ('unchanged', 'not_checked') AND COALESCE(GET(prev, 'outcome')::VARCHAR, '') IN ('held', 'note'));
+      IF (keep_verdict) THEN
+        outcome := GET(prev, 'outcome')::VARCHAR;
+      END IF;
+      held_count := held_count + IFF(outcome = 'held', 1, 0);
+      note_count := note_count + IFF(outcome = 'note', 1, 0);
+      IF (keep_verdict) THEN
+        UPDATE core.keep_right SET checked_at = CURRENT_TIMESTAMP(), run_id = :this_run WHERE name = :aname;
+      ELSE
+        MERGE INTO core.keep_right t
+          USING (SELECT :aname AS name) s ON t.name = s.name
+          WHEN MATCHED THEN UPDATE SET version = :aversion, checked_at = CURRENT_TIMESTAMP(), outcome = :outcome,
+            reason = :reason, detail = :detail, tables_changed = PARSE_JSON(:changed_txt),
+            old_totals = PARSE_JSON(:old_totals_txt), new_totals = PARSE_JSON(:new_totals_txt),
+            found_at = IFF(:outcome IN ('held', 'note'),
+              IFF(t.version = :aversion AND t.outcome = :outcome AND COALESCE(t.reason, '') = COALESCE(:reason, '') AND t.found_at IS NOT NULL,
+                t.found_at, CURRENT_TIMESTAMP()), NULL),
+            rerun_at = IFF(:did_rerun, CURRENT_TIMESTAMP(), t.rerun_at),
+            tokens = IFF(:did_rerun, PARSE_JSON(:tokens_txt), t.tokens), run_id = :this_run
+          WHEN NOT MATCHED THEN INSERT (name, version, checked_at, outcome, reason, detail, tables_changed, old_totals,
+              new_totals, found_at, rerun_at, tokens, run_id)
+            VALUES (:aname, :aversion, CURRENT_TIMESTAMP(), :outcome, :reason, :detail, PARSE_JSON(:changed_txt),
+              PARSE_JSON(:old_totals_txt), PARSE_JSON(:new_totals_txt), IFF(:outcome IN ('held', 'note'), CURRENT_TIMESTAMP(), NULL),
+              IFF(:did_rerun, CURRENT_TIMESTAMP(), NULL), IFF(:did_rerun, PARSE_JSON(:tokens_txt), NULL), :this_run);
+      END IF;
+    EXCEPTION
+      WHEN OTHER THEN
+        -- A failure in one answer is recorded on it, never as a hold, and the run moves on.
+        answer_error := LEFT(SQLERRM, 300);
+        BEGIN
+          MERGE INTO core.keep_right t
+            USING (SELECT :aname AS name) s ON t.name = s.name
+            WHEN MATCHED AND t.version = :aversion AND t.outcome IN ('held', 'note') THEN UPDATE SET checked_at = CURRENT_TIMESTAMP(), run_id = :this_run
+            WHEN MATCHED THEN UPDATE SET version = :aversion, checked_at = CURRENT_TIMESTAMP(), outcome = 'not_checked', reason = NULL,
+              detail = 'Not checked this time: ' || :answer_error, tables_changed = NULL, old_totals = NULL, new_totals = NULL,
+              found_at = NULL, run_id = :this_run
+            WHEN NOT MATCHED THEN INSERT (name, version, checked_at, outcome, detail, run_id)
+              VALUES (:aname, :aversion, CURRENT_TIMESTAMP(), 'not_checked', 'Not checked this time: ' || :answer_error, :this_run);
+        EXCEPTION
+          WHEN OTHER THEN
+            NULL;
+        END;
+    END;
+  END FOR;
+  END IF;
+
+  UPDATE core.keep_right_runs
+     SET ended_at = CURRENT_TIMESTAMP(), looked_at = :looked, rerun = :reran, held = :held_count, noted = :note_count,
+         elapsed_ms = DATEDIFF('millisecond', started_at, CURRENT_TIMESTAMP()), query_ms = :query_ms,
+         stopped_early = :stopped_early, token_error = :token_error
+   WHERE run_id = :this_run;
+  RETURN OBJECT_CONSTRUCT('status', 'done', 'run_id', this_run, 'trigger', trig, 'looked_at', looked, 'rerun', reran,
+    'held', held_count, 'notes', note_count, 'query_ms', query_ms, 'stopped_early', stopped_early,
+    'token_error', token_error);
+EXCEPTION
+  WHEN OTHER THEN
+    run_error := LEFT(SQLERRM, 1000);
+    BEGIN
+      UPDATE core.keep_right_runs
+         SET ended_at = CURRENT_TIMESTAMP(), looked_at = :looked, rerun = :reran, query_ms = :query_ms, error = :run_error,
+             elapsed_ms = DATEDIFF('millisecond', started_at, CURRENT_TIMESTAMP())
+       WHERE run_id = :this_run;
+    EXCEPTION
+      WHEN OTHER THEN
+        NULL;
+    END;
+    RETURN OBJECT_CONSTRUCT('status', 'error', 'message', 'The keep-right check did not finish. Nothing was held because of it.', 'detail', run_error);
+END;
+$$;
+GRANT USAGE ON PROCEDURE app_public.keep_right_check(VARCHAR, VARCHAR) TO APPLICATION ROLE app_admin;
 
 -- Launch app (V2): Snowsight's Launch app button opens this page (manifest default_streamlit). It
 -- starts ZLens when it has stopped, waits until Snowflake reports it READY, and only then offers

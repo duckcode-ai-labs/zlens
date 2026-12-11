@@ -56,6 +56,8 @@ export type { SnowflakeQueryExecutor, SnowflakeQueryResult, SnowflakeSemanticVie
 export type { SnowflakeVerifiedQuery } from './providers/index.js';
 export { addCertifiedLineColumn, CERTIFIED_LINE_COLUMN, mapCertifiedSqlToView, semanticViewYamlModel, wrapVerifiedQuerySql } from './providers/index.js';
 export type { CertifiedLineColumnResult, MapCertifiedSqlResult, SemanticViewYamlModel } from './providers/index.js';
+export { keepRightChecks, KEEP_RIGHT_MAX_JOINS } from './providers/index.js';
+export type { KeepRightChecks, KeepRightJoinSide } from './providers/index.js';
 export type { ImportPreview, ImportValidationResult } from './providers/provider.js';
 export { getDialect, listDialectDrivers, describeDialectForPrompt, sqlFlavor, sqlFlavorForModel, ATHENA_DUCKDB_FLAVOR, sortsNullsFirstDescending, orderDirectionSql, withNullsLastWhenDescending } from './sql-dialect.js';
 export type { SQLDialect } from './sql-dialect.js';

@@ -10,6 +10,7 @@ import {
   deleteStatement,
   refreshStatements,
   sqlTextLiteral,
+  sqlWithDefaults,
   tablesRead,
   upsertStatement,
   upsertStatements,
@@ -121,7 +122,37 @@ describe('the row a certified saved query becomes', () => {
       tables: ['SALES.PUBLIC.ORDERS', 'SALES.PUBLIC.CUSTOMER'],
       offered: true,
       notOfferedReason: null,
+      // What the keep-right check watches: the columns per table, the join by side, no relative date, no end date.
+      checks: {
+        parsed: true,
+        tables: { 'SALES.PUBLIC.CUSTOMER': ['C_CUSTKEY', 'C_NAME'], 'SALES.PUBLIC.ORDERS': ['O_CUSTKEY'] },
+        joins: [{ sides: [
+          { table: 'SALES.PUBLIC.ORDERS', columns: ['O_CUSTKEY'], filtered: false },
+          { table: 'SALES.PUBLIC.CUSTOMER', columns: ['C_CUSTKEY'], filtered: false },
+        ] }],
+        relative: false,
+        latestDate: null,
+      },
     });
+  });
+
+  it('reads the keep-right checks with each input at its default, and never from a not offered answer', () => {
+    const sql = 'SELECT region, SUM(amount) AS total FROM SALES.PUBLIC.ORDERS WHERE YEAR(o_orderdate) = ${year} AND o_orderdate < ${before} GROUP BY region';
+    expect(sqlWithDefaults(sql, [
+      { name: 'year', kind: 'year', type: 'NUMBER', min: 1900, max: 2100, required: false, default: 2024, description: '' },
+      { name: 'before', kind: 'date', type: 'DATE', min: '1900-01-01', max: '2100-12-31', required: true, description: '' },
+    ])).toBe("SELECT region, SUM(amount) AS total FROM SALES.PUBLIC.ORDERS WHERE YEAR(o_orderdate) = 2024 AND o_orderdate < NULL GROUP BY region");
+    const row = certifiedAnswerRow(answer(sql, [param('year', 'number', 2024), param('before', 'date', '2025-01-01')]))!;
+    expect(row.checks).toEqual({ parsed: true, tables: { 'SALES.PUBLIC.ORDERS': ['AMOUNT', 'O_ORDERDATE', 'REGION'] }, joins: [], relative: false, latestDate: '2024-12-31' });
+    // The values stay out of the SQL that runs.
+    expect(row.sqlText).not.toContain('2024');
+    const relative = certifiedAnswerRow(answer('SELECT SUM(amount) FROM SALES.PUBLIC.ORDERS WHERE o_orderdate >= DATEADD(day, -30, CURRENT_DATE())'))!;
+    expect(relative.checks).toMatchObject({ parsed: true, relative: true, latestDate: null });
+    const unreadable = certifiedAnswerRow(answer('SELECT a FROM SALES.PUBLIC.ORDERS MATCH_RECOGNIZE (ORDER BY a MEASURES 1 AS m PATTERN (x) DEFINE x AS TRUE)'))!;
+    expect(unreadable.checks).toEqual({ parsed: false });
+    const text = certifiedAnswerRow(answer('SELECT * FROM SALES.PUBLIC.ORDERS WHERE region = ${region}', [param('region', 'string', 'EU')]))!;
+    expect(text.offered).toBe(false);
+    expect(text.checks).toBeNull();
   });
 
   it('turns a date range into TO_DATE(?) and a row count after LIMIT into a bare ?, named in order, values never in the SQL', () => {
@@ -240,7 +271,8 @@ describe('the statements', () => {
     expect(statement).toContain('TO_TIMESTAMP_TZ(column9) AS certified_at, PARSE_JSON(column10) AS tables_read');
     expect(statement).toContain('ON t.name = s.name');
     expect(statement).toContain('WHEN MATCHED THEN UPDATE SET question = s.question,');
-    expect(statement).toContain('WHEN NOT MATCHED THEN INSERT (name, question, description, sql_text, binds, inputs, version, approver, certified_at, tables_read, offered, not_offered_reason, written_at)');
+    expect(statement).toContain('WHEN NOT MATCHED THEN INSERT (name, question, description, sql_text, binds, inputs, version, approver, certified_at, tables_read, offered, not_offered_reason, checks, written_at)');
+    expect(statement).toContain('PARSE_JSON(column13) AS checks');
     const { strings, code } = lex(statement);
     expect(strings).toEqual(expect.arrayContaining([nasty, tricky.sqlText, "O'Brien \\ Co", '["year"]', JSON.stringify(tricky.inputs), '["SALES.PUBLIC.ORDERS"]', '2026-12-09T08:00:00.000Z', 'second', 'It has no question.', '[]']));
     // Outside the strings: only the statement's own code, never what was written.
@@ -248,7 +280,7 @@ describe('the statements', () => {
     expect(code).not.toContain('--');
     expect(code).not.toContain('/*');
     expect(code).not.toContain('dollars');
-    expect(code).toContain("('?', '?', '?', NULL, '?', '?', NULL, '?', '?', '?', FALSE, '?')");
+    expect(code).toContain("('?', '?', '?', NULL, '?', '?', NULL, '?', '?', '?', FALSE, '?', NULL)");
   });
 
   it('removes by name, removes every other name on a refresh (all of them when none is left), and batches big lists', () => {

@@ -1,5 +1,5 @@
 import { extractBlockContract } from '@zlens/agent';
-import { certifiedSourceState, extractTablesFromSql, type BlockParameterDefinition } from '@zlens/core';
+import { certifiedSourceState, extractTablesFromSql, keepRightChecks, type BlockParameterDefinition, type KeepRightChecks } from '@zlens/core';
 import { readCompanionCertification } from './certification-receipt.js';
 import { appCoreTable } from './history/history-sql-log.js';
 
@@ -27,6 +27,11 @@ import { appCoreTable } from './history/history-sql-log.js';
  * year or a date as text (digits, or YYYY-MM-DD), which the casts above give its type, and a row count as a number
  * (`EXECUTE IMMEDIATE ... USING`, one branch per number of markers and place of the row count). So a row count may
  * sit in one place only. Values are never written into the SQL text.
+ *
+ * THE CHECKS. `checks` holds what the app's keep-right check watches in an offered answer, read from its certified SQL
+ * with each input at its default (`keepRightChecks` in @zlens/core): the columns it references per table, its equality
+ * joins per side, whether it uses a relative date, and the latest date it filters up to. Names and one date, never a
+ * data value; `{ parsed: false }` when the SQL cannot be read.
  */
 
 /**
@@ -77,6 +82,8 @@ export interface CertifiedAnswerRow {
   tables: string[];
   offered: boolean;
   notOfferedReason: string | null;
+  /** What the keep-right check watches (offered answers only); null when not offered. */
+  checks?: KeepRightChecks | null;
 }
 
 /** A certified saved query, as the project and History have it now. */
@@ -103,13 +110,14 @@ const oneLine = (text: string | undefined, max: number): string | null => {
   return line ? line.slice(0, max) : null;
 };
 
-const notOffered = (base: Omit<CertifiedAnswerRow, 'sqlText' | 'binds' | 'inputs' | 'offered' | 'notOfferedReason'>, reason: string): CertifiedAnswerRow => ({
+const notOffered = (base: Omit<CertifiedAnswerRow, 'sqlText' | 'binds' | 'inputs' | 'offered' | 'notOfferedReason' | 'checks'>, reason: string): CertifiedAnswerRow => ({
   ...base,
   sqlText: null,
   binds: [],
   inputs: [],
   offered: false,
   notOfferedReason: reason,
+  checks: null,
 });
 
 /**
@@ -143,7 +151,36 @@ export function certifiedAnswerRow(input: CertifiedAnswerSource): CertifiedAnswe
   }
   const bound = bindableSql(input.compiled.sql, input.compiled.parameters);
   if ('reason' in bound) return notOffered(base, bound.reason);
-  return { ...base, sqlText: bound.sql, binds: bound.binds, inputs: bound.inputs, offered: true, notOfferedReason: null };
+  let checks: KeepRightChecks;
+  try {
+    checks = keepRightChecks(sqlWithDefaults(input.compiled.sql, bound.inputs));
+  } catch {
+    checks = { parsed: false };
+  }
+  return { ...base, sqlText: bound.sql, binds: bound.binds, inputs: bound.inputs, offered: true, notOfferedReason: null, checks };
+}
+
+/**
+ * The certified SQL with each input place written as its default (a year or a row count as a number, a date as a
+ * 'YYYY-MM-DD' string, no default as NULL): what the keep-right check re-runs, for reading its tables, joins and dates.
+ * Only for reading; the SQL that runs is always the bind-ready one.
+ */
+export function sqlWithDefaults(sql: string, inputs: CertifiedAnswerInput[]): string {
+  const text = sql.trim().replace(/;\s*$/, '').trimEnd();
+  const byName = new Map(inputs.map((input) => [input.name, input]));
+  const { places } = scanPlaces(text);
+  let out = '';
+  let from = 0;
+  for (const place of places) {
+    const input = byName.get(place.name);
+    const value = input?.default;
+    const written = value === undefined ? 'NULL'
+      : input!.kind === 'date' ? sqlTextLiteral(String(value))
+        : /^-?\d+$/.test(String(value)) ? String(value) : 'NULL';
+    out += text.slice(from, place.start) + written;
+    from = place.end;
+  }
+  return out + text.slice(from);
 }
 
 /* ------------------------------------------------------------------------------------------------------------------
@@ -418,7 +455,9 @@ const literal = (value: string | null) => (value === null ? 'NULL' : sqlTextLite
 export const CERTIFIED_ANSWER_COLUMNS = [
   'name', 'question', 'description', 'sql_text', 'binds', 'inputs', 'version', 'approver', 'certified_at', 'tables_read', 'offered', 'not_offered_reason',
 ] as const;
-const COLUMNS = CERTIFIED_ANSWER_COLUMNS;
+/** Columns added to the table later (ALTER TABLE ... ADD COLUMN IF NOT EXISTS), written after the ones above. */
+export const CERTIFIED_ANSWER_ADDED_COLUMNS = ['checks'] as const;
+const COLUMNS = [...CERTIFIED_ANSWER_COLUMNS, ...CERTIFIED_ANSWER_ADDED_COLUMNS];
 
 function rowValues(row: CertifiedAnswerRow): string {
   return `(${[
@@ -434,6 +473,7 @@ function rowValues(row: CertifiedAnswerRow): string {
     literal(JSON.stringify(row.tables)),
     row.offered ? 'TRUE' : 'FALSE',
     literal(row.notOfferedReason),
+    literal(row.checks ? JSON.stringify(row.checks) : null),
   ].join(', ')})`;
 }
 
@@ -449,7 +489,7 @@ export function upsertStatement(table: string, rows: CertifiedAnswerRow[]): stri
     'USING (SELECT column1 AS name, column2 AS question, column3 AS description, column4 AS sql_text,',
     '  PARSE_JSON(column5) AS binds, PARSE_JSON(column6) AS inputs, column7 AS version, column8 AS approver,',
     '  TO_TIMESTAMP_TZ(column9) AS certified_at, PARSE_JSON(column10) AS tables_read, column11 AS offered,',
-    '  column12 AS not_offered_reason, CURRENT_TIMESTAMP() AS written_at',
+    '  column12 AS not_offered_reason, PARSE_JSON(column13) AS checks, CURRENT_TIMESTAMP() AS written_at',
     `  FROM VALUES\n  ${values}) s`,
     'ON t.name = s.name',
     `WHEN MATCHED THEN UPDATE SET ${updates}, written_at = s.written_at`,
@@ -509,6 +549,8 @@ export interface CertifiedAnswersListOptions {
   ready?: () => boolean;
   warn?: (message: string) => void;
   now?: () => Date;
+  /** After a write that changed the table (the app's keep-right check then looks at new answers). */
+  onWritten?: () => void;
 }
 
 export type CertifiedAnswersListState = 'off' | 'waiting' | 'written' | 'failed';
@@ -646,6 +688,13 @@ export class CertifiedAnswersList {
     this.inStep = true;
     this.lastError = undefined;
     this.counts = { answers: rows.length, offered: rows.filter((row) => row.offered).length };
-    if (statements.length) this.lastWrittenAt = (this.options.now?.() ?? new Date()).toISOString();
+    if (statements.length) {
+      this.lastWrittenAt = (this.options.now?.() ?? new Date()).toISOString();
+      try {
+        this.options.onWritten?.();
+      } catch {
+        // What runs after a write never undoes it.
+      }
+    }
   }
 }
