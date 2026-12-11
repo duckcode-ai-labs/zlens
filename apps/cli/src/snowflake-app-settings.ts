@@ -31,7 +31,11 @@ export interface SnowflakeAppState {
   databases: string[];
 }
 
-export type SnowflakeAppQuery = (sql: string) => Promise<Array<Record<string, unknown>>>;
+/**
+ * A statement on the app's connection. `statementTimeoutSeconds` (the keep-right check's call only) is that statement's
+ * own Snowflake timeout, sent with it alone: the session and every other statement keep theirs.
+ */
+export type SnowflakeAppQuery = (sql: string, options?: { statementTimeoutSeconds?: number }) => Promise<Array<Record<string, unknown>>>;
 
 const NOT_SET = /has not been set/i;
 /** Databases every account shows that are not the customer's data. */

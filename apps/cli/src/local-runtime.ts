@@ -5723,9 +5723,11 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
   let connection = configuredConnection ?? resolveDbtProfileRuntimeConnection(projectRoot, projectConfig);
   // The ZLens app for Snowflake: the person and the database come from Snowsight while ZLens runs.
   const snowflakeAppOptions = snowflakeIngress ? (opts.snowflakeAppSettings ?? snowflakeAppSettingsFromEnv()) : undefined;
-  const snowflakeAppQuery: SnowflakeAppQuery = opts.snowflakeAppQuery ?? (async (sql) => {
+  const snowflakeAppQuery: SnowflakeAppQuery = opts.snowflakeAppQuery ?? (async (sql, options) => {
     if (!connection) throw new Error('No Snowflake connection');
-    return (await executor.executeQuery(sql, [], {}, connection)).rows as Array<Record<string, unknown>>;
+    return (await executor.executeQuery(sql, [], {}, connection, options?.statementTimeoutSeconds
+      ? { statementTimeoutSeconds: options.statementTimeoutSeconds }
+      : undefined)).rows as Array<Record<string, unknown>>;
   });
   const snowflakeApp = snowflakeAppOptions ? new SnowflakeAppSettings(snowflakeAppOptions, snowflakeAppQuery) : undefined;
   // Advanced analytics that stays in the app for Snowflake only: forecast tiles and the "unusual" marker on Apps, the
@@ -16214,7 +16216,7 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
   const keepRight = snowflakeApp && snowflakeAppOptions?.appName
     ? new KeepRightCheck({
       appName: snowflakeAppOptions.appName,
-      query: (sql) => snowflakeAppQuery(sql),
+      query: (sql, options) => snowflakeAppQuery(sql, options),
       ready: () => connection?.driver === 'snowflake',
       stateFile: join(projectRoot, '.dql', 'local', 'keep-right.json'),
       ...(opts.keepRight?.dailyMs ? { dailyMs: opts.keepRight.dailyMs } : {}),

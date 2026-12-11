@@ -30,6 +30,13 @@ export interface QueryExecutionOptions {
   batchSize?: number;
   /** Relative deadline for connector execution and result consumption. */
   deadlineMs?: number;
+  /**
+   * Snowflake only, and only when given: the statement's own STATEMENT_TIMEOUT_IN_SECONDS, sent as a parameter of
+   * that one statement (never set on the session, so no other statement gets it). The client then waits that long
+   * plus a margin, in place of its usual deadline, so Snowflake's own timeout ends the statement first. Other
+   * connectors ignore it.
+   */
+  statementTimeoutSeconds?: number;
 }
 
 export interface QueryBatch {

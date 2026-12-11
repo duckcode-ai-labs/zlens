@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
+  KEEP_RIGHT_CALL_TIMEOUT_SECONDS,
   KeepRightCheck,
   keepRightAnswersFrom,
   keepRightCallStatement,
@@ -115,6 +116,14 @@ describe('when the container calls the keep-right check', () => {
       "CALL ZLENS_APP.APP_PUBLIC.KEEP_RIGHT_CHECK(NULL, 'certify')",
     ]);
     expect(check.running()).toBe(false);
+  });
+
+  it('bounds the run with a statement timeout of 900 seconds on its CALL alone', async () => {
+    const sent: Array<[string, unknown]> = [];
+    const check = new KeepRightCheck({ appName: 'ZLENS_APP', query: async (sql, options) => { sent.push([sql, options]); return answer('done'); }, log: () => undefined });
+    await check.run('check_now');
+    expect(KEEP_RIGHT_CALL_TIMEOUT_SECONDS).toBe(900);
+    expect(sent).toEqual([["CALL ZLENS_APP.APP_PUBLIC.KEEP_RIGHT_CHECK(NULL, 'check_now')", { statementTimeoutSeconds: 900 }]]);
   });
 
   it('warns once when the call is refused, never throws, and waits for Snowflake to be connected', async () => {

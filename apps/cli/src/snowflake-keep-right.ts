@@ -29,6 +29,12 @@ import { sqlTextLiteral } from './snowflake-certified-answers.js';
 export const KEEP_RIGHT_ROUTE = '/api/snowflake-app/keep-right';
 export const KEEP_RIGHT_CHECK_ROUTE = '/api/snowflake-app/keep-right/check';
 export const KEEP_RIGHT_DAY_MS = 24 * 60 * 60 * 1000;
+/**
+ * The run's limit, as the call's own Snowflake statement timeout: the procedure runs each query in turn and cannot
+ * stop one itself, so its caller bounds the run. Sent with the CALL alone; ZLens's other statements keep their own
+ * limits. An answer still running then stays "not checked" that day (the procedure records that before its queries).
+ */
+export const KEEP_RIGHT_CALL_TIMEOUT_SECONDS = 900;
 
 export type KeepRightTrigger = 'start' | 'daily' | 'check_now' | 'certify';
 export type KeepRightOutcome = 'unchanged' | 'ok' | 'first_check' | 'held' | 'note' | 'not_checked';
@@ -218,7 +224,8 @@ export function keepRightResultFrom(rows: Array<Record<string, unknown>>): KeepR
 export interface KeepRightCheckOptions {
   /** The installed app's name (its database), from ZLENS_SNOWFLAKE_APP_NAME. */
   appName: string;
-  query: (sql: string) => Promise<Array<Record<string, unknown>>>;
+  /** A statement on the app's connection; the CALL passes its own statement timeout. */
+  query: (sql: string, options?: { statementTimeoutSeconds?: number }) => Promise<Array<Record<string, unknown>>>;
   /** Whether the app can be reached now (the project's connection is Snowflake's). */
   ready?: () => boolean;
   /** Where the last run ZLens knows of is kept (`.dql/local/keep-right.json`), so a start does not wake the warehouse to ask. */
@@ -333,7 +340,7 @@ export class KeepRightCheck {
     if (this.options.ready && !this.options.ready()) return undefined;
     let result: KeepRightCallResult;
     try {
-      result = keepRightResultFrom(await this.options.query(statement));
+      result = keepRightResultFrom(await this.options.query(statement, { statementTimeoutSeconds: KEEP_RIGHT_CALL_TIMEOUT_SECONDS }));
     } catch (error) {
       result = { status: 'failed', message: error instanceof Error ? error.message : String(error) };
     }
