@@ -231,7 +231,7 @@ export function wrapVerifiedQuerySql(sql: string, model: VerifiedQueryWrapperMod
   // comment left at the end would swallow anything a reader puts after the query, such as a closing parenthesis.)
   const blanked = blankSqlStringsAndComments(sql);
   const last = blanked.trimEnd().length - 1;
-  const theirs = (last >= 0 && blanked[last] === ';' ? sql.slice(0, last) : sql).replace(/\s+$/, '');
+  const theirs = (last >= 0 && blanked[last] === ';' ? sql.slice(0, last) : sql).trimEnd();
   const scan = blankSqlStringsAndComments(theirs);
   const firstAt = scan.search(/\S/);
   if (firstAt < 0) return { leftOut: 'it has no SQL' };
