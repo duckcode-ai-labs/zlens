@@ -76,7 +76,7 @@ describe('the app package for Snowflake', () => {
 
   it('documents every procedure the app gives the customer, and names the Cortex model', () => {
     const procedures = [...setup.matchAll(/CREATE OR REPLACE PROCEDURE app_public\.(\w+)\(/g)].map((match) => match[1]!);
-    expect(procedures).toEqual(['start_app', 'stop_app', 'app_url', 'backups', 'back_up_now', 'restore_backup', 'launcher_status', 'launcher_start', 'launcher_data']);
+    expect(procedures).toEqual(['start_app', 'stop_app', 'app_url', 'backups', 'back_up_now', 'restore_backup', 'find_certified_answers', 'run_certified_answer', 'set_agent_tools_warehouse', 'launcher_status', 'launcher_start', 'launcher_data']);
     for (const name of procedures) expect(readme).toMatch(new RegExp('```sql\\n[^`]*app_public\\.' + name + '\\('));
     expect(readme).toContain(`\`${CORTEX_DEFAULT_MODEL}\``);
     expect(readme).toContain('AI_COMPLETE');
@@ -108,7 +108,7 @@ describe('the app package for Snowflake', () => {
     expect(comment).toContain("TO_DATE(?, 'YYYY-MM-DD') for a date");
     expect(comment).toContain('a bare ? after LIMIT for a row count');
     expect(comment).toContain(`at most ${CERTIFIED_ANSWER_MAX_BINDS}`);
-    expect(comment).toContain('Bind every value as text (VARCHAR)');
+    expect(comment).toContain('binds a year or a date as text (VARCHAR: digits, or YYYY-MM-DD) and a row count as a number (NUMBER)');
     expect(comment).toContain('never data values');
     // The view the tools read, after the table and the versioned schema, granted to app_user.
     expect(setup).toMatch(new RegExp(`CREATE OR REPLACE VIEW app_public\\.certified_answers AS\\s+SELECT ${columns.join(',\\s+')}\\s+FROM core\\.certified_answers;`));

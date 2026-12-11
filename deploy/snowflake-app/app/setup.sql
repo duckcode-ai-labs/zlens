@@ -336,7 +336,7 @@ CREATE TABLE IF NOT EXISTS core.certified_answers (
 );
 -- The stored form, for the tools that bind inputs (set on every install and upgrade, so it always matches this
 -- version). The certified SQL keeps every character as certified except each input place, which is a ? bind marker.
-ALTER TABLE core.certified_answers SET COMMENT = 'Certified answers for agents, one row per certified saved query, written by the ZLens container. Definitions only, never data values. sql_text: the certified SQL with each input place as a ? bind marker: TO_NUMBER(?) for a year, TO_DATE(?, ''YYYY-MM-DD'') for a date, and a bare ? after LIMIT for a row count. binds: the input name for each ?, in order (an input used twice is named twice; at most 8). Bind every value as text (VARCHAR): whole numbers as digits, dates as YYYY-MM-DD. Values are never written into sql_text. inputs: each input in declared order, with name, kind (year, date or row_count), type, min, max, required, default and description. offered FALSE: a certified answer the tools must not run, with not_offered_reason and no sql_text.';
+ALTER TABLE core.certified_answers SET COMMENT = 'Certified answers for agents, one row per certified saved query, written by the ZLens container. Definitions only, never data values. sql_text: the certified SQL with each input place as a ? bind marker: TO_NUMBER(?) for a year, TO_DATE(?, ''YYYY-MM-DD'') for a date, and a bare ? after LIMIT for a row count. binds: the input name for each ?, in order (an input used twice is named twice; at most 8). The run tool binds a year or a date as text (VARCHAR: digits, or YYYY-MM-DD) and a row count as a number (NUMBER); a row count in more than one place is not offered. Values are never written into sql_text. inputs: each input in declared order, with name, kind (year, date or row_count), type, min, max, required, default and description. offered FALSE: a certified answer the tools must not run, with not_offered_reason and no sql_text.';
 
 -- What the agent tools read. The run tool runs with the asker's own rights (restricted caller's rights), and such code
 -- cannot read the app's core schema, so it reads this view, granted to app_user. Everyone with the app role can
@@ -347,6 +347,538 @@ CREATE OR REPLACE VIEW app_public.certified_answers AS
     not_offered_reason, written_at
   FROM core.certified_answers;
 GRANT SELECT ON VIEW app_public.certified_answers TO APPLICATION ROLE app_user;
+
+-- Certified answers as tools in the customer's agents: two procedures, and an MCP server that holds them. Their
+-- agents (Cortex Agents, and MCP clients through Snowflake's MCP endpoint) find a certified answer that fits a
+-- question and run it here, with no AI call by ZLens and also while ZLens is stopped. A run comes back with its
+-- Certified line, which the agent is told to give word for word. Anyone with app_user may call them; the customer's
+-- admin grants that role, and the caller grants on the data the answers read, once.
+
+-- The tools' settings and the state of their MCP server: one row (id 1), kept through upgrades. chosen_warehouse: the
+-- one an admin set for the tools (app_public.set_agent_tools_warehouse), NULL for the app's own <app>_WH. server_status:
+-- created, or refused (Snowflake would not make it, for example under a feature policy that stops apps from creating
+-- MCP servers; the procedures still work by name), with Snowflake's message in server_error. server_warehouse: the
+-- warehouse the server was last made with. warehouse_grant: granted, or why not, while the tools use the app's own
+-- warehouse. checked_at: when setup or an admin last made the server, or tried to. No data; no grant on it.
+CREATE TABLE IF NOT EXISTS core.agent_tools (
+  id NUMBER,
+  chosen_warehouse VARCHAR,
+  chosen_at TIMESTAMP_TZ,
+  server_status VARCHAR,
+  server_warehouse VARCHAR,
+  server_error VARCHAR,
+  warehouse_grant VARCHAR,
+  checked_at TIMESTAMP_TZ
+);
+
+-- Find: the certified answers that share words with the question, best first; the agent's model picks one. It reads
+-- only the list, never the customer's data, so it runs with the app's own rights and reads the table itself. At most
+-- 20 answers, fewer when they are long, to stay well under the 32 KB an agent reads of a tool's result: the name,
+-- question, description, inputs, version and approver of each, never its SQL. Answers not offered are left out.
+CREATE OR REPLACE PROCEDURE app_public.find_certified_answers(asked VARCHAR)
+RETURNS VARIANT
+LANGUAGE SQL
+EXECUTE AS OWNER
+AS
+$$
+DECLARE
+  res ARRAY;
+  total INTEGER;
+BEGIN
+  SELECT ARRAY_AGG(m.answer) WITHIN GROUP (ORDER BY m.score DESC, m.name), MAX(m.total)
+    INTO :res, :total
+    FROM (
+      SELECT s.name, s.score, s.answer,
+             COUNT(*) OVER () AS total,
+             ROW_NUMBER() OVER (ORDER BY s.score DESC, s.name) AS pos,
+             SUM(OCTET_LENGTH(TO_JSON(s.answer))) OVER (ORDER BY s.score DESC, s.name
+               ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS running_bytes
+        FROM (
+          SELECT c.name, COUNT(DISTINCT w.value) AS score,
+                 ANY_VALUE(OBJECT_CONSTRUCT('name', c.name, 'question', c.question, 'description', c.description,
+                   'inputs', c.inputs, 'version', c.version, 'approver', c.approver)) AS answer
+            FROM core.certified_answers c,
+                 LATERAL SPLIT_TO_TABLE(REGEXP_REPLACE(LOWER(:asked), '[^a-z0-9]+', ' '), ' ') w
+           WHERE COALESCE(c.offered, FALSE)
+             AND LENGTH(w.value) >= 3
+             AND w.value NOT IN ('the', 'and', 'what', 'was', 'were', 'for', 'how', 'much', 'did', 'our', 'with', 'are',
+               'last', 'this', 'that', 'give', 'show', 'per', 'from', 'many', 'all', 'can', 'you', 'tell', 'about')
+             AND CONTAINS(' ' || REGEXP_REPLACE(LOWER(c.name || ' ' || COALESCE(c.question, '') || ' '
+               || COALESCE(c.description, '')), '[^a-z0-9]+', ' ') || ' ', ' ' || w.value)
+           GROUP BY c.name
+        ) s
+    ) m
+   WHERE m.pos <= 20 AND (m.pos = 1 OR m.running_bytes <= 24000);
+  IF (res IS NULL OR ARRAY_SIZE(res) = 0) THEN
+    RETURN OBJECT_CONSTRUCT('status', 'none', 'line', 'No certified answer for this question. Answer as usual, and do not call the result certified.');
+  END IF;
+  RETURN OBJECT_CONSTRUCT('status', 'found', 'answers', res,
+    'more', IFF(total > ARRAY_SIZE(res), 'Only the best ' || TO_VARCHAR(ARRAY_SIZE(res)) || ' of ' || TO_VARCHAR(total) || ' matching answers are listed.', NULL),
+    'next', 'Pick the answer whose question matches what was asked, then call run_certified_answer with its name and values for its inputs. If none matches, answer as usual and do not call the result certified.');
+EXCEPTION
+  WHEN OTHER THEN
+    RETURN OBJECT_CONSTRUCT('status', 'error', 'message', 'The list of certified answers could not be read. Answer as usual, and do not call the result certified.', 'detail', SQLERRM);
+END;
+$$;
+GRANT USAGE ON PROCEDURE app_public.find_certified_answers(VARCHAR) TO APPLICATION ROLE app_user;
+
+-- Run: one certified answer, by name, with values for its inputs. It runs as the person asking (restricted caller's
+-- rights): a role that cannot read a table gets no_access and no number, and row access policies and masking apply
+-- as they would to that person. Such code cannot read the core schema, so it reads the list through the view
+-- app_public.certified_answers, never core.
+--
+-- Inputs: only the ones the answer declares, each checked against its kind and limits (a year or a row count is a
+-- whole number, a date is YYYY-MM-DD), with its default when it is left out; anything else is refused. Values are bound
+-- with EXECUTE IMMEDIATE ... USING and never written into the SQL. USING takes a fixed list of variables, so there is
+-- one branch per shape: k bind markers (0 to 8), with the row count, if there is one, at place r (key k * 10 + r).
+-- Dates and years are bound as text (s1 to s8; the stored SQL casts them with TO_DATE(?, 'YYYY-MM-DD') and
+-- TO_NUMBER(?)), a row count as a number (row_limit, after LIMIT). A row count in two places is refused (ZLens lists
+-- such an answer as not offered).
+--
+-- Caps: the SQL is wrapped to return at most 51 rows, and at most 50 come back, with rows_cut. Rows are also cut so the
+-- whole result stays under about 24 KB, well under the 32 KB an agent reads of a tool's result, and cut_note says so.
+-- The Certified line names the certified question, its version, the inputs used, who approved it and the day.
+CREATE OR REPLACE PROCEDURE app_public.run_certified_answer(answer_name VARCHAR, inputs VARCHAR DEFAULT '{}')
+RETURNS VARIANT
+LANGUAGE SQL
+EXECUTE AS RESTRICTED CALLER
+AS
+$$
+DECLARE
+  ans_txt VARCHAR;
+  ans VARIANT;
+  given VARIANT;
+  declared VARIANT;
+  bind_names VARIANT;
+  names ARRAY;
+  unknown ARRAY;
+  checked OBJECT DEFAULT OBJECT_CONSTRUCT();
+  kinds OBJECT DEFAULT OBJECT_CONSTRUCT();
+  vals ARRAY DEFAULT ARRAY_CONSTRUCT();
+  last_input INTEGER;
+  inp VARIANT;
+  input_name VARCHAR;
+  input_kind VARCHAR;
+  raw VARIANT;
+  txt VARCHAR;
+  whole NUMBER(20, 4);
+  as_date DATE;
+  for_inputs VARCHAR DEFAULT '';
+  k INTEGER;
+  r INTEGER DEFAULT 0;
+  s1 VARCHAR;
+  s2 VARCHAR;
+  s3 VARCHAR;
+  s4 VARCHAR;
+  s5 VARCHAR;
+  s6 VARCHAR;
+  s7 VARCHAR;
+  s8 VARCHAR;
+  row_limit NUMBER;
+  line VARCHAR;
+  budget INTEGER;
+  wrapped VARCHAR;
+  rs RESULTSET;
+  seen INTEGER DEFAULT 0;
+  used_bytes INTEGER DEFAULT 0;
+  row_bytes INTEGER;
+  cols ARRAY DEFAULT ARRAY_CONSTRUCT();
+  rows_out ARRAY DEFAULT ARRAY_CONSTRUCT();
+  cut VARCHAR DEFAULT '';
+BEGIN
+  -- The answer, from the view.
+  BEGIN
+    SELECT TO_JSON(ANY_VALUE(OBJECT_CONSTRUCT('question', a.question, 'sql_text', a.sql_text, 'binds', a.binds,
+             'inputs', a.inputs, 'version', a.version, 'approver', a.approver,
+             'certified_on', TO_VARCHAR(DAY(a.certified_at)) || ' ' || TO_CHAR(a.certified_at, 'Mon YYYY'),
+             'offered', a.offered, 'reason', a.not_offered_reason)))
+      INTO :ans_txt
+      FROM app_public.certified_answers a
+     WHERE a.name = :answer_name;
+  EXCEPTION
+    WHEN OTHER THEN
+      RETURN OBJECT_CONSTRUCT('status', 'error', 'message', 'The list of certified answers could not be read. Answer as usual, and do not call the result certified.', 'detail', SQLERRM);
+  END;
+  IF (ans_txt IS NULL) THEN
+    RETURN OBJECT_CONSTRUCT('status', 'unknown_answer', 'message', 'No certified answer has this name. Call find_certified_answers first.');
+  END IF;
+  ans := PARSE_JSON(ans_txt);
+  IF (NOT COALESCE(GET(ans, 'offered')::BOOLEAN, FALSE) OR GET(ans, 'sql_text') IS NULL) THEN
+    RETURN OBJECT_CONSTRUCT('status', 'refused', 'message', 'This certified answer is not offered to agents. '
+      || COALESCE(GET(ans, 'reason')::VARCHAR, '') || ' Answer as usual, and do not call the result certified.');
+  END IF;
+
+  -- The inputs: a JSON object with only declared names.
+  given := TRY_PARSE_JSON(COALESCE(NULLIF(TRIM(inputs), ''), '{}'));
+  IF (given IS NULL OR NOT IS_OBJECT(given)) THEN
+    RETURN OBJECT_CONSTRUCT('status', 'refused', 'message', 'inputs must be a JSON object, for example {"year": 2024}, or {}.');
+  END IF;
+  declared := COALESCE(GET(ans, 'inputs'), PARSE_JSON('[]'));
+  bind_names := COALESCE(GET(ans, 'binds'), PARSE_JSON('[]'));
+  SELECT COALESCE(ARRAY_AGG(f.value:name), ARRAY_CONSTRUCT()) INTO :names
+    FROM TABLE(FLATTEN(INPUT => PARSE_JSON(:ans_txt):inputs)) f;
+  unknown := ARRAY_EXCEPT(OBJECT_KEYS(given::OBJECT), names);
+  IF (ARRAY_SIZE(unknown) > 0) THEN
+    RETURN OBJECT_CONSTRUCT('status', 'refused', 'message', 'This certified answer has no input named '
+      || LEFT(ARRAY_TO_STRING(unknown, ', '), 200) || '. Its inputs: ' || COALESCE(NULLIF(ARRAY_TO_STRING(names, ', '), ''), 'none') || '.');
+  END IF;
+
+  -- Each declared input: given, else its default; then checked against its kind and limits, as text.
+  last_input := ARRAY_SIZE(declared) - 1;
+  IF (last_input >= 0) THEN
+    FOR i IN 0 TO last_input DO
+      inp := GET(declared, i);
+      input_name := GET(inp, 'name')::VARCHAR;
+      input_kind := GET(inp, 'kind')::VARCHAR;
+      raw := GET(given, input_name);
+      IF (raw IS NULL OR IS_NULL_VALUE(raw)) THEN
+        raw := GET(inp, 'default');
+      END IF;
+      IF (raw IS NULL OR IS_NULL_VALUE(raw)) THEN
+        RETURN OBJECT_CONSTRUCT('status', 'refused', 'message', 'This certified answer needs the input ' || input_name || '. '
+          || COALESCE(GET(inp, 'description')::VARCHAR, ''));
+      END IF;
+      txt := NULL;
+      IF (IS_VARCHAR(raw) OR IS_INTEGER(raw) OR IS_DECIMAL(raw) OR IS_DOUBLE(raw)) THEN
+        txt := TRIM(raw::VARCHAR);
+      END IF;
+      IF (input_kind = 'date') THEN
+        as_date := NULL;
+        IF (REGEXP_LIKE(COALESCE(txt, ''), '[0-9]{4}-[0-9]{2}-[0-9]{2}')) THEN
+          as_date := TRY_TO_DATE(txt, 'YYYY-MM-DD');
+        END IF;
+        IF (as_date IS NULL OR TO_CHAR(as_date, 'YYYY-MM-DD') <> txt
+            OR as_date < TRY_TO_DATE(GET(inp, 'min')::VARCHAR, 'YYYY-MM-DD')
+            OR as_date > TRY_TO_DATE(GET(inp, 'max')::VARCHAR, 'YYYY-MM-DD')) THEN
+          RETURN OBJECT_CONSTRUCT('status', 'refused', 'message', input_name || ' must be a date written YYYY-MM-DD, from '
+            || COALESCE(GET(inp, 'min')::VARCHAR, '?') || ' to ' || COALESCE(GET(inp, 'max')::VARCHAR, '?') || '.');
+        END IF;
+        txt := TO_CHAR(as_date, 'YYYY-MM-DD');
+      ELSEIF (input_kind = 'year' OR input_kind = 'row_count') THEN
+        whole := TRY_TO_DECIMAL(txt, 20, 4);
+        IF (whole IS NULL OR whole <> FLOOR(whole)
+            OR whole < GET(inp, 'min')::NUMBER OR whole > GET(inp, 'max')::NUMBER) THEN
+          RETURN OBJECT_CONSTRUCT('status', 'refused', 'message', input_name || ' must be a whole number from '
+            || COALESCE(GET(inp, 'min')::VARCHAR, '?') || ' to ' || COALESCE(GET(inp, 'max')::VARCHAR, '?') || '.');
+        END IF;
+        txt := TO_VARCHAR(whole::NUMBER);
+      ELSE
+        RETURN OBJECT_CONSTRUCT('status', 'refused', 'message', 'This certified answer has an input this tool cannot pass: '
+          || COALESCE(input_name, '?') || '. Answer as usual, and do not call the result certified.');
+      END IF;
+      checked := OBJECT_INSERT(checked, input_name, txt::VARIANT, TRUE);
+      kinds := OBJECT_INSERT(kinds, input_name, input_kind::VARIANT, TRUE);
+      for_inputs := for_inputs || IFF(for_inputs = '', ', for ', ', ') || input_name || ' ' || txt;
+    END FOR;
+  END IF;
+
+  -- The value for each bind marker, in order: text in s1 to s8, and the row count also as a number.
+  k := ARRAY_SIZE(bind_names);
+  IF (k > 8) THEN
+    RETURN OBJECT_CONSTRUCT('status', 'refused', 'message', 'This certified answer has more than 8 input places in its SQL, more than this tool can pass. Answer as usual, and do not call the result certified.');
+  END IF;
+  IF (k > 0) THEN
+    FOR p IN 1 TO k DO
+      input_name := GET(bind_names, p - 1)::VARCHAR;
+      txt := GET(checked, input_name)::VARCHAR;
+      IF (txt IS NULL) THEN
+        RETURN OBJECT_CONSTRUCT('status', 'error', 'message', 'Its SQL has an input place for ' || COALESCE(input_name, '?')
+          || ', which is not one of its inputs. Answer as usual, and do not call the result certified.');
+      END IF;
+      IF (GET(kinds, input_name)::VARCHAR = 'row_count') THEN
+        IF (r > 0) THEN
+          RETURN OBJECT_CONSTRUCT('status', 'refused', 'message', 'Its row count is in more than one place in its SQL, which this tool cannot pass. Answer as usual, and do not call the result certified.');
+        END IF;
+        r := p;
+        row_limit := TO_NUMBER(txt);
+      END IF;
+      vals := ARRAY_APPEND(vals, txt::VARIANT);
+    END FOR;
+  END IF;
+  s1 := GET(vals, 0)::VARCHAR;
+  s2 := GET(vals, 1)::VARCHAR;
+  s3 := GET(vals, 2)::VARCHAR;
+  s4 := GET(vals, 3)::VARCHAR;
+  s5 := GET(vals, 4)::VARCHAR;
+  s6 := GET(vals, 5)::VARCHAR;
+  s7 := GET(vals, 6)::VARCHAR;
+  s8 := GET(vals, 7)::VARCHAR;
+
+  line := 'Certified: ' || COALESCE(GET(ans, 'question')::VARCHAR, answer_name) || ' (v' || COALESCE(GET(ans, 'version')::VARCHAR, '?') || ')'
+    || for_inputs || '. Approved by ' || COALESCE(GET(ans, 'approver')::VARCHAR, '?') || ', '
+    || COALESCE(GET(ans, 'certified_on')::VARCHAR, '?') || '.';
+  budget := 24000 - OCTET_LENGTH(TO_JSON(OBJECT_CONSTRUCT('answer', answer_name, 'question', GET(ans, 'question'),
+    'inputs', checked, 'line', line)));
+
+  -- The certified SQL as stored, wrapped: a line end on each side, so a last line that is a comment ends there.
+  wrapped := 'SELECT OBJECT_CONSTRUCT_KEEP_NULL(*) AS answer_row FROM (' || CHR(10) || GET(ans, 'sql_text')::VARCHAR || CHR(10) || ') LIMIT 51';
+  BEGIN
+    CASE (k * 10 + r)
+      WHEN 0 THEN rs := (EXECUTE IMMEDIATE :wrapped);
+      WHEN 10 THEN rs := (EXECUTE IMMEDIATE :wrapped USING (s1));
+      WHEN 11 THEN rs := (EXECUTE IMMEDIATE :wrapped USING (row_limit));
+      WHEN 20 THEN rs := (EXECUTE IMMEDIATE :wrapped USING (s1, s2));
+      WHEN 21 THEN rs := (EXECUTE IMMEDIATE :wrapped USING (row_limit, s2));
+      WHEN 22 THEN rs := (EXECUTE IMMEDIATE :wrapped USING (s1, row_limit));
+      WHEN 30 THEN rs := (EXECUTE IMMEDIATE :wrapped USING (s1, s2, s3));
+      WHEN 31 THEN rs := (EXECUTE IMMEDIATE :wrapped USING (row_limit, s2, s3));
+      WHEN 32 THEN rs := (EXECUTE IMMEDIATE :wrapped USING (s1, row_limit, s3));
+      WHEN 33 THEN rs := (EXECUTE IMMEDIATE :wrapped USING (s1, s2, row_limit));
+      WHEN 40 THEN rs := (EXECUTE IMMEDIATE :wrapped USING (s1, s2, s3, s4));
+      WHEN 41 THEN rs := (EXECUTE IMMEDIATE :wrapped USING (row_limit, s2, s3, s4));
+      WHEN 42 THEN rs := (EXECUTE IMMEDIATE :wrapped USING (s1, row_limit, s3, s4));
+      WHEN 43 THEN rs := (EXECUTE IMMEDIATE :wrapped USING (s1, s2, row_limit, s4));
+      WHEN 44 THEN rs := (EXECUTE IMMEDIATE :wrapped USING (s1, s2, s3, row_limit));
+      WHEN 50 THEN rs := (EXECUTE IMMEDIATE :wrapped USING (s1, s2, s3, s4, s5));
+      WHEN 51 THEN rs := (EXECUTE IMMEDIATE :wrapped USING (row_limit, s2, s3, s4, s5));
+      WHEN 52 THEN rs := (EXECUTE IMMEDIATE :wrapped USING (s1, row_limit, s3, s4, s5));
+      WHEN 53 THEN rs := (EXECUTE IMMEDIATE :wrapped USING (s1, s2, row_limit, s4, s5));
+      WHEN 54 THEN rs := (EXECUTE IMMEDIATE :wrapped USING (s1, s2, s3, row_limit, s5));
+      WHEN 55 THEN rs := (EXECUTE IMMEDIATE :wrapped USING (s1, s2, s3, s4, row_limit));
+      WHEN 60 THEN rs := (EXECUTE IMMEDIATE :wrapped USING (s1, s2, s3, s4, s5, s6));
+      WHEN 61 THEN rs := (EXECUTE IMMEDIATE :wrapped USING (row_limit, s2, s3, s4, s5, s6));
+      WHEN 62 THEN rs := (EXECUTE IMMEDIATE :wrapped USING (s1, row_limit, s3, s4, s5, s6));
+      WHEN 63 THEN rs := (EXECUTE IMMEDIATE :wrapped USING (s1, s2, row_limit, s4, s5, s6));
+      WHEN 64 THEN rs := (EXECUTE IMMEDIATE :wrapped USING (s1, s2, s3, row_limit, s5, s6));
+      WHEN 65 THEN rs := (EXECUTE IMMEDIATE :wrapped USING (s1, s2, s3, s4, row_limit, s6));
+      WHEN 66 THEN rs := (EXECUTE IMMEDIATE :wrapped USING (s1, s2, s3, s4, s5, row_limit));
+      WHEN 70 THEN rs := (EXECUTE IMMEDIATE :wrapped USING (s1, s2, s3, s4, s5, s6, s7));
+      WHEN 71 THEN rs := (EXECUTE IMMEDIATE :wrapped USING (row_limit, s2, s3, s4, s5, s6, s7));
+      WHEN 72 THEN rs := (EXECUTE IMMEDIATE :wrapped USING (s1, row_limit, s3, s4, s5, s6, s7));
+      WHEN 73 THEN rs := (EXECUTE IMMEDIATE :wrapped USING (s1, s2, row_limit, s4, s5, s6, s7));
+      WHEN 74 THEN rs := (EXECUTE IMMEDIATE :wrapped USING (s1, s2, s3, row_limit, s5, s6, s7));
+      WHEN 75 THEN rs := (EXECUTE IMMEDIATE :wrapped USING (s1, s2, s3, s4, row_limit, s6, s7));
+      WHEN 76 THEN rs := (EXECUTE IMMEDIATE :wrapped USING (s1, s2, s3, s4, s5, row_limit, s7));
+      WHEN 77 THEN rs := (EXECUTE IMMEDIATE :wrapped USING (s1, s2, s3, s4, s5, s6, row_limit));
+      WHEN 80 THEN rs := (EXECUTE IMMEDIATE :wrapped USING (s1, s2, s3, s4, s5, s6, s7, s8));
+      WHEN 81 THEN rs := (EXECUTE IMMEDIATE :wrapped USING (row_limit, s2, s3, s4, s5, s6, s7, s8));
+      WHEN 82 THEN rs := (EXECUTE IMMEDIATE :wrapped USING (s1, row_limit, s3, s4, s5, s6, s7, s8));
+      WHEN 83 THEN rs := (EXECUTE IMMEDIATE :wrapped USING (s1, s2, row_limit, s4, s5, s6, s7, s8));
+      WHEN 84 THEN rs := (EXECUTE IMMEDIATE :wrapped USING (s1, s2, s3, row_limit, s5, s6, s7, s8));
+      WHEN 85 THEN rs := (EXECUTE IMMEDIATE :wrapped USING (s1, s2, s3, s4, row_limit, s6, s7, s8));
+      WHEN 86 THEN rs := (EXECUTE IMMEDIATE :wrapped USING (s1, s2, s3, s4, s5, row_limit, s7, s8));
+      WHEN 87 THEN rs := (EXECUTE IMMEDIATE :wrapped USING (s1, s2, s3, s4, s5, s6, row_limit, s8));
+      WHEN 88 THEN rs := (EXECUTE IMMEDIATE :wrapped USING (s1, s2, s3, s4, s5, s6, s7, row_limit));
+      ELSE
+        RETURN OBJECT_CONSTRUCT('status', 'error', 'message', 'This tool cannot pass these inputs. Answer as usual, and do not call the result certified.');
+    END CASE;
+    LET c CURSOR FOR rs;
+    FOR rec IN c DO
+      seen := seen + 1;
+      IF (seen > 50) THEN
+        cut := 'rows';
+        BREAK;
+      END IF;
+      IF (seen = 1) THEN
+        cols := OBJECT_KEYS(rec.answer_row::OBJECT);
+        used_bytes := OCTET_LENGTH(TO_JSON(cols));
+      END IF;
+      row_bytes := OCTET_LENGTH(TO_JSON(rec.answer_row));
+      IF (used_bytes + row_bytes > budget) THEN
+        cut := 'size';
+        BREAK;
+      END IF;
+      rows_out := ARRAY_APPEND(rows_out, rec.answer_row::VARIANT);
+      used_bytes := used_bytes + row_bytes;
+    END FOR;
+  EXCEPTION
+    WHEN OTHER THEN
+      IF (SQLERRM ILIKE '%no active warehouse%' OR SQLERRM ILIKE '%operate on warehouse%') THEN
+        RETURN OBJECT_CONSTRUCT('status', 'error', 'message', 'The certified answer could not run on the warehouse set for these tools. Ask your Snowflake admin to check it. Answer as usual, and do not call the result certified.', 'detail', SQLERRM);
+      END IF;
+      IF (SQLERRM ILIKE '%not authorized%' OR SQLERRM ILIKE '%insufficient privileges%' OR SQLERRM ILIKE '%does not exist%') THEN
+        RETURN OBJECT_CONSTRUCT('status', 'no_access', 'line', 'A certified answer exists, but your role cannot read its data.', 'detail', SQLERRM);
+      END IF;
+      RETURN OBJECT_CONSTRUCT('status', 'error', 'message', 'The certified answer could not run. Answer as usual, and do not call the result certified.', 'code', SQLCODE, 'detail', SQLERRM);
+  END;
+  IF (cut = 'size' AND ARRAY_SIZE(rows_out) = 0) THEN
+    RETURN OBJECT_CONSTRUCT('status', 'error', 'message', 'Its first row alone is more than an agent can read of a tool result, so no number is returned. Answer as usual, and do not call the result certified.');
+  END IF;
+  RETURN OBJECT_CONSTRUCT('status', 'certified', 'answer', answer_name, 'question', GET(ans, 'question'),
+    'inputs', checked, 'line', line, 'columns', cols, 'rows', rows_out, 'rows_cut', cut <> '',
+    'cut_note', IFF(cut = 'rows', 'Only the first 50 rows are here: the answer has more.',
+      IFF(cut = 'size', 'Only the first ' || TO_VARCHAR(ARRAY_SIZE(rows_out)) || ' rows are here, to stay under the 32 KB an agent reads of a tool result.', NULL)),
+    'note', 'Give the user the number and this Certified line word for word.');
+END;
+$$;
+GRANT USAGE ON PROCEDURE app_public.run_certified_answer(VARCHAR, VARCHAR) TO APPLICATION ROLE app_user;
+
+-- Makes the MCP server app_public.zlens_tools that holds both tools, on the tools' warehouse, and records how it went
+-- in core.agent_tools (the "Use in your agents" page reads it). The warehouse name is the app's own, so the server is
+-- made with EXECUTE IMMEDIATE. With the app's own warehouse, app_user is granted USAGE on it so the people who ask can
+-- run the tools there; with another warehouse that grant is taken back once the server is made with it, and the
+-- customer grants their own. Replacing
+-- the server drops its grants, so USAGE is granted again at once. If Snowflake refuses the server (a feature policy can
+-- stop apps from creating MCP servers), the refusal is recorded and nothing else changes: the procedures still work by
+-- name.
+CREATE OR REPLACE PROCEDURE core.make_agent_tools()
+RETURNS VARCHAR
+LANGUAGE SQL
+AS
+$$
+DECLARE
+  app_wh VARCHAR;
+  chosen VARCHAR;
+  wh VARCHAR;
+  wh_grant VARCHAR DEFAULT NULL;
+  spec VARCHAR;
+  stmt VARCHAR;
+  dollars VARCHAR DEFAULT REPEAT('$', 2);
+  made VARCHAR DEFAULT 'created';
+  why VARCHAR DEFAULT NULL;
+BEGIN
+  app_wh := UPPER(CURRENT_DATABASE() || '_WH');
+  BEGIN
+    SELECT ANY_VALUE(chosen_warehouse) INTO :chosen FROM core.agent_tools WHERE id = 1;
+  EXCEPTION
+    WHEN OTHER THEN
+      chosen := NULL;
+  END;
+  wh := UPPER(COALESCE(NULLIF(TRIM(chosen), ''), app_wh));
+  IF (wh = app_wh) THEN
+    BEGIN
+      EXECUTE IMMEDIATE 'GRANT USAGE ON WAREHOUSE ' || :app_wh || ' TO APPLICATION ROLE app_user';
+      wh_grant := 'granted';
+    EXCEPTION
+      WHEN OTHER THEN
+        wh_grant := 'refused: ' || SQLERRM;
+    END;
+  END IF;
+  spec := '
+tools:
+  - name: "find_certified_answers"
+    identifier: "app_public.find_certified_answers"
+    type: "GENERIC"
+    description: "Finds certified answers: numbers that a named person in the company reviewed and approved. Call this first for any question that asks for a number, with the question as the user asked it. It returns up to 20 candidates with their question, inputs, version and approver, or says there is none. If one fits, call run_certified_answer with its name. If none fits, answer as usual and do not call the result certified."
+    config:
+      type: "procedure"
+      warehouse: "<WAREHOUSE>"
+      input_schema:
+        type: "object"
+        properties:
+          asked:
+            type: "string"
+            description: "The question as the user asked it."
+        required: ["asked"]
+  - name: "run_certified_answer"
+    identifier: "app_public.run_certified_answer"
+    type: "GENERIC"
+    description: "Runs one certified answer by its name from find_certified_answers, with values for its inputs, as the person asking. It returns the rows and a Certified line. Give the user the number and the Certified line word for word. If its status is not certified, give no number from it and do not call any answer certified."
+    config:
+      type: "procedure"
+      warehouse: "<WAREHOUSE>"
+      input_schema:
+        type: "object"
+        properties:
+          answer_name:
+            type: "string"
+            description: "The name of one answer from find_certified_answers."
+          inputs:
+            type: "string"
+            description: ''Values for its inputs, as a JSON object of input names and values, for example {"year": 2024} or {"start_date": "2024-01-01", "top_n": 10}. Use {} when it has none.''
+        required: ["answer_name"]
+';
+  BEGIN
+    IF (NOT REGEXP_LIKE(wh, '[A-Z_][A-Z0-9_$]*') OR CONTAINS(wh, dollars)) THEN
+      made := 'refused';
+      why := 'The warehouse name ' || wh || ' cannot be written into the server.';
+    ELSE
+      stmt := 'CREATE OR REPLACE MCP SERVER app_public.zlens_tools FROM SPECIFICATION ' || dollars || REPLACE(spec, '<WAREHOUSE>', wh) || dollars;
+      EXECUTE IMMEDIATE :stmt;
+      EXECUTE IMMEDIATE 'GRANT USAGE ON MCP SERVER app_public.zlens_tools TO APPLICATION ROLE app_user';
+    END IF;
+  EXCEPTION
+    WHEN OTHER THEN
+      made := 'refused';
+      why := SQLERRM;
+  END;
+  -- Another warehouse: the app's own is no longer needed for the tools, once the server no longer names it.
+  IF (wh <> app_wh AND made = 'created') THEN
+    BEGIN
+      EXECUTE IMMEDIATE 'REVOKE USAGE ON WAREHOUSE ' || :app_wh || ' FROM APPLICATION ROLE app_user';
+    EXCEPTION
+      WHEN OTHER THEN
+        NULL;
+    END;
+  END IF;
+  BEGIN
+    MERGE INTO core.agent_tools t
+      USING (SELECT 1 AS id) s ON t.id = s.id
+      WHEN MATCHED THEN UPDATE SET server_status = :made, server_error = :why,
+        server_warehouse = IFF(:made = 'created', :wh, t.server_warehouse), warehouse_grant = :wh_grant,
+        checked_at = CURRENT_TIMESTAMP()
+      WHEN NOT MATCHED THEN INSERT (id, server_status, server_error, server_warehouse, warehouse_grant, checked_at)
+        VALUES (1, :made, :why, IFF(:made = 'created', :wh, NULL), :wh_grant, CURRENT_TIMESTAMP());
+  EXCEPTION
+    WHEN OTHER THEN
+      NULL;
+  END;
+  RETURN made;
+END;
+$$;
+
+-- For an admin: the warehouse the agent tools run on. An empty name (or NULL) goes back to the app's own <app>_WH.
+-- The choice is kept in core.agent_tools, so upgrades keep it, and the MCP server is made again with it at once.
+CREATE OR REPLACE PROCEDURE app_public.set_agent_tools_warehouse(warehouse_name VARCHAR)
+RETURNS VARCHAR
+LANGUAGE SQL
+AS
+$$
+DECLARE
+  app_wh VARCHAR;
+  wh VARCHAR;
+  made VARCHAR;
+  why VARCHAR;
+BEGIN
+  app_wh := UPPER(CURRENT_DATABASE() || '_WH');
+  wh := UPPER(TRIM(COALESCE(warehouse_name, '')));
+  IF (wh = app_wh) THEN
+    wh := '';
+  END IF;
+  IF (wh <> '' AND NOT REGEXP_LIKE(wh, '[A-Z_][A-Z0-9_]{0,254}')) THEN
+    RETURN 'Not a warehouse name: ' || COALESCE(warehouse_name, '') || '. Give its name as SHOW WAREHOUSES lists it (letters, digits and _), or an empty string for the app''s own warehouse, ' || app_wh || '.';
+  END IF;
+  MERGE INTO core.agent_tools t
+    USING (SELECT 1 AS id) s ON t.id = s.id
+    WHEN MATCHED THEN UPDATE SET chosen_warehouse = NULLIF(:wh, ''), chosen_at = CURRENT_TIMESTAMP()
+    WHEN NOT MATCHED THEN INSERT (id, chosen_warehouse, chosen_at) VALUES (1, NULLIF(:wh, ''), CURRENT_TIMESTAMP());
+  CALL core.make_agent_tools();
+  SELECT ANY_VALUE(server_status), ANY_VALUE(server_error) INTO :made, :why FROM core.agent_tools WHERE id = 1;
+  IF (made = 'created' AND wh = '') THEN
+    RETURN 'The agent tools run on the app''s own warehouse, ' || app_wh || '.';
+  END IF;
+  IF (made = 'created') THEN
+    RETURN 'The agent tools now run on ' || wh || '. Grant it to the roles that ask, and to the app as a caller grant: GRANT CALLER USAGE ON WAREHOUSE ' || wh || ' TO APPLICATION ' || CURRENT_DATABASE() || ';';
+  END IF;
+  RETURN 'Saved: the agent tools are to run on ' || IFF(wh = '', app_wh, wh) || '. Snowflake did not make their MCP server again now ('
+    || COALESCE(why, 'no reason given') || '). The app tries again at its next upgrade. Agents that name the two procedures as their tools are not affected.';
+END;
+$$;
+GRANT USAGE ON PROCEDURE app_public.set_agent_tools_warehouse(VARCHAR) TO APPLICATION ROLE app_admin;
+
+-- The MCP server, made at every install and upgrade once both procedures exist. Nothing here may stop an install or
+-- an upgrade: a failure is recorded in core.agent_tools, and setup carries on.
+EXECUTE IMMEDIATE $$
+DECLARE
+  why VARCHAR;
+BEGIN
+  CALL core.make_agent_tools();
+  RETURN 'ok';
+EXCEPTION
+  WHEN OTHER THEN
+    why := SQLERRM;
+    BEGIN
+      MERGE INTO core.agent_tools t
+        USING (SELECT 1 AS id) s ON t.id = s.id
+        WHEN MATCHED THEN UPDATE SET server_status = 'refused', server_error = :why, checked_at = CURRENT_TIMESTAMP()
+        WHEN NOT MATCHED THEN INSERT (id, server_status, server_error, checked_at) VALUES (1, 'refused', :why, CURRENT_TIMESTAMP());
+    EXCEPTION
+      WHEN OTHER THEN
+        NULL;
+    END;
+    RETURN 'The agent tools server was not made: ' || why;
+END;
+$$;
 
 -- Launch app (V2): Snowsight's Launch app button opens this page (manifest default_streamlit). It
 -- starts ZLens when it has stopped, waits until Snowflake reports it READY, and only then offers

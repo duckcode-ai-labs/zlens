@@ -371,6 +371,54 @@ is always passed separately and never written into the SQL. A certified answer w
 passed that way, or that has no question, is listed with `offered` false and the reason. If ZLens cannot
 write the list, certifying and withdrawing keep working and ZLens logs one warning.
 
+### Certified answers in your agents
+
+Your agents in Snowflake can answer from ZLens's certified answers, and say so. The app holds two tools, as
+procedures and in one MCP server, `ZLENS_APP.APP_PUBLIC.ZLENS_TOOLS`. A Cortex Agent can use the server, or name the
+two procedures as its tools; MCP clients such as Claude reach the server through Snowflake's MCP endpoint.
+
+- `find_certified_answers` takes the question as it was asked and returns up to 20 certified answers that share
+  words with it: each one's name, question, description, inputs, version and who approved it. No SQL, no data. When
+  none fits, it says so, and the agent answers as usual without calling the result certified.
+- `run_certified_answer` runs one by name, with values for its inputs, and returns its rows (at most 50) with its
+  Certified line, for example "Certified: Net sales by channel (v2), for year 2024. Approved by Finance lead, 10 Dec 2026."
+  The agent is told to give the number and that line word for word.
+
+The tools run inside Snowflake, also while ZLens is stopped, and ZLens makes no AI call for them. The run tool runs
+the certified SQL as the person asking (restricted caller's rights): a role that cannot read a table gets no number
+from it, and row access policies and masking apply as they would to that person. It takes only the inputs the answer
+declares (a year, a date or a row count), checks each one, and passes it as a bound value, never written into the
+SQL. A tool's answer stays well under the 32 KB an agent reads of it, and says when rows were cut. Try them in SQL:
+
+```sql
+CALL ZLENS_APP.app_public.find_certified_answers('What were net sales by channel last year?');
+CALL ZLENS_APP.app_public.run_certified_answer('net_sales_by_channel', '{"year": 2024}');
+```
+
+The roles you granted the app role (step 3 of the quick start) may use them. Because the run tool reads data as the
+person asking, the app also needs caller grants on what the certified answers read, once. The list's `tables_read`
+column names those tables:
+
+```sql
+GRANT CALLER USAGE ON DATABASE MY_DB TO APPLICATION ZLENS_APP;
+GRANT CALLER USAGE ON SCHEMA MY_DB.MY_SCHEMA TO APPLICATION ZLENS_APP;
+GRANT CALLER SELECT ON TABLE MY_DB.MY_SCHEMA.MY_TABLE TO APPLICATION ZLENS_APP;
+```
+
+**Their warehouse.** The tools run on the app's own extra-small warehouse, `ZLENS_APP_WH`, which the app lets
+`app_user` use for them. To run them on one of yours instead, grant it to the app as a caller grant, then name it (as
+`app_admin`). The app keeps the choice through upgrades and makes the MCP server again with it; an empty name goes
+back to the app's own warehouse. The roles that ask need USAGE on your warehouse:
+
+```sql
+GRANT CALLER USAGE ON WAREHOUSE MY_WH TO APPLICATION ZLENS_APP;
+CALL ZLENS_APP.app_public.set_agent_tools_warehouse('MY_WH');
+```
+
+**If a feature policy blocks MCP servers.** A Snowflake feature policy can stop apps from creating MCP servers. The
+app then installs and upgrades as usual without its server, and an agent can still name the two procedures as its
+tools.
+
 ### What it costs to run
 
 The app is free. Snowflake bills your account for what it uses:
@@ -384,6 +432,8 @@ The app is free. Snowflake bills your account for what it uses:
   launcher tab once ZLens is open;
 - the list of certified answers above: a short write on that warehouse when ZLens starts (none while
   there is no certified answer), and when a saved query is certified or withdrawn;
+- the agent tools: a few short queries for each call, as the person asking, on the tools' warehouse (the
+  app's own unless an admin set another); no compute pool and no AI call by ZLens;
 - Cortex: the questions asked, and search by meaning;
 - storage: the app's 10Gi block volume, the daily snapshots ZLens keeps of it (the newest 7), and
   any backups you copy to your own stage, all billed as Snowflake storage.
@@ -420,6 +470,9 @@ ALTER APPLICATION ZLENS_APP SET FEATURE POLICY MY_DB.MY_SCHEMA.ZLENS_NO_NEW_OBJE
 
 Snowflake's documentation on feature policies for Native Apps has the details.
 
+The app also creates one MCP server, for your agents (see **Certified answers in your agents**). A feature policy
+that blocks MCP servers leaves the app working without it.
+
 Its one Streamlit page, the launcher that **Launch app** opens, runs on that same warehouse and
 calls only the app's own procedures `app_public.launcher_status()`, `app_public.launcher_data()` and
 `app_public.launcher_start()`, and reads the app's name, the time, the name of the warehouse it runs
@@ -446,7 +499,11 @@ on and the names of the databases granted to the app; it reads none of your data
   questions asked with their answers and SQL, run history, cached descriptions of your tables, and backups
   of the project from before each upgrade. In the app's own `core.history_log` table: the change log above.
   In its `core.certified_answers` table: the list of certified answers above, with their questions and
-  certified SQL, and no data values. All of it stays until the app is uninstalled; uninstalling deletes it.
+  certified SQL, and no data values. In its `core.agent_tools` table: the warehouse the agent tools use, and whether
+  their MCP server was made. All of it stays until the app is uninstalled; uninstalling deletes it.
+- **Agent tools.** The two procedures and the MCP server above run inside Snowflake and call nothing outside it.
+  The run tool reads data as the person asking, never as the app. ZLens keeps no record of who asked what; your
+  `QUERY_HISTORY` shows each query under the person's role.
 - **Logged.** Start-up messages, warnings and errors, to your account's event table if you have one.
   Questions, SQL and query results are not logged.
 

@@ -179,6 +179,8 @@ describe('the row a certified saved query becomes', () => {
     ['an undeclared place', 'SELECT * FROM SALES.PUBLIC.ORDERS WHERE YEAR(d) = ${yr}', [], {}, 'Its SQL uses ${yr}, which is not one of its inputs.'],
     ['an unused input', 'SELECT * FROM SALES.PUBLIC.ORDERS', [param('year', 'number')], {}, 'Its input year is not in its SQL as ${year}'],
     ['a row count used as a value too', 'SELECT ${n} AS n FROM SALES.PUBLIC.ORDERS LIMIT ${n}', [param('n', 'number', 5)], {}, 'Its input n is a row count in one place and a value in another.'],
+    ['a row count in two places', 'SELECT * FROM (SELECT * FROM SALES.PUBLIC.ORDERS ORDER BY d LIMIT ${n}) x ORDER BY d DESC LIMIT ${n}', [param('n', 'number', 5)], {}, 'Its SQL has a row count in 2 places. Agents can pass a row count in one place only.'],
+    ['two row counts', 'SELECT * FROM (SELECT * FROM SALES.PUBLIC.ORDERS ORDER BY d LIMIT ${top_n}) x ORDER BY d DESC LIMIT ${keep}', [param('top_n', 'number', 5), param('keep', 'number', 3)], {}, 'Its SQL has a row count in 2 places. Agents can pass a row count in one place only.'],
     ['too many places', `SELECT * FROM SALES.PUBLIC.ORDERS WHERE ${Array.from({ length: CERTIFIED_ANSWER_MAX_BINDS + 1 }, () => 'YEAR(d) <> ${year}').join(' AND ')}`, [param('year', 'number')], {}, `It has ${CERTIFIED_ANSWER_MAX_BINDS + 1} input places in its SQL. Agents can pass at most ${CERTIFIED_ANSWER_MAX_BINDS}.`],
     ['a table without its database', 'SELECT * FROM PUBLIC.ORDERS', [], {}, 'It names a table without its database and schema (PUBLIC.ORDERS).'],
     ['no question', 'SELECT * FROM SALES.PUBLIC.ORDERS', [], { question: '' }, 'It has no question.'],
