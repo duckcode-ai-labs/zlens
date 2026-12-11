@@ -151,7 +151,7 @@ describe('the keep-right judge', () => {
   });
 
   it('never holds for a time-out, the warehouse, an error it cannot place, or an answer that did not run when approved', () => {
-    expect(judge(baseline(), now({ state: 'timeout' }))).toEqual({ outcome: 'not_checked', detail: 'Not checked this time: it took longer than 60 seconds.' });
+    expect(judge(baseline(), now({ state: 'timeout' }))).toEqual({ outcome: 'not_checked', detail: 'Not checked this time: it did not finish.' });
     expect(judge(baseline(), now({ state: 'error', code: 606, sqlstate: '57P03', message: 'No active warehouse selected in the current session.' }))).toMatchObject({ outcome: 'not_checked' });
     expect(judge(baseline(), now({ state: 'error', code: 604, sqlstate: '42000', message: 'Statement reached its statement or warehouse timeout of 60 second(s) and was canceled.' }))).toMatchObject({ outcome: 'not_checked' });
     expect(judge(baseline(), now({ state: 'error', code: 100132, sqlstate: 'P0000', message: 'JavaScript execution error' }))).toMatchObject({ outcome: 'not_checked' });
@@ -194,7 +194,7 @@ describe('the keep-right check in setup.sql', () => {
     expect(baselines.split(',').map((column) => column.trim().split(/\s+/)[0])).toEqual(['name', 'version', 'taken_at', 'column_types', 'join_keys', 'ran', 'had_rows', 'tokens', 'past', 'row_count', 'totals']);
   });
 
-  it('runs as the app, granted to app_admin only, with the 100 cap, the 7-day and daily rules, and the 60-second cancel', () => {
+  it('runs as the app, granted to app_admin only, with the 100 cap, the 7-day and daily rules, each query in turn', () => {
     expect(procedure).toMatch(/^CREATE OR REPLACE PROCEDURE app_public\.keep_right_check\(only_name VARCHAR DEFAULT NULL, run_trigger VARCHAR DEFAULT 'check_now'\)\nRETURNS VARIANT\nLANGUAGE SQL\nEXECUTE AS OWNER\n/);
     expect(setup).toContain('GRANT USAGE ON PROCEDURE app_public.keep_right_check(VARCHAR, VARCHAR) TO APPLICATION ROLE app_admin;');
     expect(setup).not.toMatch(/keep_right_check\([^)]*\) TO APPLICATION ROLE app_user/);
@@ -203,18 +203,40 @@ describe('the keep-right check in setup.sql', () => {
     expect(procedure).toContain('now_ms - rerun_ms >= 86400000');
     expect(procedure).toContain("DATEADD('hour', -23, CURRENT_TIMESTAMP())");
     expect(procedure).toContain('SYSTEM$LAST_CHANGE_COMMIT_TIME(:tname)');
-    expect(procedure).toContain('SYSTEM$GET_RESULTSET_STATUS(res)');
-    expect(procedure).toMatch(/DATEDIFF\('second', job_start, CURRENT_TIMESTAMP\(\)\) < 60\) DO/);
-    expect(procedure).toContain('CANCEL res;');
+    // Each query runs in turn, as a plain EXECUTE IMMEDIATE: no child job to watch or cancel.
+    expect(procedure).not.toMatch(/\bASYNC\b|\bAWAIT\b|CANCEL res|SYSTEM\$WAIT\(/);
     expect(procedure).toContain("IN ('start', 'daily', 'check_now', 'task', 'certify')");
     // The judge decides; the procedure never writes a hold of its own.
     expect(procedure).toContain('SELECT core.keep_right_judge(:baseline_txt, :now_txt, :checks_txt) INTO :verdict;');
     expect(procedure).not.toMatch(/outcome := 'held'/);
     // Inputs are bound as values the way run_certified_answer binds them, never written into the SQL.
-    expect(procedure).toContain('res := ASYNC (EXECUTE IMMEDIATE :q USING (s1, s2, s3, s4, s5, s6, s7, s8));');
+    expect(procedure).toContain('res := (EXECUTE IMMEDIATE :q USING (s1, s2, s3, s4, s5, s6, s7, s8));');
     expect(procedure).not.toMatch(/\|\|\s*s[1-8]\b/);
     // With no certified answers it wakes no warehouse.
     expect(procedure.indexOf("SHOW TABLES LIKE ''CERTIFIED_ANSWERS'' IN SCHEMA core")).toBeLessThan(procedure.indexOf('INSERT INTO core.keep_right_runs'));
+  });
+
+  it('never calls SYSTEM$GET_RESULTSET_STATUS', () => {
+    // The app's setup refuses to create a procedure that calls it ("a function with side effects"), live, V18 p22.
+    const code = setup.split('\n').filter((line) => !/^\s*--/.test(line)).join('\n');
+    expect(code).not.toMatch(/GET_RESULTSET_STATUS/i);
+  });
+
+  it('records an answer as not checked before its queries run, so a run stopped mid-answer never holds it', () => {
+    const marked = procedure.indexOf("detail = 'Not checked this time: it did not finish.'");
+    const firstQuery = procedure.indexOf('res := (EXECUTE IMMEDIATE :q);');
+    expect(marked).toBeGreaterThan(0);
+    expect(marked).toBeLessThan(firstQuery);
+    // Inside the branch for an answer that is due, before its columns are read and its queries run.
+    expect(procedure.indexOf("outcome := 'unchanged';")).toBeLessThan(marked);
+    expect(marked).toBeLessThan(procedure.indexOf("'SHOW COLUMNS IN '"));
+    // A hold or a note stays as it is: only when it was checked moves.
+    const before = procedure.slice(procedure.indexOf("outcome := 'unchanged';"), marked);
+    expect(before).toContain("IF (COALESCE(GET(prev, 'outcome')::VARCHAR, '') IN ('held', 'note')) THEN\n          UPDATE core.keep_right SET checked_at = CURRENT_TIMESTAMP(), run_id = :this_run WHERE name = :aname;");
+    // Nothing opens a transaction, so each write commits by itself.
+    expect(procedure).not.toMatch(/BEGIN TRANSACTION|START TRANSACTION|\bCOMMIT\b|\bROLLBACK\b/i);
+    // The first check that did not finish says so.
+    expect(procedure).toContain("'Its first check did not finish. ZLens tries again at the next check.'");
   });
 
   it('names every reason, makes no task, and asks for nothing new', () => {
@@ -225,7 +247,8 @@ describe('the keep-right check in setup.sql', () => {
 
   it('is documented in the readme and the architecture page', () => {
     expect(readme).toContain('### The keep-right check');
-    expect(readme).toMatch(/```sql\nCALL ZLENS_APP\.app_public\.keep_right_check\(\);/);
+    // Called by hand, the session's statement timeout bounds it: the readme sets the 15 minutes ZLens's call has.
+    expect(readme).toMatch(/```sql\nALTER SESSION SET STATEMENT_TIMEOUT_IN_SECONDS = 900;\nCALL ZLENS_APP\.app_public\.keep_right_check\(\);/);
     expect(readme).toContain('`core.keep_right`');
     expect(architecture).toContain('`core.keep_right_judge`');
     expect(architecture).not.toContain('The app has no UDFs');

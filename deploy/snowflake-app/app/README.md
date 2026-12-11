@@ -467,13 +467,15 @@ check cannot place holds nothing: the answer is "not checked" that time. When un
 The first check of each certified version is its baseline: the type of each column it references, its join key
 counts, whether it returned rows, and for a past period its row count and the total of each numeric column (numbers,
 never rows). After that, an answer is re-run only when a table it reads changed, or once a week. The check runs at
-most 100 answers at a time, the least recently checked first, and stops any query after 60 seconds. It starts no new
-answer after 12 minutes and no new query after 14, so a run ends within about 15 minutes; the rest go first next
-time. It needs no AI call. ZLens runs it when it starts (if the last check is over a day old), once a day while it runs, right after an
+most 100 answers at a time, the least recently checked first. It starts no new answer after 12 minutes and no new
+query after 14, and a run stops after 15 minutes; an answer still running then is not checked that day, and the rest
+go first next time. It needs no AI call. ZLens runs it when it starts (if the last check is over a day old), once a day while it runs, right after an
 answer is certified, and from **Check now** on Saved queries. It runs while ZLens is stopped too, so you can run it
-yourself as `app_admin`:
+yourself as `app_admin`. ZLens calls it with a statement timeout of 900 seconds for that call only; when you call it,
+your session's statement timeout applies, and the first line below gives it the same 15 minutes:
 
 ```sql
+ALTER SESSION SET STATEMENT_TIMEOUT_IN_SECONDS = 900;
 CALL ZLENS_APP.app_public.keep_right_check();
 CALL ZLENS_APP.app_public.keep_right_check('Net sales by channel');
 ```
@@ -513,8 +515,8 @@ The app is free. Snowflake bills your account for what it uses:
 - the keep-right check, on the app's warehouse: once a day while ZLens runs, plus Check now and right after a
   certify. Each day it runs once each certified answer whose tables changed. On an active account tables change
   every day, so that is most of your certified answers. The first check of a new certified version also counts the
-  rows of each join key it uses. A run stops starting work after 12 to 14 minutes and ends within about 15, about a
-  quarter credit at most on an extra-small warehouse. A quiet day, when no table changed, is about a minute. An
+  rows of each join key it uses. A run stops after 15 minutes (an answer still running then is not checked that
+  day), about a quarter credit at most on an extra-small warehouse. A quiet day, when no table changed, is about a minute. An
   answer whose tables did not change is re-run once a week. Nothing runs while there is no certified answer. Check
   now on Saved queries shows the warehouse time of the last check;
 - the agent tools: a few short queries for each call, as the person asking, on the tools' warehouse (the

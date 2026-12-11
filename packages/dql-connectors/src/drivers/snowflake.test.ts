@@ -295,6 +295,35 @@ describe('what ZLens tells Snowflake about itself', () => {
   });
 });
 
+describe('a statement with its own Snowflake timeout', () => {
+  it('sends STATEMENT_TIMEOUT_IN_SECONDS with that statement only, and the client waits past it', async () => {
+    const connector = new SnowflakeConnector();
+    const sent: Array<Record<string, any>> = [];
+    const statement = { getColumns: () => [], streamRows: () => Readable.from([]), cancel: (done: () => void) => done() };
+    (connector as any).connection = {
+      execute: (options: Record<string, any>) => { sent.push(options); queueMicrotask(() => options.complete(undefined, statement)); return statement; },
+    };
+    const timers: number[] = [];
+    const realSetTimeout = globalThis.setTimeout;
+    globalThis.setTimeout = ((handler: () => void, ms?: number) => { timers.push(Number(ms)); return realSetTimeout(handler, 0x7fffffff); }) as typeof setTimeout;
+    try {
+      await connector.execute('CALL APP.APP_PUBLIC.LONG_CHECK()', [], { statementTimeoutSeconds: 900 });
+      await connector.execute('select 1');
+      await connector.execute('select 2', [], { deadlineMs: 900_000 });
+    } finally {
+      globalThis.setTimeout = realSetTimeout;
+    }
+    expect(sent[0]!.parameters.STATEMENT_TIMEOUT_IN_SECONDS).toBe(900);
+    expect(JSON.parse(sent[0]!.parameters.QUERY_TAG)).toEqual({ zlens: { purpose: 'data' } });
+    // Every other statement is as before: no timeout of its own, and the usual deadline, at most 10 minutes.
+    expect(sent[1]!.parameters).not.toHaveProperty('STATEMENT_TIMEOUT_IN_SECONDS');
+    expect(sent[2]!.parameters).not.toHaveProperty('STATEMENT_TIMEOUT_IN_SECONDS');
+    expect(timers).toEqual([930_000, 120_000, 600_000]);
+    // Nothing is set on the session.
+    expect(sent.map((options) => options.sqlText).filter((sql: string) => /^\s*(alter\s+session|use\s)/i.test(sql))).toEqual([]);
+  });
+});
+
 describe('statements that share one Snowflake session', () => {
   it('each carry their own tag, as a parameter of the statement: nothing is set on the session, so nothing leaks to the next', async () => {
     const connector = new SnowflakeConnector();

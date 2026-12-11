@@ -63,8 +63,10 @@ async function start(mode: 'app' | 'laptop' | 'sign-in-only', options: { holdCal
   const executor = { executePositional: (sql: string) => run(sql), executeQuery: (sql: string) => run(sql), disconnect: async () => undefined } as unknown as QueryExecutor;
   let hold: Promise<void> = Promise.resolve();
   if (options.holdCalls) hold = new Promise<void>((done) => { releases.push(done); });
-  const appQuery: SnowflakeAppQuery = (async (sql: string) => {
+  const timeouts: Array<[string, number]> = [];
+  const appQuery: SnowflakeAppQuery = (async (sql: string, queryOptions?: { statementTimeoutSeconds?: number }) => {
     statements.push(sql);
+    if (queryOptions?.statementTimeoutSeconds !== undefined) timeouts.push([sql, queryOptions.statementTimeoutSeconds]);
     if (sql.includes('GET_CONFIGURATION_VALUE')) return [{ V: 'jsmith' }];
     if (sql.startsWith('SHOW TERSE DATABASES')) return [{ name: 'ZLENS_APP', kind: 'STANDARD' }, { name: 'SALES', kind: 'STANDARD' }];
     if (sql.startsWith('SHOW TERSE SCHEMAS IN DATABASE')) return [{ name: 'RETAIL' }];
@@ -104,7 +106,7 @@ async function start(mode: 'app' | 'laptop' | 'sign-in-only', options: { holdCal
   });
   const call = (path: string, init: RequestInit = {}) => fetch(`http://127.0.0.1:${port}${path}`, { ...init, headers: { 'Sf-Context-Current-User': 'JSMITH', 'Content-Type': 'application/json', ...(init.headers ?? {}) } });
   const keepRightStatements = () => statements.filter((sql) => /KEEP_RIGHT/i.test(sql));
-  return { call, root, statements, keepRightStatements, clock, idle: () => idle, keepRight: () => keepRight, list: () => list };
+  return { call, root, statements, keepRightStatements, timeouts, clock, idle: () => idle, keepRight: () => keepRight, list: () => list };
 }
 
 describe('the keep-right check, in the server', () => {
@@ -121,6 +123,8 @@ describe('the keep-right check, in the server', () => {
     expect(body.lastRun).toMatchObject({ trigger: 'start', rerun: 1, queryMs: 800 });
     // Only the app's own tables and procedure; never a customer table.
     for (const sql of app.keepRightStatements()) expect(sql).toMatch(/^(CALL ZLENS_APP\.APP_PUBLIC\.KEEP_RIGHT_CHECK\(|SELECT [^;]* FROM ZLENS_APP\.CORE\.KEEP_RIGHT(_RUNS)? )/);
+    // The CALL alone carries a statement timeout of its own (900 seconds): every other statement keeps the usual one.
+    expect(app.timeouts).toEqual([["CALL ZLENS_APP.APP_PUBLIC.KEEP_RIGHT_CHECK(NULL, 'start')", 900]]);
   });
 
   it('starts a check on Check now and answers at once, and asks only with POST', async () => {
