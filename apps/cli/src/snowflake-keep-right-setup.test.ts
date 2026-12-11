@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { keepRightChecks } from '@zlens/core';
 import { describe, expect, it } from 'vitest';
 
 /**
@@ -83,6 +84,22 @@ describe('the keep-right judge', () => {
     });
     expect(judge(baseline({ column_types: { 'SALES."Retail"."Store ""A"""': { SOLD_AT: 'date or time' } } }), now(ok(1), { column_types: { 'SALES."Retail"."Store ""A"""': { SOLD_AT: 'number' } } }), checks({ tables: {} })))
       .toMatchObject({ detail: 'Column SOLD_AT in Store "A" is now a number.' });
+  });
+
+  it('holds a column an output alias shares its name with, and never holds on a name that is only an alias', () => {
+    // Live, V18 p23: QUOTA.SALES_QUOTA went from NUMBER to VARCHAR and this answer came out ok.
+    const quota = keepRightChecks('SELECT ROUND(SUM(SALES_QUOTA), 2) AS SALES_QUOTA FROM ERP.SALES.QUOTA') as unknown as Facts;
+    const quotaBase = baseline({ column_types: { 'ERP.SALES.QUOTA': { SALES_QUOTA: 'number' } } });
+    expect(judge(quotaBase, now(ok(1), { column_types: { 'ERP.SALES.QUOTA': { SALES_QUOTA: 'text' } } }), quota)).toEqual({
+      outcome: 'held', reason: 'column_changed', detail: 'Column SALES_QUOTA in QUOTA is now text.',
+    });
+    expect(judge(quotaBase, now(ok(1), { column_types: { 'ERP.SALES.QUOTA': { SALES_QUOTA: 'number' } } }), quota)).toEqual({ outcome: 'ok' });
+    // ORDER BY an alias that is not a column: absent at the baseline, so never judged, even if such a column appears.
+    const ordered = keepRightChecks('SELECT REGION, SUM(AMOUNT) AS TOTAL FROM ERP.SALES.ORDERS GROUP BY REGION ORDER BY TOTAL') as unknown as Facts;
+    expect((ordered.tables as Record<string, string[]>)['ERP.SALES.ORDERS']).toContain('TOTAL');
+    const orderedBase = baseline({ column_types: { 'ERP.SALES.ORDERS': { AMOUNT: 'number', REGION: 'text', TOTAL: 'absent' } } });
+    expect(judge(orderedBase, now(ok(3), { column_types: { 'ERP.SALES.ORDERS': { AMOUNT: 'number', REGION: 'text', TOTAL: 'absent' } } }), ordered)).toEqual({ outcome: 'ok' });
+    expect(judge(orderedBase, now(ok(3), { column_types: { 'ERP.SALES.ORDERS': { AMOUNT: 'number', REGION: 'text', TOTAL: 'text' } } }), ordered)).toEqual({ outcome: 'ok' });
   });
 
   it('holds an empty answer only when it is about a past period, then and now, and had rows', () => {
@@ -192,6 +209,20 @@ describe('the keep-right check in setup.sql', () => {
     // The baseline keeps numbers and names, never rows: only a past period's row count and totals.
     const baselines = setup.match(/CREATE TABLE IF NOT EXISTS core\.keep_right_baselines \(([^;]*)\);/)![1]!;
     expect(baselines.split(',').map((column) => column.trim().split(/\s+/)[0])).toEqual(['name', 'version', 'taken_at', 'column_types', 'join_keys', 'ran', 'had_rows', 'tokens', 'past', 'row_count', 'totals']);
+    // A run's first column read error: in a new install's table, and added to one an earlier version made.
+    expect(setup).toMatch(/CREATE TABLE IF NOT EXISTS core\.keep_right_runs \([^;]*\n  column_error VARCHAR\n\);/);
+    expect(setup).toContain('ALTER TABLE core.keep_right_runs ADD COLUMN IF NOT EXISTS column_error VARCHAR;');
+  });
+
+  it('records the first column list it could not read, judges that table on nothing, and never holds for it', () => {
+    const showColumns = procedure.slice(procedure.indexOf("LET col_rs RESULTSET := (EXECUTE IMMEDIATE 'SHOW COLUMNS IN ' || :tname);"));
+    const handler = showColumns.slice(showColumns.indexOf('EXCEPTION'), showColumns.indexOf('END;'));
+    expect(handler).toContain("column_error := COALESCE(column_error, LEFT(:tname || ': ' || SQLERRM, 300));");
+    expect(handler).not.toMatch(/NULL;/);
+    expect(procedure).toContain('token_error = :token_error, column_error = :column_error');
+    expect(procedure).toContain("'token_error', token_error, 'column_error', column_error)");
+    // A table it could not list is left out of the columns the judge sees: the judge skips it.
+    expect(judge(baseline(), now(ok(10), { column_types: {} }))).toEqual({ outcome: 'ok' });
   });
 
   it('runs as the app, granted to app_admin only, with the 100 cap, the 7-day and daily rules, each query in turn', () => {
