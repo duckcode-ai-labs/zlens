@@ -110,7 +110,6 @@ interface Scope {
   aliases: Map<string, Relation>;
   /** The base tables in this scope, in FROM order. */
   order: Array<{ alias: string; table: string }>;
-  outputs: Set<string>;
   outer: Scope | null;
 }
 
@@ -167,7 +166,7 @@ class Reader {
         if (inner) this.select(inner, null);
       }
     }
-    const scope: Scope = { aliases: new Map(), order: [], outputs: new Set(), outer };
+    const scope: Scope = { aliases: new Map(), order: [], outer };
     const from = Array.isArray(node.from) ? node.from.filter(isNode) : [];
     for (const item of from) {
       const alias = (nameText(item.as) ?? nameText(item.table))?.toLowerCase();
@@ -180,12 +179,6 @@ class Reader {
         if (alias) scope.order.push({ alias, table });
       }
       if (alias) scope.aliases.set(alias, { table });
-    }
-    if (Array.isArray(node.columns)) {
-      for (const column of node.columns) {
-        const alias = isNode(column) ? nameText(column.as) : undefined;
-        if (alias) scope.outputs.add(alias.toLowerCase());
-      }
     }
 
     // The columns it references, and which of its tables it filters.
@@ -312,9 +305,10 @@ class Reader {
       }
       return;
     }
-    if (scope.outputs.has(raw.toLowerCase())) return;
     // Unqualified: it can only be a column of this scope's own tables. The check compares each table with what it
-    // had when the answer was approved, so a table that never had this column is not judged on it.
+    // had when the answer was approved, so a table that never had this column is not judged on it. A name an output
+    // alias shares is kept: in SUM(SALES_QUOTA) AS SALES_QUOTA it is the column. A name that is only an alias (ORDER BY
+    // total) is listed too: the baseline finds it absent from the table, and the judge skips an absent column.
     for (const entry of scope.order) {
       this.addColumn(entry.table, column);
       if (filtered) filtered.add(entry.alias);

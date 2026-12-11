@@ -81,7 +81,7 @@ async function start(mode: 'app' | 'laptop' | 'sign-in-only', options: { holdCal
         : [{ NAME: 'sales_by_year', VERSION: 1, CHECKED_AT: '2026-12-14T06:00:00Z', OUTCOME: 'held', REASON: 'column_changed', DETAIL: 'Column AMOUNT in STORE_SALES is now text.', FOUND_AT: '2026-12-14T06:00:00Z' }];
     }
     if (sql.includes('FROM ZLENS_APP.CORE.KEEP_RIGHT_RUNS')) {
-      return [{ STARTED_AT: '2026-12-14T06:00:00Z', ENDED_AT: '2026-12-14T06:00:05Z', RUN_TRIGGER: 'start', LOOKED_AT: 1, RERUN: 1, HELD: 1, NOTED: 0, ELAPSED_MS: 5000, QUERY_MS: 800, STOPPED_EARLY: false }];
+      return [{ STARTED_AT: '2026-12-14T06:00:00Z', ENDED_AT: '2026-12-14T06:00:05Z', RUN_TRIGGER: 'start', LOOKED_AT: 1, RERUN: 1, HELD: 1, NOTED: 0, ELAPSED_MS: 5000, QUERY_MS: 800, STOPPED_EARLY: false, COLUMN_ERROR: 'SALES.RETAIL.STORE_SALES: Insufficient privileges' }];
     }
     return [];
   }) as SnowflakeAppQuery;
@@ -120,7 +120,7 @@ describe('the keep-right check, in the server', () => {
     expect(body.answers).toEqual([expect.objectContaining({ name: 'sales_by_year', outcome: 'held', reason: 'column_changed', foundAt: '2026-12-14T06:00:00.000Z' })]);
     // Held, and sent to a semantic view: the view its entry is in, for a removal script its owner may apply.
     expect(body.answers[0]).toMatchObject({ path: 'blocks/sales_by_year.dql', sentTo: [{ view: 'SALES.RETAIL.STORE_VIEW', entry: 'ZLENS_SALES_BY_YEAR' }] });
-    expect(body.lastRun).toMatchObject({ trigger: 'start', rerun: 1, queryMs: 800 });
+    expect(body.lastRun).toMatchObject({ trigger: 'start', rerun: 1, queryMs: 800, columnError: 'SALES.RETAIL.STORE_SALES: Insufficient privileges' });
     // Only the app's own tables and procedure; never a customer table.
     for (const sql of app.keepRightStatements()) expect(sql).toMatch(/^(CALL ZLENS_APP\.APP_PUBLIC\.KEEP_RIGHT_CHECK\(|SELECT [^;]* FROM ZLENS_APP\.CORE\.KEEP_RIGHT(_RUNS)? )/);
     // The CALL alone carries a statement timeout of its own (900 seconds): every other statement keeps the usual one.

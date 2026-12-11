@@ -959,7 +959,8 @@ CREATE TABLE IF NOT EXISTS core.keep_right (
 );
 -- Each run: when it started and ended, what started it (start, daily, check_now, task, certify), how many answers it
 -- looked at and re-ran, how many it held and noted, its elapsed time and the time its queries ran on the warehouse,
--- whether a change token could not be read, and an error if the run failed.
+-- the first change token and the first column list it could not read (each judged as nothing), and an error if the
+-- run failed.
 CREATE TABLE IF NOT EXISTS core.keep_right_runs (
   run_id VARCHAR,
   started_at TIMESTAMP_TZ,
@@ -974,8 +975,10 @@ CREATE TABLE IF NOT EXISTS core.keep_right_runs (
   query_ms NUMBER,
   stopped_early BOOLEAN,
   token_error VARCHAR,
-  error VARCHAR
+  error VARCHAR,
+  column_error VARCHAR
 );
+ALTER TABLE core.keep_right_runs ADD COLUMN IF NOT EXISTS column_error VARCHAR;
 
 -- Each listed answer's hold, for the agent tools: held or not, what broke in plain words, and when it was found. Only
 -- for the version listed now, so certifying again clears it. No totals and no other values. The run tool runs as the
@@ -1162,6 +1165,7 @@ DECLARE
   query_ms INTEGER DEFAULT 0;
   stopped_early BOOLEAN DEFAULT FALSE;
   token_error VARCHAR DEFAULT NULL;
+  column_error VARCHAR DEFAULT NULL;
   run_error VARCHAR;
   name_pattern VARCHAR DEFAULT '("([^"]|"")+"|[A-Za-z_][A-Za-z0-9_$]*)[.]("([^"]|"")+"|[A-Za-z_][A-Za-z0-9_$]*)[.]("([^"]|"")+"|[A-Za-z_][A-Za-z0-9_$]*)';
   -- One answer.
@@ -1422,7 +1426,8 @@ BEGIN
               VALUES (:aname, :aversion, CURRENT_TIMESTAMP(), 'not_checked', 'Not checked this time: it did not finish.',
                 PARSE_JSON(:changed_txt), :this_run);
         END IF;
-        -- 2. Its columns, as Snowflake lists them (SHOW COLUMNS needs no warehouse). Not listed: not judged.
+        -- 2. Its columns, as Snowflake lists them (SHOW COLUMNS needs no warehouse). Not listed: not judged on its
+        --    columns, never held for it; the run records the first such error.
         cur_cols := OBJECT_CONSTRUCT();
         IF (parsed AND GET(checks, 'tables') IS NOT NULL) THEN
           check_tables := OBJECT_KEYS(GET(checks, 'tables')::OBJECT);
@@ -1453,7 +1458,7 @@ BEGIN
                   END IF;
                 EXCEPTION
                   WHEN OTHER THEN
-                    NULL;
+                    column_error := COALESCE(column_error, LEFT(:tname || ': ' || SQLERRM, 300));
                 END;
               END IF;
             END FOR;
@@ -1751,18 +1756,18 @@ BEGIN
   UPDATE core.keep_right_runs
      SET ended_at = CURRENT_TIMESTAMP(), looked_at = :looked, rerun = :reran, held = :held_count, noted = :note_count,
          elapsed_ms = DATEDIFF('millisecond', started_at, CURRENT_TIMESTAMP()), query_ms = :query_ms,
-         stopped_early = :stopped_early, token_error = :token_error
+         stopped_early = :stopped_early, token_error = :token_error, column_error = :column_error
    WHERE run_id = :this_run;
   RETURN OBJECT_CONSTRUCT('status', 'done', 'run_id', this_run, 'trigger', trig, 'looked_at', looked, 'rerun', reran,
     'held', held_count, 'notes', note_count, 'query_ms', query_ms, 'stopped_early', stopped_early,
-    'token_error', token_error);
+    'token_error', token_error, 'column_error', column_error);
 EXCEPTION
   WHEN OTHER THEN
     run_error := LEFT(SQLERRM, 1000);
     BEGIN
       UPDATE core.keep_right_runs
          SET ended_at = CURRENT_TIMESTAMP(), looked_at = :looked, rerun = :reran, query_ms = :query_ms, error = :run_error,
-             elapsed_ms = DATEDIFF('millisecond', started_at, CURRENT_TIMESTAMP())
+             elapsed_ms = DATEDIFF('millisecond', started_at, CURRENT_TIMESTAMP()), column_error = :column_error
        WHERE run_id = :this_run;
     EXCEPTION
       WHEN OTHER THEN

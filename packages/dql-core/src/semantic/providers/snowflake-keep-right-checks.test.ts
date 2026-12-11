@@ -15,21 +15,31 @@ WHERE c."Flag" = 'Y'
 GROUP BY c.region
 ORDER BY total`);
     expect(checks.parsed).toBe(true);
+    // TOTAL is only an output alias: listed for both tables, found absent at the baseline, and never judged.
     expect(checks.tables).toEqual({
-      'SALES.RETAIL."Customers"': ['CUSTOMER_ID', 'Flag', 'REGION'],
-      'SALES.RETAIL.SALES_LINES': ['CUSTOMER_ID', 'NET_SALES'],
+      'SALES.RETAIL."Customers"': ['CUSTOMER_ID', 'Flag', 'REGION', 'TOTAL'],
+      'SALES.RETAIL.SALES_LINES': ['CUSTOMER_ID', 'NET_SALES', 'TOTAL'],
     });
   });
 
-  it('gives an unqualified column to each table of its own query, never an output alias or a date part', () => {
+  it('gives an unqualified column to each table of its own query, never a date part', () => {
     const checks = keepRightChecks(`SELECT region, SUM(amount) AS total, DATEADD(day, -1, MAX(sold_at)) AS last_day
 FROM db.s.sales JOIN db.s.stores ON sales.store_id = stores.id
 GROUP BY region ORDER BY total`);
-    // The check compares each table with what it had at approval, so a table that never had REGION is not judged on it.
-    expect(checks.tables!['DB.S.SALES']).toEqual(['AMOUNT', 'REGION', 'SOLD_AT', 'STORE_ID']);
-    expect(checks.tables!['DB.S.STORES']).toEqual(['AMOUNT', 'ID', 'REGION', 'SOLD_AT']);
-    expect(checks.tables!['DB.S.SALES']).not.toContain('TOTAL');
+    // The check compares each table with what it had at approval, so a table that never had REGION (or TOTAL, an
+    // output alias only) is not judged on it.
+    expect(checks.tables!['DB.S.SALES']).toEqual(['AMOUNT', 'REGION', 'SOLD_AT', 'STORE_ID', 'TOTAL']);
+    expect(checks.tables!['DB.S.STORES']).toEqual(['AMOUNT', 'ID', 'REGION', 'SOLD_AT', 'TOTAL']);
     expect(checks.tables!['DB.S.SALES']).not.toContain('DAY');
+  });
+
+  it('keeps a column an output alias shares its name with (live, V18 p23: a column turned to text was not held)', () => {
+    expect(keepRightChecks('SELECT ROUND(SUM(SALES_QUOTA), 2) AS SALES_QUOTA FROM ERP.SALES.QUOTA').tables).toEqual({ 'ERP.SALES.QUOTA': ['SALES_QUOTA'] });
+    expect(keepRightChecks('SELECT ROUND(SUM(SALES_QUOTA), 2) AS TOTAL_QUOTA FROM ERP.SALES.QUOTA').tables).toEqual({ 'ERP.SALES.QUOTA': ['SALES_QUOTA'] });
+    expect(keepRightChecks(`SELECT ROUND(SUM(NET_SALES), 2) AS NET_SALES FROM ERP.SALES.ORDERS
+WHERE ORDER_DATE >= '2025-01-01' AND ORDER_DATE < '2026-01-01'`).tables).toEqual({ 'ERP.SALES.ORDERS': ['NET_SALES', 'ORDER_DATE'] });
+    // A qualified name and a lateral alias reference keep the column too.
+    expect(keepRightChecks('SELECT SUM(q.SALES_QUOTA) AS SALES_QUOTA FROM ERP.SALES.QUOTA q ORDER BY SALES_QUOTA').tables).toEqual({ 'ERP.SALES.QUOTA': ['SALES_QUOTA'] });
   });
 
   it('reads tables inside CTEs and subqueries, and never counts a CTE or a subquery as a table', () => {
