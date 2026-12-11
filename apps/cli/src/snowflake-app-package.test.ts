@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import yaml from 'js-yaml';
 import { CORTEX_DEFAULT_MODEL } from '@zlens/agent';
+import { CERTIFIED_ANSWER_COLUMNS, CERTIFIED_ANSWER_MAX_BINDS } from './snowflake-certified-answers.js';
 
 /**
  * The app package for Snowflake (deploy/snowflake-app/app) against Snowflake's enforced listing standards:
@@ -91,6 +92,41 @@ describe('the app package for Snowflake', () => {
     expect(readme).toContain('### History');
     expect(readme).toMatch(/```sql\nSELECT changed_at, changed_by, item, kind, version, change, certified\nFROM ZLENS_APP\.app_public\.history/);
     expect(readme).toContain('History itself keeps working');
+  });
+
+  it('keeps the certified answers for agents in the app\'s own table, read only through a view granted to app_user', () => {
+    // Kept through upgrades: created only when missing, never replaced.
+    const table = setup.match(/CREATE TABLE IF NOT EXISTS core\.certified_answers \(([^;]*)\);/);
+    expect(table).not.toBeNull();
+    expect(setup).not.toMatch(/CREATE OR REPLACE TABLE core\.certified_answers/i);
+    const columns = table![1]!.split(',').map((column) => column.trim().split(/\s+/)[0]);
+    // The table has what the container writes, and when Snowflake wrote it.
+    expect(columns).toEqual([...CERTIFIED_ANSWER_COLUMNS, 'written_at']);
+    // The stored form is documented on the table, as the run tool binds it.
+    const comment = setup.match(/ALTER TABLE core\.certified_answers SET COMMENT = '((?:[^']|'')*)';/)?.[1]?.replace(/''/g, "'") ?? '';
+    expect(comment).toContain('TO_NUMBER(?) for a year');
+    expect(comment).toContain("TO_DATE(?, 'YYYY-MM-DD') for a date");
+    expect(comment).toContain('a bare ? after LIMIT for a row count');
+    expect(comment).toContain(`at most ${CERTIFIED_ANSWER_MAX_BINDS}`);
+    expect(comment).toContain('Bind every value as text (VARCHAR)');
+    expect(comment).toContain('never data values');
+    // The view the tools read, after the table and the versioned schema, granted to app_user.
+    expect(setup).toMatch(new RegExp(`CREATE OR REPLACE VIEW app_public\\.certified_answers AS\\s+SELECT ${columns.join(',\\s+')}\\s+FROM core\\.certified_answers;`));
+    expect(setup).toContain('GRANT SELECT ON VIEW app_public.certified_answers TO APPLICATION ROLE app_user;');
+    expect(setup.indexOf('CREATE OR REPLACE VIEW app_public.certified_answers')).toBeGreaterThan(setup.indexOf('CREATE TABLE IF NOT EXISTS core.certified_answers'));
+    expect(setup.indexOf('CREATE OR REPLACE VIEW app_public.certified_answers')).toBeGreaterThan(setup.indexOf('CREATE OR ALTER VERSIONED SCHEMA app_public'));
+    // No grant on the table itself, and nothing anyone could write.
+    expect(setup).not.toMatch(/ON TABLE [a-z_.]*certified_answers/i);
+    expect(setup).not.toMatch(/ON ALL TABLES IN SCHEMA core/i);
+    expect(setup).not.toMatch(/GRANT (INSERT|UPDATE|DELETE|TRUNCATE|OWNERSHIP)[^;]*certified_answers/i);
+    // The readme says what it holds, who can read it, and that it holds no data values.
+    expect(readme).toContain('### Certified answers in Snowflake');
+    expect(readme).toMatch(/```sql\nSELECT name, question, version, approver, certified_at, offered, not_offered_reason\nFROM ZLENS_APP\.app_public\.certified_answers/);
+    expect(readme).toContain('The list holds definitions, never data values. Anyone with the `app_user` application role can read it');
+    expect(readme).toContain('`core.certified_answers`');
+    const architecture = readFileSync(join(APP, '..', 'ARCHITECTURE.md'), 'utf8');
+    expect(architecture).toContain('`app_public.certified_answers`');
+    expect(architecture).toContain('never data values');
   });
 
   it('tells the person what the first open looks like', () => {

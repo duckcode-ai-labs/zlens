@@ -87,6 +87,11 @@ export interface HistoryServiceOptions {
   sweepDelayMs?: number;
   /** Apps as App Studio keeps them (V2): their drafts, restoring one as a draft, and the trash. */
   apps?: HistoryAppSource;
+  /**
+   * Told the versions just made, after each commit (the list of certified answers for agents follows certifications
+   * and withdrawals this way). Called inside History's queue: it must return at once and never throw.
+   */
+  onCommitted?: (commits: IndexedCommit[]) => void;
 }
 
 export interface HistoryFeedFilters {
@@ -482,7 +487,7 @@ export class HistoryService {
     } catch (error) {
       this.log('warn', `[zlens] History could not note which trashed Apps it kept: ${error instanceof Error ? error.message : String(error)}`);
     }
-    if (made.length) this.sqlLogSoon();
+    if (made.length) this.committed(made);
     return made;
   }
 
@@ -498,6 +503,16 @@ export class HistoryService {
     let candidate = `${key}-removed-${bundleId.replace(/[^A-Za-z0-9]/g, '').slice(-8).toLowerCase() || 'x'}`;
     while (this.index.versions(candidate).length && n < 100) candidate = `${key}-removed-${(n += 1)}`;
     return candidate;
+  }
+
+  /** After versions were made: the SQL log soon, and whoever follows commits. */
+  private committed(made: IndexedCommit[]): void {
+    this.sqlLogSoon();
+    try {
+      this.options.onCommitted?.(made);
+    } catch (error) {
+      this.log('warn', `[zlens] After saving a version: ${error instanceof Error ? error.message : String(error)}`);
+    }
   }
 
   /** Commits the current changes (call inside the queue). An automatic Ask draft is its own version by AI (Ask). */
@@ -525,7 +540,7 @@ export class HistoryService {
     if (rest.length || (options.allowEmpty && !made.length)) {
       made.push(await this.commitFiles(author, action, message || defaultMessage(action, rest), rest, options.restoredFrom));
     }
-    if (made.length) this.sqlLogSoon();
+    if (made.length) this.committed(made);
     return made;
   }
 

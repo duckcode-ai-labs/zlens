@@ -530,6 +530,36 @@ describe('the SQL log (best effort)', () => {
   });
 });
 
+describe('after each commit', () => {
+  it('tells whoever follows commits the versions just made, and a follower that throws never stops a save', async () => {
+    const root = project();
+    put(root, WINS, block('wins', SQL_2018));
+    const seen: Array<Array<{ item: string; kind: string; certified: boolean }>> = [];
+    const warnings: string[] = [];
+    let fail = false;
+    const history = await open(root, {
+      log: { info: () => undefined, warn: (message) => warnings.push(message) },
+      onCommitted: (commits) => {
+        if (fail) throw new Error('follower broke');
+        seen.push(commits.flatMap((commit) => commit.changes.map((change) => ({ item: change.item, kind: change.kind, certified: change.certified }))));
+      },
+    });
+    seen.length = 0;
+    certify(root, WINS, WINS_COMPANION, block('wins', SQL_2019, 'certified'));
+    await save(history, 'JSMITH', '/api/block-studio/certify');
+    expect(seen).toEqual([[expect.objectContaining({ item: WINS, kind: 'saved_query', certified: true })]]);
+
+    // Nothing changed: no version, nothing told.
+    await save(history);
+    expect(seen).toHaveLength(1);
+
+    fail = true;
+    put(root, WINS, block('wins', 'SELECT 3', 'draft'));
+    expect(await save(history)).toHaveLength(1);
+    expect(warnings).toEqual(['[zlens] After saving a version: follower broke']);
+  });
+});
+
 describe('no outside connection', () => {
   it('makes no network call while starting, saving, comparing and restoring', async () => {
     const connect = vi.spyOn(net.Socket.prototype, 'connect');

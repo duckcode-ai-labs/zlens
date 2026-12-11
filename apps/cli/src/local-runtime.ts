@@ -102,6 +102,8 @@ import { readZlensEntriesRecord, summarizeSync, syncForAnswer, verifiedQuerySync
 import { IdleSuspender, SnowflakeAppSettings, chooseDatabase, countsAsUse, idleSuspendFromEnv, snowflakeAppSettingsFromEnv, snowflakeAppSetupPage, stoppingEventFrame, tellPagesOnStopSignal, type SnowflakeAppQuery, type SnowflakeAppSettingsOptions, type ZLensStoppingNotice } from './snowflake-app-settings.js';
 import { SnowflakeAppBackups } from './snowflake-app-backups.js';
 import { HistoryService } from './history/history-service.js';
+import type { IndexedCommit } from './history/history-index.js';
+import { CertifiedAnswersList, certifiedAnswerRow, type CertifiedAnswerRow } from './snowflake-certified-answers.js';
 import { HISTORY_ROUTE_PREFIX, handleHistoryRequest } from './history/history-routes.js';
 import { ZLENS_AUTHOR } from './history/history-store.js';
 import { NATIVE_CONNECTOR_PACKAGES, connectorBindingError, isNativeConnectorPackage, repairConnectorBinding, seedConnectorAllowScripts } from './connector-native.js';
@@ -1427,6 +1429,11 @@ export interface LocalServerOptions {
    * ZLENS_SNOWFLAKE_SERVICE (only with the Snowflake sign-in on), with its clock and a handle on it.
    */
   snowflakeIdleSuspend?: { minutes: number; service: string; now?: () => number; capture?: (idle: IdleSuspender) => void };
+  /**
+   * Tests: how long after the start the ZLens app for Snowflake rewrites its list of certified answers for agents
+   * (default 5 s), and a handle on the list.
+   */
+  certifiedAnswersList?: { refreshDelayMs?: number; capture?: (list: CertifiedAnswersList) => void };
   /**
    * Receives the underlying HTTP server once created, so short-lived callers
    * (e.g. `zlens agent ask` starting an ephemeral runtime) can `close()` it and
@@ -5471,12 +5478,15 @@ async function openSnowflakeHistory(input: {
   query: (sql: string) => Promise<Array<Record<string, unknown>>>;
   warehouse: () => string | undefined;
   onRestored: (paths: string[]) => Promise<void>;
+  /** After History made versions (the list of certified answers for agents follows them). */
+  onCommitted?: (commits: IndexedCommit[]) => void;
 }): Promise<HistoryService | undefined> {
   if (!input.appOptions) return undefined;
   const history = new HistoryService({
     projectRoot: input.projectRoot,
     ...(input.appOptions.appName ? { sqlLog: { appName: input.appOptions.appName, query: input.query, warehouse: input.warehouse } } : {}),
     onRestored: input.onRestored,
+    ...(input.onCommitted ? { onCommitted: input.onCommitted } : {}),
     // V2: an App's saves in App Studio are its draft's, in the local store; History keeps them, and the trash.
     apps: appHistorySource(input.projectRoot),
     // Tests start many servers: no quiet look for background changes there.
@@ -5521,6 +5531,8 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
   if (snowflakeIngress) ownersFromSignInOnly(true);
   // V15 History, in the app for Snowflake only: a version of every save, kept in a repository of its own beside the
   // project (history/history-service.ts). Opened before the upgrade steps, so what they change is ZLens's version.
+  // The list of certified answers for agents follows its versions (set below, once the list exists).
+  let afterHistoryCommit: ((commits: IndexedCommit[]) => void) | undefined;
   const snowflakeHistory = await openSnowflakeHistory({
     projectRoot,
     appOptions: snowflakeIngress ? (opts.snowflakeAppSettings ?? snowflakeAppSettingsFromEnv()) : undefined,
@@ -5531,6 +5543,7 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
       if (paths.some((path) => path.startsWith('semantic-layer/'))) await reloadSemanticLayer();
       scheduleProjectRefresh('history-restore');
     },
+    onCommitted: (commits) => afterHistoryCommit?.(commits),
   });
   // Upgrade step (V13): the empty "… (2)"–"(n)" copies V12 made of one App go to the trash; anything with a tile or an edit stays.
   try {
@@ -16141,6 +16154,72 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
   const setupStatusWriter = snowflakeApp && snowflakeAppOptions?.appName
     ? new SetupStatusWriter({ appName: snowflakeAppOptions.appName, query: (sql) => snowflakeAppQuery(sql) })
     : undefined;
+  // Certified answers for agents (the app for Snowflake only; snowflake-certified-answers.ts): one row per certified
+  // saved query in the app's own core.certified_answers, which the app's agent tools read while ZLens is stopped.
+  // Rewritten a few seconds after each start; after that, written when History makes a version of a saved query or
+  // the model (a certification, a new certified version, a withdrawal). The current certified version only, from
+  // History, as "Send to a semantic view" reads it. Off the switch, nothing exists to write.
+  const currentCertifiedAnswerRows = async (): Promise<CertifiedAnswerRow[]> => {
+    if (snowflakeHistory) await snowflakeHistory.idle();
+    const blocks = Object.values(safeBuildProjectManifest(projectRoot).blocks ?? {})
+      .filter((block) => block.status === 'certified' && block.filePath.endsWith('.dql') && !block.filePath.startsWith('.dql/'));
+    const rows: CertifiedAnswerRow[] = [];
+    for (const block of blocks) {
+      const files = readAnswerFiles(projectRoot, block.filePath);
+      if (!files) continue;
+      let compiled: Parameters<typeof certifiedAnswerRow>[0]['compiled'];
+      try {
+        const validation = validateBlockStudioSource(files.source, semanticLayer);
+        const sql = validation.executableSql?.trim();
+        const problem = validation.diagnostics.find((diagnostic) => diagnostic.severity === 'error');
+        compiled = problem ? { reason: `it does not compile: ${problem.message}` }
+          : sql ? { sql, parameters: validation.parameters ?? [] }
+            : { reason: 'it has no SQL to run' };
+      } catch (error) {
+        compiled = { reason: `it does not compile: ${(error instanceof Error ? error.message : String(error)).split('\n')[0]}` };
+      }
+      let certifiedVersion: number | undefined;
+      try {
+        certifiedVersion = snowflakeHistory?.item(block.filePath).versions.find((row) => row.state === 'certified')?.version;
+      } catch {
+        certifiedVersion = undefined;
+      }
+      const question = certifiedQuestionOf(block);
+      const row = certifiedAnswerRow({
+        name: block.name,
+        ...(block.status ? { status: block.status } : {}),
+        ...(question ? { question } : {}),
+        ...(block.description ? { description: block.description } : {}),
+        source: files.source,
+        companion: files.companion,
+        semantic: block.blockType === 'semantic',
+        compiled,
+        ...(certifiedVersion ? { certifiedVersion } : {}),
+      });
+      if (row) rows.push(row);
+    }
+    return rows;
+  };
+  const certifiedAnswersList = snowflakeApp && snowflakeAppOptions?.appName
+    ? new CertifiedAnswersList({
+      appName: snowflakeAppOptions.appName,
+      query: (sql) => snowflakeAppQuery(sql),
+      current: currentCertifiedAnswerRows,
+      // The app's table is in Snowflake: before setup points the project at it, the first write waits.
+      ready: () => connection?.driver === 'snowflake',
+    })
+    : undefined;
+  if (certifiedAnswersList) {
+    opts.certifiedAnswersList?.capture?.(certifiedAnswersList);
+    afterHistoryCommit = (commits) => {
+      const touched = commits.some((commit) => commit.changes.some((change) => change.kind === 'saved_query' || change.kind === 'semantic' || change.kind === 'model'));
+      if (touched) void certifiedAnswersList.sync();
+    };
+  }
+  const certifiedAnswersStart = certifiedAnswersList
+    ? setTimeout(() => { void certifiedAnswersList.refresh(); }, opts.certifiedAnswersList?.refreshDelayMs ?? 5_000)
+    : undefined;
+  certifiedAnswersStart?.unref?.();
   // Whether drafts still wait for review: once they are saved or discarded, the launcher's line stops saying so.
   const launcherDraftsWaiting = (): boolean => {
     try {
@@ -36092,6 +36171,8 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
     idleSuspender?.stop();
     forgetStopSignal?.();
     if (snowflakeIngress) ownersFromSignInOnly(false);
+    if (certifiedAnswersStart) clearTimeout(certifiedAnswersStart);
+    certifiedAnswersList?.stop();
     snowflakeHistory?.stop();
     unregisterServerHooks(scope.id);
     unregisterRelatedFields();
