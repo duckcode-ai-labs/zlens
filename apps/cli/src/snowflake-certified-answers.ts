@@ -23,12 +23,16 @@ import { appCoreTable } from './history/history-sql-log.js';
  * - a row count after `LIMIT` stays a bare `?` (a cast is not allowed there).
  *
  * `binds` names the input for each `?`, in order (an input used twice is named twice), at most
- * `CERTIFIED_ANSWER_MAX_BINDS`. The run tool binds every value as text: whole numbers as digits, dates as
- * YYYY-MM-DD, so one fixed list of VARCHAR variables serves every answer (`EXECUTE IMMEDIATE ... USING`), and the
- * casts above give each value its type. Values are never written into the SQL text.
+ * `CERTIFIED_ANSWER_MAX_BINDS`. The run tool (`app_public.run_certified_answer` in the app's setup script) binds a
+ * year or a date as text (digits, or YYYY-MM-DD), which the casts above give its type, and a row count as a number
+ * (`EXECUTE IMMEDIATE ... USING`, one branch per number of markers and place of the row count). So a row count may
+ * sit in one place only. Values are never written into the SQL text.
  */
 
-/** The most `?` markers one stored answer may have: the run tool has one `USING` branch per count, 0 to this. */
+/**
+ * The most `?` markers one stored answer may have: the run tool has one `USING` branch per count, 0 to this, and per
+ * place of the row count among them.
+ */
 export const CERTIFIED_ANSWER_MAX_BINDS = 8;
 
 /** What an agent may pass, by kind of input. */
@@ -342,6 +346,11 @@ export function bindableSql(sql: string, parameters: BlockParameterDefinition[])
       ...(fallback !== undefined ? { default: fallback } : {}),
       description: describeInput(kind, role),
     });
+  }
+  // The run tool binds a row count as a number in one place (one USING branch per place, not per set of places).
+  const rowCountPlaces = places.filter((place) => kinds.get(place.name) === 'row_count').length;
+  if (rowCountPlaces > 1) {
+    return { reason: `Its SQL has a row count in ${rowCountPlaces} places. Agents can pass a row count in one place only.` };
   }
 
   let out = '';

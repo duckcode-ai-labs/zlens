@@ -27,6 +27,9 @@ certification:
   rules: oss
   sourceSha256: ${certifiedSourceSha256(CERTIFIED)}
 `;
+// A row count in two places: the run tool binds a row count in one place only, so it is listed as not offered.
+const TOP = 'block "top_stores" {\n    domain = "retail"\n    type = "custom"\n    status = "certified"\n    owner = "jsmith"\n    description = "Top stores by sales"\n    examples = [{ question = "Which stores sold the most?" }]\n    params { top_n: number = 5 }\n    query = """\nSELECT * FROM (SELECT STORE_NAME, SUM(AMOUNT) AS total FROM SALES.RETAIL.STORE_SALES GROUP BY STORE_NAME ORDER BY total DESC LIMIT ${top_n}) x ORDER BY total LIMIT ${top_n}\n"""\n}\n';
+const TOP_COMPANION = COMPANION.replace(/sales_by_year/g, 'top_stores').replace(/sourceSha256: .*/, `sourceSha256: ${certifiedSourceSha256(TOP)}`);
 const DRAFT = 'block "draft_returns" {\n    domain = "retail"\n    type = "custom"\n    status = "draft"\n    owner = "jsmith"\n    description = "Returns by store"\n    examples = [{ question = "What were returns by store?" }]\n    query = """\nSELECT STORE_NAME, COUNT(*) AS returns FROM SALES.RETAIL.RETURNS GROUP BY STORE_NAME\n"""\n}\n';
 
 const roots: string[] = [];
@@ -37,13 +40,14 @@ afterEach(async () => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
 
-async function start(mode: 'app' | 'laptop' | 'sign-in-only') {
+async function start(mode: 'app' | 'laptop' | 'sign-in-only', extra: Record<string, string> = {}) {
   const root = mkdtempSync(join(tmpdir(), 'zlens-certified-answers-'));
   roots.push(root);
   const files: Record<string, string> = {
     'blocks/sales_by_year.dql': CERTIFIED,
     'semantic-layer/blocks/sales_by_year.yaml': COMPANION,
     'blocks/draft_returns.dql': DRAFT,
+    ...extra,
   };
   for (const [path, content] of Object.entries(files)) {
     mkdirSync(join(root, path, '..'), { recursive: true });
@@ -81,7 +85,7 @@ async function start(mode: 'app' | 'laptop' | 'sign-in-only') {
     captureServer: (created) => { servers.push(created); },
   });
   const call = (path: string, init: RequestInit = {}) => fetch(`http://127.0.0.1:${port}${path}`, { ...init, headers: { 'Sf-Context-Current-User': 'JSMITH', 'Content-Type': 'application/json', ...(init.headers ?? {}) } });
-  const listStatements = () => statements.filter((sql) => /CERTIFIED_ANSWERS/i.test(sql));
+  const listStatements = () => statements.filter((sql) => /CERTIFIED_ANSWERS|AGENT_TOOLS|ZLENS_TOOLS|MCP SERVER/i.test(sql));
   return { call, statements, listStatements, list: () => list };
 }
 
@@ -112,8 +116,18 @@ describe('the list of certified answers for agents, in the server', () => {
     expect(app.list()?.status()).toMatchObject({ state: 'written', answers: 0 });
   });
 
-  it.each(['laptop', 'sign-in-only'] as const)('with the switch off (%s), has no list and sends no statement about it', async (mode) => {
-    const off = await start(mode);
+  it('lists an answer with a row count in two places as not offered, with the reason and no SQL', async () => {
+    const app = await start('app', { 'blocks/top_stores.dql': TOP, 'semantic-layer/blocks/top_stores.yaml': TOP_COMPANION });
+    await vi.waitFor(() => expect(app.list()?.status().state).toBe('written'), { timeout: 10_000, interval: 50 });
+    const merge = app.listStatements().find((sql) => sql.startsWith('MERGE INTO'))!;
+    expect(merge).toContain("WHERE YEAR(SOLD_AT) = TO_NUMBER(?) GROUP BY STORE_NAME'");
+    expect(merge).toContain("FALSE, 'Its SQL has a row count in 2 places. Agents can pass a row count in one place only.')");
+    expect(merge).not.toContain('LIMIT ?');
+    expect(app.list()?.status()).toMatchObject({ answers: 2, offered: 1 });
+  });
+
+  it.each(['laptop', 'sign-in-only'] as const)('with the switch off (%s), has no list and sends no statement about it or the agent tools', async (mode) => {
+    const off = await start(mode, { 'blocks/top_stores.dql': TOP, 'semantic-layer/blocks/top_stores.yaml': TOP_COMPANION });
     await new Promise((done) => setTimeout(done, 300));
     const withdrawn = await off.call('/api/blocks/status', { method: 'POST', body: JSON.stringify({ path: 'blocks/sales_by_year.dql', newStatus: 'deprecated' }) });
     expect(withdrawn.status).toBe(200);
