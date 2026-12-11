@@ -41,6 +41,8 @@ export interface KeepRightRun {
   queryMs: number | null;
   stoppedEarly: boolean;
   tokenError: string | null;
+  /** The first table whose columns the run could not list (judged on nothing), and why. */
+  columnError?: string | null;
   error: string | null;
 }
 
