@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { wrapVerifiedQuerySql } from './snowflake-verified-queries.js';
-import { mapCertifiedSqlToView, plainColumnOf, semanticViewYamlModel, type MapCertifiedSqlResult } from './snowflake-verified-query-send.js';
+import { addCertifiedLineColumn, mapCertifiedSqlToView, plainColumnOf, semanticViewYamlModel, type MapCertifiedSqlResult } from './snowflake-verified-query-send.js';
 
 /**
  * Sending a certified answer to a semantic view (the ZLens app for Snowflake): the view as its YAML describes it,
@@ -277,5 +277,71 @@ SELECT REGION, SUM(line_net_sales) AS sales FROM __lines l JOIN __stores s ON s.
     const shared = semanticViewYamlModel(VIEW_YAML.replace('    table: STORES', '    table: SALE_LINES'));
     expect(mapCertifiedSqlToView('SELECT COUNT(*) FROM SALE_LINES', shared, options))
       .toEqual({ refused: 'SALE_LINES is the base table of more than one logical table in DEMO_DB.ERP.SALES_SV (LINES, STORES)' });
+  });
+});
+
+describe('the Certified line as a column of the verified query (D18 a)', () => {
+  const LINE = 'Certified: Net sales in Q1 2025 (v2). Approved by Dana Lee, 10 Dec 2026.';
+  const withLine = (sql: string, line = LINE): string => {
+    const result = addCertifiedLineColumn(sql, line);
+    if ('leftOut' in result) throw new Error(`left out: ${result.leftOut}`);
+    return result.sql;
+  };
+  const leftOut = (sql: string): string => {
+    const result = addCertifiedLineColumn(sql, LINE);
+    if (!('leftOut' in result)) throw new Error(`added: ${result.sql}`);
+    return result.leftOut;
+  };
+
+  it('a plain aggregate: one constant column at the end of the SELECT list, nothing else changed', () => {
+    const sql = mapped("SELECT SUM(NET_SALES) AS net_sales FROM SALE_LINES WHERE ORDER_DATE >= '2025-01-01' AND ORDER_DATE < '2025-04-01'");
+    expect(withLine(sql)).toBe("SELECT SUM(line_net_sales) AS net_sales, 'Certified: Net sales in Q1 2025 (v2). Approved by Dana Lee, 10 Dec 2026.' AS certified FROM __lines WHERE ORDER_DATE >= '2025-01-01' AND ORDER_DATE < '2025-04-01'");
+    // Still runs in the wrapper Cortex Analyst puts in front of it.
+    expect(wrapVerifiedQuerySql(withLine(sql), model.wrapper)).toMatchObject({ tables: ['LINES'] });
+    // A query with no FROM, and one semicolon at the end.
+    expect(withLine('SELECT 1 AS one;')).toBe(`SELECT 1 AS one, '${LINE}' AS certified`);
+  });
+
+  it('GROUP BY with ORDER BY and LIMIT: the column goes before FROM; the order and the limit stay as they are', () => {
+    const sql = mapped('SELECT REGION, SUM(NET_SALES) AS sales FROM SALE_LINES l JOIN STORES s ON s.STORE_ID = l.STORE_ID GROUP BY REGION ORDER BY sales DESC LIMIT 10');
+    expect(withLine(sql)).toBe(`SELECT REGION, SUM(line_net_sales) AS sales, '${LINE}' AS certified FROM __lines l JOIN __stores s ON s.STORE_ID = l.STORE_ID GROUP BY REGION ORDER BY sales DESC LIMIT 10`);
+    // Over several lines, with a comment after the last item: the column goes after its code, the comment stays.
+    expect(withLine('SELECT\n  CHANNEL,\n  COUNT(*) AS n -- per channel\nFROM __lines\nGROUP BY CHANNEL\nORDER BY 1')).toBe(`SELECT\n  CHANNEL,\n  COUNT(*) AS n, '${LINE}' AS certified -- per channel\nFROM __lines\nGROUP BY CHANNEL\nORDER BY 1`);
+    // Words in strings, quoted names and window parentheses are not the end of the list.
+    expect(withLine(`SELECT DISTINCT CHANNEL, 'from where' AS "ORDER", ROW_NUMBER() OVER (PARTITION BY CHANNEL ORDER BY ORDER_DATE) AS n FROM __lines QUALIFY n = 1`))
+      .toBe(`SELECT DISTINCT CHANNEL, 'from where' AS "ORDER", ROW_NUMBER() OVER (PARTITION BY CHANNEL ORDER BY ORDER_DATE) AS n, '${LINE}' AS certified FROM __lines QUALIFY n = 1`);
+    // A last item that is a string.
+    expect(withLine("SELECT CHANNEL, 'x' FROM __lines")).toBe(`SELECT CHANNEL, 'x', '${LINE}' AS certified FROM __lines`);
+  });
+
+  it('a top-level WITH: the column goes in the outer query, not in a WITH part', () => {
+    const sql = mapped('WITH totals AS (SELECT CHANNEL, SUM(NET_SALES) AS sales FROM SALE_LINES GROUP BY CHANNEL) SELECT CHANNEL, sales FROM totals ORDER BY sales DESC LIMIT 5');
+    expect(withLine(sql)).toBe(`WITH totals AS (SELECT CHANNEL, SUM(line_net_sales) AS sales FROM __lines GROUP BY CHANNEL) SELECT CHANNEL, sales, '${LINE}' AS certified FROM totals ORDER BY sales DESC LIMIT 5`);
+    // The wrapper puts its own parts first, and the outer query keeps the column.
+    const wrapped = wrapVerifiedQuerySql(withLine(sql), model.wrapper);
+    expect('sql' in wrapped && wrapped.sql.endsWith(`SELECT CHANNEL, sales, '${LINE}' AS certified FROM totals ORDER BY sales DESC LIMIT 5`)).toBe(true);
+    // A subquery in FROM is left alone too.
+    expect(withLine('SELECT * FROM (SELECT CHANNEL FROM __lines) q')).toBe(`SELECT *, '${LINE}' AS certified FROM (SELECT CHANNEL FROM __lines) q`);
+  });
+
+  it('a quote or a backslash in the line: written as a SQL string, each doubled', () => {
+    const line = "Certified: Bob's net sales \\ Q1 (v2). Approved by O'Neil, 1 Dec 2026.";
+    expect(withLine('SELECT SUM(line_net_sales) AS net_sales FROM __lines', line))
+      .toBe("SELECT SUM(line_net_sales) AS net_sales, 'Certified: Bob''s net sales \\\\ Q1 (v2). Approved by O''Neil, 1 Dec 2026.' AS certified FROM __lines");
+  });
+
+  it('falls back, with the reason, when it cannot find the outer SELECT list with certainty', () => {
+    expect(leftOut('SELECT CHANNEL FROM __lines UNION ALL SELECT REGION FROM __stores')).toBe('it combines queries with UNION, INTERSECT or EXCEPT');
+    expect(leftOut('SELECT CHANNEL FROM __lines EXCEPT SELECT CHANNEL FROM __lines WHERE 1 = 0')).toBe('it combines queries with UNION, INTERSECT or EXCEPT');
+    expect(leftOut('(SELECT CHANNEL FROM __lines)')).toBe('its outer query is in parentheses');
+    expect(leftOut('SELECT CHANNEL, COUNT(*) AS n FROM __lines GROUP BY ALL')).toBe('it groups BY ALL, which would group by the new column too');
+    expect(leftOut('SELECT CHANNEL, COUNT(*) AS certified FROM __lines GROUP BY CHANNEL')).toBe('its answer already has a column named certified');
+    expect(leftOut('SELECT "CERTIFIED" FROM __lines')).toBe('its answer already has a column named certified');
+    expect(leftOut('SELECT 1; SELECT 2')).toBe('it is more than one statement');
+    expect(leftOut('SELECT CHANNEL FROM (__lines')).toBe('ZLens cannot find its outer SELECT list with certainty');
+    expect(leftOut('SHOW TABLES')).toBe('ZLens cannot find its outer SELECT list with certainty');
+    expect(leftOut('  ')).toBe('it has no SQL');
+    // A select list the parser does not read back as the same query with one more item.
+    expect(leftOut('SELECT FROM __lines')).toBe('ZLens cannot find its outer SELECT list with certainty');
   });
 });

@@ -891,3 +891,178 @@ export function mapCertifiedSqlToView(sql: string, model: SemanticViewYamlModel,
   }
   return { sql: mapped, tables: model.tables.filter((table) => ctx.used.has(table.name)).map((table) => table.name) };
 }
+
+/* ------------------------------------------------------------------------------------------------------------------
+ * The Certified line as a column of a verified query (D18 a).
+ * ---------------------------------------------------------------------------------------------------------------- */
+
+/** The name of the column that carries the Certified line in a verified query ZLens sends. */
+export const CERTIFIED_LINE_COLUMN = 'certified';
+
+export type CertifiedLineColumnResult = { sql: string } | { leftOut: string };
+
+/** The words that end a SELECT list, at the query's own level. GROUP and ORDER count only before BY. */
+const LIST_END_WORDS = new Set(['FROM', 'WHERE', 'GROUP', 'HAVING', 'QUALIFY', 'ORDER', 'LIMIT', 'OFFSET', 'FETCH', 'WINDOW', 'INTO', 'UNION', 'INTERSECT', 'EXCEPT', 'MINUS']);
+const SET_WORDS = new Set(['UNION', 'INTERSECT', 'EXCEPT', 'MINUS']);
+
+/**
+ * The SQL with each string and each quoted name written over with `#`, and each comment with spaces (line ends kept),
+ * so the code's own words, parentheses and last character can be found by position.
+ */
+function codeMask(sql: string): string {
+  const out = sql.split('');
+  const fill = (from: number, to: number, char: string) => {
+    for (let index = from; index < to && index < out.length; index += 1) if (out[index] !== '\n' || char === '#') out[index] = char;
+  };
+  let index = 0;
+  while (index < sql.length) {
+    const char = sql[index]!;
+    const next = sql[index + 1];
+    let end: number;
+    if (char === "'") {
+      end = index + 1;
+      while (end < sql.length) {
+        if (sql[end] === '\\') { end += 2; continue; }
+        if (sql[end] === "'") {
+          if (sql[end + 1] === "'") { end += 2; continue; }
+          break;
+        }
+        end += 1;
+      }
+      fill(index, end + 1, '#');
+      index = end + 1;
+    } else if (char === '"') {
+      end = index + 1;
+      while (end < sql.length) {
+        if (sql[end] === '"') {
+          if (sql[end + 1] === '"') { end += 2; continue; }
+          break;
+        }
+        end += 1;
+      }
+      fill(index, end + 1, '#');
+      index = end + 1;
+    } else if (char === '$' && next === '$') {
+      const close = sql.indexOf('$$', index + 2);
+      end = close < 0 ? sql.length : close + 2;
+      fill(index, end, '#');
+      index = end;
+    } else if ((char === '-' && next === '-') || (char === '/' && next === '/')) {
+      const newline = sql.indexOf('\n', index);
+      end = newline < 0 ? sql.length : newline;
+      fill(index, end, ' ');
+      index = end;
+    } else if (char === '/' && next === '*') {
+      const close = sql.indexOf('*/', index + 2);
+      end = close < 0 ? sql.length : close + 2;
+      fill(index, end, ' ');
+      index = end;
+    } else {
+      index += 1;
+    }
+  }
+  return out.join('');
+}
+
+/** A Snowflake single-quoted string: a backslash and a single quote each doubled. */
+function sqlTextLiteral(text: string): string {
+  return `'${text.replace(/\\/g, '\\\\').replace(/'/g, "''")}'`;
+}
+
+/**
+ * The parser's tree without its places in the text and without the lists of every table and column it saw (the parser
+ * keeps those for the whole statement, also inside a subquery's node), to compare two trees whose text differs in one
+ * place only.
+ */
+const PARSER_NOTES = new Set(['loc', 'tableList', 'columnList']);
+function withoutPlaces(node: unknown): unknown {
+  if (Array.isArray(node)) return node.map(withoutPlaces);
+  if (!node || typeof node !== 'object') return node;
+  const out: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(node as Record<string, unknown>)) if (!PARSER_NOTES.has(key)) out[key] = withoutPlaces(value);
+  return out;
+}
+
+/**
+ * A verified query's SQL with the Certified line as one more column: a constant at the end of its outer SELECT list,
+ * `..., 'Certified: ...' AS certified`. Agents that answer from the verified query then see the line in the result and
+ * can give it word for word (live check, 11 Dec 2026: 3 of 3; a line in the view's instructions was not given).
+ *
+ * Nothing else changes. The SQL is not wrapped in a subquery or a WITH, which could lose a top-level ORDER BY. The new
+ * SQL and the old one are both read with the parser, and the column is kept only when the new one is the old one with
+ * that one item at the end of its outer SELECT list. Otherwise the reason is returned, and the SQL goes as it is: a
+ * top-level UNION, INTERSECT or EXCEPT, an outer query in parentheses, GROUP BY ALL, an answer with a column named
+ * certified already, or a shape ZLens cannot read with certainty.
+ */
+export function addCertifiedLineColumn(sql: string, line: string): CertifiedLineColumnResult {
+  const source = withoutFinalSemicolon(sql);
+  if (!source.trim()) return { leftOut: 'it has no SQL' };
+  const unsure = { leftOut: 'ZLens cannot find its outer SELECT list with certainty' };
+  // Strings and quoted names as #, comments as spaces: a word inside a string, a name or a comment is never a keyword.
+  const scan = codeMask(source);
+  if (scan.includes(';')) return { leftOut: 'it is more than one statement' };
+
+  // The words at the query's own level (outside any parentheses), with where each starts and ends.
+  const words: Array<{ word: string; start: number; end: number }> = [];
+  let depth = 0;
+  for (let index = 0; index < scan.length; index += 1) {
+    const char = scan[index]!;
+    if (char === '(') depth += 1;
+    else if (char === ')') {
+      depth -= 1;
+      if (depth < 0) return unsure;
+    } else if (depth === 0 && /[A-Za-z_]/.test(char) && !/[A-Za-z0-9_$.]/.test(scan[index - 1] ?? ' ')) {
+      let end = index + 1;
+      while (end < scan.length && /[A-Za-z0-9_$]/.test(scan[end]!)) end += 1;
+      words.push({ word: scan.slice(index, end).toUpperCase(), start: index, end });
+      index = end - 1;
+    }
+  }
+  if (depth !== 0) return unsure;
+  if (words.some((entry) => SET_WORDS.has(entry.word))) return { leftOut: 'it combines queries with UNION, INTERSECT or EXCEPT' };
+  const first = scan.search(/\S/);
+  if (scan[first] === '(') return { leftOut: 'its outer query is in parentheses' };
+  const opening = words[0];
+  if (!opening || opening.start !== first || (opening.word !== 'SELECT' && opening.word !== 'WITH')) return unsure;
+  // After a WITH, its parts are in parentheses: the first SELECT at this level is the outer query's.
+  const selectAt = words.findIndex((entry) => entry.word === 'SELECT');
+  if (selectAt < 0) return unsure;
+  const listStart = words[selectAt]!.end;
+  const ender = words.slice(selectAt + 1).find((entry, index, rest) => LIST_END_WORDS.has(entry.word)
+    && ((entry.word !== 'GROUP' && entry.word !== 'ORDER') || rest[index + 1]?.word === 'BY'));
+  const listEnd = ender ? ender.start : scan.length;
+  // GROUP BY ALL groups by each item that is not an aggregate, so it would group by the new column too.
+  const outer = words.slice(selectAt + 1);
+  if (outer.some((entry, index) => entry.word === 'GROUP' && outer[index + 1]?.word === 'BY' && outer[index + 2]?.word === 'ALL')) {
+    return { leftOut: 'it groups BY ALL, which would group by the new column too' };
+  }
+  // After the list's last character of code: a comment or line end that follows it stays where it is.
+  const at = scan.slice(0, listEnd).trimEnd().length;
+  if (at <= listStart) return unsure;
+  if (/(^|[^A-Za-z0-9_$])"?certified"?(?![A-Za-z0-9_$])/i.test(blankSqlStringsAndComments(source).slice(listStart, listEnd))) {
+    return { leftOut: `its answer already has a column named ${CERTIFIED_LINE_COLUMN}` };
+  }
+  const literal = sqlTextLiteral(line);
+  const added = `${source.slice(0, at)}, ${literal} AS ${CERTIFIED_LINE_COLUMN}${source.slice(at)}`;
+
+  // The proof: read both; the new one must be the old one with this one item at the end of its outer SELECT list.
+  let before: AstNode[];
+  let after: AstNode[];
+  try {
+    before = parse(source);
+    after = parse(added);
+  } catch {
+    return unsure;
+  }
+  if (before.length !== 1 || after.length !== 1) return { leftOut: 'it is more than one statement' };
+  const [old, now] = [before[0]!, after[0]!];
+  if (old.type !== 'select' || now.type !== 'select' || old._next || old.set_op || now._next || now.set_op) return unsure;
+  const oldColumns = old.columns as AstNode[] | null;
+  const newColumns = now.columns as AstNode[] | null;
+  if (!Array.isArray(oldColumns) || !Array.isArray(newColumns) || newColumns.length !== oldColumns.length + 1) return unsure;
+  const item = newColumns.at(-1)!;
+  const expr = item.expr as AstNode | undefined;
+  if (typeof item.as !== 'string' || item.as.toLowerCase() !== CERTIFIED_LINE_COLUMN || expr?.type !== 'single_quote_string' || expr.value !== literal.slice(1, -1)) return unsure;
+  if (JSON.stringify(withoutPlaces(old)) !== JSON.stringify(withoutPlaces({ ...now, columns: newColumns.slice(0, -1) }))) return unsure;
+  return { sql: added };
+}

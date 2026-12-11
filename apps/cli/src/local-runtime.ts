@@ -97,7 +97,7 @@ import { LONG_REQUEST_PATH, answerLongRequest, handleLongRequestPoll, longReques
 import { ANALYSIS_CELL_FIELDS_PATH, ANALYSIS_CELL_RUN_PATH, describeAnalysisSource, runAnalysisCell, type AnalysisCellDeps } from './notebook-analysis-cells.js';
 import { chosenViews as chosenSemanticViews, importSemanticViews as importSnowflakeSemanticViews, listSemanticViews as listSnowflakeSemanticViews } from './snowflake-semantic-views.js';
 import { readVerifiedQueriesRecord, summarizeVerifiedQueries, VERIFIED_QUERY_LIMITS, verifiedQueryForBlock, type DraftVerifiedQueriesInput } from './snowflake-verified-queries.js';
-import { certifiedAnswerToSend, certifiedQuestionOf, parseSendBackViewKey, prepareSendBack, readAnswerFiles, readSemanticViewYamlSql, readSendBackRecord, rememberDeployment, sendBackBlockPath, sendBackOverview, sendBackViewKey, type SendBackDeployment } from './snowflake-verified-query-send.js';
+import { certifiedAnswerToSend, certifiedQuestionOf, parseSendBackViewKey, prepareSendBack, readAnswerFiles, readSemanticViewYamlSql, readSendBackRecord, rememberDeployment, sendBackBlockPath, sendBackOverview, sendBackViewKey, verifiedQueryCertifiedLine, type SendBackDeployment } from './snowflake-verified-query-send.js';
 import { readZlensEntriesRecord, summarizeSync, syncForAnswer, verifiedQuerySync, type SyncAnswerState } from './snowflake-verified-query-sync.js';
 import { IdleSuspender, SnowflakeAppSettings, chooseDatabase, countsAsUse, idleSuspendFromEnv, snowflakeAppSettingsFromEnv, snowflakeAppSetupPage, stoppingEventFrame, tellPagesOnStopSignal, type SnowflakeAppQuery, type SnowflakeAppSettingsOptions, type ZLensStoppingNotice } from './snowflake-app-settings.js';
 import { SnowflakeAppBackups } from './snowflake-app-backups.js';
@@ -17144,8 +17144,9 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
 
     /**
      * The certified answers ZLens sent to semantic views, as they stand now (the app for Snowflake only): still in the
-     * project or not, certified or not, and their certified version in History. Read from the project and History;
-     * nothing is asked of the warehouse.
+     * project or not, certified or not, their certified version in History, and the Certified line a send carries now
+     * (D18 a: its name, that version, and who certified it when, from its certification record). Read from the project
+     * and History; nothing is asked of the warehouse.
      */
     const snowflakeSentAnswers = async (): Promise<(blockPath: string) => SyncAnswerState> => {
       const blocks = new Map(Object.values(safeBuildProjectManifest(projectRoot).blocks ?? {}).map((block) => [block.filePath, block]));
@@ -17159,7 +17160,14 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
         } catch {
           version = undefined;
         }
-        return { exists: true, certified: block.status === 'certified', name: block.name, ...(version ? { version } : {}) };
+        const certified = block.status === 'certified';
+        let certifiedLine: string | undefined;
+        if (certified && version) {
+          const receipt = readCompanionCertification(readAnswerFiles(projectRoot, blockPath)?.companion);
+          const approver = receipt ? receipt.certifiedByName ?? receipt.certifiedBy : undefined;
+          if (receipt && approver) certifiedLine = verifiedQueryCertifiedLine({ name: block.name, version, approver, certifiedAt: receipt.certifiedAt });
+        }
+        return { exists: true, certified, name: block.name, ...(version ? { version } : {}), ...(certifiedLine ? { certifiedLine } : {}) };
       };
     };
     /** Whether each sent answer is in the views the app imports now, as the imports last read them. */

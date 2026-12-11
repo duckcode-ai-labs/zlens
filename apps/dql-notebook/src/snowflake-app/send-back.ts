@@ -69,6 +69,8 @@ export type SendBackPrepared =
     git?: { entryYaml: string; ddl: string; ddlNote: string; fileName: string };
     removeNote?: string;
     preparedAt: string;
+    /** One sentence when the entry goes without the Certified line as a column. */
+    lineNote?: string;
   };
 
 /** The two ways a view is kept: asked once per view, then remembered. */
@@ -83,7 +85,7 @@ export const SEND_BACK_DEPLOYMENT_WORDS: Record<SendBackDeployment, { label: str
   },
 };
 
-export const SEND_BACK_INTRO = 'Make this certified answer a verified query of a semantic view this app imported, so Cortex Analyst reuses it. ZLens never changes the view: it tests the answer in the view\'s names, then prepares what the view\'s owner runs or commits.';
+export const SEND_BACK_INTRO = 'Make this certified answer a verified query of a semantic view this app imported, so Cortex Analyst reuses it. Its SQL carries the Certified line as a column named certified, so agents can give the line with the number. ZLens never changes the view: it tests the answer in the view\'s names, then prepares what the view\'s owner runs or commits.';
 
 export const SEND_BACK_REMOVE_INTRO = 'This answer is no longer certified. Its verified query in these views can be removed.';
 

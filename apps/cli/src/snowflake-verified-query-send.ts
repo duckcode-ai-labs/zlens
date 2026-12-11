@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, isAbsolute, join, normalize } from 'node:path';
-import { blockCompanionRelativePath, certifiedSourceState, mapCertifiedSqlToView, semanticViewYamlModel, wrapVerifiedQuerySql, type SemanticViewYamlModel } from '@zlens/core';
+import { addCertifiedLineColumn, blockCompanionRelativePath, certifiedSourceState, mapCertifiedSqlToView, semanticViewYamlModel, wrapVerifiedQuerySql, type SemanticViewYamlModel } from '@zlens/core';
 import { readCompanionCertification } from './certification-receipt.js';
 import { dump as dumpYaml, load as loadYaml } from 'js-yaml';
 import { compareWithCertified, VERIFIED_QUERY_LIMITS, type VerifiedQueryResult } from './snowflake-verified-queries.js';
@@ -21,6 +21,12 @@ import { compareWithCertified, VERIFIED_QUERY_LIMITS, type VerifiedQueryResult }
  * Before anything is prepared, the answer is written in the view's own names (mapCertifiedSqlToView, which refuses
  * when it cannot be sure), and both that SQL, inside the wrapper Cortex Analyst runs it in, and the certified SQL are
  * run once, read-only and capped. It is prepared only when both return the same values.
+ *
+ * The entry's SQL then gets the Certified line as one more column, a constant at the end of its outer SELECT list
+ * (decision D18 a): `..., 'Certified: <name> (v<n>). Approved by <approver>, <D Mon YYYY>.' AS certified`, in the
+ * words of the app's run tool (D19). An agent that answers from the verified query sees the line and gives it word for
+ * word. Where ZLens cannot add it with certainty (addCertifiedLineColumn), the entry goes without it and the result
+ * says so in one sentence.
  *
  * Each view's way (Git or Snowflake) and each send are kept in `.dql/local/` (the app's own state, never in the
  * shared model files).
@@ -106,6 +112,8 @@ export type SendBackPrepared =
     removeNote?: string;
     yamlSha256: string;
     preparedAt: string;
+    /** One sentence when the entry goes without the Certified line as a column. */
+    lineNote?: string;
   };
 
 /** What the app keeps of each send: PR-free, in the app's own state. */
@@ -124,6 +132,13 @@ export interface SendBackRecordSend {
   sql?: string;
   verifiedBy?: string;
   verifiedAt?: number;
+  /**
+   * The Certified line this send was made for (D18 a). A send from before ZLens wrote the line has none, and its
+   * entry shows as "Certified line out of date" until it is sent again.
+   */
+  certifiedLine?: string;
+  /** Why the SQL does not carry that line as a column, when it does not. */
+  lineLeftOut?: string;
 }
 
 export interface SendBackRecord {
@@ -181,6 +196,41 @@ export function verifiedQueryEntryName(answerName: string): string {
 }
 
 const oneLine = (text: string) => text.replace(/\s*[\r\n]+\s*/g, ' ').trim();
+
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+/** "11 Dec 2026", in UTC, as the run tool writes the day (DAY, then TO_CHAR 'Mon YYYY'); undefined when it is not a time. */
+export function certifiedDay(iso: string): string | undefined {
+  const at = Date.parse(iso);
+  if (!Number.isFinite(at)) return undefined;
+  const day = new Date(at);
+  return `${day.getUTCDate()} ${MONTHS[day.getUTCMonth()]} ${day.getUTCFullYear()}`;
+}
+
+/**
+ * The Certified line of a sent answer (D18 a), in the run tool's words (D19): its name, its version, who approved it
+ * and the day. "Certified: Net sales in Q1 2025 (v3). Approved by Dana Lee, 10 Dec 2026." A sent answer takes no
+ * inputs (certifiedAnswerToSend refuses one that does), so there is no ", for <input> <value>" part.
+ */
+export function verifiedQueryCertifiedLine(answer: Pick<SendBackAnswer, 'name' | 'version' | 'approver' | 'certifiedAt'>): string {
+  const approver = answer.approver.replace(/\s+/g, ' ').trim();
+  return `Certified: ${answer.name.replace(/\s+/g, ' ').trim()} (v${answer.version}). Approved by ${approver || '?'}, ${certifiedDay(answer.certifiedAt) ?? '?'}.`;
+}
+
+/**
+ * The entry's SQL with its Certified line as a column (D18 a), when ZLens can add it with certainty and the wrapper
+ * Cortex Analyst runs it in still holds it; else the SQL as it is, and why.
+ */
+export function verifiedQuerySqlWithLine(answer: SendBackAnswer, sql: string, model?: SemanticViewYamlModel): { sql: string; line: string; leftOut?: string } {
+  const line = verifiedQueryCertifiedLine(answer);
+  const added = addCertifiedLineColumn(sql, line);
+  if ('leftOut' in added) return { sql, line, leftOut: added.leftOut };
+  if (model) {
+    const wrapped = wrapVerifiedQuerySql(added.sql, model.wrapper);
+    if ('leftOut' in wrapped) return { sql, line, leftOut: `the wrapper Cortex Analyst runs it in cannot hold it with the column (${wrapped.leftOut})` };
+  }
+  return { sql: added.sql, line };
+}
 
 /** The entry (decision D7): the certified question word for word, who approved it and when, in Unix seconds. */
 export function buildVerifiedQueryEntry(answer: SendBackAnswer, sql: string): SendBackEntry {
@@ -637,6 +687,7 @@ export async function prepareSendBack(input: PrepareSendBackInput): Promise<Send
   let change: SendBackChange;
   let entry: SendBackEntry | undefined;
   let test: SendBackTest | undefined;
+  let lined: ReturnType<typeof verifiedQuerySqlWithLine> | undefined;
   if (input.change.kind === 'send') {
     const answer = input.change.answer;
     const mapped = mapCertifiedSqlToView(answer.sql, model, { view: key, ...(input.defaults.database ? { defaultDatabase: input.defaults.database } : {}), ...(input.defaults.schema ? { defaultSchema: input.defaults.schema } : {}) });
@@ -645,7 +696,9 @@ export async function prepareSendBack(input: PrepareSendBackInput): Promise<Send
     if ('refused' in tested) return refused(`The test before sending did not pass: ${sentence(tested.refused)}`);
     test = tested.test;
     if (!test.same) return refused('The test before sending did not pass: in the view\'s names it does not return what the certified answer returns.', test);
-    entry = buildVerifiedQueryEntry(answer, mapped.sql);
+    // The test ran the answer as mapped; the entry also carries the Certified line, a constant column (D18 a).
+    lined = verifiedQuerySqlWithLine(answer, mapped.sql, model);
+    entry = buildVerifiedQueryEntry(answer, lined.sql);
     change = { kind: 'put', entry };
   } else {
     change = { kind: 'remove', name: entryName };
@@ -664,6 +717,7 @@ export async function prepareSendBack(input: PrepareSendBackInput): Promise<Send
     ...(test ? { test } : {}),
     yamlSha256,
     preparedAt,
+    ...(lined?.leftOut ? { lineNote: `ZLens sends it without the Certified line as a column, because ${sentence(lined.leftOut)}` } : {}),
   };
   const answerRecord = input.change.kind === 'send'
     ? { path: input.change.answer.path, name: input.change.answer.name, question: input.change.answer.question, version: input.change.answer.version, certifiedAt: input.change.answer.certifiedAt }
@@ -706,6 +760,7 @@ export async function prepareSendBack(input: PrepareSendBackInput): Promise<Send
     yamlSha256,
     ...(sentYamlSha256 ? { sentYamlSha256 } : {}),
     ...(entry ? { sql: entry.sql, verifiedBy: entry.verified_by, verifiedAt: entry.verified_at } : {}),
+    ...(lined ? { certifiedLine: lined.line, ...(lined.leftOut ? { lineLeftOut: lined.leftOut } : {}) } : {}),
   });
   return prepared;
 }

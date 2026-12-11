@@ -75,6 +75,16 @@ describe('the panel', () => {
     expect(shown).toContain('Test before sending: Both return the same value.');
     expect(shown).toContain('Script Copy Download');
     expect(html).toContain('EXECUTE IMMEDIATE $$');
+    expect(html).not.toContain('send-back-line-note');
+  });
+
+  it('says the SQL carries the Certified line, and in one sentence when this answer goes without it', () => {
+    expect(text(render(overview()))).toContain('Its SQL carries the Certified line as a column named certified, so agents can give the line with the number.');
+    const lineNote = 'ZLens sends it without the Certified line as a column, because it combines queries with UNION, INTERSECT or EXCEPT.';
+    const html = render(overview({ views: [{ view: 'DEMO_DB.ERP.SALES_SV', deployment: 'snowflake', last: null, canRemove: false }] }), { result: { ...READY, lineNote } });
+    expect(html).toContain('data-testid="send-back-line-note"');
+    expect(text(html)).toContain(`The first time a view is applied this way, Snowflake also adds a CA extension to it; that is expected. ${lineNote} Test before sending`);
+    expect(lineNote).not.toMatch(/[\u2014\u2013]/);
   });
 
   it('shows the Git entry, the DDL clause and why VERIFIED_BY is not in it', () => {

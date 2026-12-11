@@ -5,6 +5,7 @@ import { load as loadYaml } from 'js-yaml';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   buildVerifiedQueryEntry,
+  certifiedDay,
   checkSentYaml,
   editVerifiedQueriesYaml,
   prepareSendBack,
@@ -16,7 +17,9 @@ import {
   sendBackGitSnippet,
   sendBackScript,
   sha256Hex,
+  verifiedQueryCertifiedLine,
   verifiedQueryEntryName,
+  verifiedQuerySqlWithLine,
   type SendBackAnswer,
   type SendBackEntry,
 } from './snowflake-verified-query-send.js';
@@ -117,6 +120,50 @@ describe('the entry', () => {
     expect(buildVerifiedQueryEntry(answer, ENTRY.sql)).toEqual({ ...ENTRY, verified_at: 1796893452 });
     // Fields in the view's order, and never use_as_onboarding_question.
     expect(Object.keys(buildVerifiedQueryEntry(answer, 'SELECT 1'))).toEqual(['name', 'question', 'sql', 'verified_at', 'verified_by']);
+  });
+
+  it('carries the Certified line in the run tool\'s words: the answer\'s name, version, approver and day (UTC)', () => {
+    const answer: SendBackAnswer = { path: 'blocks/q.dql', name: 'Top customers by net sales', question: 'Who were the top 10 customers by net sales in 2024?', sql: 'SELECT 1', version: 2, certifiedAt: '2026-12-11T16:58:14.872Z', approver: 'DATA_LEAD' };
+    expect(verifiedQueryCertifiedLine(answer)).toBe('Certified: Top customers by net sales (v2). Approved by DATA_LEAD, 11 Dec 2026.');
+    // The day as Snowflake's DAY and TO_CHAR 'Mon YYYY' give it in UTC: no leading zero.
+    expect(certifiedDay('2026-12-01T23:59:59.000Z')).toBe('1 Dec 2026');
+    expect(certifiedDay('2027-01-01T00:30:00.000+02:00')).toBe('31 Dec 2026');
+    expect(certifiedDay('not a time')).toBeUndefined();
+    expect(verifiedQueryCertifiedLine({ ...answer, approver: '  Dana\n Lee ', certifiedAt: 'never' })).toBe('Certified: Top customers by net sales (v2). Approved by Dana Lee, ?.');
+  });
+
+  it('puts the line at the end of the outer SELECT list, or sends the SQL as it is and says why', () => {
+    const answer: SendBackAnswer = { path: 'blocks/q.dql', name: "Bob's net sales", question: 'What were Bob\'s net sales?', sql: 'SELECT 1', version: 3, certifiedAt: '2026-12-10T09:04:12.000Z', approver: "Dana O'Neil" };
+    const line = "Certified: Bob's net sales (v3). Approved by Dana O'Neil, 10 Dec 2026.";
+    // A quote in the name or the approver: doubled in the SQL string.
+    expect(verifiedQuerySqlWithLine(answer, 'SELECT SUM(line_net_sales) AS net_sales FROM __lines')).toEqual({
+      sql: "SELECT SUM(line_net_sales) AS net_sales, 'Certified: Bob''s net sales (v3). Approved by Dana O''Neil, 10 Dec 2026.' AS certified FROM __lines",
+      line,
+    });
+    // The fallback: the SQL as it is, with the line it would have carried and the reason.
+    expect(verifiedQuerySqlWithLine(answer, 'SELECT CHANNEL FROM __lines UNION ALL SELECT CHANNEL FROM __lines')).toEqual({
+      sql: 'SELECT CHANNEL FROM __lines UNION ALL SELECT CHANNEL FROM __lines',
+      line,
+      leftOut: 'it combines queries with UNION, INTERSECT or EXCEPT',
+    });
+  });
+
+  it('keeps a quote and a backslash in the line right through the YAML entry, the DDL clause and the script', () => {
+    const answer: SendBackAnswer = { path: 'blocks/q.dql', name: "Bob's \\ sales: #1", question: 'Q?', sql: 'SELECT 1', version: 1, certifiedAt: '2026-12-10T09:04:12.000Z', approver: 'Dana' };
+    const { sql } = verifiedQuerySqlWithLine(answer, 'SELECT SUM(line_net_sales) AS net_sales FROM __lines');
+    expect(sql).toBe("SELECT SUM(line_net_sales) AS net_sales, 'Certified: Bob''s \\\\ sales: #1 (v1). Approved by Dana, 10 Dec 2026.' AS certified FROM __lines");
+    const entry = buildVerifiedQueryEntry(answer, sql);
+    // The YAML entry reads back as the same SQL.
+    expect((loadYaml(sendBackGitSnippet(entry).entryYaml) as SendBackEntry[])[0]!.sql).toBe(sql);
+    // The DDL clause holds the SQL as a string: each quote and backslash doubled once more.
+    expect(sendBackGitSnippet(entry).ddl).toContain(`    SQL '${sql.replace(/\\/g, '\\\\').replace(/'/g, "''")}'`);
+    expect(decodeLiteral(sendBackGitSnippet(entry).ddl.split('\n').find((row) => row.startsWith('    SQL '))!.slice('    SQL '.length))).toBe(sql);
+    // The script's YAML literal reads back as YAML that holds the same SQL.
+    const edited = editVerifiedQueriesYaml(VIEW_YAML, { kind: 'put', entry });
+    const script = sendBackScript({ view: VIEW, readYamlSha256: 'a'.repeat(64), yaml: (edited as { yaml: string }).yaml, action: 'add', entryName: entry.name, answer: { name: answer.name, version: 1 }, preparedAt: '2026-12-10T10:00:00.000Z' });
+    const literal = /SYSTEM\$CREATE_SEMANTIC_VIEW_FROM_YAML\('[^']*', ('(?:[^']|'')*'), FALSE, TRUE\)/.exec(script)![1]!;
+    const sent = loadYaml(decodeLiteral(literal)) as { verified_queries: SendBackEntry[] };
+    expect(sent.verified_queries.find((item) => item.name === entry.name)!.sql).toBe(sql);
   });
 });
 
@@ -335,11 +382,15 @@ describe('prepareSendBack', () => {
     expect(prepared.status).toBe('ready');
     if (prepared.status !== 'ready') return;
     expect(prepared.action).toBe('add');
-    expect(prepared.entry).toEqual({ ...ENTRY, sql: "SELECT SUM(line_net_sales) AS net_sales FROM __lines WHERE ORDER_DATE >= '2025-01-01' AND ORDER_DATE < '2025-04-01'", verified_at: 1796893452 });
+    // The entry carries the Certified line as a constant column at the end of its SELECT list (D18 a).
+    expect(prepared.entry).toEqual({ ...ENTRY, sql: "SELECT SUM(line_net_sales) AS net_sales, 'Certified: net_sales_q1 (v3). Approved by Dana Lee, 10 Dec 2026.' AS certified FROM __lines WHERE ORDER_DATE >= '2025-01-01' AND ORDER_DATE < '2025-04-01'", verified_at: 1796893452 });
+    expect(prepared.lineNote).toBeUndefined();
+    // The test ran the answer as mapped, without the line: the values are what is compared.
     expect(ran).toEqual([
-      `WITH __lines AS (\n  SELECT\n    NET_SALES AS line_net_sales,\n    CHANNEL,\n    ORDER_DATE,\n    LINE_ID\n  FROM DEMO_DB.ERP.SALE_LINES\n)\n${prepared.entry!.sql}`,
+      "WITH __lines AS (\n  SELECT\n    NET_SALES AS line_net_sales,\n    CHANNEL,\n    ORDER_DATE,\n    LINE_ID\n  FROM DEMO_DB.ERP.SALE_LINES\n)\nSELECT SUM(line_net_sales) AS net_sales FROM __lines WHERE ORDER_DATE >= '2025-01-01' AND ORDER_DATE < '2025-04-01'",
       answer.sql,
     ]);
+    expect(prepared.script).toContain("AS certified FROM __lines");
     expect(prepared.test).toMatchObject({ same: true, detail: 'Both return the same value.' });
     expect(prepared.script).toContain(`read_hash <> '${sha256Hex(VIEW_YAML)}'`);
     expect(prepared.scriptFileName).toBe('zlens_add_zlens_net_sales_q1.sql');
@@ -357,6 +408,7 @@ describe('prepareSendBack', () => {
       sql: prepared.entry!.sql,
       verifiedBy: 'Dana Lee via ZLens, Certified v3',
       verifiedAt: 1796893452,
+      certifiedLine: 'Certified: net_sales_q1 (v3). Approved by Dana Lee, 10 Dec 2026.',
     }]);
     expect(readFileSync(join(root, SEND_BACK_RECORD_PATH), 'utf-8')).toContain('"version": 1');
 
@@ -408,8 +460,44 @@ describe('prepareSendBack', () => {
     expect(record.views).toEqual({ 'DEMO_DB.ERP.SALES_SV': { deployment: 'git', chosenBy: 'JSMITH', chosenAt: '2026-12-10T09:00:00.000Z' } });
     expect(record.sends).toMatchObject([{ mode: 'git', action: 'add', entry: 'ZLENS_NET_SALES_Q1' }]);
 
+    expect(prepared.git?.entryYaml).toContain("AS certified FROM __lines");
+    expect(prepared.git?.ddl).toContain("''Certified: net_sales_q1 (v3). Approved by Dana Lee, 10 Dec 2026.'' AS certified");
+
     // Another saved query whose name gives the same entry is refused for that view.
     const clash = await prepareSendBack({ projectRoot: root, view: VIEW, deployment: 'git', change: { kind: 'send', answer: { ...answer, path: 'blocks/other.dql', name: 'Net Sales Q1' } }, defaults: {}, readYaml: async () => VIEW_YAML, run });
     expect(clash).toMatchObject({ status: 'refused', reason: 'ZLENS_NET_SALES_Q1 in DEMO_DB.ERP.SALES_SV already holds another certified answer (blocks/net_sales_q1.dql). Rename one of the two saved queries.' });
+  });
+});
+
+describe('prepareSendBack, when the line cannot be added as a column', () => {
+  let root: string | undefined;
+  afterEach(() => {
+    if (root) rmSync(root, { recursive: true, force: true });
+    root = undefined;
+  });
+
+  it('sends the entry without it, says so in one sentence, and records why', async () => {
+    root = mkdtempSync(join(tmpdir(), 'zlens-send-back-'));
+    const answer: SendBackAnswer = {
+      path: 'blocks/certified_sales.dql',
+      name: 'certified_sales',
+      question: 'What were certified sales?',
+      sql: 'SELECT SUM(NET_SALES) AS certified FROM DEMO_DB.ERP.SALE_LINES',
+      version: 2,
+      certifiedAt: '2026-12-10T09:04:12.000Z',
+      approver: 'Dana Lee',
+    };
+    const run = async () => ({ columns: ['CERTIFIED'], rows: [{ CERTIFIED: 5 }] });
+    const prepared = await prepareSendBack({ projectRoot: root, view: VIEW, deployment: 'git', change: { kind: 'send', answer }, defaults: {}, readYaml: async () => VIEW_YAML, run });
+    expect(prepared).toMatchObject({
+      status: 'ready',
+      entry: { sql: 'SELECT SUM(line_net_sales) AS certified FROM __lines' },
+      lineNote: 'ZLens sends it without the Certified line as a column, because its answer already has a column named certified.',
+    });
+    expect(readSendBackRecord(root).sends).toMatchObject([{
+      sql: 'SELECT SUM(line_net_sales) AS certified FROM __lines',
+      certifiedLine: 'Certified: certified_sales (v2). Approved by Dana Lee, 10 Dec 2026.',
+      lineLeftOut: 'its answer already has a column named certified',
+    }]);
   });
 });

@@ -103,6 +103,7 @@ function PreparedResult({ result, t }: { result: SendBackPrepared; t: Theme }) {
   return (
     <div data-testid="send-back-ready" style={{ marginTop: 8 }}>
       <div style={{ fontSize: 12, color: t.textSecondary }}>{preparedLine(result)}</div>
+      {result.lineNote ? <div data-testid="send-back-line-note" style={{ fontSize: 12, color: t.warning, marginTop: 4 }}>{result.lineNote}</div> : null}
       {testLine}
       {result.script ? <CodeBox label="Script" text={result.script} {...(result.scriptFileName ? { fileName: result.scriptFileName } : {})} type="application/sql" t={t} /> : null}
       {result.git ? (
