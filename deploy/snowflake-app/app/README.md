@@ -347,6 +347,30 @@ ORDER BY changed_at DESC;
 
 If ZLens cannot write this log, History itself keeps working and ZLens logs one warning.
 
+### Certified answers in Snowflake
+
+ZLens also keeps the list of its certified answers inside the app, so they can be found and read in
+Snowflake without opening ZLens. There is one row per certified saved query, for its current certified
+version only: its name, the question it answers, a short description, its certified SQL, its inputs, the
+version, who certified it and when, and the tables it reads. A row is added when a saved query is
+certified or gets a new certified version. It is removed when the saved query is withdrawn, or changed
+after it was certified (until it is certified again). Each time ZLens starts it brings the whole list up
+to date. Drafts and saved queries waiting for review are never listed.
+
+The list holds definitions, never data values. Anyone with the `app_user` application role can read it,
+certified SQL and questions included, as they can on ZLens's Saved queries page:
+
+```sql
+SELECT name, question, version, approver, certified_at, offered, not_offered_reason
+FROM ZLENS_APP.app_public.certified_answers
+ORDER BY name;
+```
+
+In the certified SQL, each input is a `?` marker, and `binds` names the input for each marker, so a value
+is always passed separately and never written into the SQL. A certified answer whose inputs cannot be
+passed that way, or that has no question, is listed with `offered` false and the reason. If ZLens cannot
+write the list, certifying and withdrawing keep working and ZLens logs one warning.
+
 ### What it costs to run
 
 The app is free. Snowflake bills your account for what it uses:
@@ -358,6 +382,8 @@ The app is free. Snowflake bills your account for what it uses:
   once ZLens is ready) and for about 15 minutes after that. Snowsight's own calls for the open page
   run on the warehouse shown at the top of the page, usually your own, for as long, so close the
   launcher tab once ZLens is open;
+- the list of certified answers above: a short write on that warehouse when ZLens starts (none while
+  there is no certified answer), and when a saved query is certified or withdrawn;
 - Cortex: the questions asked, and search by meaning;
 - storage: the app's 10Gi block volume, the daily snapshots ZLens keeps of it (the newest 7), and
   any backups you copy to your own stage, all billed as Snowflake storage.
@@ -418,8 +444,9 @@ on and the names of the databases granted to the app; it reads none of your data
 - **Stored.** On the app's 10Gi block volume in your account: ZLens's project (connection settings,
   metrics, notebooks, Apps), every saved version of its saved queries, Apps and notebooks (History), the
   questions asked with their answers and SQL, run history, cached descriptions of your tables, and backups
-  of the project from before each upgrade. In the app's own `core.history_log` table: the change log above. It stays until the app is
-  uninstalled; uninstalling deletes it.
+  of the project from before each upgrade. In the app's own `core.history_log` table: the change log above.
+  In its `core.certified_answers` table: the list of certified answers above, with their questions and
+  certified SQL, and no data values. All of it stays until the app is uninstalled; uninstalling deletes it.
 - **Logged.** Start-up messages, warnings and errors, to your account's event table if you have one.
   Questions, SQL and query results are not logged.
 

@@ -310,6 +310,44 @@ CREATE TABLE IF NOT EXISTS core.setup_status (
 -- never SQL, questions, rows or the customer's data. Added to an existing table on upgrade.
 ALTER TABLE core.setup_status ADD COLUMN IF NOT EXISTS ask_readiness VARIANT;
 
+-- Certified answers for agents: the ZLens container keeps one row here per certified saved query, so the app's
+-- agent tools can find a certified answer and run it inside Snowflake, also while ZLens is stopped. Only the current
+-- certified version is listed: a row is written when an answer is certified or gets a new certified version, removed
+-- when it is withdrawn or changed after certification, and the whole table is brought up to date each time ZLens
+-- starts. Drafts never come here.
+-- It holds definitions, never data values: the name, the certified question, a short description, the certified
+-- SQL, its inputs, the version, who approved it and when, and the tables it reads. This is the one table of the app
+-- that holds SQL text. Kept through upgrades; a later column is added with ADD COLUMN IF NOT EXISTS. There is no
+-- grant on the table itself: it is read through app_public.certified_answers below.
+CREATE TABLE IF NOT EXISTS core.certified_answers (
+  name VARCHAR,
+  question VARCHAR,
+  description VARCHAR,
+  sql_text VARCHAR,
+  binds VARIANT,
+  inputs VARIANT,
+  version NUMBER,
+  approver VARCHAR,
+  certified_at TIMESTAMP_TZ,
+  tables_read VARIANT,
+  offered BOOLEAN,
+  not_offered_reason VARCHAR,
+  written_at TIMESTAMP_TZ
+);
+-- The stored form, for the tools that bind inputs (set on every install and upgrade, so it always matches this
+-- version). The certified SQL keeps every character as certified except each input place, which is a ? bind marker.
+ALTER TABLE core.certified_answers SET COMMENT = 'Certified answers for agents, one row per certified saved query, written by the ZLens container. Definitions only, never data values. sql_text: the certified SQL with each input place as a ? bind marker: TO_NUMBER(?) for a year, TO_DATE(?, ''YYYY-MM-DD'') for a date, and a bare ? after LIMIT for a row count. binds: the input name for each ?, in order (an input used twice is named twice; at most 8). Bind every value as text (VARCHAR): whole numbers as digits, dates as YYYY-MM-DD. Values are never written into sql_text. inputs: each input in declared order, with name, kind (year, date or row_count), type, min, max, required, default and description. offered FALSE: a certified answer the tools must not run, with not_offered_reason and no sql_text.';
+
+-- What the agent tools read. The run tool runs with the asker's own rights (restricted caller's rights), and such code
+-- cannot read the app's core schema, so it reads this view, granted to app_user. Everyone with the app role can
+-- therefore see the list of certified answers, their questions and their certified SQL, as ZLens's Saved queries page
+-- shows them; never their data.
+CREATE OR REPLACE VIEW app_public.certified_answers AS
+  SELECT name, question, description, sql_text, binds, inputs, version, approver, certified_at, tables_read, offered,
+    not_offered_reason, written_at
+  FROM core.certified_answers;
+GRANT SELECT ON VIEW app_public.certified_answers TO APPLICATION ROLE app_user;
+
 -- Launch app (V2): Snowsight's Launch app button opens this page (manifest default_streamlit). It
 -- starts ZLens when it has stopped, waits until Snowflake reports it READY, and only then offers
 -- Open ZLens and its address, so no one lands on Snowflake's "service is not yet running" page. It
