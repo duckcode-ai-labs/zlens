@@ -1080,7 +1080,7 @@ if (parsed && Array.isArray(base.join_keys) && Array.isArray(now.join_keys)) {
 }
 
 // Not run this time (a time-out, the warehouse, an error it cannot place): nothing more to judge.
-if (run.state === 'timeout') return { outcome: 'not_checked', detail: 'Not checked this time: it took longer than 60 seconds.' };
+if (run.state === 'timeout') return { outcome: 'not_checked', detail: 'Not checked this time: it did not finish.' };
 if (run.state === 'error') {
   return { outcome: 'not_checked', detail: 'Not checked this time: Snowflake could not run it (error ' + (run.code || sqlstate || '?') + ').' };
 }
@@ -1118,8 +1118,8 @@ return { outcome: 'ok' };
 $$;
 
 -- The check. For each certified answer offered to agents (or the one named), least recently checked first, at most
--- 100 per run, one run at a time, no new answer after 12 minutes and no new query after 14 (about a quarter credit
--- at most on an X-Small warehouse; the rest go first next time):
+-- 100 per run, one run at a time, no new answer after 12 minutes and no new query after 14, and a run stops after 15
+-- minutes (about a quarter credit at most on an X-Small warehouse; the rest go first next time):
 -- 1. No baseline for its current version: take it (a re-run with its certified inputs, its columns, its key counts,
 --    the change tokens, the totals when it is about a past period). first_check: never judged on a first check.
 -- 2. The change test: SYSTEM$LAST_CHANGE_COMMIT_TIME of each table it reads. None moved and its last full re-run is
@@ -1127,10 +1127,13 @@ $$;
 --    day, and the run records it.
 -- 3. The re-run: its certified SQL with its default inputs, bound as values the way run_certified_answer binds them,
 --    then the judge above.
--- The cap of 60 seconds per query: an owner's rights procedure cannot set STATEMENT_TIMEOUT_IN_SECONDS (it uses the
--- caller's), and the app's warehouse also runs ZLens and the agent tools, so each query runs as an asynchronous child
--- job (ASYNC), its status is read every second (SYSTEM$GET_RESULTSET_STATUS), and it is cancelled (CANCEL) at 60
--- seconds. A cancelled query is "not checked", never a hold.
+-- The 15 minutes: its caller bounds the run. ZLens calls it with a statement timeout of 900 seconds for that call
+-- only; the daily task the agents page offers sets USER_TASK_TIMEOUT_MS = 900000. Each query runs in turn, as a plain
+-- EXECUTE IMMEDIATE: an app's setup refuses to create a procedure that reads SYSTEM$GET_RESULTSET_STATUS, so a query
+-- cannot be watched and cancelled from here, and an owner's rights procedure cannot set STATEMENT_TIMEOUT_IN_SECONDS
+-- (it uses the caller's). Before an answer's queries run, it is recorded as not checked ("it did not finish"), each
+-- statement committing by itself (no transaction is opened here); its outcome then replaces that. So a run stopped
+-- mid-answer leaves that answer not checked that day, at the back of the queue, never held; a hold or a note stays.
 -- Run by ZLens when it starts (if the last run is over a day old), once a day while it runs, right after an answer is
 -- certified (certify: only answers with no baseline), from Check now on Saved queries, and by a daily task an admin
 -- may make in their own database (task). start and daily do nothing when a run ended in the last 23 hours. It runs on
@@ -1195,17 +1198,15 @@ DECLARE
   watched BOOLEAN;
   col_list VARCHAR;
   not_null VARCHAR;
-  -- Jobs: the re-run first (when it can run), then each key count; each capped at 60 seconds.
+  -- Jobs: the re-run first (when it can run), then each key count; each runs in turn.
   jobs ARRAY;
   results ARRAY;
   job VARIANT;
   q VARCHAR;
   job_binds INTEGER;
   res RESULTSET;
-  job_state VARCHAR;
   job_value VARIANT;
   job_start TIMESTAMP_TZ;
-  waited VARCHAR;
   job_out VARIANT;
   -- The certified inputs at their defaults, bound as run_certified_answer binds them.
   declared VARIANT;
@@ -1406,6 +1407,21 @@ BEGIN
         outcome := 'unchanged';
         did_rerun := FALSE;
       ELSE
+        -- Before its queries: not checked, "it did not finish", committed at once (no transaction is open). If the run
+        -- stops before this answer's outcome is written (its caller's 15 minutes), it stays so: not checked that day,
+        -- at the back of the queue, never held. A hold or a note stays as it is, as for any not checked.
+        IF (COALESCE(GET(prev, 'outcome')::VARCHAR, '') IN ('held', 'note')) THEN
+          UPDATE core.keep_right SET checked_at = CURRENT_TIMESTAMP(), run_id = :this_run WHERE name = :aname;
+        ELSE
+          MERGE INTO core.keep_right t
+            USING (SELECT :aname AS name) s ON t.name = s.name
+            WHEN MATCHED THEN UPDATE SET version = :aversion, checked_at = CURRENT_TIMESTAMP(), outcome = 'not_checked',
+              reason = NULL, detail = 'Not checked this time: it did not finish.', tables_changed = PARSE_JSON(:changed_txt),
+              old_totals = NULL, new_totals = NULL, found_at = NULL, run_id = :this_run
+            WHEN NOT MATCHED THEN INSERT (name, version, checked_at, outcome, detail, tables_changed, run_id)
+              VALUES (:aname, :aversion, CURRENT_TIMESTAMP(), 'not_checked', 'Not checked this time: it did not finish.',
+                PARSE_JSON(:changed_txt), :this_run);
+        END IF;
         -- 2. Its columns, as Snowflake lists them (SHOW COLUMNS needs no warehouse). Not listed: not judged.
         cur_cols := OBJECT_CONSTRUCT();
         IF (parsed AND GET(checks, 'tables') IS NOT NULL) THEN
@@ -1548,7 +1564,7 @@ BEGIN
           END IF;
         END IF;
 
-        -- Each job as an asynchronous child job, cancelled at 60 seconds.
+        -- Each job in turn. Its caller's timeout (15 minutes) is the only one: see the top of this procedure.
         results := ARRAY_CONSTRUCT();
         IF (ARRAY_SIZE(jobs) > 0) THEN
           FOR jb IN 0 TO ARRAY_SIZE(jobs) - 1 DO
@@ -1557,40 +1573,28 @@ BEGIN
             job_binds := GET(job, 'binds')::INTEGER;
             job_value := NULL;
             job_start := CURRENT_TIMESTAMP();
-            -- After 14 minutes no new query starts: not run, so not judged (with the 60 second cap, a run ends by 15).
+            -- After 14 minutes no new query starts: not run, so not judged (its caller stops the run at 15).
             IF (DATEDIFF('second', run_start, CURRENT_TIMESTAMP()) > 840) THEN
               stopped_early := TRUE;
               job_out := OBJECT_CONSTRUCT('state', 'timeout');
             ELSE
             BEGIN
               CASE (job_binds)
-                WHEN 0 THEN res := ASYNC (EXECUTE IMMEDIATE :q);
-                WHEN 1 THEN res := ASYNC (EXECUTE IMMEDIATE :q USING (s1));
-                WHEN 2 THEN res := ASYNC (EXECUTE IMMEDIATE :q USING (s1, s2));
-                WHEN 3 THEN res := ASYNC (EXECUTE IMMEDIATE :q USING (s1, s2, s3));
-                WHEN 4 THEN res := ASYNC (EXECUTE IMMEDIATE :q USING (s1, s2, s3, s4));
-                WHEN 5 THEN res := ASYNC (EXECUTE IMMEDIATE :q USING (s1, s2, s3, s4, s5));
-                WHEN 6 THEN res := ASYNC (EXECUTE IMMEDIATE :q USING (s1, s2, s3, s4, s5, s6));
-                WHEN 7 THEN res := ASYNC (EXECUTE IMMEDIATE :q USING (s1, s2, s3, s4, s5, s6, s7));
-                ELSE res := ASYNC (EXECUTE IMMEDIATE :q USING (s1, s2, s3, s4, s5, s6, s7, s8));
+                WHEN 0 THEN res := (EXECUTE IMMEDIATE :q);
+                WHEN 1 THEN res := (EXECUTE IMMEDIATE :q USING (s1));
+                WHEN 2 THEN res := (EXECUTE IMMEDIATE :q USING (s1, s2));
+                WHEN 3 THEN res := (EXECUTE IMMEDIATE :q USING (s1, s2, s3));
+                WHEN 4 THEN res := (EXECUTE IMMEDIATE :q USING (s1, s2, s3, s4));
+                WHEN 5 THEN res := (EXECUTE IMMEDIATE :q USING (s1, s2, s3, s4, s5));
+                WHEN 6 THEN res := (EXECUTE IMMEDIATE :q USING (s1, s2, s3, s4, s5, s6));
+                WHEN 7 THEN res := (EXECUTE IMMEDIATE :q USING (s1, s2, s3, s4, s5, s6, s7));
+                ELSE res := (EXECUTE IMMEDIATE :q USING (s1, s2, s3, s4, s5, s6, s7, s8));
               END CASE;
-              job_state := SYSTEM$GET_RESULTSET_STATUS(res);
-              WHILE (job_state NOT IN ('SUCCESS', 'FAILED_WITH_ERROR', 'FAILED_WITH_INCIDENT', 'ABORTED', 'DISCONNECTED')
-                  AND DATEDIFF('second', job_start, CURRENT_TIMESTAMP()) < 60) DO
-                SELECT SYSTEM$WAIT(1) INTO :waited;
-                job_state := SYSTEM$GET_RESULTSET_STATUS(res);
-              END WHILE;
-              IF (job_state NOT IN ('SUCCESS', 'FAILED_WITH_ERROR', 'FAILED_WITH_INCIDENT', 'ABORTED', 'DISCONNECTED')) THEN
-                CANCEL res;
-                job_out := OBJECT_CONSTRUCT('state', 'timeout');
-              ELSE
-                AWAIT res;
-                LET jc CURSOR FOR res;
-                FOR jr IN jc DO
-                  job_value := jr.v;
-                END FOR;
-                job_out := OBJECT_CONSTRUCT('state', 'ok', 'v', job_value);
-              END IF;
+              LET jc CURSOR FOR res;
+              FOR jr IN jc DO
+                job_value := jr.v;
+              END FOR;
+              job_out := OBJECT_CONSTRUCT('state', 'ok', 'v', job_value);
             EXCEPTION
               WHEN OTHER THEN
                 job_out := OBJECT_CONSTRUCT('state', 'error', 'code', SQLCODE, 'sqlstate', SQLSTATE, 'message', LEFT(SQLERRM, 1000));
@@ -1666,7 +1670,7 @@ BEGIN
           did_rerun := COALESCE(ran, TRUE);
           IF (NOT did_rerun) THEN
             detail := IFF(GET(run_facts, 'state')::VARCHAR = 'timeout',
-              'Its first check could not run it within 60 seconds. ZLens tries again at the next check.',
+              'Its first check did not finish. ZLens tries again at the next check.',
               'Its first check could not run it. ZLens tries again at the next check.');
           END IF;
         ELSE

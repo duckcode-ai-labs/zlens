@@ -19,6 +19,9 @@ export const SNOWFLAKE_APPLICATION = 'ZLens';
 
 /** Snowflake's limit on a statement's `QUERY_TAG`. */
 const QUERY_TAG_LIMIT = 2_000;
+/** The most a statement may ask for its own STATEMENT_TIMEOUT_IN_SECONDS, and how long the client waits past it. */
+const STATEMENT_TIMEOUT_LIMIT_SECONDS = 3_600;
+const STATEMENT_TIMEOUT_MARGIN_MS = 30_000;
 
 export class SnowflakeConnector implements DatabaseConnector {
   readonly driverName = 'snowflake';
@@ -171,7 +174,13 @@ export class SnowflakeConnector implements DatabaseConnector {
     const maxRows = boundedPositiveInteger(options.maxRows, 10_000, 1_000_000);
     const maxBytes = boundedPositiveInteger(options.maxBytes, 16 * 1024 * 1024, 256 * 1024 * 1024);
     const batchSize = boundedPositiveInteger(options.batchSize, 500, 1_000);
-    const deadlineMs = boundedPositiveInteger(options.deadlineMs, 120_000, 600_000);
+    // A statement with its own Snowflake timeout (only when asked for): Snowflake ends it, the client waits past that.
+    const statementTimeoutSeconds = options.statementTimeoutSeconds === undefined
+      ? 0
+      : boundedPositiveInteger(options.statementTimeoutSeconds, 0, STATEMENT_TIMEOUT_LIMIT_SECONDS);
+    const deadlineMs = statementTimeoutSeconds
+      ? statementTimeoutSeconds * 1_000 + STATEMENT_TIMEOUT_MARGIN_MS
+      : boundedPositiveInteger(options.deadlineMs, 120_000, 600_000);
     let statement: any;
     let submittedStatement: any;
     let timedOut = false;
@@ -204,7 +213,10 @@ export class SnowflakeConnector implements DatabaseConnector {
           submittedStatement = this.connection.execute({
           sqlText: sql,
           binds: params ?? [],
-          parameters: { QUERY_TAG: snowflakeQueryTag(this.ownQueryTag, { purpose: options.purpose ?? 'data', ...currentQueryLabels() }) },
+          parameters: {
+            QUERY_TAG: snowflakeQueryTag(this.ownQueryTag, { purpose: options.purpose ?? 'data', ...currentQueryLabels() }),
+            ...(statementTimeoutSeconds ? { STATEMENT_TIMEOUT_IN_SECONDS: statementTimeoutSeconds } : {}),
+          },
           // Snowflake otherwise materializes every row in the complete callback.
           // Streaming is mandatory for bounded enterprise result consumption.
           streamResult: true,
