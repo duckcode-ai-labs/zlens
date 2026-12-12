@@ -360,6 +360,8 @@ export async function runAnalysisCell(deps: AnalysisCellDeps, body: Record<strin
       horizon: config.horizon ?? 1,
       level: config.level ?? ANALYSIS_CELL_DEFAULT_LEVEL,
       additive: measure.additive,
+      // A metric's statement returns one value whatever its type; only a rate returns its parts.
+      rate: measure.kind === 'rate',
       rows: series.rows,
       ...(series.cut ? { totalRows: series.rowCount } : {}),
       ...(measure.kind === 'rate' ? { unit: { kind: 'percent' as const } } : {}),

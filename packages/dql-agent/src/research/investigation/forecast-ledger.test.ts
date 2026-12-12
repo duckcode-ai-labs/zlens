@@ -48,6 +48,25 @@ describe('the forecast ledger', () => {
     expect(forecastLedgerEntries({ ...analysis, program: 'unusual' }, { runId: 'r3', issuedAt: 'x' })).toEqual([]);
   });
 
+  it('records the date field the forecast read, so Home can read the same one again', () => {
+    const analysis = {
+      version: 1, program: 'forecast', trust: 'governed', checks: [], metric: frame.metric, timeRef: 'dimension:orders.order_date', grain: 'day', filters: '[]', text: '',
+      line: { id: 'baseline_forecast', words: 'Forecast', sentence: 'x' },
+      series: [{ period: '2025-06-29', label: '29 Jun 2025', value: 40 }],
+      forecast: {
+        level: 0.8, horizon: 1, method: { id: 'seasonal_naive', label: 'same day last week' }, baseline: { id: 'seasonal_naive', label: 'same day last week' },
+        points: [{ period: '2025-06-30', label: '30 Jun 2025', step: 1, value: 40, low: 30, high: 50, rounding: 1 }],
+        backtest: { origins: 10, tested: 8, held: 7 },
+      },
+    } as SeriesAnswerV1;
+    const [stored] = forecastLedgerEntries(analysis, { runId: 'r1', issuedAt: '2025-06-30T00:00:00.000Z' });
+    expect(stored!.timeField).toBe('dimension:orders.order_date');
+    expect(parseForecastLedgerEntry(JSON.parse(JSON.stringify(stored)))).toEqual(stored);
+    // An entry stored before the field was recorded still reads, with no date field.
+    const { timeField: _dropped, ...older } = stored!;
+    expect(parseForecastLedgerEntry(JSON.parse(JSON.stringify(older)))).toEqual(older);
+  });
+
   it('scores the periods that have happened: "inside the range in 5 of the last 6 months"', () => {
     const entries = [
       entry('2025-02-01', 90, 110), entry('2025-03-01', 95, 115), entry('2025-04-01', 95, 115),
