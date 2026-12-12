@@ -337,6 +337,41 @@ const ISO_DAY = /^\d{4}-\d{2}-\d{2}$/;
 /** The last part of a semantic name (`sales.store_name` -> `store_name`), without a granularity suffix (`order_date__month`). */
 export const semanticLeaf = (name: string): string => (name.split('.').pop() ?? name).replace(/__[a-z]+$/i, '');
 
+const LINE_BREAK = /[\n\r\u2028\u2029]/;
+const isSpace = (char: string | undefined) => char !== undefined && char.trim() === '';
+
+/**
+ * A requested filter `field=value`: the text before the first `=` (with no
+ * `<`, `>` or `!` in it) and the text after it, both trimmed. Read with
+ * indexOf and slices, so a long text costs one pass.
+ */
+export function semanticEquality(text: string): { field: string; value: string } | undefined {
+  const trimmed = text.trim();
+  const at = trimmed.indexOf('=');
+  if (at <= 0) return undefined;
+  const head = trimmed.slice(0, at);
+  if (head.includes('<') || head.includes('>') || head.includes('!')) return undefined;
+  const field = head.trim();
+  const value = trimmed.slice(at + 1).trim();
+  return field && value && !LINE_BREAK.test(value) ? { field, value } : undefined;
+}
+
+/**
+ * An `order_by` item: `name`, `name asc` or `name desc` (any case). The last
+ * word is read by one scan back from the end, so a long text costs one pass.
+ */
+export function semanticOrderItem(text: string): { name: string; direction: 'asc' | 'desc' } | undefined {
+  const trimmed = text.trim();
+  if (!trimmed) return undefined;
+  let cut = trimmed.length;
+  while (cut > 0 && !isSpace(trimmed[cut - 1])) cut -= 1;
+  const word = trimmed.slice(cut).toLowerCase();
+  const directed = cut > 0 && (word === 'asc' || word === 'desc');
+  const name = directed ? trimmed.slice(0, cut).trim() : trimmed;
+  if (!name || LINE_BREAK.test(name)) return undefined;
+  return { name, direction: directed && word === 'desc' ? 'desc' : 'asc' };
+}
+
 /**
  * What a semantic block (a saved From Metrics answer) promises, read from its
  * declaration as the semantic composer runs it: its metrics, grouped by its
@@ -363,10 +398,8 @@ export function semanticBlockContract(block: BlockDeclarationLike & { semantic: 
   // The composer applies a requested `field=value` only when no input filters that field.
   const inputFields = new Set(inputFilters.map((filter) => filter.field.toLowerCase()));
   const requested: BlockContractSemanticFilter[] = (declaration.requestedFilters ?? []).flatMap((text) => {
-    const match = /^([^=<>!]+)\s*=\s*(.+)$/.exec(text.trim());
-    const field = match?.[1]?.trim();
-    const value = match?.[2]?.trim();
-    return field && value && !inputFields.has(field.toLowerCase()) ? [{ field, operator: 'equals' as const, values: [value] }] : [];
+    const equality = semanticEquality(text);
+    return equality && !inputFields.has(equality.field.toLowerCase()) ? [{ field: equality.field, operator: 'equals' as const, values: [equality.value] }] : [];
   });
   // A period: exactly one `gte` and one `lt` bound on one field.
   const periodInputs: BlockContractPeriodInput[] = [];
@@ -392,8 +425,8 @@ export function semanticBlockContract(block: BlockDeclarationLike & { semantic: 
   const limitParameter = limitInput?.policy === 'dynamic' ? limitInput.name : undefined;
   const limit = limitParameter ? undefined : limitValue !== undefined && Number.isInteger(limitValue) && limitValue > 0 ? limitValue : declaration.limit;
   const orderBy = (declaration.orderBy ?? []).flatMap((text) => {
-    const match = /^(.+?)(?:\s+(asc|desc))?$/i.exec(text.trim());
-    return match?.[1] ? [{ name: match[1].trim(), direction: (match[2]?.toLowerCase() === 'desc' ? 'desc' : 'asc') as 'asc' | 'desc' }] : [];
+    const item = semanticOrderItem(text);
+    return item ? [item] : [];
   });
   const OPS: Record<BlockContractSemanticFilter['operator'], BlockContractPredicate['op']> = { equals: 'eq', in: 'in', gt: 'gt', gte: 'gte', lt: 'lt', lte: 'lte' };
   const grouping = [...dimensions, ...(timeDimension ? [timeDimension.field] : [])].map(semanticLeaf);

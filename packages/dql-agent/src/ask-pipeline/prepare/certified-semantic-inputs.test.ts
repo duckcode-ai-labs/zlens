@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { extractBlockContract, type SemanticBlockDeclarationLike } from '../block-contract.js';
+import { extractBlockContract, semanticEquality, semanticOrderItem, type SemanticBlockDeclarationLike } from '../block-contract.js';
 import { parseIntent, type AnalyticalIntentV1 } from '../intent.js';
 import { buildVocabularyIndex, renderCard } from '../vocabulary.js';
 import { entails, prepareCertified } from './certified.js';
@@ -101,6 +101,36 @@ describe('the contract of a semantic block is its declaration', () => {
   it('a requested field=value is a fixed filter unless an input filters the same field', () => {
     const contract = extractBlockContract({ name: 'q', sql: '', semantic: { ...QUARTER, requestedFilters: ['sales.channel=Online', 'sales.order_date gte 2020-01-01', 'sales.order_date=2020-01-01'] } });
     expect(contract.semantic?.filters.filter((filter) => !filter.period)).toEqual([{ field: 'sales.channel', operator: 'equals', values: ['Online'] }]);
+  });
+
+  it('reads a requested filter and an order item as before: field=value, name [asc|desc]', () => {
+    expect(semanticEquality(' sales.channel = Reseller ')).toEqual({ field: 'sales.channel', value: 'Reseller' });
+    expect(semanticEquality('sales.region=North=East')).toEqual({ field: 'sales.region', value: 'North=East' });
+    for (const text of ['sales.amount>=10', 'sales.amount!=10', 'sales.amount<=10', '=Reseller', 'sales.channel=', 'sales.channel=a\nb', 'no equality']) expect(semanticEquality(text)).toBeUndefined();
+    expect(semanticOrderItem('total_net_sales desc')).toEqual({ name: 'total_net_sales', direction: 'desc' });
+    expect(semanticOrderItem(' total_net_sales  ASC ')).toEqual({ name: 'total_net_sales', direction: 'asc' });
+    expect(semanticOrderItem('total_net_sales')).toEqual({ name: 'total_net_sales', direction: 'asc' });
+    expect(semanticOrderItem('a desc desc')).toEqual({ name: 'a desc', direction: 'desc' });
+    expect(semanticOrderItem('total\tdesc')).toEqual({ name: 'total', direction: 'desc' });
+    expect(semanticOrderItem('desc')).toEqual({ name: 'desc', direction: 'asc' });
+    expect(semanticOrderItem('namedesc')).toEqual({ name: 'namedesc', direction: 'asc' });
+    expect(semanticOrderItem('a\nb desc')).toBeUndefined();
+    expect(semanticOrderItem('   ')).toBeUndefined();
+  });
+
+  // The two regular expressions these replace took seconds on such texts (code scanning: polynomial backtracking).
+  it('reads a long adversarial declaration in one pass', () => {
+    const spaces = ' \t'.repeat(100_000);
+    const started = performance.now();
+    expect(semanticEquality(`a${spaces}x`)).toBeUndefined();
+    expect(semanticEquality(`a${spaces}!${spaces}x`)).toBeUndefined();
+    expect(semanticEquality(`a${spaces}=${spaces}b${spaces}!`)).toEqual({ field: 'a', value: `b${spaces}!` });
+    expect(semanticOrderItem(`a${spaces}b${spaces}\u2028${spaces}c`)).toBeUndefined();
+    expect(semanticOrderItem(`a${spaces}desc`)).toEqual({ name: 'a', direction: 'desc' });
+    const contract = extractBlockContract({ name: 'long', sql: '', semantic: { metrics: ['m'], orderBy: [`m${spaces}x`, `m${spaces}desc`], requestedFilters: [`f${spaces}x`, `f${spaces}=${spaces}v`] } });
+    expect(contract.semantic?.orderBy).toHaveLength(2);
+    expect(contract.semantic?.filters).toEqual([{ field: 'f', operator: 'equals', values: ['v'] }]);
+    expect(performance.now() - started).toBeLessThan(500);
   });
 
   it('its card says its period and rows are set by inputs, so a reading may name it for another period', () => {
