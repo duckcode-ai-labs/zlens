@@ -1,5 +1,5 @@
 import { groupsByLabelsOnly, sameTable } from '@zlens/core';
-import { parseScopePredicates, periodInputValues, type BlockContractMeasure, type BlockContractPeriodInput, type BlockContractPredicate } from '../block-contract.js';
+import { parseScopePredicates, periodInputValues, semanticLeaf, type BlockContractMeasure, type BlockContractPeriodInput, type BlockContractPredicate, type BlockContractSemanticFilter } from '../block-contract.js';
 import type { AnalyticalIntentV1 } from '../intent.js';
 import type { VocabularyEntry, VocabularyIndex } from '../vocabulary.js';
 import { statedValues, unappliedStatedValues } from '../stated-values.js';
@@ -54,6 +54,7 @@ export function entails(block: VocabularyEntry, intent: AnalyticalIntentV1, voca
   // A ratio the question composes, or a population the block never declared, is never what a block certified.
   if (intent.measures.some((measure) => measure.derived)) return { ok: false, missing: ['a derived ratio measure is composed by the governed tiers, never served from a block'], caveats };
   if (intent.population === 'all') return { ok: false, missing: ['a block returns the rows it matched; it cannot include every member of the entity'], caveats };
+  if (contract.semantic) return entailsSemantic(block, intent, vocabulary);
   const outputs = new Set(contract.outputs.map(norm));
   // A filter names a field of the project's vocabulary; a block's scope names a
   // physical column. They are the same filter when the field IS that column of
@@ -245,6 +246,212 @@ export function entails(block: VocabularyEntry, intent: AnalyticalIntentV1, voca
   }
   if (!contract.structural) caveats.push('the block SQL could not be read structurally; only its declarations were checked');
   return { ok: missing.length === 0, missing, caveats, ...(identityNote ? { identityNote } : {}), ...(windowColumn ? { windowColumn } : {}), ...(fixedWindow ? { fixedWindow } : {}), ...(inputWindow ? { inputWindow } : {}), ...(outputRefs.length ? { outputRefs } : {}) };
+}
+
+/** A semantic entry (metric, measure, dimension) named the way a semantic block names it: `total_net_sales`, `sales.store_name`. */
+function semanticNamed(entry: VocabularyEntry, declared: string): boolean {
+  const wanted = declared.trim().toLowerCase().replace(/__[a-z]+$/, '');
+  const names = [entry.sourceId, entry.model ? `${entry.model}.${entry.name}` : undefined].filter((name): name is string => Boolean(name)).map((name) => name.toLowerCase());
+  return names.includes(wanted) || (!wanted.includes('.') && entry.name.toLowerCase() === wanted);
+}
+
+const SEMANTIC_OP_WORDS: Record<BlockContractSemanticFilter['operator'], string> = { equals: '=', in: 'is one of', gt: '>', gte: '>=', lt: '<', lte: '<=' };
+const describeSemanticFilter = (filter: BlockContractSemanticFilter) => `${semanticLeaf(filter.field)} ${SEMANTIC_OP_WORDS[filter.operator]} ${filter.values.map((value) => `'${value}'`).join(', ')}`;
+
+/** The question's predicate asks for exactly what the saved query's filter runs with. */
+function semanticFilterMatches(filter: BlockContractSemanticFilter, predicate: { op: string; values: Array<string | number | boolean> }): boolean {
+  if ((filter.operator === 'equals' || filter.operator === 'in') && (predicate.op === 'eq' || predicate.op === 'in')) {
+    const saved = new Set(filter.values.map((value) => value.toLowerCase()));
+    return predicate.values.length === saved.size && predicate.values.every((value) => saved.has(String(value).toLowerCase()));
+  }
+  return filter.operator === predicate.op && predicate.values.length === filter.values.length && predicate.values.every((value, index) => String(value) === filter.values[index]);
+}
+
+/**
+ * A SEMANTIC BLOCK IS MATCHED BY WHAT IT DECLARES, NOT BY SQL.
+ *
+ * A certified saved query made from a From Metrics answer has no SQL of its
+ * own: the semantic composer builds it from its metrics, dimensions, filters,
+ * order and row count, and its inputs. The SQL matcher found no measure,
+ * output, order or row-count input in it, so the run on V18 p25 refused it
+ * for any reading over its metric ("No certified saved query matches this
+ * question" for a top 3 of a certified top 5, C4) and read its period inputs
+ * as a fixed period ("fixed to order_date from 2025-01-01 up to 2025-04-01",
+ * C3). It answers a reading when, by semantic identity:
+ *  - every measure is one of its metrics (or the reading names it);
+ *  - every grouping and label is one of its dimensions, and, matched by its
+ *    metrics, every one of its dimensions is asked for;
+ *  - every filter asked for is one it runs with, with the same values, and,
+ *    matched by its metrics, every filter it runs with is asked for. A text
+ *    input keeps the value saved on it: a question never sets one;
+ *  - a period asked for is set through its two date inputs when they are
+ *    `dynamic` and can hold it exactly, or is the period it is fixed to;
+ *  - an order asked for is its own order, and a row count asked for is set
+ *    through its row-count input or is its own.
+ * Anything else is a reason, and the block is not the answer.
+ */
+function entailsSemantic(block: VocabularyEntry, intent: AnalyticalIntentV1, vocabulary: VocabularyIndex): EntailmentVerdict {
+  const contract = block.contract!;
+  const semantic = contract.semantic!;
+  const missing: string[] = [];
+  const caveats: string[] = [];
+  const outputRefs: Array<{ output: string; ref: string }> = [];
+  const entryOf = (ref: string) => vocabulary.get(ref) ?? vocabulary.resolve(ref);
+  const label = (ref: string) => entryOf(ref)?.name ?? leaf(ref);
+  const fieldEntry = (field: string) => vocabulary.entries.find((entry) => entry.kind === 'dimension' && semanticNamed(entry, field));
+  // The same field: the semantic dimension itself, or the very column of its table that dimension reads.
+  const isField = (ref: string, field: string): boolean => {
+    const entry = entryOf(ref);
+    if (!entry) return false;
+    if (entry.kind === 'dimension') return semanticNamed(entry, field);
+    const own = fieldEntry(field)?.physical;
+    return Boolean(entry.physical?.column && entry.physical.relation && own?.column && own.relation
+      && norm(own.column) === norm(entry.physical.column) && sameTable(own.relation, entry.physical.relation, 'shared'));
+  };
+  const metricOf = (ref: string): string | undefined => {
+    const entry = entryOf(ref);
+    return entry && (entry.kind === 'metric' || entry.kind === 'measure') ? semantic.metrics.find((name) => semanticNamed(entry, name)) : undefined;
+  };
+  const namesBlock = intent.measures.every((measure) => measure.ref === block.ref);
+  if (namesBlock && intent.measures.length > 1) missing.push('a certified answer names one saved query');
+
+  // Measures: each is a metric the saved query computes.
+  if (!namesBlock) {
+    for (const measure of intent.measures) {
+      const metric = metricOf(measure.ref);
+      if (!metric) {
+        missing.push(`${label(measure.ref)} is not what the saved query computes (${semantic.metrics.join(', ')})`);
+        continue;
+      }
+      if (measure.change) missing.push(`the saved query does not compare ${semanticLeaf(metric)} between periods`);
+      if (measure.scope?.length) missing.push(`the saved query does not restrict ${semanticLeaf(metric)} the way the question does`);
+      outputRefs.push({ output: semanticLeaf(metric), ref: measure.ref });
+    }
+  }
+
+  // Grouping and labels: each is one the saved query returns; matched by its metrics, it returns no other.
+  const grouping = [...semantic.dimensions, ...(semantic.timeDimension ? [semantic.timeDimension.field] : [])];
+  const asked = new Set<string>();
+  for (const group of intent.groupBy) {
+    if (group.role === 'time' || group.grain) {
+      const time = semantic.timeDimension;
+      if (time && isField(group.ref, time.field) && (!group.grain || !time.granularity || group.grain === time.granularity)) {
+        asked.add(time.field);
+        outputRefs.push({ output: semanticLeaf(time.field), ref: group.ref });
+      } else {
+        missing.push(`the saved query does not return ${label(group.ref)}${group.grain ? ` by ${group.grain}` : ''}`);
+      }
+      continue;
+    }
+    const dimension = semantic.dimensions.find((field) => isField(group.ref, field));
+    if (!dimension) {
+      missing.push(`the saved query does not break its answer down by ${label(group.ref)}`);
+      continue;
+    }
+    asked.add(dimension);
+    outputRefs.push({ output: semanticLeaf(dimension), ref: group.ref });
+  }
+  for (const ref of intent.display) {
+    const field = grouping.find((item) => isField(ref, item));
+    if (field) asked.add(field);
+    else missing.push(`the saved query does not return ${label(ref)}`);
+  }
+  if (!namesBlock) {
+    const extra = grouping.filter((field) => !asked.has(field));
+    if (extra.length) missing.push(`the saved query breaks the answer down by ${extra.map(semanticLeaf).join(', ')}, which the question did not ask for`);
+  }
+
+  // Filters: each one asked for is one it runs with, with the same values.
+  const scope = semantic.filters.filter((filter) => !filter.period);
+  const taken = new Set<BlockContractSemanticFilter>();
+  const predicates = [...intent.filters, ...(namesBlock ? intent.measures.flatMap((measure) => measure.scope ?? []) : [])];
+  for (const predicate of predicates) {
+    if (predicate.on === 'aggregate') {
+      missing.push(`the saved query does not filter on its totals (${label(predicate.ref)})`);
+      continue;
+    }
+    const own = scope.find((filter) => isField(predicate.ref, filter.field));
+    if (!own) {
+      const bound = semantic.filters.some((filter) => filter.period && isField(predicate.ref, filter.field));
+      missing.push(bound ? `the question restricts ${label(predicate.ref)} by a filter, not by a period the saved query can take` : `the saved query does not filter on ${label(predicate.ref)}`);
+      continue;
+    }
+    if (semanticFilterMatches(own, predicate)) {
+      taken.add(own);
+      continue;
+    }
+    const wanted = predicate.values.map((value) => `'${String(value)}'`).join(', ');
+    missing.push(own.input && own.dynamic && (own.operator === 'equals' || own.operator === 'in')
+      ? `the saved query runs with ${describeSemanticFilter(own)} (its ${own.input} input) and the question asks for ${wanted}; a text input keeps the value saved on it`
+      : `the saved query only counts rows where ${describeSemanticFilter(own)}, and the question asks for ${wanted}`);
+  }
+  if (!namesBlock) {
+    for (const filter of scope) if (!taken.has(filter) && filter.values.length) missing.push(`the saved query only counts rows where ${describeSemanticFilter(filter)}, which the question did not ask for`);
+  }
+
+  // The period: set through its two date inputs, or the one it is fixed to.
+  let inputWindow: EntailmentVerdict['inputWindow'];
+  let fixedWindow: EntailmentVerdict['fixedWindow'];
+  const fixedPeriods = [...new Set(semantic.filters.filter((filter) => filter.period).map((filter) => filter.field))]
+    .filter((field) => !(contract.periodInputs ?? []).some((period) => period.field === field))
+    .flatMap((field) => {
+      const start = semantic.filters.find((filter) => filter.field === field && filter.operator === 'gte')?.values[0];
+      const end = semantic.filters.find((filter) => filter.field === field && filter.operator === 'lt')?.values[0];
+      return start && end ? [{ field, column: semanticLeaf(field), start, end }] : [];
+    });
+  const window = intent.time?.window;
+  // The reading's time axis; a reading over a metric with no axis of its own is on the metric's time dimension.
+  const axisRef = intent.time?.ref ?? (namesBlock ? undefined : intent.measures.map((measure) => entryOf(measure.ref)?.timeRef).find(Boolean));
+  const onAxis = (field: string) => (axisRef ? isField(axisRef, field) : namesBlock);
+  if (window) {
+    const inputs = (contract.periodInputs ?? []).filter((period) => period.field !== undefined && onAxis(period.field));
+    const fixed = fixedPeriods.filter((period) => onAxis(period.field));
+    if (inputs.length === 1) {
+      const period = inputs[0]!;
+      const mapped = periodInputValues(period, window);
+      if ('values' in mapped) {
+        inputWindow = { column: period.column, values: mapped.values };
+        caveats.push(`the saved query's ${period.start} and ${period.end} set ${period.column} to the period the question asks for (${Object.entries(mapped.values).map(([name, value]) => `${name} = ${value}`).join(', ')})`);
+      } else {
+        missing.push(`the saved query's period on ${period.column} is set by its inputs ${period.start} and ${period.end}, which cannot hold ${window.start} up to ${window.end} exactly: ${mapped.reason}`);
+      }
+    } else if (inputs.length === 0 && fixed.length === 1) {
+      const period = fixed[0]!;
+      if (sameDay(period.start, window.start) && sameDay(period.end, window.end)) {
+        fixedWindow = { column: period.column, start: period.start, end: period.end };
+        caveats.push(`the saved query is fixed to ${period.column} from ${period.start} up to ${period.end}, the period the question asks for`);
+      } else {
+        missing.push(`the saved query is fixed to ${period.column} from ${period.start} up to ${period.end} and has no input for another period (the question asks for ${window.start} up to ${window.end})`);
+      }
+    } else {
+      missing.push(`the saved query has no period on ${axisRef ? label(axisRef) : 'the question\'s time axis'} that it can set to ${window.start} up to ${window.end}`);
+    }
+  } else if (!namesBlock && ((contract.periodInputs ?? []).length || fixedPeriods.length)) {
+    const own = [...(contract.periodInputs ?? []).map((period) => `${period.column} from ${period.start} up to ${period.end}`), ...fixedPeriods.map((period) => `${period.column} from ${period.start} up to ${period.end}`)];
+    missing.push(`the saved query counts only the period ${own.join(' and ')}, and the question asks for no period`);
+  }
+
+  // Order and row count.
+  if (intent.ordering) {
+    const ref = intent.ordering.ref;
+    const index = /^measure:(\d+)$/.exec(ref)?.[1];
+    const measure = index !== undefined ? intent.measures[Number(index)] : intent.measures.find((item) => item.alias === ref);
+    const target = ref === block.ref || measure?.ref === block.ref
+      ? (semantic.metrics.length === 1 ? semantic.metrics[0] : undefined)
+      : measure ? metricOf(measure.ref) : metricOf(ref) ?? grouping.find((field) => isField(ref, field));
+    const first = semantic.orderBy[0];
+    if (!first || !target || norm(semanticLeaf(first.name)) !== norm(semanticLeaf(target)) || first.direction !== intent.ordering.direction) missing.push('the saved query does not order the way the question asks');
+  }
+  if (intent.limit !== undefined) {
+    if (contract.limitParameter) caveats.push(`the saved query's row count is its ${contract.limitParameter} input, set to ${intent.limit}`);
+    else if (contract.limit === undefined) missing.push(`the saved query returns every row; the question asks for ${intent.limit}`);
+    else if (contract.limit !== intent.limit) missing.push(`the saved query returns ${contract.limit} rows; the question asks for ${intent.limit}`);
+  } else if (contract.limitParameter || contract.limit !== undefined) {
+    const rows = contract.limitParameter ? `the number of rows its ${contract.limitParameter} input sets` : `${contract.limit} rows`;
+    if (namesBlock) caveats.push(`the saved query returns at most ${rows}`);
+    else missing.push(`the saved query returns only ${rows}, and the question asks for no number of rows`);
+  }
+  return { ok: missing.length === 0, missing, caveats, ...(fixedWindow ? { fixedWindow } : {}), ...(inputWindow ? { inputWindow } : {}), ...(outputRefs.length ? { outputRefs } : {}) };
 }
 
 type ImpliedScope = BlockContractPredicate & { declared?: boolean };
@@ -457,7 +664,8 @@ export function prepareCertified(intent: AnalyticalIntentV1, vocabulary: Vocabul
       const bind = (value: unknown) => { params.push(value); return placeholder(); };
       const outputs = new Set((block.contract?.outputs ?? []).map(norm));
       const applied: string[] = [];
-      const blockPredicates = [...intent.filters, ...intent.measures.filter((measure) => measure.ref === block.ref).flatMap((measure) => measure.scope ?? [])];
+      // A semantic block runs every filter it takes itself (`entailsSemantic`): nothing is applied over its output.
+      const blockPredicates = block.contract?.semantic ? [] : [...intent.filters, ...intent.measures.filter((measure) => measure.ref === block.ref).flatMap((measure) => measure.scope ?? [])];
       for (const predicate of blockPredicates) {
         const columns = block.contract ? filterColumns(block.contract, vocabulary, predicate.ref) : [norm(leaf(predicate.ref))];
         const staticMatch = block.contract?.staticScope.some((scope) => columns.includes(norm(scope.column)) && scopeMatches(scope.op, scope.values, predicate.op, predicate.values));
