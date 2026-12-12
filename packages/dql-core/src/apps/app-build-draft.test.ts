@@ -191,6 +191,67 @@ describe('AppBuildDraft', () => {
     expect(arranged.preflightReceipt).toBeUndefined();
   });
 
+  it('a run kept after a tile is moved, renamed or its check resolved still matches the page at publish', () => {
+    const page = {
+      version: 2 as const,
+      id: 'overview',
+      metadata: { title: 'Overview' },
+      layout: {
+        kind: 'grid' as const,
+        cols: 12,
+        rowHeight: 80,
+        items: [
+          { i: 'revenue', x: 0, y: 0, w: 6, h: 4, title: 'Revenue', block: { blockId: 'monthly_revenue' }, viz: { type: 'line' as const } },
+          { i: 'orders', x: 6, y: 0, w: 6, h: 4, title: 'Orders', block: { blockId: 'monthly_orders' }, viz: { type: 'bar' as const } },
+        ],
+      },
+    };
+    const draft = {
+      ...createAppBuildDraft({
+        id: 'build-kept-run', appId: 'operations-app', authoringMode: 'manual', pages: [page],
+        frame: { goal: 'Monitor operations', metrics: ['revenue'], dimensions: ['month'], filters: [] },
+      }),
+      reviewTasks: [{ id: 'check-orders', message: 'Review the Ask narrative Orders before publication.', status: 'open' as const, pageId: 'overview', tileId: 'orders' }],
+    };
+    const ran = applyAppBuildDraftOperations(draft, draft.revision, [{
+      type: 'set_preview_receipt',
+      receipt: { id: 'run-1', pageId: 'overview', revision: draft.revision, snapshotId: 's1', filterFingerprint: 'f1', resultFingerprint: 'r1', createdAt: '2026-08-08T00:00:00.000Z' },
+    }]);
+    // What the run was bound to: the publish check compares it with the page as it is then.
+    const intent = appBuildPreviewIntentFingerprint(ran, 'overview');
+
+    // "Tile moved · preview preserved": the move keeps the run, and the run still matches the page.
+    const moved = applyAppBuildDraftOperations(ran, ran.revision, [{
+      type: 'set_layout',
+      pageId: 'overview',
+      layout: { ...page.layout, items: [{ ...page.layout.items[1]!, x: 0, y: 0 }, { ...page.layout.items[0]!, x: 6, y: 0 }] },
+    }]);
+    expect(moved.previewReceipts?.[0]).toMatchObject({ id: 'run-1', revision: moved.revision });
+    expect(appBuildPreviewIntentFingerprint(moved, 'overview')).toBe(intent);
+
+    // A new title or chart type presents the same result.
+    const renamed = applyAppBuildDraftOperations(moved, moved.revision, [{
+      type: 'update_tile', pageId: 'overview', tileId: 'revenue', patch: { title: 'Net revenue', description: 'Monthly', viz: { type: 'bar' } },
+    }]);
+    expect(renamed.previewReceipts?.[0]).toMatchObject({ id: 'run-1', revision: renamed.revision });
+    expect(appBuildPreviewIntentFingerprint(renamed, 'overview')).toBe(intent);
+
+    // Mark resolved changes no query: the page keeps its run.
+    const resolved = applyAppBuildDraftOperations(renamed, renamed.revision, [{
+      type: 'set_review_task', task: { ...draft.reviewTasks[0]!, status: 'resolved' },
+    }]);
+    expect(resolved.reviewTasks).toEqual([expect.objectContaining({ id: 'check-orders', status: 'resolved' })]);
+    expect(resolved.previewReceipts?.[0]).toMatchObject({ id: 'run-1', revision: resolved.revision });
+    expect(appBuildPreviewIntentFingerprint(resolved, 'overview')).toBe(intent);
+
+    // What the tile reads is still bound: another saved query is a different page to run.
+    const requeried = applyAppBuildDraftOperations(resolved, resolved.revision, [{
+      type: 'update_tile', pageId: 'overview', tileId: 'revenue', patch: { block: { blockId: 'weekly_revenue' } },
+    }]);
+    expect(requeried.previewReceipts).toBeUndefined();
+    expect(appBuildPreviewIntentFingerprint(requeried, 'overview')).not.toBe(intent);
+  });
+
   it('invalidates settled results when a filter contract changes (API-013)', () => {
     const page = {
       version: 2 as const,

@@ -513,13 +513,21 @@ export function withoutClearedSeriesKeys(tile: DashboardGridItem): DashboardGrid
   return { ...rest, ...(unusual ? { unusual } : {}), ...(forecast ? { forecast } : {}) } as DashboardGridItem;
 }
 
+/**
+ * A tile's fields that only present its result: changing one keeps the page's settled run, and the run's receipt
+ * does not name them (`appBuildPreviewIntentFingerprint`), so the publish check agrees that the run still holds.
+ */
+const TILE_PRESENTATION_KEYS: ReadonlySet<string> = new Set(['title', 'description', 'owner', 'viz', 'display', 'x', 'y', 'w', 'h', 'sectionId']);
+
 function operationPreservesSettledData(draft: AppBuildDraft, operation: AppBuildDraftOperation): boolean {
   if (operation.type === 'set_preview_receipt' || operation.type === 'clear_preview_receipt') return true;
   // Story text only presents results; it changes no query.
   if (operation.type === 'set_narrative' || operation.type === 'set_canvas') return true;
+  // Marking a check resolved (or opening one) changes no query: the page keeps its run, and the publish checklist
+  // loses only that check.
+  if (operation.type === 'set_review_task') return true;
   if (operation.type === 'update_tile') {
-    const presentationKeys = new Set(['title', 'description', 'owner', 'viz', 'display', 'x', 'y', 'w', 'h', 'sectionId']);
-    return Object.keys(operation.patch).every((key) => presentationKeys.has(key));
+    return Object.keys(operation.patch).every((key) => TILE_PRESENTATION_KEYS.has(key));
   }
   if (operation.type !== 'set_layout') return false;
   const page = draft.pages.find((candidate) => candidate.id === operation.pageId);
@@ -547,12 +555,28 @@ export function appBuildDraftHash(value: unknown): string {
  * parameter bindings, source revisions/contracts, and all other authored
  * content. Receipt/preflight/publication bookkeeping is excluded because it
  * changes after a successful preview without changing what was executed.
- * Arrays retain their authored order; object keys are canonicalized so a JSON
- * transport cannot mint a different digest for equivalent object content.
+ * So is what only presents a tile's result (its place, size, title, chart
+ * type): an edit to those keeps the settled run (`operationPreservesSettledData`),
+ * and a tile moved after its run must not be refused at publish as "different
+ * content" while the Studio says the run still holds. Tiles are taken in id
+ * order for the same reason; other arrays retain their authored order. Object
+ * keys are canonicalized so a JSON transport cannot mint a different digest
+ * for equivalent object content.
  */
 export function appBuildPreviewIntentFingerprint(draft: AppBuildDraft, pageId: string): string {
-  const page = draft.pages.find((candidate) => candidate.id === pageId);
-  if (!page) throw new Error(`App Build page not found: ${pageId}`);
+  const found = draft.pages.find((candidate) => candidate.id === pageId);
+  if (!found) throw new Error(`App Build page not found: ${pageId}`);
+  // The layouts for narrower screens only place the same tiles again, and a move writes them anew.
+  const { responsive: _placements, ...layout } = found.layout;
+  const page = {
+    ...found,
+    layout: {
+      ...layout,
+      items: [...layout.items]
+        .sort((left, right) => (left.i < right.i ? -1 : left.i > right.i ? 1 : 0))
+        .map((item) => Object.fromEntries(Object.entries(item).filter(([key]) => !TILE_PRESENTATION_KEYS.has(key)))),
+    },
+  };
   const content = {
     version: 1,
     draftId: draft.id,

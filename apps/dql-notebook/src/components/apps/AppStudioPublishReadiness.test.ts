@@ -20,6 +20,7 @@ import {
   publicationBlockerCount,
   publicationBlockingSources,
   publicationIssueSummaries,
+  publicationNeedsFreshRun,
   publicationReadiness,
   publicationTilesNeedingReview,
   tilePatchWithoutRelatedFields,
@@ -780,5 +781,77 @@ describe('tiles on a join nobody certified in the publish check (design D2, T3)'
       'APP_BUILD_TILE_NEEDS_REVIEW: overview/by_location: Revenue by location uses the join to Location, which is not certified yet.',
       'APP_BUILD_REQUIRES_CERTIFIED: This project requires every tile to be certified before an App is published. Not certified yet: Revenue by location.',
     ])).toEqual([]);
+  });
+});
+
+/** An App made from Ask answers: three narratives with a check each, three answers as App-local analysis. */
+function askTilesDraft(): AppStudioBuildDraft {
+  const draft = draftFixture();
+  draft.authoringMode = 'manual';
+  draft.requirements = [];
+  draft.coverage = [];
+  const narratives = [['since', 'Since when have online orders per day been higher'], ['forecast', 'Forecast on the orders per day for the next 7 days'], ['unusual', 'Was online net sales on 30 May 2025 unusual']] as const;
+  const analyses = [['by-category', 'Net sales by product category in 2024'], ['by-month', 'Revenue by month in 2024'], ['online-orders', 'Online orders per day in 2025']] as const;
+  draft.sources = [
+    ...narratives.map(([id]) => ({ id: `text:ask-${id}`, kind: 'text' as const, sourceRef: `ask:${id}`, trustState: 'review_required' as const, reviewStatus: 'required' as const })),
+    ...analyses.map(([id, title]) => ({ id: `review:ask-${id}`, kind: 'review_dql' as const, sourceRef: `ask-${id}.dql`, qualifiedIdentity: title, sourceFingerprint: `sha256:${id}`, trustState: 'review_required' as const, reviewStatus: 'required' as const })),
+  ];
+  draft.pages[0]!.layout.items = [
+    ...narratives.map(([id, title], index) => ({ i: `ask-${id}`, x: 0, y: index * 2, w: 12, h: 2, title, text: { markdown: `${title}: the answer.` }, viz: { type: 'text' as const }, sourceClass: 'narrative' as const })),
+    ...analyses.map(([id, title], index) => ({ i: `ask-${id}`, x: (index % 2) * 6, y: 6 + Math.floor(index / 2) * 4, w: 6, h: 4, title, sourceId: `review:ask-${id}`, draftAnalysis: { ref: `ask-${id}.dql`, artifactFingerprint: `sha256:${id}` }, viz: { type: 'table' as const }, sourceClass: 'exploratory_analysis' as const, trustState: 'review_required' as const, reviewStatus: 'review_required' as const })),
+  ];
+  draft.reviewTasks = [
+    ...narratives.map(([id, title]) => ({ id: `review-ask-${id}`, message: `Review the Ask narrative ${title} before publication.`, status: 'open' as const, sourceId: `text:ask-${id}`, pageId: 'overview', tileId: `ask-${id}` })),
+    ...analyses.map(([id, title]) => ({ id: `review-ask-${id}`, message: `Validate the joins, grain, filters, and business interpretation for ${title}.`, status: 'open' as const, sourceId: `review:ask-${id}`, pageId: 'overview', tileId: `ask-${id}` })),
+  ];
+  draft.previewReceipts = [{ id: 'run-1', pageId: 'overview', revision: draft.revision, snapshotId: 'snapshot', filterFingerprint: 'filters', resultFingerprint: 'result', createdAt: draft.updatedAt }];
+  return draft;
+}
+
+describe('the publish checklist of an App made from Ask answers (live re-test)', () => {
+  it('the button and the dialog count the same fixes, and one Mark resolved clears exactly one', () => {
+    const draft = askTilesDraft();
+    // What the Publish button counts: three checks and one row for the local analysis.
+    const before = publicationReadiness(draft);
+    expect(before.tasks.map((task) => task.id)).toEqual(['review-ask-since', 'review-ask-forecast', 'review-ask-unusual']);
+    expect(before.localOnlySources).toHaveLength(3);
+    expect(before.fixCount).toBe(4);
+
+    // What the publish check says about the same App, the page's run included.
+    const serverIssues = [
+      ...draft.reviewTasks.map((task) => `Review task is still open: ${task.message}`),
+      ...draft.sources.filter((source) => source.kind === 'review_dql').map((source) => `Source ${source.id} is local draft analysis and cannot be published to the Project.`),
+      ...['by-category', 'by-month', 'online-orders'].map((id) => `overview/ask-${id} references app-scoped exploratory DQL; promote it to governed semantic logic or a certified saved query first.`),
+      'The saved preview receipt for overview was produced by different App content. Run the current draft again before publication.',
+    ];
+    const after = publicationReadiness(draft, serverIssues);
+    // The dialog says the same "4 fixes" as the button.
+    expect(after.fixCount).toBe(before.fixCount);
+    expect(publicationBlockerCount(draft, serverIssues)).toBe(after.fixCount);
+    // The run the check asks for is listed with the server's words, as a page to run is, and Publish waits for it.
+    expect(after.serverIssues).toEqual([expect.objectContaining({ id: 'preview', title: 'Run the page once to check it', action: 'preview', technical: expect.stringContaining('different App content') })]);
+    expect(after.ready).toBe(false);
+
+    // One Mark resolved: the check is resolved in the draft, and only its own server line goes.
+    const task = after.tasks[0]!;
+    const resolvedDraft = studioDraft(
+      applyAppBuildDraftOperations(coreDraft(draft), draft.revision, [{ type: 'set_review_task', task: { ...task, status: 'resolved' } }], '2026-12-11T00:00:00.000Z'),
+      'Finance',
+    );
+    // Resolving a check changes no query: the page keeps its run, so nothing new appears.
+    expect(resolvedDraft.previewReceipts).toEqual([expect.objectContaining({ id: 'run-1', revision: resolvedDraft.revision })]);
+    const remaining = serverIssues.filter((issue) => issue !== `Review task is still open: ${task.message}`);
+    const resolved = publicationReadiness(resolvedDraft, remaining);
+    expect(resolved.previewPages).toEqual([]);
+    expect(resolved.fixCount).toBe(after.fixCount - 1);
+    expect(publicationReadiness(resolvedDraft).fixCount).toBe(before.fixCount - 1);
+  });
+
+  it('a page the check asks to run again is run by Publish, as a page without a run is', () => {
+    expect(publicationNeedsFreshRun([])).toBe(false);
+    expect(publicationNeedsFreshRun(['Review task is still open: Review the Ask narrative Orders before publication.'])).toBe(false);
+    expect(publicationNeedsFreshRun(['The saved preview receipt for overview was produced by different App content. Run the current draft again before publication.'])).toBe(true);
+    expect(publicationNeedsFreshRun(['The App preview receipt is unavailable. Run the local draft again.'])).toBe(true);
+    expect(publicationNeedsFreshRun(['overview/revenue does not have a preflighted binding for filter Region.'])).toBe(true);
   });
 });

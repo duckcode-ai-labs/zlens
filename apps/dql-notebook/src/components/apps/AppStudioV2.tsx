@@ -81,6 +81,7 @@ import {
   cellsFromPixels,
   copyTileId,
   incrementalPreviewPlan,
+  keepsSettledPreview,
   loadStudioHistory,
   saveStudioHistory,
   selectionAfterAdd,
@@ -229,6 +230,7 @@ import {
   legacySemanticTilesNeedingApproval,
   localPublicationSteps,
   pagesNeedingSettledPreview,
+  publicationNeedsFreshRun,
   planLegacySemanticApproval,
   draftTrust,
   draftWithSourceReceipts,
@@ -1374,7 +1376,7 @@ export function AppStudioV2({
     setError(null);
     try {
       const previous = current;
-      const keepVisiblePreview = operations.every(isPresentationOnlyOperation);
+      const keepVisiblePreview = operations.every(keepsSettledPreview);
       const pageId = activePage?.id;
       const priorRun = pageId ? previewRunsByPage[pageId] : undefined;
       // Editing, adding or removing a tile reruns only that tile; the rest of
@@ -3136,9 +3138,13 @@ export function AppStudioV2({
       setPublishPhase(null);
     }
   };
-  /** Publish, from the saved draft `start`: run pages that need a fresh run, then open the review. */
+  /**
+   * Publish, from the saved draft `start`: run pages that need a fresh run, then open the review. When the last
+   * check said a run no longer matches its page, every page with data runs again first, so the review lists only
+   * what needs the author.
+   */
   const publishDraftFromToolbar = async (start: AppStudioBuildDraft) => {
-    const stale = pagesNeedingSettledPreview(start);
+    const stale = publicationNeedsFreshRun(publishIssues) ? start.pages.filter(pageHasDataTiles) : pagesNeedingSettledPreview(start);
     if (!stale.length) {
       await publish(false, start);
       return;
@@ -5812,13 +5818,6 @@ function tileKindLabel(tile: AppStudioBuildDraft['pages'][number]['layout']['ite
 
 function componentKindLabel(kind: 'kpi' | 'chart' | 'table'): 'KPI' | 'Chart' | 'Table' {
   return kind === 'kpi' ? 'KPI' : kind === 'table' ? 'Table' : 'Chart';
-}
-
-function isPresentationOnlyOperation(operation: AppStudioDraftOperation): boolean {
-  if (operation.type === 'set_layout' || operation.type === 'set_narrative' || operation.type === 'set_canvas') return true;
-  if (operation.type !== 'update_tile') return false;
-  const allowed = new Set(['title', 'description', 'owner', 'viz', 'display', 'x', 'y', 'w', 'h', 'sectionId']);
-  return Object.keys(operation.patch).every((key) => allowed.has(key));
 }
 
 function pageHasDataTiles(page: AppStudioBuildDraft['pages'][number]): boolean {

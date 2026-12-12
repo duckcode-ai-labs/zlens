@@ -1786,6 +1786,83 @@ describe('Apps command center API helpers', () => {
     expect((response.payload as { error: string }).error).toContain('receipt invalidation is issued only by the active App runtime');
   });
 
+  it('a run the Studio keeps after a tile is moved, renamed or a check is resolved is not refused at publish as a different page', async () => {
+    const root = createProject();
+    const initial = createStoredAppBuildDraft(root, {
+      name: 'Kept run',
+      goal: 'Publish a page whose tiles were arranged after it ran.',
+      authoringMode: 'manual',
+      template: 'blank',
+    });
+    const page = {
+      version: 2 as const,
+      id: 'overview',
+      metadata: { title: 'Overview' },
+      layout: {
+        kind: 'grid' as const,
+        cols: 12,
+        rowHeight: 80,
+        items: [
+          { i: 'ask-since', x: 0, y: 0, w: 12, h: 2, title: 'Since when', text: { markdown: 'Online orders per day have been higher since March.' }, viz: { type: 'text' as const }, sourceId: 'text:ask-since' },
+          { i: 'revenue', x: 0, y: 2, w: 6, h: 4, title: 'Revenue', block: { blockId: 'monthly_revenue' }, viz: { type: 'line' as const } },
+          { i: 'orders', x: 6, y: 2, w: 6, h: 4, title: 'Orders', block: { blockId: 'monthly_orders' }, viz: { type: 'bar' as const } },
+        ],
+      },
+    };
+    const draft: AppBuildDraft = {
+      ...initial,
+      sources: [{ id: 'text:ask-since', kind: 'text', sourceRef: 'ask:since', trustState: 'review_required', reviewStatus: 'required' }],
+      pages: [page],
+      reviewTasks: [
+        { id: 'review-ask-since', message: 'Review the Ask narrative Since when before publication.', status: 'open', sourceId: 'text:ask-since', pageId: 'overview', tileId: 'ask-since' },
+        { id: 'review-ask-other', message: 'Review the Ask narrative Orders before publication.', status: 'open', sourceId: 'text:ask-since', pageId: 'overview', tileId: 'ask-since' },
+      ],
+    };
+    const storage = new LocalAppStorage(defaultLocalAppsDbPath(root));
+    try {
+      storage.saveAppBuildDraft(draft);
+    } finally {
+      storage.close();
+    }
+    // As the runtime does: a run's evidence keeps the page content it ran, and the publish check compares it.
+    const evidence = new Map<string, string>();
+    const verifyAppBuildPreview = async (input: { runId: string; purpose: 'local_preview' | 'project_publish'; intentFingerprint: string }) => {
+      if (input.purpose === 'local_preview') evidence.set(input.runId, input.intentFingerprint);
+      if (evidence.get(input.runId) !== input.intentFingerprint) {
+        return { ok: false as const, error: 'The App preview receipt was produced by different draft content. Run the current local draft again.' };
+      }
+      return { ok: true as const, snapshotId: 'snapshot-1', filterFingerprint: 'filters-1', resultFingerprint: 'results-1', intentFingerprint: input.intentFingerprint };
+    };
+    const patch = async (current: AppBuildDraft, operations: unknown[]) => {
+      const response = await invokeAppsApi(root, `/api/app-builds/${current.id}`, 'PATCH', { expectedRevision: current.revision, operations }, { verifyAppBuildPreview });
+      expect(response, JSON.stringify(response.payload)).toMatchObject({ handled: true, status: 200 });
+      return (response.payload as { draft: AppBuildDraft }).draft;
+    };
+    const ran = await patch(draft, [{
+      type: 'set_preview_receipt',
+      receipt: { id: 'run-1', pageId: 'overview', revision: draft.revision, snapshotId: 'snapshot-1', filterFingerprint: 'filters-1', resultFingerprint: 'results-1', createdAt: '2026-12-11T00:00:00.000Z' },
+    }]);
+    // "Tile moved · preview preserved", then a new title, then one "Mark resolved": the page keeps its run each time.
+    const moved = await patch(ran, [{
+      type: 'set_layout',
+      pageId: 'overview',
+      layout: { ...page.layout, items: [page.layout.items[0]!, { ...page.layout.items[2]!, x: 0 }, { ...page.layout.items[1]!, x: 6 }] },
+    }]);
+    const renamed = await patch(moved, [{ type: 'update_tile', pageId: 'overview', tileId: 'revenue', patch: { title: 'Net revenue' } }]);
+    const resolved = await patch(renamed, [{ type: 'set_review_task', task: { ...draft.reviewTasks[0]!, status: 'resolved' } }]);
+    expect(resolved.previewReceipts).toEqual([expect.objectContaining({ id: 'run-1', revision: resolved.revision })]);
+
+    const preflight = await invokeAppsApi(root, `/api/app-builds/${resolved.id}/preflight`, 'POST', {
+      expectedRevision: resolved.revision,
+      proposalHash: resolved.proposalHash,
+    }, { verifyAppBuildPreview });
+    const errors = (preflight.payload as { errors?: string[] }).errors ?? [];
+    // Nothing asks for the page to run again; the one check still open is still named.
+    expect(errors.filter((error) => /preview|receipt|different (?:App|draft) content/i.test(error))).toEqual([]);
+    expect(errors).toContain('Review task is still open: Review the Ask narrative Orders before publication.');
+    expect(errors).not.toContain('Review task is still open: Review the Ask narrative Since when before publication.');
+  });
+
   it('atomically replaces an unavailable Dataset placeholder only when no old Dataset tile or binding remains', async () => {
     const root = createProject();
     const missingSourceId = 'app:block:commerce:missing-orders';
