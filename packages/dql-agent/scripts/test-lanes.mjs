@@ -338,10 +338,12 @@ const EXPECTED_TEST_FILES = 238;
 // return (stated-values.test.ts +13, certified-period-inputs.test.ts +2).
 // 3427 with a reading that names a certified saved query, or reads over the columns exactly what one with period inputs
 // computes, tried as that query before AI-written SQL, and the reason when it is not used (certified-reading.test.ts +19).
-const EXPECTED_TESTS = 3427;
+// 3429 with a pattern outcome marked by a condition on a number (pattern-answer.test.ts +1, D5) and answer prose that reads
+// a warehouse's numeric text, a quarter and the why answer's cards as the table does (number-format-parity.test.ts +1, D1 B3).
+const EXPECTED_TESTS = 3429;
 // The heavy lane's share of EXPECTED_TESTS (catalog.test.ts 77 + project-state.test.ts 4), pinned so
 // a lane run on its own (CI runs the two lanes as separate steps) is audited as exactly as both together.
-// The ordinary lane's share is the difference: 3346.
+// The ordinary lane's share is the difference: 3348.
 const EXPECTED_HEAVY_TESTS = 81;
 
 const LANES = ['all', 'ordinary', 'heavy'];
