@@ -103,7 +103,7 @@ import { IdleSuspender, SnowflakeAppSettings, chooseDatabase, countsAsUse, idleS
 import { SnowflakeAppBackups } from './snowflake-app-backups.js';
 import { HistoryService } from './history/history-service.js';
 import type { IndexedCommit } from './history/history-index.js';
-import { CertifiedAnswersList, certifiedAnswerRow, type CertifiedAnswerRow } from './snowflake-certified-answers.js';
+import { CertifiedAnswersList, certifiedAnswerRow, hasSavedValue, type CertifiedAnswerRow } from './snowflake-certified-answers.js';
 import { KEEP_RIGHT_CHECK_ROUTE, KEEP_RIGHT_ROUTE, KeepRightCheck, keepRightAnswersFrom, keepRightReadStatements, keepRightRunFrom } from './snowflake-keep-right.js';
 import { AGENT_TOOLS_PAGE_ROUTE, agentToolsPage, agentToolsRecordFrom, agentToolsRecordStatement, type AgentToolsRecordRead } from './snowflake-agent-tools-page.js';
 import { HISTORY_ROUTE_PREFIX, handleHistoryRequest } from './history/history-routes.js';
@@ -16188,12 +16188,8 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
       if (!files) continue;
       let compiled: Parameters<typeof certifiedAnswerRow>[0]['compiled'];
       try {
-        const validation = validateBlockStudioSource(files.source, semanticLayer);
-        const sql = validation.executableSql?.trim();
-        const problem = validation.diagnostics.find((diagnostic) => diagnostic.severity === 'error');
-        compiled = problem ? { reason: `it does not compile: ${problem.message}` }
-          : sql ? { sql, parameters: validation.parameters ?? [] }
-            : { reason: 'it has no SQL to run' };
+        // Built from metrics with saved input values: fixed SQL for the period it was certified for.
+        compiled = certifiedAnswerSql(files.source, semanticLayer);
       } catch (error) {
         compiled = { reason: `it does not compile: ${(error instanceof Error ? error.message : String(error)).split('\n')[0]}` };
       }
@@ -17296,12 +17292,11 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
           certified,
           certifiedSql: async (blockPath) => {
             await refreshSemanticLayer();
-            const validation = validateBlockStudioSource(readBlockSource(projectRoot, blockPath), semanticLayer);
-            if (validation.parameters?.length) return { reason: 'it takes parameters' };
-            const sql = validation.executableSql?.trim().replace(/;\s*$/, '');
-            const problem = validation.diagnostics.find((diagnostic) => diagnostic.severity === 'error');
-            if (!sql || problem) return { reason: problem ? `it does not compile: ${problem.message.replace(/\.$/, '')}` : 'it has no SQL to run' };
-            return { sql };
+            // The SQL Send sends: built from metrics, compiled with its saved input values.
+            const answerSql = certifiedAnswerSql(readBlockSource(projectRoot, blockPath), semanticLayer);
+            if ('reason' in answerSql) return answerSql;
+            if (answerSql.parameters.length) return { reason: 'it takes parameters' };
+            return { sql: answerSql.sql };
           },
         };
       };
@@ -17438,12 +17433,13 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
             if (!block || !files) return { status: 404, body: { error: 'That saved query is not in the project.' } };
             let compiled: { sql: string } | { reason: string };
             try {
-              const validation = validateBlockStudioSource(files.source, semanticLayer);
-              const sql = validation.executableSql?.trim().replace(/;\s*$/, '');
-              const problem = validation.diagnostics.find((diagnostic) => diagnostic.severity === 'error');
-              compiled = validation.parameters?.length ? { reason: 'it takes parameters, and a verified query cannot' }
-                : !sql || problem ? { reason: problem ? `it does not compile: ${problem.message.replace(/\.$/, '')}` : 'it has no SQL to run' }
-                  : { sql };
+              // As agents get it: built from metrics, with its saved input values, it is sent as fixed SQL.
+              const answerSql = certifiedAnswerSql(files.source, semanticLayer);
+              compiled = 'reason' in answerSql ? answerSql
+                : answerSql.parameters.length === 0 ? { sql: answerSql.sql }
+                  : block.blockType === 'semantic'
+                    ? { reason: `it has no saved value for ${answerSql.parameters.filter((parameter) => !hasSavedValue(parameter.default)).map((parameter) => parameter.name).join(', ')}, and it is sent only for the period it was certified for` }
+                    : { reason: 'it takes parameters, and a verified query cannot' };
             } catch (error) {
               compiled = { reason: `it does not compile: ${(error instanceof Error ? error.message : String(error)).split('\n')[0]}` };
             }
@@ -47846,6 +47842,36 @@ export function validateBlockStudioSource(
     executableSql,
     parameters,
   };
+}
+
+/**
+ * A certified saved query's SQL as the app's agent tools, its keep-right check and Send to a semantic view take it
+ * (the app for Snowflake), without the trailing semicolon. SQL written by hand keeps its `${input}` places, which
+ * agents fill. A saved query built from metrics whose inputs filter it (run 25: "Total net sales", dynamic order
+ * dates, certified from a From Metrics answer) is compiled with each input at the value it was saved and certified
+ * with: its certified question names that period, so this is the certified answer to the certified question, as fixed
+ * SQL with no inputs. Another period is a new question for Ask. When an input has no saved value it keeps its inputs
+ * (and is not offered); it has a reason when it does not compile or compiles to more than one statement.
+ */
+export function certifiedAnswerSql(
+  source: string,
+  semanticLayer?: SemanticLayer,
+): { sql: string; parameters: NonNullable<BlockStudioValidationResult['parameters']> } | { reason: string } {
+  const validation = validateBlockStudioSource(source, semanticLayer);
+  const problem = validation.diagnostics.find((diagnostic) => diagnostic.severity === 'error');
+  if (problem) return { reason: `it does not compile: ${problem.message.replace(/\.$/, '')}` };
+  const parameters = validation.parameters ?? [];
+  const sql = validation.executableSql?.trim().replace(/;\s*$/, '').trimEnd();
+  if (!sql) return { reason: 'it has no SQL to run' };
+  if (parseSemanticBlockConfig(source).blockType !== 'semantic' || parameters.length === 0) return { sql, parameters };
+  if (!semanticLayer || !parameters.every((parameter) => hasSavedValue(parameter.default))) return { sql, parameters };
+  const saved = Object.fromEntries(parameters.map((parameter) => [parameter.name, parameter.default]));
+  const composed = composeSemanticBlockSql(source, semanticLayer, { parameters: saved });
+  const failed = composed.diagnostics.find((diagnostic) => diagnostic.severity === 'error');
+  const fixed = composed.sql?.trim().replace(/;\s*$/, '').trimEnd();
+  if (failed || !fixed) return { reason: `it does not compile with its saved input values: ${(failed?.message ?? 'no SQL').replace(/\.$/, '')}` };
+  if (stripSqlStringsAndComments(fixed).includes(';')) return { reason: 'it compiles to more than one statement' };
+  return { sql: fixed, parameters: [] };
 }
 
 export interface CreateDqlGenerationSessionForProjectOptions {

@@ -69,6 +69,31 @@ const TOTAL = `block "Total net sales" {
 }
 `;
 
+/** A From Metrics answer whose start date has no saved value: it cannot be run as it was certified. */
+const NO_SAVED_START = `block "Net sales from a start date" {
+  source_question = "What was net sales from the start date to April 2025?"
+  domain = "sales"
+  type = "semantic"
+  status = "certified"
+  description = "Net sales from a start date the reader gives, up to April 2025."
+  owner = "DATA_LEAD"
+  parameterPolicy {
+    order_date_gte = "dynamic"
+    order_date_lt = "dynamic"
+  }
+  filterBindings {
+    order_date_gte = "sales_lines.order_date"
+    order_date_lt = "sales_lines.order_date"
+  }
+  metrics = ["total_net_sales"]
+  dimensions = []
+  params {
+    order_date_gte: string
+    order_date_lt: string = "2025-04-01"
+  }
+}
+`;
+
 /** A From Metrics answer with no inputs, saved from Ask and certified. */
 const ALL_TIME = `block "Total net sales, all time" {
   source_question = "What is our total net sales?"
@@ -113,6 +138,8 @@ async function start() {
     'semantic-layer/blocks/total_net_sales.yaml': companionFor('Total net sales', TOTAL),
     'blocks/gross_margin.dql': NO_QUESTION,
     'semantic-layer/blocks/gross_margin.yaml': companionFor('Gross margin', NO_QUESTION),
+    'blocks/net_sales_from_a_start_date.dql': NO_SAVED_START,
+    'semantic-layer/blocks/net_sales_from_a_start_date.yaml': companionFor('Net sales from a start date', NO_SAVED_START),
     'blocks/total_net_sales_all_time.dql': ALL_TIME,
     'semantic-layer/blocks/total_net_sales_all_time.yaml': companionFor('Total net sales, all time', ALL_TIME),
     'semantic-layer/cubes/sales_lines.yaml': [
@@ -163,7 +190,7 @@ async function start() {
   });
   const call = (path: string) => fetch(`http://127.0.0.1:${port}${path}`, { headers: { 'Sf-Context-Current-User': 'DATA_LEAD' } });
   const merge = () => statements.find((sql) => sql.startsWith('MERGE INTO ZLENS_APP.CORE.CERTIFIED_ANSWERS'));
-  return { call, merge, list: () => list };
+  return { call, merge, list: () => list, statements: () => statements };
 }
 
 /** One answer's row in the MERGE: its values, from its name up to the row's end. */
@@ -174,7 +201,7 @@ const rowOf = (merge: string, name: string) => {
 };
 
 describe('the certified question of an answer saved from Ask, in the app for Snowflake', () => {
-  it('reaches the list for agents: an AI SQL answer is offered, so the keep-right check looks at it and agents can run it', async () => {
+  it('reaches the list for agents: an AI SQL answer and a From Metrics one with saved dates are offered, so the keep-right check looks at them and agents can run them', async () => {
     const app = await start();
     await vi.waitFor(() => expect(app.list()?.status().state).toBe('written'), { timeout: 15_000, interval: 50 });
     const merge = app.merge()!;
@@ -191,14 +218,20 @@ describe('the certified question of an answer saved from Ask, in the app for Sno
     expect(allTime).toContain("'Total net sales, all time', 'What is our total net sales?'");
     expect(allTime).toContain("TRUE, NULL, '{\"parsed\":true,");
 
-    // A From Metrics answer whose inputs filter it has its question now, and is still not offered, for that reason only.
+    // A From Metrics answer whose dates are inputs (run 25's own) is offered as it was certified: compiled with its
+    // saved dates, as fixed SQL with no inputs, so it is exactly the certified answer to its certified question.
     const total = rowOf(merge, 'Total net sales');
-    expect(total).toContain("'Total net sales', 'What was net sales in the first quarter of 2025?'");
-    expect(total).toContain("FALSE, 'It is built from metrics, and its inputs filter them. Agents can pass inputs only to a saved query written in SQL.', NULL)");
+    expect(total).toContain("'Total net sales', 'What was net sales in the first quarter of 2025?', 'Total net sales for the first quarter of 2025 (January through March 2025), as a single number.', 'SELECT\\n  SUM(net_sales) AS total_net_sales\\nFROM SALES.ERP.SALES_LINES\\nWHERE order_date >= ''2025-01-01''\\n  AND order_date < ''2025-04-01''', '[]', '[]', 1, 'DATA_LEAD',");
+    // The keep-right check runs every offered answer: it re-runs this SQL and watches its table, columns and last date.
+    expect(total).toContain(`TRUE, NULL, '${JSON.stringify({ parsed: true, tables: { 'SALES.ERP.SALES_LINES': ['NET_SALES', 'ORDER_DATE'] }, joins: [], relative: false, latestDate: '2025-03-31' })}')`);
+    // One with an input that has no saved value cannot be run as it was certified: not offered, and it says why.
+    expect(rowOf(merge, 'Net sales from a start date')).toContain("NULL, '[]', '[]', 1, 'DATA_LEAD', '2026-12-12T00:55:00.000Z', '[\"SALES.ERP.SALES_LINES\"]', FALSE, 'Agents can run it only for the period it was certified for, and it has no saved value for order_date_gte. Save a value for each input and certify it again.', NULL)");
     // Only an answer with no question at all still has none.
     expect(rowOf(merge, 'Gross margin')).toContain("'Gross margin', NULL, 'Gross margin over every order.', NULL,");
     expect(merge.match(/It has no question/g)).toHaveLength(1);
-    expect(app.list()?.status()).toMatchObject({ answers: 4, offered: 2 });
+    expect(app.list()?.status()).toMatchObject({ answers: 5, offered: 3 });
+    // Once the list is written, the keep-right check is called (the first time after a start, its start run).
+    await vi.waitFor(() => expect(app.statements().some((sql) => /^CALL ZLENS_APP\.APP_PUBLIC\.KEEP_RIGHT_CHECK\(NULL, '(start|certify)'\)/i.test(sql))).toBe(true), { timeout: 15_000, interval: 50 });
   }, 30_000);
 
   it('Use in your agents counts them as offered, says why the others are not, and links the one with no question to its saved query', async () => {
@@ -209,10 +242,10 @@ describe('the certified question of an answer saved from Ask, in the app for Sno
       notOffered: Array<{ name: string; reason: string; path?: string; needsQuestion?: boolean }>;
       snippets: { grants: string };
     };
-    expect(body.list).toMatchObject({ answers: 4, offered: 2, current: { answers: 4, offered: 2 } });
+    expect(body.list).toMatchObject({ answers: 5, offered: 3, current: { answers: 5, offered: 3 } });
     expect(body.notOffered).toEqual([
       { name: 'Gross margin', path: 'blocks/gross_margin.dql', needsQuestion: true, reason: 'It has no question. Give it an example question, word for word as people ask it, and certify it again.' },
-      { name: 'Total net sales', path: 'blocks/total_net_sales.dql', reason: 'It is built from metrics, and its inputs filter them. Agents can pass inputs only to a saved query written in SQL.' },
+      { name: 'Net sales from a start date', path: 'blocks/net_sales_from_a_start_date.dql', reason: 'Agents can run it only for the period it was certified for, and it has no saved value for order_date_gte. Save a value for each input and certify it again.' },
     ]);
     // Saved queries' list names each certified query's version and who approved it (run 25, C7).
     const library = await (await app.call('/api/blocks/library')).json() as { blocks: Array<{ name: string; certification?: unknown }> };

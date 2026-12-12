@@ -50,6 +50,53 @@ verified_queries:
   use_as_onboarding_question: false
 `;
 
+/** The view with the sale date as a time dimension, for a From Metrics answer filtered by dates. */
+const VIEW_YAML_WITH_DATES = VIEW_YAML.replace('  facts:\n', '  time_dimensions:\n  - name: SOLD_AT\n    expr: SOLD_AT\n    data_type: DATE\n    access_modifier: public_access\n  facts:\n');
+
+/** A From Metrics answer saved from Ask and certified, its dates dynamic inputs with saved values (run 25's shape). */
+const TOTAL_NET_SALES = [
+  'block "Total net sales" {',
+  '  source_question = "What was net sales in the first quarter of 2025?"',
+  '  domain = "retail"',
+  '  type = "semantic"',
+  '  status = "certified"',
+  '  owner = "jsmith"',
+  '  parameterPolicy {',
+  '    order_date_gte = "dynamic"',
+  '    order_date_lt = "dynamic"',
+  '  }',
+  '  filterBindings {',
+  '    order_date_gte = "store_sales.sold_at"',
+  '    order_date_lt = "store_sales.sold_at"',
+  '  }',
+  '  metrics = ["total_sales"]',
+  '  dimensions = []',
+  '  params {',
+  '    order_date_gte: string = "2025-01-01"',
+  '    order_date_lt: string = "2025-04-01"',
+  '  }',
+  '}',
+  '',
+].join('\n');
+
+/** The saved query, its approval, and the model it is built from. */
+function semanticFiles(source: string): Record<string, string> {
+  return {
+    'blocks/total_net_sales.dql': source,
+    'semantic-layer/blocks/total_net_sales.yaml': COMPANION.replace(/sales_by_store/g, 'Total net sales').replace(/sourceSha256: .*/, `sourceSha256: ${certifiedSourceSha256(source)}`),
+    'semantic-layer/cubes/store_sales.yaml': [
+      'name: store_sales', 'label: Store sales', 'table: SALES.RETAIL.STORE_SALES', 'sql: SELECT * FROM SALES.RETAIL.STORE_SALES',
+      'measures:',
+      '  - { name: total_sales, label: Total sales, sql: SUM(amount), type: sum, aggregation: sum, agg_time_dimension: sold_at }',
+      'time_dimensions:', '  - { name: sold_at, label: Sold at, sql: sold_at, granularities: [day, month, quarter, year], primary_time: true }', '',
+    ].join('\n'),
+    'semantic-layer/metrics/sales.yaml': [
+      'metrics:',
+      '  - { name: total_sales, label: Total sales, cube: store_sales, table: SALES.RETAIL.STORE_SALES, sql: SUM(amount), type: sum, aggregation: sum, metric_type: simple, type_params: { measure: total_sales }, agg_time_dimension: sold_at }', '',
+    ].join('\n'),
+  };
+}
+
 const BLOCK = 'block "sales_by_store" {\n    domain = "retail"\n    type = "custom"\n    status = "certified"\n    owner = "jsmith"\n    description = "Sales by store"\n    examples = [{ question = "What were sales by store?" }]\n    query = """\nSELECT STORE_NAME, SUM(AMOUNT) AS total FROM SALES.RETAIL.STORE_SALES GROUP BY STORE_NAME\n"""\n}\n';
 const COMPANION = `name: sales_by_store
 block: sales_by_store
@@ -82,14 +129,21 @@ afterEach(async () => {
 
 const column = (name: string, type: 'string' | 'number') => ({ name, type, driverType: type === 'string' ? 'TEXT' : 'NUMBER' });
 
-/** The warehouse the app reads: the view's YAML, and the two runs of the before-send test. Anything else is noted. */
-function appWarehouse(options: { viewTotals?: number[] } = {}) {
+/**
+ * The warehouse the app reads: the view's YAML, and the two runs of the before-send test. Anything else is noted.
+ * `oneTotal` answers both runs with one total (a From Metrics answer's single number).
+ */
+function appWarehouse(options: { viewTotals?: number[]; viewYaml?: string; oneTotal?: number } = {}) {
   const statements: string[] = [];
   const run = async (sql: string): Promise<QueryResult> => {
     if (sql.includes('CURRENT_ACCOUNT()')) return { columns: [], rows: [{ DQL_ACCOUNT: 'ORG-TEST', DQL_DATABASE: 'SALES', DQL_ROLE: 'APP', DQL_WAREHOUSE: 'WH' }], rowCount: 1, executionTimeMs: 1 };
     if (sql.startsWith('SELECT SYSTEM$READ_YAML_FROM_SEMANTIC_VIEW(')) {
       statements.push(sql);
-      return { columns: [column('VIEW_YAML', 'string')], rows: [{ VIEW_YAML }], rowCount: 1, executionTimeMs: 1 };
+      return { columns: [column('VIEW_YAML', 'string')], rows: [{ VIEW_YAML: options.viewYaml ?? VIEW_YAML }], rowCount: 1, executionTimeMs: 1 };
+    }
+    if (options.oneTotal !== undefined && /\bSALES\.RETAIL\.STORE_SALES\b|^WITH __store_sales AS \(/.test(sql)) {
+      statements.push(sql);
+      return { columns: [column('TOTAL_SALES', 'number')], rows: [{ TOTAL_SALES: options.oneTotal }], rowCount: 1, executionTimeMs: 1 };
     }
     if (sql.startsWith('WITH __store_sales AS (')) {
       statements.push(sql);
@@ -119,7 +173,7 @@ const appSettings: SnowflakeAppQuery = (async (sql: string) => {
   return [];
 }) as SnowflakeAppQuery;
 
-async function start(options: { snowflakeApp: boolean; viewTotals?: number[]; files?: Record<string, string> }) {
+async function start(options: { snowflakeApp: boolean; viewTotals?: number[]; viewYaml?: string; oneTotal?: number; files?: Record<string, string> }) {
   const root = mkdtempSync(join(tmpdir(), 'zlens-send-back-routes-'));
   roots.push(root);
   const files: Record<string, string> = {
@@ -135,7 +189,11 @@ async function start(options: { snowflakeApp: boolean; viewTotals?: number[]; fi
   writeFileSync(join(root, 'dql.config.json'), JSON.stringify(options.snowflakeApp
     ? { project: 'sf', connections: { default: { driver: 'snowflake', account: 'test-account', username: 'app', database: 'SALES' } } }
     : { project: 'laptop', connections: { default: { driver: 'duckdb', filepath: ':memory:' } } }));
-  const warehouse = appWarehouse({ ...(options.viewTotals ? { viewTotals: options.viewTotals } : {}) });
+  const warehouse = appWarehouse({
+    ...(options.viewTotals ? { viewTotals: options.viewTotals } : {}),
+    ...(options.viewYaml ? { viewYaml: options.viewYaml } : {}),
+    ...(options.oneTotal !== undefined ? { oneTotal: options.oneTotal } : {}),
+  });
   const port = await startLocalServer({
     rootDir: root, projectRoot: root, executor: warehouse.executor, preferredPort: 0, host: '127.0.0.1',
     ...(options.snowflakeApp
@@ -301,37 +359,29 @@ describe('sending a certified answer back to a semantic view: the routes', () =>
     expect(prepared.body).toMatchObject({ status: 'ready', entry: { name: 'ZLENS_SALES_BY_STORE', question: 'What were sales by store?' }, test: { same: true } });
   }, 30_000);
 
-  it('refuses a From Metrics answer whose dates are inputs for its inputs, not for a missing question', async () => {
-    const semantic = [
-      'block "Total net sales" {',
-      '  source_question = "What was net sales in the first quarter of 2025?"',
-      '  domain = "retail"',
-      '  type = "semantic"',
-      '  status = "certified"',
-      '  owner = "jsmith"',
-      '  parameterPolicy {',
-      '    order_date_gte = "dynamic"',
-      '    order_date_lt = "dynamic"',
-      '  }',
-      '  filterBindings {',
-      '    order_date_gte = "store_sales.sold_at"',
-      '    order_date_lt = "store_sales.sold_at"',
-      '  }',
-      '  metrics = ["total_sales"]',
-      '  dimensions = []',
-      '  params {',
-      '    order_date_gte: string = "2025-01-01"',
-      '    order_date_lt: string = "2025-04-01"',
-      '  }',
-      '}',
-      '',
-    ].join('\n');
-    const companion = COMPANION.replace(/sales_by_store/g, 'Total net sales').replace(/sourceSha256: .*/, `sourceSha256: ${certifiedSourceSha256(semantic)}`);
-    const app = await start({ snowflakeApp: true, files: { 'blocks/total_net_sales.dql': semantic, 'semantic-layer/blocks/total_net_sales.yaml': companion } });
+  it('sends a From Metrics answer whose dates are inputs as it was certified: its saved dates, for its question', async () => {
+    const app = await start({ snowflakeApp: true, viewYaml: VIEW_YAML_WITH_DATES, oneTotal: 200, files: semanticFiles(TOTAL_NET_SALES) });
+    const overview = await (await app.call('/api/snowflake-app/verified-queries/send-back?path=blocks/total_net_sales.dql')).json() as Record<string, unknown>;
+    expect(overview).toMatchObject({ answer: { certified: true, question: 'What was net sales in the first quarter of 2025?' } });
+    const prepared = await app.prepare({ path: 'blocks/total_net_sales.dql', deployment: 'git' });
+    expect(prepared.body).toMatchObject({ status: 'ready', entry: { name: 'ZLENS_TOTAL_NET_SALES', question: 'What was net sales in the first quarter of 2025?' }, test: { same: true } });
+    // The certified SQL it runs before sending is fixed to the saved period: no input places.
+    const certifiedRun = app.warehouse.statements.find((sql) => sql.includes('FROM SALES.RETAIL.STORE_SALES') && !sql.startsWith('WITH '));
+    expect(certifiedRun).toMatch(/sold_at >= '2025-01-01'/i);
+    expect(certifiedRun).toMatch(/sold_at < '2025-04-01'/i);
+    expect(certifiedRun).not.toMatch(/\$\{/);
+    const entrySql = (prepared.body.entry as { sql: string }).sql;
+    expect(entrySql).toContain("'2025-01-01'");
+    expect(entrySql).toContain("'2025-04-01'");
+  }, 30_000);
+
+  it('refuses a From Metrics answer with an input that has no saved value: it cannot be sent as it was certified', async () => {
+    const noStart = TOTAL_NET_SALES.replace('    order_date_gte: string = "2025-01-01"', '    order_date_gte: string');
+    const app = await start({ snowflakeApp: true, viewYaml: VIEW_YAML_WITH_DATES, oneTotal: 200, files: semanticFiles(noStart) });
     const overview = await (await app.call('/api/snowflake-app/verified-queries/send-back?path=blocks/total_net_sales.dql')).json() as Record<string, unknown>;
     expect(overview).toMatchObject({ answer: { question: 'What was net sales in the first quarter of 2025?' } });
     const prepared = await app.prepare({ path: 'blocks/total_net_sales.dql', deployment: 'git' });
-    expect(prepared.body).toMatchObject({ status: 'refused', reason: 'It cannot be run as it stands: it takes parameters, and a verified query cannot.' });
+    expect(prepared.body).toMatchObject({ status: 'refused', reason: 'It cannot be run as it stands: it has no saved value for order_date_gte, and it is sent only for the period it was certified for.' });
     expect(app.warehouse.statements).toEqual([]);
   }, 30_000);
 });
