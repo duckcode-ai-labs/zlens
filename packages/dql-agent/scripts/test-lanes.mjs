@@ -103,7 +103,8 @@ const REQUIRED_TEST_FILES = [
 // 236 with a certified answer that runs with the values its question states (ask-pipeline/stated-values.test.ts, +1 file).
 // 237 with a certified query whose period is set by its inputs (ask-pipeline/prepare/certified-period-inputs.test.ts, +1 file).
 // 238 with a reading over table columns tried as the certified saved query it is (ask-pipeline/certified-reading.test.ts, +1 file).
-const EXPECTED_TEST_FILES = 238;
+// 239 with a certified answer that returned nothing never labelled Certified (ask-pipeline/certified-empty-answer.test.ts, +1 file, I11).
+const EXPECTED_TEST_FILES = 239;
 // Keep the aggregate receipt exact. The Ask pipeline suites (intent contract,
 // vocabulary, governed defaults and host proofs, prepare tiers), the engine,
 // observability, retrieval, semantic-proof, research-ledger, conversation and
@@ -338,10 +339,12 @@ const EXPECTED_TEST_FILES = 238;
 // return (stated-values.test.ts +13, certified-period-inputs.test.ts +2).
 // 3427 with a reading that names a certified saved query, or reads over the columns exactly what one with period inputs
 // computes, tried as that query before AI-written SQL, and the reason when it is not used (certified-reading.test.ts +19).
-const EXPECTED_TESTS = 3427;
+// 3432 with a certified answer that returned no rows or only empty values said as a gap with no number, a zero still
+// served, and a view-prefixed metric shown by its plain name (certified-empty-answer.test.ts +5, I11).
+const EXPECTED_TESTS = 3432;
 // The heavy lane's share of EXPECTED_TESTS (catalog.test.ts 77 + project-state.test.ts 4), pinned so
 // a lane run on its own (CI runs the two lanes as separate steps) is audited as exactly as both together.
-// The ordinary lane's share is the difference: 3346.
+// The ordinary lane's share is the difference: 3351.
 const EXPECTED_HEAVY_TESTS = 81;
 
 const LANES = ['all', 'ordinary', 'heavy'];
