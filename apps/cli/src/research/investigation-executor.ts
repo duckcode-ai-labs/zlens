@@ -90,7 +90,7 @@ export const SERIES_READING_GUIDANCE = [
  */
 export const PATTERN_READING_GUIDANCE = [
   'THIS QUESTION ASKS WHICH SEGMENTS HAVE A DIFFERENT RATE OF AN OUTCOME ("what goes with churn", "which customers cancel more often"). ZLens chooses the segments, counts them and corrects for how many it tests, so do not group by anything.',
-  'Read the outcome as one of: a rate metric whose two parts are counts (converted sessions over sessions), or a count of the rows (customers, orders) with a filter `is_true` on the yes-or-no field that marks the outcome (cancelled, churned, is drink order).',
+  'Read the outcome as one of: a rate metric whose two parts are counts (converted sessions over sessions), or a count of the rows (customers, orders) with a filter `is_true` on the yes-or-no field that marks the outcome (cancelled, churned, is drink order), or, when no such field exists, a count of the rows with one filter `gt`, `gte`, `lt` or `lte` on the number that marks it (a discount amount above 0).',
   'Keep the restrictions the question states and the period it names as `time.window`.',
   'Put the comparing words ("more often", "goes with", "have in common") in `unresolved` with material=false and no options.',
 ].join(' ');

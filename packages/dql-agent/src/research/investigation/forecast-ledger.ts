@@ -25,6 +25,8 @@ export interface ForecastLedgerEntryV1 {
   issuedAt: string;
   metric: { ref: string; label: string };
   grain: Grain;
+  /** The date field the history was measured on (a vocabulary ref), so Home reads the same one; absent on older entries. */
+  timeField?: string;
   /** The restrictions the history was measured under, as stable JSON. */
   filters: string;
   horizon: number;
@@ -68,6 +70,7 @@ export function forecastLedgerEntries(analysis: SeriesAnswerV1, input: { runId: 
     issuedAt: input.issuedAt,
     metric: { ref: analysis.metric.ref, label: analysis.metric.label },
     grain: analysis.grain,
+    ...(analysis.timeRef ? { timeField: analysis.timeRef } : {}),
     filters: analysis.filters,
     horizon: forecast.horizon,
     period: point.period,
@@ -99,7 +102,7 @@ export function parseForecastLedgerEntry(value: unknown): ForecastLedgerEntryV1 
   return {
     version: 1, runId: text('runId')!, step: step!, issuedAt: text('issuedAt')!,
     metric: { ref: metric.ref, label: typeof metric.label === 'string' ? metric.label : metric.ref },
-    grain: grain as Grain, filters: text('filters') ?? '[]', horizon: horizon!,
+    grain: grain as Grain, ...(text('timeField') ? { timeField: text('timeField')! } : {}), filters: text('filters') ?? '[]', horizon: horizon!,
     period: text('period')!, label: text('label') ?? text('period')!, lastPeriod: text('lastPeriod') ?? '',
     value: entryValue!, low: low!, high: high!, rounding: rounding!, level: level!, method: text('method') ?? '', labelLine,
   };

@@ -4,7 +4,7 @@
  * never causes: the text passes the same check an AI narration would.
  */
 import type { ResultColumnMeta } from '../../ask-pipeline/execute.js';
-import { formatValue } from '../../ask-pipeline/outcomes.js';
+import { formatValue, withThousands } from '../../ask-pipeline/outcomes.js';
 import { absDecimal, formatDecimal, percentChange, subtractDecimal, type ExactDecimal } from '../../analytical-execution-graph.js';
 import type { AskNarrationFactV1 } from '../../ask-result-narration.js';
 import type { DriverFindingsV1, NotInvestigatedReason } from './driver-stage.js';
@@ -47,7 +47,8 @@ const NOT_INVESTIGATED_WORDS: Record<NotInvestigatedReason, string> = {
 };
 
 export function investigationNumber(value: ExactDecimal, meta?: ResultColumnMeta): InvestigationNumber {
-  return { value: formatDecimal(value), formatted: formatValue(numberOf(value), meta) };
+  // One number format everywhere: the cards read "26,622" as the sentence does (D1).
+  return { value: formatDecimal(value), formatted: withThousands(formatValue(numberOf(value), meta)) };
 }
 
 const pctOf = (delta: ExactDecimal, base: ExactDecimal | undefined): string | undefined =>
@@ -114,8 +115,8 @@ export function buildInvestigationReport(input: {
     : undefined;
   const verdict: InvestigationReportV1['headline']['verdict'] = incomplete ? 'incomplete' : noData ? 'no_data' : material ? (seasonality?.seasonal ? 'seasonal' : 'change') : 'no_material_change';
 
-  const format = (value: ExactDecimal) => formatValue(numberOf(value), meta);
-  const magnitude = (value: ExactDecimal) => (percentLike ? `${Math.abs(pointsOf(value)!).toFixed(1)} points` : formatValue(numberOf(absDecimal(value)), meta));
+  const format = (value: ExactDecimal) => withThousands(formatValue(numberOf(value), meta));
+  const magnitude = (value: ExactDecimal) => (percentLike ? `${Math.abs(pointsOf(value)!).toFixed(1)} points` : withThousands(formatValue(numberOf(absDecimal(value)), meta)));
   const percentWords = (value: string | undefined, signed: boolean) => (value === undefined ? '' : ` (${signed && Number(value) >= 0 ? '+' : ''}${(signed ? Number(value) : Math.abs(Number(value))).toFixed(1)}%)`);
   const signedPercent = (value: string) => `${Number(value) > 0 ? '+' : ''}${Number(value).toFixed(1)}%`;
   let text: string;

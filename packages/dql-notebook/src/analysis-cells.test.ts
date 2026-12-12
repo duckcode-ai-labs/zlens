@@ -8,7 +8,10 @@ import {
   breakdownPeriods,
   breakdownSegmentsStatement,
   breakdownTotalsStatement,
+  analysisFilterWords,
   coverageStatement,
+  forecastDataLimit,
+  forecastHistoryEnd,
   forecastHistoryStart,
   forecastSeriesStatement,
   latestCompletePeriodStart,
@@ -47,6 +50,27 @@ describe('analysis cell settings (advanced analytics, notebook cells)', () => {
     });
     expect(readAnalysisCellConfig({ source: { kind: 'table', name: 'x' }, grain: 'hour', period: 'last week', horizon: 40, level: 0.5, measure: { kind: 'avg' } })).toEqual({ version: 1 });
     expect(readAnalysisCellConfig(undefined)).toEqual({ version: 1 });
+  });
+
+  it('keeps a cell\'s filters as typed, and leaves out a filter with no field, operator or value', () => {
+    expect(readAnalysisCellConfig({
+      version: 1,
+      filters: [
+        { field: 'channel', op: 'eq', values: ['Online', 'Online', ' '] },
+        { field: 'region', op: 'not_in', values: ['EMEA', 7] },
+        { field: '', op: 'eq', values: ['x'] },
+        { field: 'region', op: 'like', values: ['x'] },
+        { field: 'region', op: 'eq', values: [] },
+      ],
+    })).toEqual({
+      version: 1,
+      filters: [
+        { field: 'channel', op: 'eq', values: ['Online'] },
+        { field: 'region', op: 'not_in', values: ['EMEA', '7'] },
+      ],
+    });
+    expect(analysisFilterWords({ field: 'channel', op: 'eq', values: ['Online'] })).toBe('channel is Online');
+    expect(analysisFilterWords({ field: 'region', op: 'not_in', values: ['EMEA', 'APAC', 'AMER'] })).toBe('region is not EMEA, APAC or AMER');
   });
 
   it('says what a cell still needs, in plain words', () => {
@@ -138,6 +162,37 @@ describe('the statements a cell runs, in the warehouse\'s own dialect', () => {
     const series = forecastSeriesStatement({ ...duck, measure: { kind: 'count' }, grain: 'month', from: '2011-12-01' });
     expect(series.sql).toContain(`SELECT DATE_TRUNC('month', CAST("order_date" AS DATE)) AS period, COUNT(*) AS value`);
     expect(series.sql.endsWith('LIMIT 501')).toBe(true);
+  });
+
+  it('a forecast\'s history ends where the data ends, never at today\'s date (G2)', () => {
+    // The data ends on 29 Jun 2025 and today is in December 2026: the history runs up to 30 Jun 2025.
+    const ended = { lastDataDay: day('2025-06-29'), today: day('2026-12-12') };
+    expect(forecastDataLimit(ended)).toEqual(day('2025-06-30'));
+    expect(forecastHistoryEnd({ ...ended, grain: 'day' })).toEqual(day('2025-06-30'));
+    expect(forecastHistoryStart({ grain: 'day', today: forecastHistoryEnd({ ...ended, grain: 'day' }) })).toBe('2024-05-26');
+    // June 2025 is not complete (no 30 Jun), so the monthly history ends at the start of June.
+    expect(forecastHistoryEnd({ ...ended, grain: 'month' })).toEqual(day('2025-06-01'));
+    // Data that runs on to today: the period still running today is left out, as before.
+    const running = { lastDataDay: day('2026-12-11'), today: day('2026-12-12') };
+    expect(forecastHistoryEnd({ ...running, grain: 'day' })).toEqual(day('2026-12-12'));
+    expect(forecastHistoryEnd({ ...running, grain: 'month' })).toEqual(day('2026-12-01'));
+    // A row dated after today never moves the end past today.
+    expect(forecastDataLimit({ lastDataDay: day('2027-03-01'), today: day('2026-12-12') })).toEqual(day('2026-12-12'));
+  });
+
+  it('applies a cell\'s filters in every statement, each value a quoted string', () => {
+    const filters = [
+      { ref: analysisColumnRef('CHANNEL', 'snowflake'), op: 'eq' as const, values: ['Online'] },
+      { ref: analysisColumnRef('REGION', 'snowflake'), op: 'not_in' as const, values: ['EMEA', "O'Hare"] },
+    ];
+    const snow = { baseSql: 'SELECT * FROM SALES.ORDERS', driver: 'snowflake', time: analysisColumnRef('ORDER_DATE', 'snowflake'), measure: { kind: 'count' as const }, filters };
+    const predicates = `"CHANNEL" = 'Online' AND "REGION" NOT IN ('EMEA', 'O''Hare')`;
+    expect(coverageStatement(snow).sql.endsWith(`FROM source\nWHERE ${predicates}`)).toBe(true);
+    expect(forecastSeriesStatement({ ...snow, grain: 'day', from: '2024-05-26' }).sql).toContain(`WHERE TO_DATE("ORDER_DATE") >= TO_DATE('2024-05-26') AND ${predicates}`);
+    expect(breakdownTotalsStatement({ ...snow, periods }).sql).toContain(`  FROM source\n  WHERE ${predicates}\n)`);
+    expect(breakdownSegmentsStatement({ ...snow, periods, dimension: { name: 'TERRITORY', ref: analysisColumnRef('TERRITORY', 'snowflake') }, index: 0 }).sql).toContain(`  FROM source\n  WHERE ${predicates}\n)`);
+    // No filters: the statements are exactly as before.
+    expect(coverageStatement({ ...snow, filters: [] }).sql.endsWith('FROM source')).toBe(true);
   });
 
   it('a value can never end a quoted name or string', () => {

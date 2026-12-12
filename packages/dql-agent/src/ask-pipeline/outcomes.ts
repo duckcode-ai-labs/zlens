@@ -1,4 +1,4 @@
-import { formatPlainNumber } from '@zlens/core';
+import { formatPlainNumber, formatQuarter } from '@zlens/core';
 import { describeIntent, type AnalyticalIntentV1 } from './intent.js';
 import { withoutTrailing } from '../text-ends.js';
 import { relationName, type ExecutedRows, type ResultColumnMeta, type WarehouseFailure } from './execute.js';
@@ -171,8 +171,22 @@ export function scaledPercentUnit(name: string): 'percent' | 'percentage_points'
   return percentDifferenceColumn(name) ? 'percentage_points' : 'percent';
 }
 
+const NUMERIC_TEXT = /^-?\d+(?:\.\d+)?(?:e[+-]?\d+)?$/i;
+
 export function formatValue(value: unknown, meta?: ResultColumnMeta): string {
   if (value === null || value === undefined) return 'null';
+  // A warehouse returns NUMBER and DECIMAL as text: a figure whose column says how to show it is shown that way, so
+  // a share reads "9.1%" in the sentence as in the table, not "0.091112233293042612" (B3).
+  if (meta && typeof value === 'string' && NUMERIC_TEXT.test(value.trim())
+    && (meta.kind === 'percent' || meta.kind === 'count' || meta.kind === 'currency' || meta.decimals !== undefined)) {
+    const number = Number(value.trim());
+    if (Number.isFinite(number)) return formatValue(number, meta);
+  }
+  // A quarter reads as the quarter, never its first day (D1).
+  if (meta?.kind === 'date' && meta.grain === 'quarter') {
+    const quarter = formatQuarter(value);
+    if (quarter) return quarter;
+  }
   if (meta && typeof value === 'number' && Number.isFinite(value)) {
     if (meta.kind === 'percent') {
       // `fraction` is 0.588; `percent` and `percentage_points` are already on the 0-100 scale.
@@ -184,7 +198,7 @@ export function formatValue(value: unknown, meta?: ResultColumnMeta): string {
     if (meta.decimals !== undefined) return formatPlainNumber(value, meta.decimals);
   }
   if (typeof value === 'number') return formatPlainNumber(value);
-  if (value instanceof Date) return Number.isFinite(value.getTime()) ? formatValue(value.toISOString()) : 'null';
+  if (value instanceof Date) return Number.isFinite(value.getTime()) ? formatValue(value.toISOString(), meta?.kind === 'date' ? meta : undefined) : 'null';
   if (typeof value === 'string') {
     const date = UTC_MIDNIGHT.exec(value);
     return date ? date[1]! : value;

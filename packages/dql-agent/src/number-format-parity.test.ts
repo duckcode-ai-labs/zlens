@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { formatValue } from './ask-pipeline/outcomes.js';
+import { parseExactDecimal } from './analytical-execution-graph.js';
+import { investigationNumber } from './research/investigation/report.js';
 import { formatNarrationNumber } from './narrate.js';
 import { formatResultNumber } from './conversation/result-ops.js';
 import { formatStoryFactValue } from './dashboard-story.js';
@@ -47,5 +49,20 @@ describe('agent number text keeps its outputs on the core formatter (R3)', () =>
     for (const unit of [undefined, 'percent', 'percent:1', 'currency:USD', 'currency:EUR:0', 'number:2', 'number']) {
       expect(VALUES.map((value) => formatStoryFactValue(value, unit)), String(unit)).toEqual(expected[String(unit)]);
     }
+  });
+});
+
+describe('answer prose reads a warehouse\'s numeric text and a quarter as the table shows them (B3, D1)', () => {
+  it('a share returned as text reads as a percent; a quarter as "Q1 2024"', () => {
+    expect(formatValue('0.091112233293042612', { name: 'discount_rate', kind: 'percent', unit: 'fraction' })).toBe('9.1%');
+    expect(formatValue('26622', { name: 'orders', kind: 'count' })).toBe('26622');
+    expect(formatValue('2024-01-01', { name: 'order_quarter', kind: 'date', grain: 'quarter' })).toBe('Q1 2024');
+    expect(formatValue(new Date(Date.UTC(2024, 3, 1)), { name: 'order_quarter', kind: 'date', grain: 'quarter' })).toBe('Q2 2024');
+    // The why answer's cards read as its sentence does: with thousands separators.
+    expect(investigationNumber(parseExactDecimal('26622')!, { name: 'orders', kind: 'count' }).formatted).toBe('26,622');
+    expect(investigationNumber(parseExactDecimal('2480.5')!, { name: 'revenue', kind: 'currency' }).formatted).toBe('2,480.50');
+    // Text with no meta, or a code, stays as it is.
+    expect(formatValue('0.0911')).toBe('0.0911');
+    expect(formatValue('00123', { name: 'code', kind: 'text' })).toBe('00123');
   });
 });

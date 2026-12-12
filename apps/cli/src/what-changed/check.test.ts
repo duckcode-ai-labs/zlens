@@ -107,6 +107,28 @@ describe('what is watched', () => {
     expect(ledgerSeriesSource(owned, reading)).toMatchObject({ timeField: 'shipped_at' });
   });
 
+  it('a forecast that recorded its date field is read on that field, even when its table has several dates', () => {
+    const layer = {
+      getMetric: (name: string) => (name === 'orders' ? { name: 'orders', table: 'sales', cube: 'sales' } : undefined),
+      listTimeDimensions: () => ['order_date', 'ship_date', 'due_date'].map((name) => ({ name, table: 'sales', cube: 'sales', granularities: ['day', 'month'] })),
+    };
+    const reading = { key: 'k', metricRef: 'metric:sales.orders', grain: 'day' as const, filters: JSON.stringify([{ ref: 'dimension:sales.channel', op: 'eq', values: ['Online'] }]) };
+    expect(ledgerSeriesSource(layer, reading)).toEqual({ problem: 'The forecast metric has more than one date field, so the list cannot tell which one the forecast read.' });
+    expect(ledgerSeriesSource(layer, { ...reading, timeField: 'dimension:sales.order_date' })).toEqual({
+      timeField: 'order_date',
+      source: '// dql-format: 1\n\nblock "what_changed_orders_day" {\n  type = "semantic"\n  metrics = ["orders"]\n  time_dimension = "order_date"\n  granularity = "day"\n  requested_filters = ["channel = Online"]\n}\n',
+    });
+    // A recorded date field the metric no longer has is said, never swapped for another date.
+    expect(ledgerSeriesSource(layer, { ...reading, timeField: 'dimension:sales.paid_date' })).toEqual({ problem: 'The forecast read its history by paid date, which is no longer a date field of the forecast metric.' });
+    // The readings keep the date field; forecasts on different date fields are different series.
+    const entry = (timeField: string): ForecastLedgerEntryV1 => ({
+      version: 1, runId: 'r', step: 1, issuedAt: '2026-11-20T00:00:00Z', metric: { ref: 'metric:sales.orders', label: 'orders' }, grain: 'day', timeField, filters: '[]',
+      horizon: 1, period: '2026-11-21', label: '21 Nov 2026', lastPeriod: '2026-11-20', value: 1, low: 0, high: 2, rounding: 1, level: 0.8, method: 'seasonal_naive', labelLine: 'baseline_forecast',
+    });
+    const readings = ledgerSeriesReadings([entry('dimension:sales.order_date'), entry('dimension:sales.ship_date')], { now: NOW });
+    expect(readings.map((one) => one.timeField)).toEqual(['dimension:sales.order_date', 'dimension:sales.ship_date']);
+  });
+
   it('watches a forecast series only once a forecast period has happened since the last visit', () => {
     const entry = (period: string): ForecastLedgerEntryV1 => ({
       version: 1, runId: 'r', step: 1, issuedAt: '2026-10-05T00:00:00Z', metric: { ref: 'metric:orders.order_total', label: 'order total' }, grain: 'month', filters: '[]',

@@ -5,7 +5,7 @@
  * result. The server chooses every label; nothing here raises one.
  */
 import { formatNumber } from '@zlens/core/apps/value-format';
-import type { AnalysisCellConfig, AnalysisCellSource, Cell } from '../../store/types';
+import type { AnalysisCellConfig, AnalysisCellFilter, AnalysisCellSource, Cell } from '../../store/types';
 
 export const ANALYSIS_CELL_UNAVAILABLE_TEXT = 'Breakdown and forecast cells are not available here, so this cell does not run. Its settings are kept, and the rest of the notebook works as usual.';
 export const ANALYSIS_CELL_TITLES = { breakdown: 'Breakdown', forecast: 'Forecast' } as const;
@@ -17,6 +17,20 @@ export const ANALYSIS_CELL_MAX_DIMENSIONS = 5;
 export const ANALYSIS_GRAIN_OPTIONS = ['day', 'week', 'month', 'quarter', 'year'] as const;
 export const ANALYSIS_LEVEL_OPTIONS = [0.8, 0.9, 0.95] as const;
 export const ANALYSIS_MAX_HORIZON = 12;
+/** Most filters one cell keeps (the server keeps the same). */
+export const ANALYSIS_MAX_FILTERS = 5;
+
+/** The values a person typed, one per comma: "EMEA, APAC" is two values; blanks are dropped. */
+export function filterValuesFromText(text: string): string[] {
+  return [...new Set(text.split(',').map((value) => value.trim()).filter(Boolean))];
+}
+
+/** A filter from its field, "is" or "is not", and the typed values: one value is `eq`, more are `in`. */
+export function analysisFilter(field: string, negative: boolean, values: string[]): AnalysisCellFilter {
+  return { field, op: values.length > 1 ? (negative ? 'not_in' : 'in') : (negative ? 'neq' : 'eq'), values };
+}
+
+export const isNegativeFilter = (filter: AnalysisCellFilter) => filter.op === 'neq' || filter.op === 'not_in';
 
 export function isAnalysisCellType(type: string): type is 'breakdown' | 'forecast' {
   return type === 'breakdown' || type === 'forecast';

@@ -480,8 +480,10 @@ export interface ForecastCellInputV1 {
   grain: SeriesTileGrain;
   horizon: number;
   level: number;
-  /** A sum or count adds up, so a period with no rows is zero; a rate's gap is unknown and refused. */
+  /** A sum or count adds up, so a period with no rows is zero; any other measure's gap is unknown and refused. */
   additive: boolean;
+  /** A rate's statement returns its parts; every other measure (a metric of any type included) returns one `value`. */
+  rate: boolean;
   /** The series statement's rows: `period` and `value`, or `period`, `numerator` and `denominator` for a rate. */
   rows: Rows;
   /** The statement returned more rows than were kept. */
@@ -498,7 +500,8 @@ export interface ForecastCellInputV1 {
 export function foldForecastCell(input: ForecastCellInputV1): ForecastTileAnswered | ForecastTileRefused {
   const rows = input.rows.map((row) => {
     const period = cell(row, 'period');
-    if (input.additive) return { [FORECAST_PERIOD_ALIAS]: period, [FORECAST_VALUE_ALIAS]: cell(row, 'value') };
+    // What the statement returned decides what is read (a distinct count is one value, not a rate's parts).
+    if (!input.rate) return { [FORECAST_PERIOD_ALIAS]: period, [FORECAST_VALUE_ALIAS]: cell(row, 'value') };
     const numerator = exact(cell(row, 'numerator'));
     const denominator = exact(cell(row, 'denominator'));
     const ratio = numerator && denominator && denominator.coefficient !== 0n ? divideDecimal(numerator, denominator, 15) : undefined;

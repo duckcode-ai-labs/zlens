@@ -31,21 +31,28 @@ import {
   analysisBaseSql,
   analysisCellConfigProblems,
   analysisColumnRef,
+  analysisFilterWords,
   breakdownPeriods,
   breakdownSegmentsStatement,
   breakdownTotalsStatement,
   coverageStatement,
+  forecastDataLimit,
+  forecastHistoryEnd,
   forecastHistoryStart,
   forecastSeriesStatement,
+  formatCalendarDay,
   isAnalysisCellType,
   latestCompletePeriodStart,
   parseCalendarDay,
+  periodLabel,
   readAnalysisCellConfig,
   readsAnotherCell,
   type AnalysisCellConfigV1,
+  type AnalysisCellFilterV1,
   type AnalysisCellKind,
   type AnalysisCellSourceV1,
   type AnalysisFieldRef,
+  type AnalysisSqlFilter,
   type AnalysisSqlMeasure,
   type AnalysisStatementPlan,
   type CalendarDay,
@@ -102,6 +109,8 @@ interface ResolvedSource {
   ref(name: string): AnalysisFieldRef;
   /** A metric source: what it measures, and whether it adds up over days and segments. */
   metric?: { name: string; label: string; additive: boolean };
+  /** The filters the statements still apply (a metric applies its own when it compiles). */
+  filters: AnalysisSqlFilter[];
   note?: string;
 }
 
@@ -154,7 +163,7 @@ async function resolveSource(
   deps: AnalysisCellDeps,
   source: AnalysisCellSourceV1,
   sourceCell: AnalysisSourceCellInput | undefined,
-  metricShape?: { timeField?: string; granularity: string; dimensions: string[] },
+  metricShape?: { timeField?: string; granularity: string; dimensions: string[]; filters?: AnalysisCellFilterV1[] },
 ): Promise<ResolvedSource | { refused: string }> {
   const quoted = (name: string) => analysisColumnRef(name, deps.driver);
   if (source.kind === 'metric') {
@@ -162,19 +171,24 @@ async function resolveSource(
     const metric = layer?.getMetric(source.name);
     if (!layer || !metric) return { refused: `There is no metric named ${source.name} in this project.` };
     const additive = ADDITIVE_METRIC_TYPES.has(String(metric.type));
-    if (!metricShape) return { baseSql: '', trust: 'governed', label: `the metric ${metric.label || metric.name}`, ref: (name) => name, metric: { name: metric.name, label: metric.label || humanLabel(metric.name), additive } };
+    if (!metricShape) return { baseSql: '', trust: 'governed', label: `the metric ${metric.label || metric.name}`, ref: (name) => name, metric: { name: metric.name, label: metric.label || humanLabel(metric.name), additive }, filters: [] };
     if (!metricShape.timeField) return { refused: 'Choose the metric\'s date field.' };
-    for (const name of [metric.name, metricShape.timeField, ...metricShape.dimensions]) {
+    const filters = metricShape.filters ?? [];
+    for (const name of [metric.name, metricShape.timeField, ...metricShape.dimensions, ...filters.map((filter) => filter.field)]) {
       if (!SAFE_ALIAS.test(name)) return { refused: `${name} is not a plain field name, so this cell cannot read it from the metric.` };
     }
+    // The metric applies the filters itself, as Ask's governed answers do: a filter it cannot apply refuses the cell.
     const composed = layer.composeQuery({
       metrics: [metric.name],
       dimensions: metricShape.dimensions,
       timeDimension: { name: metricShape.timeField, granularity: metricShape.granularity },
+      ...(filters.length ? { filters: filters.map((filter) => ({ dimension: filter.field, operator: filter.op, values: [...filter.values] })) } : {}),
       driver: deps.driver,
       tableMapping: await deps.tableMapping(),
     });
-    if (!composed?.sql) return { refused: `${metric.label || metric.name} cannot be computed by ${[metricShape.timeField, ...metricShape.dimensions].join(', ')}${metricShape.granularity === 'day' ? '' : ` per ${metricShape.granularity}`} here. Choose fields of the metric's own table and a period its date allows, or use a certified saved query.` };
+    if (!composed?.sql) {
+      return { refused: `${metric.label || metric.name} cannot be computed by ${[metricShape.timeField, ...metricShape.dimensions].join(', ')}${metricShape.granularity === 'day' ? '' : ` per ${metricShape.granularity}`}${filters.length ? ` with only the rows where ${filters.map(analysisFilterWords).join(' and ')}` : ''} here. Choose fields of the metric's own table and a period its date allows, or use a certified saved query.` };
+    }
     if (composed.joins.length || (composed.joinPath?.length ?? 0) > 0 || composed.strategy === 'aggregate_islands') {
       return { refused: `${metric.label || metric.name} by these fields needs a join between tables, which this cell does not run. Choose fields of the metric's own table, or use a certified saved query.` };
     }
@@ -186,6 +200,7 @@ async function resolveSource(
       // The compiler projects unquoted aliases: read them unquoted, so a warehouse that folds case (Snowflake) still finds them.
       ref: (name) => (name === metricShape.timeField ? timeAlias : name),
       metric: { name: metric.name, label: metric.label || humanLabel(metric.name), additive },
+      filters: [],
     };
   }
 
@@ -211,6 +226,7 @@ async function resolveSource(
       ? `the saved query ${compiled.block!.name}`
       : `the cell ${cellInput.name}`,
     ref: quoted,
+    filters: (metricShape?.filters ?? []).map((filter) => ({ ref: quoted(filter.field), op: filter.op, values: [...filter.values] })),
   };
 }
 
@@ -302,32 +318,59 @@ export async function runAnalysisCell(deps: AnalysisCellDeps, body: Record<strin
     timeField: config.timeField,
     granularity: kind === 'breakdown' ? 'day' : config.grain!,
     dimensions: kind === 'breakdown' ? dimensions : [],
+    ...(config.filters?.length ? { filters: config.filters } : {}),
   });
   if ('refused' in resolved) return refuse(422, 'ANALYSIS_SOURCE_REFUSED', resolved.refused);
   const measure = measureFor(resolved, config);
   if ('refused' in measure) return refuse(422, 'ANALYSIS_CELL_INCOMPLETE', measure.refused);
   const notes: string[] = [];
-  const sqlInput = { baseSql: resolved.baseSql, driver: deps.driver, time: resolved.ref(config.timeField!), measure: measure.sql };
+  const filterWords = (config.filters ?? []).map(analysisFilterWords);
+  if (filterWords.length) notes.push(`Only the rows where ${filterWords.join(' and ')}.`);
+  const sqlInput = {
+    baseSql: resolved.baseSql, driver: deps.driver, time: resolved.ref(config.timeField!), measure: measure.sql,
+    ...(resolved.filters.length ? { filters: resolved.filters } : {}),
+  };
   const statements: AnalysisStatementRunV1[] = [];
   // A statement that did not run stops the cell; the answer still lists every statement so far, as executed.
   const failed = (run: AnalysisStatementRunV1): Answer => ({ status: 422, body: { ok: false, code: 'ANALYSIS_STATEMENT_FAILED', error: `${run.title} did not run: ${run.error}`, details: { statements } } });
   const sourceView = { kind: config.source!.kind, label: resolved.label };
 
   if (kind === 'forecast') {
-    const series = await runOne(deps, forecastSeriesStatement({ ...sqlInput, grain: config.grain!, from: forecastHistoryStart({ grain: config.grain!, today: dayOf(today) }) }));
+    // Where the data ends first: the history is read back from the data's last day, never from today's date (G2).
+    const coverage = await runOne(deps, coverageStatement(sqlInput));
+    statements.push(coverage);
+    if (coverage.error) return failed(coverage);
+    const lastDataDay = parseCalendarDay(coverage.rows[0] ? Object.entries(coverage.rows[0]).find(([key]) => key.toLowerCase() === 'last_day')?.[1] : undefined);
+    const forecastMeasure = { field: measure.field, label: measure.label };
+    if (!lastDataDay) {
+      const message = `The source has no rows with a ${humanLabel(config.timeField!)}${filterWords.length ? ` where ${filterWords.join(' and ')} (values are matched exactly, capitals included)` : ''}, so there is no history to forecast from.`;
+      const result: ForecastTileRefused = { version: 1, status: 'refused', measure: forecastMeasure, grain: config.grain!, history: [], checks: [], reason: 'no_history', message };
+      const run: AnalysisCellRunV1 = { version: 1, kind, trust: { id: 'not_in_this_data', words: ANALYSIS_CELL_TRUST_WORDS.not_in_this_data }, source: sourceView, result, statements, notes, ranAt: today.toISOString() };
+      return { status: 200, body: { ok: true, run } };
+    }
+    const todayDay = dayOf(today);
+    const end = forecastHistoryEnd({ grain: config.grain!, lastDataDay, today: todayDay });
+    const limit = forecastDataLimit({ lastDataDay, today: todayDay });
+    const series = await runOne(deps, forecastSeriesStatement({ ...sqlInput, grain: config.grain!, from: forecastHistoryStart({ grain: config.grain!, today: end }) }));
     statements.push(series);
     if (series.error) return failed(series);
     const result = foldForecastCell({
-      measure: { field: measure.field, label: measure.label },
+      measure: forecastMeasure,
       grain: config.grain!,
       horizon: config.horizon ?? 1,
       level: config.level ?? ANALYSIS_CELL_DEFAULT_LEVEL,
       additive: measure.additive,
+      // A metric's statement returns one value whatever its type; only a rate returns its parts.
+      rate: measure.kind === 'rate',
       rows: series.rows,
       ...(series.cut ? { totalRows: series.rowCount } : {}),
       ...(measure.kind === 'rate' ? { unit: { kind: 'percent' as const } } : {}),
-      today,
+      // A period the data has not reached the end of is still running, as on the day the data ends.
+      today: new Date(Date.UTC(limit.year, limit.month - 1, limit.day)),
     });
+    if (formatCalendarDay(limit) < formatCalendarDay(todayDay)) {
+      notes.push(`The data runs through ${periodLabel(lastDataDay, 'day')}, so the history ends there and the forecast starts after it.`);
+    }
     notes.push('A forecast has no report to check against, so its range is checked against past periods instead.');
     const trust = result.status === 'refused' ? 'not_in_this_data' as const : resolved.trust;
     const run: AnalysisCellRunV1 = { version: 1, kind, trust: { id: trust, words: ANALYSIS_CELL_TRUST_WORDS[trust] }, source: sourceView, result, statements, notes, ranAt: today.toISOString() };
@@ -348,7 +391,7 @@ export async function runAnalysisCell(deps: AnalysisCellDeps, body: Record<strin
       result: {
         version: 1, kind: 'breakdown', status: 'refused', measure: { label: measure.label, kind: measure.kind },
         periods: breakdownPeriods({ grain: config.grain!, anchor: dayOf(today), comparison: config.comparison ?? 'previous_period' }),
-        message: `The source has no rows with a ${humanLabel(config.timeField!)}, so there is no change to split.`,
+        message: `The source has no rows with a ${humanLabel(config.timeField!)}${filterWords.length ? ` where ${filterWords.join(' and ')} (values are matched exactly, capitals included)` : ''}, so there is no change to split.`,
       },
       statements, notes, ranAt: today.toISOString(),
     };

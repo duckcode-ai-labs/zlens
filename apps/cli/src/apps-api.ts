@@ -125,6 +125,7 @@ import { APP_STUDIO_DRAFT_FILE, appStudioDraftPath } from './history/tracked-fil
 import type { HistoryAppDrafts, HistoryAppSource, HistoryTrashedApp } from './history/history-service.js';
 import { historyAppIds } from './history/known-app-ids.js';
 import { advancedTileOperationProblem } from './datasets/dashboard-forecasts.js';
+import { askSeriesTileFor, type AskSeriesAnswer, type AskSeriesTile } from './datasets/ask-series-tile.js';
 
 interface Ctx {
   req: IncomingMessage;
@@ -244,6 +245,12 @@ interface Ctx {
    * hook the answer stays an App-local draft as before.
    */
   saveAskAnswerAsSavedQuery?: (input: AskAnswerSavedQueryInput) => Promise<AppSourceCatalogRecord | null>;
+  /**
+   * The forecast, "since when" or "is this unusual" answer an Ask run gave, as the run stored it (advanced analytics),
+   * so adding it to an App can make a live tile on the App's data. Null for any other answer, or a run the reader
+   * cannot see.
+   */
+  askRunSeries?: (runId: string) => Promise<AskSeriesAnswer | null>;
   /**
    * Replacing an App Dataset tile is a separate, proof-gated action. The
    * browser may name only an already-saved review-draft path and optimistic
@@ -957,6 +964,16 @@ export async function handleAppsApi(ctx: Ctx): Promise<boolean> {
       const runId = cleanString(body.runId);
       const reads = runId && ctx.askRunReads ? await ctx.askRunReads(runId) : null;
       const hosted = Boolean(ctx.figuresDependOnReader);
+      // A forecast, "since when" or "unusual" answer has no SQL of its own: on a semantic Dataset with its metric and
+      // date it becomes a live tile there, which runs for each reader, so it never shows the author's figures.
+      const seriesTile = ctx.advancedAnalytics && runId && ctx.askRunSeries && !cleanString(body.certifiedBlockId)
+        ? await askSeriesTileForRun(projectRoot, await ctx.askRunSeries(runId))
+        : null;
+      if (seriesTile) {
+        const result = addAskResultToAppBuildDraft(projectRoot, id, body, { hosted, seriesTile });
+        sendJson(res, result.deduped ? 200 : 201, { ...result, seriesTile: { kind: seriesTile.tile.kind } });
+        return true;
+      }
       if (body.mode === 'live') {
         if (!reads?.sql) {
           sendJson(res, 400, { ok: false, code: 'ANSWER_HAS_NO_LIVE_FORM', error: 'ZLens has no SQL for this answer that it could run for each reader, so it cannot add it as a live tile.' });
@@ -8370,6 +8387,27 @@ async function addedStaticAnswerTilesRefusal(
 }
 
 /**
+ * The live tile for an Ask series answer: on the first semantic Dataset in the App's data that has the answer's
+ * metric and date and can apply every one of its filters, checked as the page run checks it. Null otherwise.
+ */
+async function askSeriesTileForRun(projectRoot: string, answer: AskSeriesAnswer | null): Promise<{ record: AppSourceCatalogRecord; tile: AskSeriesTile } | null> {
+  if (!answer?.metric?.ref) return null;
+  const { ensureAgentProjectReady, matchAppSourceCatalogRecords, planForecastTile } = await import('@zlens/agent');
+  await ensureAgentProjectReady(projectRoot);
+  const { items } = matchAppSourceCatalogRecords(projectRoot, { metrics: [answer.metric.ref] }, 'include_review_required');
+  for (const record of items) {
+    const dataset = record.kind === 'semantic' ? record.capabilities.dataset : undefined;
+    if (!dataset || !record.executable) continue;
+    const tile = askSeriesTileFor(answer, dataset);
+    if (!tile) continue;
+    if (tile.kind === 'forecast' ? planForecastTile(tile.forecast, dataset).status === 'ready' : tileQueryValidationRuns(validateTileQuery(dataset, tile.query))) {
+      return { record, tile };
+    }
+  }
+  return null;
+}
+
+/**
  * Adds an Ask result to the same local AppBuildDraft used by manual and AI
  * authoring. Certified answers retain their block identity. Exploratory DQL is
  * materialized as an app-scoped local artifact and remains review-required;
@@ -8379,7 +8417,7 @@ export function addAskResultToAppBuildDraft(
   projectRoot: string,
   draftId: string,
   input: AppBuildAskResultInput,
-  options: { hosted?: boolean; relations?: string[]; savedQuery?: AppSourceCatalogRecord } = {},
+  options: { hosted?: boolean; relations?: string[]; savedQuery?: AppSourceCatalogRecord; seriesTile?: { record: AppSourceCatalogRecord; tile: AskSeriesTile } } = {},
 ): { ok: true; draft: AppBuildDraft; pageId: string; tileId: string; deduped: boolean } {
   const draft = loadStoredAppBuildDraft(projectRoot, draftId);
   if (!draft) throw new Error('App Build Draft not found.');
@@ -8441,6 +8479,33 @@ export function addAskResultToAppBuildDraft(
       trustState: 'certified',
       reviewStatus: 'certified',
     };
+  } else if (options.seriesTile) {
+    // A forecast, "since when" or "unusual" answer on the App's semantic Dataset: the live tile the App editor builds.
+    // A forecast is never certified (D4), so its tile takes no trust stamp; the line of the series is an ordinary
+    // Dataset tile with the "unusual" marker on.
+    const { record, tile: series } = options.seriesTile;
+    const certified = record.trust === 'certified';
+    operations.push({ type: 'upsert_source', source: appDraftSourceFromCatalog(record) });
+    const common = {
+      i: tileId, x: 0, y: nextY, w: 6, h: series.kind === 'forecast' ? 6 : 4,
+      sourceId: record.sourceId,
+      sourceRevision: record.sourceRevision,
+      title,
+      sourceClass: 'governed_semantic' as const,
+      filterBindings: record.capabilities.filters.map((filter) => ({ filter, binding: filter, mode: 'predicate' as const, capability: 'preflight_required' as const })),
+      sourceEvidence: [{ source: record.qualifiedIdentity || record.sourceId, reason: question ? `Ask answer for: ${question}` : 'Added from an Ask answer.', kind: 'semantic_model', trustState: certified ? 'certified' as const : 'review_required' as const }],
+    };
+    tile = series.kind === 'forecast'
+      ? { ...common, forecast: series.forecast, viz: { type: 'line' } }
+      : {
+        ...common,
+        query: series.query,
+        unusual: series.unusual,
+        viz: { type: 'line' },
+        review: { status: certified ? 'not_required' : 'required', sourceFingerprint: record.sourceRevision },
+        trustState: certified ? 'certified' : 'review_required',
+        reviewStatus: certified ? 'certified' : 'review_required',
+      };
   } else if (options.savedQuery && (dqlSource || sql)) {
     // The answer saved as a saved query draft: an ordinary App data source,
     // read as fields with its warehouse types, shown as it is in this tile.

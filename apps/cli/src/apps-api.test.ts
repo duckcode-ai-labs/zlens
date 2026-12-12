@@ -1786,6 +1786,83 @@ describe('Apps command center API helpers', () => {
     expect((response.payload as { error: string }).error).toContain('receipt invalidation is issued only by the active App runtime');
   });
 
+  it('a run the Studio keeps after a tile is moved, renamed or a check is resolved is not refused at publish as a different page', async () => {
+    const root = createProject();
+    const initial = createStoredAppBuildDraft(root, {
+      name: 'Kept run',
+      goal: 'Publish a page whose tiles were arranged after it ran.',
+      authoringMode: 'manual',
+      template: 'blank',
+    });
+    const page = {
+      version: 2 as const,
+      id: 'overview',
+      metadata: { title: 'Overview' },
+      layout: {
+        kind: 'grid' as const,
+        cols: 12,
+        rowHeight: 80,
+        items: [
+          { i: 'ask-since', x: 0, y: 0, w: 12, h: 2, title: 'Since when', text: { markdown: 'Online orders per day have been higher since March.' }, viz: { type: 'text' as const }, sourceId: 'text:ask-since' },
+          { i: 'revenue', x: 0, y: 2, w: 6, h: 4, title: 'Revenue', block: { blockId: 'monthly_revenue' }, viz: { type: 'line' as const } },
+          { i: 'orders', x: 6, y: 2, w: 6, h: 4, title: 'Orders', block: { blockId: 'monthly_orders' }, viz: { type: 'bar' as const } },
+        ],
+      },
+    };
+    const draft: AppBuildDraft = {
+      ...initial,
+      sources: [{ id: 'text:ask-since', kind: 'text', sourceRef: 'ask:since', trustState: 'review_required', reviewStatus: 'required' }],
+      pages: [page],
+      reviewTasks: [
+        { id: 'review-ask-since', message: 'Review the Ask narrative Since when before publication.', status: 'open', sourceId: 'text:ask-since', pageId: 'overview', tileId: 'ask-since' },
+        { id: 'review-ask-other', message: 'Review the Ask narrative Orders before publication.', status: 'open', sourceId: 'text:ask-since', pageId: 'overview', tileId: 'ask-since' },
+      ],
+    };
+    const storage = new LocalAppStorage(defaultLocalAppsDbPath(root));
+    try {
+      storage.saveAppBuildDraft(draft);
+    } finally {
+      storage.close();
+    }
+    // As the runtime does: a run's evidence keeps the page content it ran, and the publish check compares it.
+    const evidence = new Map<string, string>();
+    const verifyAppBuildPreview = async (input: { runId: string; purpose: 'local_preview' | 'project_publish'; intentFingerprint: string }) => {
+      if (input.purpose === 'local_preview') evidence.set(input.runId, input.intentFingerprint);
+      if (evidence.get(input.runId) !== input.intentFingerprint) {
+        return { ok: false as const, error: 'The App preview receipt was produced by different draft content. Run the current local draft again.' };
+      }
+      return { ok: true as const, snapshotId: 'snapshot-1', filterFingerprint: 'filters-1', resultFingerprint: 'results-1', intentFingerprint: input.intentFingerprint };
+    };
+    const patch = async (current: AppBuildDraft, operations: unknown[]) => {
+      const response = await invokeAppsApi(root, `/api/app-builds/${current.id}`, 'PATCH', { expectedRevision: current.revision, operations }, { verifyAppBuildPreview });
+      expect(response, JSON.stringify(response.payload)).toMatchObject({ handled: true, status: 200 });
+      return (response.payload as { draft: AppBuildDraft }).draft;
+    };
+    const ran = await patch(draft, [{
+      type: 'set_preview_receipt',
+      receipt: { id: 'run-1', pageId: 'overview', revision: draft.revision, snapshotId: 'snapshot-1', filterFingerprint: 'filters-1', resultFingerprint: 'results-1', createdAt: '2026-12-11T00:00:00.000Z' },
+    }]);
+    // "Tile moved · preview preserved", then a new title, then one "Mark resolved": the page keeps its run each time.
+    const moved = await patch(ran, [{
+      type: 'set_layout',
+      pageId: 'overview',
+      layout: { ...page.layout, items: [page.layout.items[0]!, { ...page.layout.items[2]!, x: 0 }, { ...page.layout.items[1]!, x: 6 }] },
+    }]);
+    const renamed = await patch(moved, [{ type: 'update_tile', pageId: 'overview', tileId: 'revenue', patch: { title: 'Net revenue' } }]);
+    const resolved = await patch(renamed, [{ type: 'set_review_task', task: { ...draft.reviewTasks[0]!, status: 'resolved' } }]);
+    expect(resolved.previewReceipts).toEqual([expect.objectContaining({ id: 'run-1', revision: resolved.revision })]);
+
+    const preflight = await invokeAppsApi(root, `/api/app-builds/${resolved.id}/preflight`, 'POST', {
+      expectedRevision: resolved.revision,
+      proposalHash: resolved.proposalHash,
+    }, { verifyAppBuildPreview });
+    const errors = (preflight.payload as { errors?: string[] }).errors ?? [];
+    // Nothing asks for the page to run again; the one check still open is still named.
+    expect(errors.filter((error) => /preview|receipt|different (?:App|draft) content/i.test(error))).toEqual([]);
+    expect(errors).toContain('Review task is still open: Review the Ask narrative Orders before publication.');
+    expect(errors).not.toContain('Review task is still open: Review the Ask narrative Since when before publication.');
+  });
+
   it('atomically replaces an unavailable Dataset placeholder only when no old Dataset tile or binding remains', async () => {
     const root = createProject();
     const missingSourceId = 'app:block:commerce:missing-orders';
@@ -2032,6 +2109,36 @@ describe('Apps command center API helpers', () => {
     });
     expect(duplicate.deduped).toBe(true);
     expect(duplicate.draft.revision).toBe(result.draft.revision);
+  });
+
+  it('adds an Ask forecast as a live forecast tile on the semantic Dataset, not as text (F3)', () => {
+    const root = createProject();
+    const draft = createStoredAppBuildDraft(root, { name: 'Ask Sales', goal: 'Sales next quarter', domain: 'sales', authoringMode: 'ai', sourcePolicy: 'governed_only' });
+    const record = {
+      sourceId: 'app:semantic:sales', qualifiedIdentity: 'sales', sourceRevision: 'r1', snapshotId: 's1', kind: 'semantic', lifecycle: 'certified', trust: 'certified',
+      executable: true, name: 'sales', title: 'Sales', sourcePath: 'semantic-layer/sales.yaml', executionRef: 'sales', tags: [], reasons: [],
+      capabilities: { measures: ['revenue'], dimensions: ['channel'], outputs: [], filters: [], parameters: [] }, eligibility: { eligible: true },
+    } as unknown as AppSourceCatalogRecord;
+    const forecast = { version: 1 as const, measure: 'revenue', timeField: 'order_date', grain: 'month' as const, horizon: 3, level: 0.8, filters: [{ field: 'channel', op: 'eq' as const, values: ['Online'] }] };
+    const result = addAskResultToAppBuildDraft(root, draft.id, {
+      expectedRevision: draft.revision, expectedProposalHash: draft.proposalHash, pageId: draft.pages[0].id,
+      title: 'Revenue: forecast', question: 'Forecast online revenue for the next 3 months', answer: 'Revenue is likely 1.2M to 1.4M.',
+    }, { seriesTile: { record, tile: { kind: 'forecast', forecast } } });
+    const tile = result.draft.pages[0].layout.items.find((item) => item.i === result.tileId)!;
+    expect(tile).toMatchObject({ sourceId: 'app:semantic:sales', forecast, viz: { type: 'line' }, sourceClass: 'governed_semantic', title: 'Revenue: forecast' });
+    // A forecast is never certified (D4): no trust stamp, no text, no review task.
+    expect(tile).not.toHaveProperty('text');
+    expect(tile).not.toHaveProperty('trustState');
+    expect(result.draft.sources).toEqual(expect.arrayContaining([expect.objectContaining({ id: 'app:semantic:sales', kind: 'governed_semantic' })]));
+    expect(result.draft.reviewTasks ?? []).toEqual([]);
+
+    const line = addAskResultToAppBuildDraft(root, draft.id, {
+      expectedRevision: result.draft.revision, expectedProposalHash: result.draft.proposalHash, pageId: draft.pages[0].id,
+      title: 'Revenue: unusual?', question: 'Is online revenue unusual this month?', answer: 'No.',
+    }, { seriesTile: { record, tile: { kind: 'line', query: { dimensions: [{ field: 'order_date', timeGrain: 'month' }], measures: [{ measure: 'revenue' }] }, unusual: { version: 1, level: 0.99 } } } });
+    expect(line.draft.pages[0].layout.items.find((item) => item.i === line.tileId)).toMatchObject({
+      query: { dimensions: [{ field: 'order_date', timeGrain: 'month' }] }, unusual: { version: 1, level: 0.99 }, viz: { type: 'line' }, trustState: 'certified',
+    });
   });
 
   it('puts an answer added from the App\'s Ask AI panel under the tile it was asked from', () => {

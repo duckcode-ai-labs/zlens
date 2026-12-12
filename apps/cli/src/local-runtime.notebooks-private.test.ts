@@ -197,3 +197,17 @@ describe('private notebook drafts stay out of git until they are published', () 
     });
   });
 });
+
+describe('a notebook keeps the title the person typed', () => {
+  it('lists it by that title, not by its file name', async () => {
+    const project = tempProject('dql-notebook-title-');
+    await withServer(project, async (base) => {
+      const created = await postJson(`${base}/api/notebooks`, { name: 'Weekly Orders Check', template: 'blank' });
+      expect(created.status).toBe(201);
+      const { path } = await created.json() as { path: string };
+      expect(path).toBe('notebooks/weekly_orders_check.dqlnb');
+      const listed = await fetch(`${base}/api/notebooks`).then((response) => response.json()) as Array<{ path: string; title?: string }>;
+      expect(listed).toContainEqual(expect.objectContaining({ path: 'notebooks/weekly_orders_check.dqlnb', title: 'Weekly Orders Check' }));
+    });
+  });
+});

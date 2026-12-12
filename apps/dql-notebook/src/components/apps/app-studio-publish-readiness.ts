@@ -87,11 +87,25 @@ export function publicationIssueSummaries(issues: string[]): PublicationIssueSum
     if (/changed after selection|certified block|source/i.test(issue)) {
       return { id: 'sources', title: 'Check this data', detail: 'Some data on this page changed since it was added. Refresh or replace it, and run the page again.', action: 'sources' as const, technical: issue };
     }
-    if (/preview|settled run|receipt|runtime/i.test(issue)) return { id: 'preview', title: 'Run the page once to check it', detail: 'The last run no longer matches the page. Run it once and ZLens checks it again.', action: 'preview' as const };
+    if (/preview|settled run|receipt|runtime/i.test(issue)) return { id: 'preview', title: 'Run the page once to check it', detail: 'The last run no longer matches the page. Run it once and ZLens checks it again.', action: 'preview' as const, technical: issue };
     // Anything else the server checks: one run of the page settles most of it.
     return { id: `validation:${issue}`, title: 'Run the page once to check it', detail: 'ZLens could not confirm this part of the page yet. Run the page once; if it stays, see Technical details.', action: 'preview' as const, technical: issue };
   });
   return Array.from(new Map(summaries.map((summary) => [summary.id, summary])).values());
+}
+
+/**
+ * A row the check lists whose fix is one more run of the page: the last run no longer matches it, or a filter link
+ * has not run yet. Like a page that has not run, it is Publish's own work, not the author's: listed, never counted
+ * as a fix, so the Publish button and the dialog count the same fixes before and after the check.
+ */
+function isRunRow(summary: Pick<PublicationIssueSummary, 'id'>): boolean {
+  return summary.id === 'preview' || summary.id.startsWith('filters-preview:');
+}
+
+/** The last check asked for a page to run again: Publish runs the pages first, as it runs a page that has not run. */
+export function publicationNeedsFreshRun(serverIssues: string[]): boolean {
+  return publicationIssueSummaries(serverIssues).some(isRunRow);
 }
 
 /** A review task in plain words: older drafts stored "Orders is review and must be certified, …". */
@@ -578,7 +592,7 @@ export interface PublicationReadiness {
   requireCertified: boolean;
   /** Local analysis that cannot publish: one row. */
   localOnlySources: AppStudioBuildDraft['sources'];
-  /** What the server found that nothing above already says: one row each. */
+  /** What the server found that nothing above already says: one row each. A row whose fix is one run of the page is listed, not counted. */
   serverIssues: PublicationIssueSummary[];
   /**
    * The number of rows the author must fix: the button and the dialog title
@@ -638,11 +652,17 @@ export function publicationReadiness(
     const open = issue.match(/^Review task is still open: (.+)$/);
     return open ? [open[1]!] : [];
   }));
+  // A task on local analysis is listed once, by the "Local analysis cannot publish" row, before and after the server
+  // check: the count does not change when the server names it (bug 9).
+  const localOnlySourceIds = new Set(localOnlySources.map((source) => source.id));
   const tasks = [
     ...listedTasks,
-    ...draft.reviewTasks.filter((task) => task.status === 'open' && serverOpenTasks.has(task.message) && !listedTasks.includes(task)),
+    ...draft.reviewTasks.filter((task) => task.status === 'open' && serverOpenTasks.has(task.message) && !listedTasks.includes(task)
+      && !(task.sourceId && localOnlySourceIds.has(task.sourceId))),
   ];
   const remainingIssues = publicationIssueSummaries(serverIssues).filter((issue) => {
+    // A run the page needs is always listed, whatever tile its words name.
+    if (isRunRow(issue)) return true;
     if (issue.id.startsWith('tile-review:')) return !reviewTileKeys.has(issue.id.slice('tile-review:'.length));
     const subject = publicationIssueSubject(issue.technical ?? issue.detail);
     if (subject.sourceId && Array.from(listedSourceIds).some((id) => id === subject.sourceId || draft.sources.find((source) => source.id === id)?.qualifiedIdentity === subject.sourceId)) return false;
@@ -652,6 +672,7 @@ export function publicationReadiness(
   // A task the server named that this copy of the draft no longer has: its words, and one run to reload the draft.
   for (const message of serverOpenTasks) {
     if (tasks.some((task) => task.message === message)) continue;
+    if (draft.reviewTasks.some((task) => task.message === message && task.sourceId && localOnlySourceIds.has(task.sourceId))) continue;
     remainingIssues.push({ id: `review-task:${message}`, title: 'Check before publishing', detail: plainReviewTaskMessage(message), action: 'preview' });
   }
   const fixCount = clarifications.length
@@ -660,7 +681,7 @@ export function publicationReadiness(
     + (semanticTiles.length ? 1 : 0)
     + (requireCertified && notCertified.length ? 1 : 0)
     + (localOnlySources.length ? 1 : 0)
-    + remainingIssues.length;
+    + remainingIssues.filter((issue) => !isRunRow(issue)).length;
   return {
     clarifications,
     requirements,
@@ -675,7 +696,7 @@ export function publicationReadiness(
     localOnlySources,
     serverIssues: remainingIssues,
     fixCount,
-    ready: fixCount === 0 && previewPages.length === 0,
+    ready: fixCount === 0 && previewPages.length === 0 && !remainingIssues.some(isRunRow),
     trust,
   };
 }

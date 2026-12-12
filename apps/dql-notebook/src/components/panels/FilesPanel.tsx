@@ -27,6 +27,7 @@ import {
   type NotebookResearchSummary,
   useNotebookResearchSummary,
 } from '../notebook/useNotebookResearchSummary';
+import { notebookDisplayName } from './notebook-sidebar';
 import {
   buildFileLibraryTree,
   fileLibraryFolder,
@@ -122,6 +123,11 @@ function FolderTypeIcon({
 
 function displayName(file: NotebookFile): string {
   return file.name.replace(/\.(dqlnb|dql)$/, '');
+}
+
+/** What the list shows: a notebook by its title as typed, anything else by its file name. */
+function listedName(file: NotebookFile): string {
+  return file.type === 'notebook' || file.type === 'workbook' ? notebookDisplayName(file) : displayName(file);
 }
 
 function lineageNodeIdForFile(file: NotebookFile): string {
@@ -390,7 +396,7 @@ function sortFilesForFolder(
       if (aSummary) return -1;
       if (bSummary) return 1;
     }
-    return displayName(a).localeCompare(displayName(b));
+    return listedName(a).localeCompare(listedName(b));
   });
 }
 
@@ -582,7 +588,7 @@ function FileRow({
             flex: 1,
           }}
         >
-          {displayName(file)}
+          {listedName(file)}
         </span>
         {file.isNew && (
           <span
