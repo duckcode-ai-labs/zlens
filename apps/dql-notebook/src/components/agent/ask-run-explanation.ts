@@ -238,10 +238,40 @@ export function briefly(text: string): string {
   return sentence.length > 180 ? `${sentence.slice(0, 177).trimEnd()}…` : sentence;
 }
 
+/** The saved-query file's own key for a metric's formula: an author's word, never a reader's. */
+const AUTHORING_KEY = /\bmetricMappings\b/;
+/** "the block", "a certified block", "its blocks": the engine's word for a saved query. */
+const BLOCK_NOUN = /\b(the|a|this|that|one|each|every|its|their|any|no|certified|governed|retired|named|matching|same)\s+block(s|'s)?\b/gi;
+/** A table by its full path (DB.SCHEMA.TABLE), not inside a longer path or a call. */
+const TABLE_PATH = /(?<![\w$@/:.-])[A-Za-z_][\w$]*\.[A-Za-z_][\w$]*\.([A-Za-z_][\w$]*)(?![\w$(/-]|\.[\w$])/g;
+/** The end of a web address ("docs.example.com"), never shortened as if it were a table. */
+const ADDRESS_END = /^(?:com|org|net|io|app|dev|cn|co|ai|edu|gov)$/i;
+
+/**
+ * Why a certified saved query was not used, in a reader's words (C3, V18 p25): "the block" is the saved
+ * query, a clause that names `metricMappings` (how an author would fix it) is dropped, and in a reason about
+ * a saved query a table reads by its own name, not its full path. Other reasons (the tables the AI searched)
+ * and SQL are left exactly as they are.
+ */
+export function savedQueryWords(text: string): string {
+  if (/^\s*(?:select|with)\b/i.test(text)) return text;
+  const aboutSavedQuery = new RegExp(BLOCK_NOUN.source, 'i').test(text) || /\bsaved quer(?:y|ies)\b/i.test(text);
+  let words = text;
+  if (AUTHORING_KEY.test(words)) {
+    const clauses = words.split(/\s*;\s*/);
+    const kept = clauses.filter((clause) => !AUTHORING_KEY.test(clause));
+    words = kept.length ? kept.join('; ') : words.replace(AUTHORING_KEY, 'a metric mapping');
+  }
+  return words
+    .replace(/\bblock SQL\b/g, "saved query's SQL")
+    .replace(BLOCK_NOUN, (_match, before: string, ending: string | undefined) => `${before} ${ending === 's' ? 'saved queries' : ending === "'s" ? "saved query's" : 'saved query'}`)
+    .replace(TABLE_PATH, (path: string, table: string) => (!aboutSavedQuery || ADDRESS_END.test(table) ? path : table));
+}
+
 /** A refusal as a sentence: the code's sentence, and the engine's own words when they add something. */
 export function plainReason(code: string | undefined, message: string | undefined): string {
   const sentence = code ? REFUSAL_SENTENCES[code] : undefined;
-  const words = message ? plainRefs(message).replace(/[.\s]+$/, '') : '';
+  const words = message ? savedQueryWords(plainRefs(message)).replace(/[.\s]+$/, '') : '';
   if (sentence && words && !/^no governed tier|^the project has no certified block$/i.test(words)) return `${sentence.replace(/\.$/, '')}: ${words}.`;
   if (sentence) return sentence;
   return words ? `${words.charAt(0).toUpperCase()}${words.slice(1)}.` : 'Not recorded.';
@@ -301,7 +331,7 @@ export function readerDetail(detail: string | undefined): string | undefined {
       : text.split(/(?<=[.;])\s+/).filter((sentence) => !/\bis modeled:|\binstead of reporting a gap\b/.test(sentence)).join(' ').trim();
   }
   text = text.replace(/\bno certified block or semantic metric answers this\b/gi, 'no certified saved query or semantic metric answers this').replace(/\bcertified blocks?\b/gi, (word) => (/s$/i.test(word) ? 'certified saved queries' : 'certified saved query'));
-  return withoutConfigHints(text) || undefined;
+  return savedQueryWords(withoutConfigHints(text)) || undefined;
 }
 
 function storyOf(value: unknown): RunStoryEntry | undefined {
