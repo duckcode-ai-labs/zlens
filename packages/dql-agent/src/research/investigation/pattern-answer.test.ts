@@ -141,3 +141,82 @@ describe('"what goes with churn", answered by the pattern scan (wave 3)', () => 
     expect(analysis.text).toMatch(/needs a rate of one count over another, or a yes-or-no field that marks the outcome/);
   });
 });
+
+describe('"what goes with orders that have a discount": an outcome marked by a condition on a number (D5)', () => {
+  const ORDERS = 'metric:sales.orders';
+  const DISCOUNT = 'dimension:sales.discount_amount';
+  const sales = buildVocabularyIndex({
+    metrics: [{ name: 'orders', model: 'sales', label: 'Sales orders', aggregation: 'count' }],
+    dimensions: [
+      { name: 'territory', model: 'sales', label: 'Territory', dataType: 'string' },
+      { name: 'channel', model: 'sales', label: 'Channel', dataType: 'string' },
+      { name: 'discount_amount', model: 'sales', label: 'Discount amount', dataType: 'number' },
+    ],
+  });
+  type Order = { territory: string; channel: string; discount_amount: number };
+  /** Orders with a discount chance of 10%, five times that in the reseller channel. */
+  function orders(count: number, seed: number): Order[] {
+    const next = random(seed);
+    return Array.from({ length: count }, () => {
+      const channel = next() < 0.5 ? 'reseller' : 'online';
+      return { territory: ['NA', 'EU', 'APAC'][Math.floor(next() * 3)]!, channel, discount_amount: next() < (channel === 'reseller' ? 0.5 : 0.1) ? 25 : 0 };
+    });
+  }
+  const leaf = (ref: string) => ref.split('.').pop() as keyof Order;
+  /** The pipeline: one count by the grouped fields, every filter kept; a measure with a scope is refused, as a semantic layer would. */
+  function counted(intent: AnalyticalIntentV1, data: Order[]): PipelineOutcome {
+    if (intent.measures.some((measure) => measure.scope?.length)) throw new Error('measure_scope_not_expressible');
+    const kept = data.filter((row) => intent.filters.every((filter) => {
+      const value = row[leaf(filter.ref)];
+      if (filter.op === 'in') return filter.values.map(String).includes(String(value));
+      if (filter.op === 'eq') return String(filter.values[0]) === String(value);
+      if (filter.op === 'gt') return Number(value) > Number(filter.values[0]);
+      return true;
+    }));
+    const groups = new Map<string, Record<string, unknown>>();
+    for (const row of kept) {
+      const key = Object.fromEntries(intent.groupBy.map((group) => [leaf(group.ref), row[leaf(group.ref)]]));
+      const cell = groups.get(JSON.stringify(key)) ?? { ...key, rows: 0 };
+      cell.rows = (cell.rows as number) + 1;
+      groups.set(JSON.stringify(key), cell);
+    }
+    const dims = intent.groupBy.map((group) => leaf(group.ref) as string);
+    const rows = [...groups.values()];
+    return {
+      kind: 'answered', intent, text: '',
+      result: { columns: [...dims, 'rows'], rows, rowCount: rows.length, executionTimeMs: 1, columnsMeta: [...intent.groupBy.map((group) => ({ name: leaf(group.ref) as string, kind: 'text' as const, ref: group.ref })), { name: 'rows', kind: 'number' as const }] },
+      candidate: { tier: 'semantic', trust: 'governed', sql: 'SELECT 1', proof: [] } as unknown as Extract<PipelineOutcome, { kind: 'answered' }>['candidate'],
+      receipt: receipt(),
+    };
+  }
+  const discountReading = {
+    version: 1, kind: 'analytics', reading: 'Which segments of sales orders have a different rate of having a discount, counting orders whose lines carry a discount amount above zero.',
+    measures: [{ ref: ORDERS }], groupBy: [], display: [], filters: [{ ref: DISCOUNT, op: 'gt', values: [0], source: 'question' }],
+    expectedShape: 'scalar', unresolved: [], provenance: {},
+  } as unknown as AnalyticalIntentV1;
+
+  it('reads every segment twice, all orders and those that meet the condition, on governed definitions, and finds the planted one', async () => {
+    const sent: AnalyticalIntentV1[] = [];
+    const data = orders(6000, 11);
+    const runtime: InvestigationRuntime = {
+      read: async () => ({ kind: 'reading', intent: discountReading, lane: 'governed', text: '', receipt: { ...receipt(), dispatches: [{ purpose: 'intent:resolve', ms: 1 }] } as PipelineReceipt }),
+      runIntent: async (intent) => { sent.push(intent); return counted(intent, data); },
+      vocabulary: () => sales,
+      remainingMs: () => 180_000,
+      onStep: () => undefined,
+    };
+    const outcome = await runPatternInvestigation({ question: 'What goes with orders that have a discount?', source: { kind: 'question' }, runtime });
+    if (outcome.kind !== 'pattern') throw new Error(`expected a pattern answer, got ${outcome.kind}`);
+    const { analysis } = outcome;
+    expect(analysis.refused).toBeUndefined();
+    expect(analysis.trust).toBe('governed');
+    expect(analysis.outcome).toMatchObject({ label: 'discount amount above 0', rowsLabel: 'sales orders', kind: 'event' });
+    expect(analysis.findings[0]?.words).toMatch(/channel is reseller/i);
+    expect(patternWordingProblems(analysis.text)).toEqual([]);
+    // The discount amount is the outcome, never a segment; no reading restricts one measure of two.
+    expect(sent.every((intent) => !intent.groupBy.some((group) => group.ref === DISCOUNT))).toBe(true);
+    expect(sent.every((intent) => intent.measures.length === 1 && !intent.measures[0]!.scope?.length)).toBe(true);
+    expect(sent.filter((intent) => intent.filters.some((filter) => filter.ref === DISCOUNT)).length).toBe(sent.length / 2);
+    expect(outcome.receipt.budget.statementsUsed).toBeLessThanOrEqual(20);
+  });
+});
