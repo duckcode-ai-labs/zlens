@@ -22,7 +22,11 @@ export interface AgentToolsPageData {
     error?: string;
     current: { answers: number; offered: number };
   };
-  notOffered: Array<{ name: string; reason: string }>;
+  /**
+   * The certified answers not offered, with why. `path` is the saved query; `needsQuestion` marks one with no question,
+   * whose line links to the saved query's Example question field.
+   */
+  notOffered: Array<{ name: string; reason: string; path?: string; needsQuestion?: boolean }>;
   server: { name: string; status: 'created' | 'refused' | 'unknown' | 'unread'; warehouse?: string; error?: string; checkedAt?: string };
   warehouse: { name: string; chosen: boolean; known: boolean; ownWarehouseGrant?: string };
   unreadableTables: string[];

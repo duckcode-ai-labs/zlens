@@ -187,6 +187,7 @@ export function SavedQueriesHome({
   onReviewMetricDraft,
   onEditSavedQuery,
   onCertifySavedQuery,
+  onGiveExampleQuestion,
   readOnlyReason,
   openNewMenu,
   onNewMenuShown,
@@ -202,6 +203,8 @@ export function SavedQueriesHome({
   onEditSavedQuery?: (path: string) => void;
   /** The app for Snowflake, on a held answer: Certify again opens it and starts the usual certification. */
   onCertifySavedQuery?: (path: string) => void;
+  /** The app for Snowflake, from Use in your agents: opens a saved query at its Example question field. */
+  onGiveExampleQuestion?: (path: string) => void;
   readOnlyReason?: string;
   /** Show New saved query's choices at once (the toolbar's New saved query, pressed on a saved query's page). */
   openNewMenu?: boolean;
@@ -434,7 +437,7 @@ export function SavedQueriesHome({
     onBlankSql && { label: 'Blank SQL query', detail: 'Start from an empty query.', Icon: Code2, action: onBlankSql },
   ].filter((option): option is NonNullable<typeof option> => Boolean(option));
 
-  if (snowflakeApp && agentsOpen) return <UseInYourAgents onBack={() => setAgentsOpen(false)} t={t} />;
+  if (snowflakeApp && agentsOpen) return <UseInYourAgents onBack={() => setAgentsOpen(false)} {...(onGiveExampleQuestion ? { onGiveQuestion: onGiveExampleQuestion } : {})} t={t} />;
 
   return (
     <div data-testid="saved-queries-home" style={{ height: '100%', overflow: 'auto', padding: 22, display: 'grid', gap: 12, alignContent: 'start', background: t.appBg, fontFamily: t.font }}>

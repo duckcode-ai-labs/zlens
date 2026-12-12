@@ -67,7 +67,12 @@ const warehouseNeedsAction = (warehouse: AgentToolsPageData['warehouse']) =>
   warehouse.chosen || Boolean(warehouse.ownWarehouseGrant && warehouse.ownWarehouseGrant !== 'granted');
 
 /** The page itself, from what the server returned. */
-export function UseInYourAgentsView({ data, t }: { data: AgentToolsPageData; t: Theme }) {
+export function UseInYourAgentsView({ data, onGiveQuestion, t }: {
+  data: AgentToolsPageData;
+  /** Opens a saved query at its Example question field: absent when saved queries are read-only. */
+  onGiveQuestion?: (path: string) => void;
+  t: Theme;
+}) {
   const { snippets } = data;
   const line: React.CSSProperties = { fontSize: 12.5, color: t.textPrimary, lineHeight: 1.55, margin: '6px 0 0' };
   const unreadable = agentToolsUnreadableLine(data.unreadableTables);
@@ -86,7 +91,16 @@ export function UseInYourAgentsView({ data, t }: { data: AgentToolsPageData; t: 
             <div style={{ fontSize: 12.5, color: t.textPrimary }}>Not offered to agents ({data.notOffered.length}):</div>
             <ul style={{ margin: '4px 0 0', paddingLeft: 18, fontSize: 12, color: t.textSecondary, lineHeight: 1.55 }}>
               {data.notOffered.map((entry) => (
-                <li key={entry.name}><span style={{ fontFamily: t.fontMono, color: t.textPrimary }}>{entry.name}</span>: {entry.reason}</li>
+                <li key={entry.name}>
+                  <span style={{ fontFamily: t.fontMono, color: t.textPrimary }}>{entry.name}</span>: {entry.reason}
+                  {/* Straight to the field the reason asks for (run 25, I4: no screen had one). */}
+                  {entry.needsQuestion && entry.path && onGiveQuestion ? (
+                    <>
+                      {' '}
+                      <button type="button" data-testid="agent-tools-give-question" onClick={() => onGiveQuestion(entry.path!)} style={{ ...button(t), padding: '2px 8px', fontSize: 11.5 }}>Give it an example question</button>
+                    </>
+                  ) : null}
+                </li>
               ))}
             </ul>
           </div>
@@ -132,7 +146,7 @@ export function UseInYourAgentsView({ data, t }: { data: AgentToolsPageData; t: 
 }
 
 /** The page, as Saved queries opens it: the app only. */
-export function UseInYourAgents({ onBack, t }: { onBack: () => void; t: Theme }) {
+export function UseInYourAgents({ onBack, onGiveQuestion, t }: { onBack: () => void; onGiveQuestion?: (path: string) => void; t: Theme }) {
   const snowflakeApp = useSnowflakeApp();
   const [data, setData] = useState<AgentToolsPageData | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -159,7 +173,7 @@ export function UseInYourAgents({ onBack, t }: { onBack: () => void; t: Theme })
         <button type="button" onClick={() => { load(); }} disabled={loading} style={{ ...button(t), opacity: loading ? 0.7 : 1 }}>{loading ? 'Reading...' : 'Read again'}</button>
       </div>
       {error ? <div role="alert" style={{ fontSize: 12, color: t.error }}>{error}</div> : null}
-      {data ? <UseInYourAgentsView data={data} t={t} /> : !error ? <div style={{ fontSize: 12, color: t.textMuted }}>Reading where the agent tools stand...</div> : null}
+      {data ? <UseInYourAgentsView data={data} {...(onGiveQuestion ? { onGiveQuestion } : {})} t={t} /> : !error ? <div style={{ fontSize: 12, color: t.textMuted }}>Reading where the agent tools stand...</div> : null}
     </div>
   );
 }

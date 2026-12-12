@@ -147,7 +147,8 @@ describe('the page', () => {
     expect(standard).not.toContain('agents in Snowflake');
     const home = readFileSync(fileURLToPath(new URL('../components/block-studio/SavedQueriesHome.tsx', import.meta.url)), 'utf-8');
     expect(home).toContain("{snowflakeApp && tab === 'certified' ? <UseInYourAgentsEntry onOpen={() => setAgentsOpen(true)} t={t} /> : null}");
-    expect(home).toContain('if (snowflakeApp && agentsOpen) return <UseInYourAgents onBack={() => setAgentsOpen(false)} t={t} />;');
+    // Its not-offered lines open a saved query at its Example question field (run 25, I4).
+    expect(home).toContain('if (snowflakeApp && agentsOpen) return <UseInYourAgents onBack={() => setAgentsOpen(false)} {...(onGiveExampleQuestion ? { onGiveQuestion: onGiveExampleQuestion } : {})} t={t} />;');
     expect(home.match(/<UseInYourAgents(Entry)? /g)).toHaveLength(2);
   });
 
