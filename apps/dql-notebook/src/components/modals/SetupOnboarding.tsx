@@ -17,6 +17,7 @@ import {
   draftOutcome,
   draftOutcomeFromChecks,
   draftsFromWarehouse,
+  advancesAfterRead,
   existingProjectFromStatus,
   initialModelSource,
   modelingModeForSource,
@@ -80,6 +81,8 @@ export function SetupOnboarding({
   // so the wizard asks only what ZLens reads (step 2), then where to start (step 4).
   const appSetup = Boolean(launch?.snowflakeAppManaged) || isSnowflakeApp();
   const [step, setStep] = useState(appSetup ? 2 : 1);
+  // The person went Back from "Ready to ask" to "Choose your data" (A3, V18 p25).
+  const [cameBackToChoose, setCameBackToChoose] = useState(false);
   const [readStatus, setReadStatus] = useState<WarehouseSetupStatus | null>(null);
   const [checkStarting, setCheckStarting] = useState(false);
   // "Show staging tables" as just ticked, before the checks it starts say so.
@@ -386,9 +389,12 @@ export function SetupOnboarding({
     }
     : stepTwoCopy(source, existing, valueProfileOn);
   const readRelations = readStatus?.setup?.read.relations;
-  const onReadReady = (status: WarehouseSetupStatus) => {
+  // Back from "Ready to ask" stays on "Choose your data" (A3): only a read started or watched there moves on again.
+  const onReadReady = (status: WarehouseSetupStatus, watched: boolean) => {
     setReadStatus(status);
     setDatabaseState('passed');
+    if (!advancesAfterRead({ watched, cameBack: cameBackToChoose })) return;
+    setCameBackToChoose(false);
     setStep(4);
   };
   // On a laptop the wizard stays on this step: the drafts card follows the checks, and Continue moves on.
@@ -603,7 +609,7 @@ export function SetupOnboarding({
       </main>
 
       <footer style={{ flexShrink: 0, minHeight: 58, borderTop: `1px solid ${t.headerBorder}`, background: t.headerBg, display: 'flex', alignItems: 'center', gap: 10, padding: '11px 22px' }}>
-        {step > firstStep ? <button type="button" onClick={() => setStep((current) => (appSetup ? 2 : Math.max(1, current - 1)))} style={secondaryButton}><ArrowLeft size={13} /> Back</button> : null}
+        {step > firstStep ? <button type="button" onClick={() => { if (appSetup) setCameBackToChoose(true); setStep((current) => (appSetup ? 2 : Math.max(1, current - 1))); }} style={secondaryButton}><ArrowLeft size={13} /> Back</button> : null}
         <div style={{ flex: 1 }} />
         <span title={hint} style={{ fontSize: 11, color: t.textMuted, maxWidth: 420, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{hint}</span>
         {acknowledgeError ? <span role="alert" style={{ fontSize: 11, color: 'var(--status-error)', maxWidth: 320 }}>{acknowledgeError}</span> : null}

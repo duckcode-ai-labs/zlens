@@ -73,6 +73,9 @@ import {
   plainSetupError,
   readWarehouseSetupState,
   settleInterruptedStages,
+  draftOnceMoreIfDataChanged,
+  plainCheckFailure,
+  isWarehouseError,
   timeLimitProblemText,
   setupStatusLine,
   warehouseSetupStage,
@@ -81,6 +84,7 @@ import {
   type WarehouseSetupStateV1,
 } from './warehouse-setup-state.js';
 import { createPhaseTimer, logSlowRequest, type PhaseTimer } from './phase-timing.js';
+import { withoutAccountIdentity } from './screen-safe.js';
 import {
   buildMixedSourceWarehouseFallbackSql,
   findMentionedNotebookDataset,
@@ -16434,11 +16438,13 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
             progress.update({ drafts: { done, total } });
           }
         };
-        const { report: drafted, proposal } = await draftWarehouseProposal({
+        // The project can change while the checks run (an import, a save): then the drafts are made once more, by
+        // themselves, from the project as it is then (bug 15, V18 p25).
+        const { report: drafted, proposal } = await draftOnceMoreIfDataChanged(() => draftWarehouseProposal({
           validate: true,
           ...(draftOptions.domain ? { domain: draftOptions.domain } : {}),
           ...(draftOptions.includeStaging ? { includeStaging: true } : {}),
-        }, projectSnapshot(), signal, setupChecks, onDrafts);
+        }, projectSnapshot(), signal, setupChecks, onDrafts), signal);
         signal.throwIfAborted();
         // What could not be checked, by table, for the Setup page (onboarding design P4, P5).
         problems = setupCheckProblems(drafted, cache, CHECK_ROW_BUDGET, SETUP_CHECK_STATEMENT_MS);
@@ -34330,7 +34336,7 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
       });
       const controller = new AbortController();
       req.on('close', () => controller.abort());
-      const emit = (turn: unknown) => { res.write(`data: ${JSON.stringify(turn)}\n\n`); };
+      const emit = (turn: unknown) => { res.write(`data: ${serializeJSON(turn)}\n\n`); };
       try {
         // The raw runner endpoint answers through the Ask pipeline like every
         // other analytical surface; its SSE contract (a governed_answer tool
@@ -38276,12 +38282,12 @@ function dashboardVizToChart(value: string): string {
 }
 
 export function serializeJSON(value: unknown): string {
-  return JSON.stringify(value, (_key, current) => {
+  return JSON.stringify(value, (key, current) => {
     if (typeof current === 'bigint') {
       const asNumber = Number(current);
       return Number.isSafeInteger(asNumber) ? asNumber : current.toString();
     }
-    return current;
+    return withoutAccountIdentity(key, current);
   });
 }
 
@@ -42462,13 +42468,15 @@ export function setupCheckProblems(report: WarehouseDiscoveryReport, cache: Setu
     // A check Snowflake cancelled at its time limit, kept by a version before the driver said so ("SQL execution
     // canceled"): a time-out too. Stop's own cancels are never kept.
     const timedOut = failure.timedOut === true || isTimeLimitError(failure.error);
-    const key = `${failure.relations.map((relation) => relation.toLowerCase()).sort().join('|')}#${timedOut ? 'time' : failure.error}`;
+    const plain = timedOut ? 'time' : plainCheckFailure(failure.error, failure.relations.length);
+    const key = `${failure.relations.map((relation) => relation.toLowerCase()).sort().join('|')}#${plain}`;
     if (seen.has(key)) continue;
     seen.add(key);
     const names = failure.relations.length ? failure.relations.map(nameOf).join(' and ') : 'A check';
+    // The warehouse's own error is in the server log (setup-check-cache.ts); the page says what it means (L2).
     problems.push(timedOut
       ? { relations: failure.relations, kind: 'too_big', text: timeLimitProblemText(names, failure.relations.length, Math.round(statementMs / 1000)) }
-      : { relations: failure.relations, kind: 'failed', text: `${names}: a check failed: ${failure.error}` });
+      : { relations: failure.relations, kind: 'failed', text: `${names}: ${plain}` });
   }
   for (const note of report.readNotes ?? []) {
     if (note.kind === 'skipped') problems.push({ relations: [note.relation], kind: 'skipped', text: note.text });
@@ -42483,7 +42491,9 @@ export function setupCheckProblems(report: WarehouseDiscoveryReport, cache: Setu
     const key = `join#${from}#${to}#${error}`;
     if (seen.has(key)) continue;
     seen.add(key);
-    problems.push({ relations: [relationship.fromRelation, relationship.toRelation], kind: 'join', text: `${from} → ${to}: join not checked: ${error.replace(/^not validated: /, '')}` });
+    // ZLens's own reason ("not validated: …") is said as it is; the warehouse's error in plain words (L2).
+    const why = /^not validated: /.test(error) || !isWarehouseError(error) ? `join not checked: ${error.replace(/^not validated: /, '')}` : plainCheckFailure(error, 2);
+    problems.push({ relations: [relationship.fromRelation, relationship.toRelation], kind: 'join', text: `${from} → ${to}: ${why}` });
   }
   // Checked but over the draft budget: listed, so a person can draft them next (Modeling » Draft from warehouse).
   if (report.scope?.description === 'the tables setup read' && report.scope.leftOut.length > 0) {

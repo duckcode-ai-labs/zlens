@@ -98,10 +98,40 @@ const TIME_LIMIT = /\bSQL execution canceled\b|exceeded the \d+ ?ms deadline|sta
  * 60000ms deadline" (the Snowflake large test, 26 Nov 2026). Other errors keep their own words.
  */
 export function plainSetupError(message: string): string {
+  if (isStaleProposalError(message)) return DATA_CHANGED_WHILE_CHECKING;
   if (!TIME_LIMIT.test(message)) return message;
   const deadline = /exceeded the (\d+) ?ms deadline/i.exec(message);
   const seconds = deadline ? Math.round(Number(deadline[1]) / 1000) : undefined;
   return `a statement took longer than ${seconds ? `${seconds} seconds` : 'its time limit'}, so ZLens stopped it`;
+}
+
+/**
+ * The checks drafted from the project as it was when they started, and the project changed before the drafts were
+ * written (an import, a save): the drafting's own words, "Project sources changed before the authoring proposal was
+ * previewed", said nothing a person could act on (bug 15, V18 p25). The strip and the Setup page say this instead,
+ * and offer Check again.
+ */
+export const DATA_CHANGED_WHILE_CHECKING = 'your data changed while ZLens was checking it';
+const STALE_PROPOSAL = /Project sources changed before the authoring proposal was previewed/i;
+
+/** Whether a setup error is the project changing while the checks drafted (PROPOSAL_STALE). */
+export function isStaleProposalError(message: string): boolean {
+  return STALE_PROPOSAL.test(message);
+}
+
+/**
+ * Draft, and when the project changed while it drafted (PROPOSAL_STALE), draft once more by itself from the project
+ * as it is then. `draft` reads the project anew each time; the checks' kept answers make the second run quick. A
+ * second change in a row fails as before, in plain words (`plainSetupError`).
+ */
+export async function draftOnceMoreIfDataChanged<T>(draft: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+  try {
+    return await draft();
+  } catch (error) {
+    if ((error as { code?: unknown } | null)?.code !== 'PROPOSAL_STALE' || signal?.aborted) throw error;
+    console.warn('[zlens] The project changed while the checks drafted: drafting once more from the project as it is now.');
+    return draft();
+  }
 }
 
 /** Whether a check failure is a statement that ran into its time limit. */
@@ -115,21 +145,61 @@ export function timeLimitProblemText(names: string, tables: number, seconds: num
   return `${names}: not checked. A check took longer than the ${seconds}-second limit for background checks, so ZLens skipped it, and the drafts do not rely on it. Ask can still use ${one ? 'it' : 'them'}: ${one ? 'its' : 'their'} columns were read.`;
 }
 
+/** A value of one kind met a column of another: Snowflake's "Numeric value 'Components' is not recognized", and its kin. */
+const KIND_MISMATCH = /\b(?:numeric|timestamp|date|time|boolean)(?: value)? '.*' is not recognized|is not recognized as a valid|can ?not convert|cannot be cast|invalid input syntax for|conversion error|could not convert|invalid argument types|operator does not exist|incompatible types?/i;
+/** The role may not read a table, or the table is gone. */
+const NO_ACCESS = /does not exist or not authorized|insufficient privileges|not authorized|permission denied|access denied/i;
+/** A column the check names is not in the table (any more). */
+const MISSING_COLUMN = /invalid identifier|column .* does not exist|referenced column .* not found/i;
+/** The warehouse's own words for a failed statement, as a check kept them. */
+const WAREHOUSE_WORDS = /^(?:Snowflake query failed|SQL compilation error|Snowflake connection failed)\b/i;
+
+/**
+ * A background check that failed, in plain words for Settings › Database and the Setup page: what it means for the
+ * drafts, never the warehouse's own error (L2, V18 p25: "a check failed: Snowflake query failed: Numeric value
+ * 'Components' is not recognized", eight times). The raw error goes to the server log where the check failed. A check
+ * on two tables (or more) is a join's.
+ */
+export function plainCheckFailure(error: string, tables: number): string {
+  const join = tables >= 2;
+  if (KIND_MISMATCH.test(error)) {
+    return join
+      ? 'the columns that join these tables hold different kinds of values, so this join was skipped.'
+      : 'a column holds a different kind of value than the check expected, so this check was skipped.';
+  }
+  if (NO_ACCESS.test(error)) return `ZLens may not read ${join ? 'one of these tables' : 'this table'}, so this ${join ? 'join' : 'check'} was skipped.`;
+  if (MISSING_COLUMN.test(error)) return `a column this check reads is not in the table, so this ${join ? 'join' : 'check'} was skipped.`;
+  return `the warehouse could not run this check, so this ${join ? 'join' : 'check'} was skipped.`;
+}
+
+/** Whether a join's validation note is the warehouse's own error (ZLens's own reasons start "not validated:"). */
+export function isWarehouseError(text: string): boolean {
+  return WAREHOUSE_WORDS.test(text.trim()) || KIND_MISMATCH.test(text) || NO_ACCESS.test(text) || MISSING_COLUMN.test(text);
+}
+
 /**
  * A setup state saved by an earlier build says its errors the same plain way: a time-out kept as a failed check
- * ("a check failed: Snowflake query failed: SQL execution canceled") reads as one.
+ * ("a check failed: Snowflake query failed: SQL execution canceled") reads as one, and any other failed check or
+ * join reads in plain words, not in the warehouse's (L2).
  */
 function withPlainErrors(state: WarehouseSetupStateV1, statementSeconds = 60): WarehouseSetupStateV1 {
   const read = state.read.error && isTimeLimitError(state.read.error) ? { ...state.read, error: plainSetupError(state.read.error) } : state.read;
   let checks = state.checks;
-  if (checks?.error && isTimeLimitError(checks.error)) checks = { ...checks, error: plainSetupError(checks.error) };
-  if (checks?.problems?.some((problem) => problem.kind === 'failed' && isTimeLimitError(problem.text))) {
+  if (checks?.error && (isTimeLimitError(checks.error) || isStaleProposalError(checks.error))) checks = { ...checks, error: plainSetupError(checks.error) };
+  const raw = (problem: { kind: string; text: string }) => (problem.kind === 'failed' && problem.text.includes(': a check failed: '))
+    || (problem.kind === 'join' && problem.text.includes(': join not checked: ') && isWarehouseError(problem.text.split(': join not checked: ').slice(1).join(': join not checked: ')));
+  if (checks?.problems?.some(raw)) {
     checks = {
       ...checks,
       problems: checks.problems.map((problem) => {
-        if (problem.kind !== 'failed' || !isTimeLimitError(problem.text)) return problem;
-        const names = problem.text.split(': a check failed:')[0] ?? problem.text;
-        return { ...problem, kind: 'too_big', text: timeLimitProblemText(names, problem.relations.length, statementSeconds) };
+        if (!raw(problem)) return problem;
+        if (problem.kind === 'join') {
+          const [names] = problem.text.split(': join not checked: ');
+          return { ...problem, text: `${names}: ${plainCheckFailure(problem.text, Math.max(2, problem.relations.length))}` };
+        }
+        const [names = problem.text, ...rest] = problem.text.split(': a check failed: ');
+        if (isTimeLimitError(problem.text)) return { ...problem, kind: 'too_big', text: timeLimitProblemText(names, problem.relations.length, statementSeconds) };
+        return { ...problem, text: `${names}: ${plainCheckFailure(rest.join(': a check failed: '), problem.relations.length)}` };
       }),
     };
   }

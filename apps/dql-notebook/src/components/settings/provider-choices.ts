@@ -65,9 +65,12 @@ export function cortexSignInLine(provider?: Pick<ProviderSettings, 'connectionSi
 export function modelInUseLine(provider?: Pick<ProviderSettings, 'model' | 'defaultModel' | 'modelInUse' | 'modelFallbackFrom' | 'modelRoute'>): string | null {
   const named = provider?.model?.trim();
   const inUse = provider?.modelInUse?.trim();
-  // Snowflake Cortex: the server says which model Ask uses, and how it reaches Cortex.
+  // Snowflake Cortex: the server says which model Ask uses, and how it reaches Claude (A1b, V18 p25: Settings said
+  // nothing when Cortex answered through its REST API).
   if (inUse) {
-    const through = provider?.modelRoute === 'sql' ? ' through Cortex SQL (AI_COMPLETE)' : '';
+    const through = provider?.modelRoute === 'sql'
+      ? ' through Cortex SQL (AI_COMPLETE)'
+      : provider?.modelRoute === 'rest' ? ' through Snowflake Cortex\'s REST API' : '';
     if (provider?.modelFallbackFrom) return `Ask uses ${inUse}${through}: Snowflake Cortex does not offer ${provider.modelFallbackFrom} to your account.`;
     return `Ask uses ${inUse}${named ? '' : ' (the default)'}${through}.`;
   }

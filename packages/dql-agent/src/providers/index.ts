@@ -66,6 +66,7 @@ export {
   CORTEX_REST_RETRY_AFTER_MS,
   cortexFailureInWords,
   cortexRoute,
+  cortexRouteInUse,
   cortexSqlComplete,
   isCortexRestRefusal,
   messagesRequestAsPrompt,

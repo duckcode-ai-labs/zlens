@@ -1,3 +1,5 @@
+import { looksLikeGeneratedId } from './connection-metadata-scope';
+
 /**
  * A saved connection value as Settings › Database shows it. A value written as an environment template
  * (`${SNOWFLAKE_ACCOUNT}`, as the ZLens app for Snowflake saves its account and host) is said in words, never
@@ -36,4 +38,15 @@ export function connectionDetailRows(
   }
   if (signIn) rows.push(['sign-in', 'Set by Snowflake']);
   return rows;
+}
+
+/**
+ * The line under "Modeling catalog" in Settings › Database: the role, warehouse, database and schema the read
+ * signed in as. Never the account identifier, even from an older server that still sends it (end-to-end run on
+ * V18 p25, L1: Settings showed the Snowflake account there), and never a generated id.
+ */
+export function observedTargetParts(target: { role?: string; warehouse?: string; defaultCatalogOrDatabase?: string; defaultSchema?: string } | null | undefined): string[] {
+  if (!target) return [];
+  return [target.role, target.warehouse, target.defaultCatalogOrDatabase, target.defaultSchema]
+    .filter((value): value is string => typeof value === 'string' && Boolean(value.trim()) && !looksLikeGeneratedId(value));
 }

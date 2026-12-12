@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { WarehouseCatalogRelationV1, WarehouseCatalogSnapshotV1 } from '@zlens/core';
 import { QueryExecutor, type ConnectionConfig } from '@zlens/connectors';
 import { readEnv } from '@zlens/core';
@@ -122,6 +122,18 @@ describe('kept answers: a resume repeats no finished check', () => {
     expect(resumed.forgetFailures(['sales.public.orders'])).toBe(1);
     await expect(SetupCheckCache.open(root, 'c').wrap(slow, options)('SELECT big')).rejects.toThrow('deadline');
     expect(calls).toBe(2);
+  });
+
+  it('logs the warehouse\'s own words of a failed check: the Setup page says them plainly (L2, V18 p25)', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      const cache = SetupCheckCache.open(project(), 'c');
+      const failing = cache.wrap(async () => { throw new Error("Snowflake query failed: Numeric value 'Components' is not recognized"); }, { relationsOf: () => ['SALES.PUBLIC.PRODUCT_CATEGORY', 'SALES.PUBLIC.PURCHASE_LINES'] });
+      await expect(failing('SELECT join')).rejects.toThrow('Components');
+      expect(warn).toHaveBeenCalledWith("[zlens] A setup check on SALES.PUBLIC.PRODUCT_CATEGORY and SALES.PUBLIC.PURCHASE_LINES failed: Snowflake query failed: Numeric value 'Components' is not recognized");
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   it('a statement Stop cancelled is not kept: a resume asks it', async () => {

@@ -23,6 +23,9 @@ import {
   messagesRequestAsPrompt,
   resetCortexModelChoice,
   resetCortexRoute,
+  cortexRoute,
+  cortexRouteInUse,
+  CORTEX_REST_RETRY_AFTER_MS,
 } from './claude-cortex.js';
 import { retiresSampling } from './claude.js';
 import { supportsReasoningEffort } from './reasoning-effort.js';
@@ -243,6 +246,26 @@ describe('when Snowflake refuses the Cortex REST API', () => {
     expect(fetch).toHaveBeenCalledTimes(1);
     resetCortexRoute('myorg-acct.snowflakecomputing.com');
     expect(provider.route()).toBe('rest');
+  });
+
+  it('Settings says the route that last answered, also once the remembered refusal runs out (A1b, V18 p25)', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => refused()));
+    const sqlHost = 'route-shown-sql.example.test';
+    const provider = new CortexClaudeProvider({ host: sqlHost, token: staticToken('t'), sql: async () => answer('OK') });
+    expect(cortexRouteInUse(sqlHost)).toBe('rest');
+    await provider.generate([{ role: 'user', content: 'Q' }], { maxTokens: 5 });
+    const later = Date.now() + CORTEX_REST_RETRY_AFTER_MS + 1_000;
+    // The next request tries REST again, but Ask has been answering through SQL: Settings says so.
+    expect(cortexRoute(sqlHost, later)).toBe('rest');
+    expect(cortexRouteInUse(sqlHost, later)).toBe('sql');
+    // An account whose REST API answers is said to use it.
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ content: [{ type: 'text', text: 'OK' }] }), { status: 200 })));
+    const restHost = 'route-shown-rest.example.test';
+    await new CortexClaudeProvider({ host: restHost, token: staticToken('t'), sql: async () => answer('never') }).generate([{ role: 'user', content: 'Q' }], { maxTokens: 5 });
+    expect(cortexRouteInUse(restHost)).toBe('rest');
+    // Check again starts from scratch.
+    resetCortexRoute(sqlHost);
+    expect(cortexRouteInUse(sqlHost, later)).toBe('rest');
   });
 
   it('streams the SQL answer as Anthropic server-sent events, and refuses tool calls with a plain reason', async () => {

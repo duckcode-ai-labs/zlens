@@ -338,7 +338,8 @@ const EXPECTED_TEST_FILES = 238;
 // return (stated-values.test.ts +13, certified-period-inputs.test.ts +2).
 // 3427 with a reading that names a certified saved query, or reads over the columns exactly what one with period inputs
 // computes, tried as that query before AI-written SQL, and the reason when it is not used (certified-reading.test.ts +19).
-const EXPECTED_TESTS = 3427;
+// 3428 with the Cortex route Settings names, the one that last answered (claude-cortex.test.ts +1, A1b).
+const EXPECTED_TESTS = 3428;
 // The heavy lane's share of EXPECTED_TESTS (catalog.test.ts 77 + project-state.test.ts 4), pinned so
 // a lane run on its own (CI runs the two lanes as separate steps) is audited as exactly as both together.
 // The ordinary lane's share is the difference: 3346.

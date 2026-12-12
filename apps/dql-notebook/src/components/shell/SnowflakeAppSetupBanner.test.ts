@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { REVIEW_STRIP_HIDDEN_KEY, hideReviewStrip, readReviewStripHidden, setupStripOffScreen, setupStripShows, snowflakeAppSetupMessage } from './SnowflakeAppSetupBanner';
+import { REVIEW_STRIP_HIDDEN_KEY, hideReviewStrip, readReviewStripHidden, setupStripActionLabel, setupStripOffScreen, setupStripShows, snowflakeAppSetupMessage } from './SnowflakeAppSetupBanner';
 
 describe('the Snowflake app setup strip', () => {
   it('says nothing outside the Snowflake app', () => {
@@ -52,6 +52,16 @@ describe('the Snowflake app setup strip', () => {
     expect(snowflakeAppSetupMessage({ managed: true, state: 'ready', database: 'SALES', checks: 'off', operation: null })?.text).toMatch(/^Ready to ask\. The data checks are off:/);
     expect(snowflakeAppSetupMessage({ managed: true, state: 'ready', database: 'SALES', error: 'warehouse suspended' }))
       .toEqual({ tone: 'caution', text: 'Ready to ask. The data checks did not finish: warehouse suspended', action: 'check' });
+  });
+
+  it('after the data changed while ZLens was checking it, says so and offers Check again (bug 15, V18 p25)', () => {
+    const changed = { managed: true, state: 'ready' as const, database: 'SALES', error: 'your data changed while ZLens was checking it' };
+    expect(snowflakeAppSetupMessage(changed)).toEqual({ tone: 'caution', text: 'Ready to ask. The data checks did not finish: your data changed while ZLens was checking it', action: 'check' });
+    expect(setupStripActionLabel('check', changed)).toBe('Check again');
+    // Checks that never ran are started, not run again.
+    expect(setupStripActionLabel('check', { error: undefined })).toBe('Check the data');
+    expect(setupStripActionLabel('start', null)).toBe('Start again');
+    expect(setupStripActionLabel('retry', null)).toBe('Try again');
   });
 
   it('points to the drafts waiting for review', () => {
