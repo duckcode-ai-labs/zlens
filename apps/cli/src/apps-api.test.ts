@@ -2034,6 +2034,36 @@ describe('Apps command center API helpers', () => {
     expect(duplicate.draft.revision).toBe(result.draft.revision);
   });
 
+  it('adds an Ask forecast as a live forecast tile on the semantic Dataset, not as text (F3)', () => {
+    const root = createProject();
+    const draft = createStoredAppBuildDraft(root, { name: 'Ask Sales', goal: 'Sales next quarter', domain: 'sales', authoringMode: 'ai', sourcePolicy: 'governed_only' });
+    const record = {
+      sourceId: 'app:semantic:sales', qualifiedIdentity: 'sales', sourceRevision: 'r1', snapshotId: 's1', kind: 'semantic', lifecycle: 'certified', trust: 'certified',
+      executable: true, name: 'sales', title: 'Sales', sourcePath: 'semantic-layer/sales.yaml', executionRef: 'sales', tags: [], reasons: [],
+      capabilities: { measures: ['revenue'], dimensions: ['channel'], outputs: [], filters: [], parameters: [] }, eligibility: { eligible: true },
+    } as unknown as AppSourceCatalogRecord;
+    const forecast = { version: 1 as const, measure: 'revenue', timeField: 'order_date', grain: 'month' as const, horizon: 3, level: 0.8, filters: [{ field: 'channel', op: 'eq' as const, values: ['Online'] }] };
+    const result = addAskResultToAppBuildDraft(root, draft.id, {
+      expectedRevision: draft.revision, expectedProposalHash: draft.proposalHash, pageId: draft.pages[0].id,
+      title: 'Revenue: forecast', question: 'Forecast online revenue for the next 3 months', answer: 'Revenue is likely 1.2M to 1.4M.',
+    }, { seriesTile: { record, tile: { kind: 'forecast', forecast } } });
+    const tile = result.draft.pages[0].layout.items.find((item) => item.i === result.tileId)!;
+    expect(tile).toMatchObject({ sourceId: 'app:semantic:sales', forecast, viz: { type: 'line' }, sourceClass: 'governed_semantic', title: 'Revenue: forecast' });
+    // A forecast is never certified (D4): no trust stamp, no text, no review task.
+    expect(tile).not.toHaveProperty('text');
+    expect(tile).not.toHaveProperty('trustState');
+    expect(result.draft.sources).toEqual(expect.arrayContaining([expect.objectContaining({ id: 'app:semantic:sales', kind: 'governed_semantic' })]));
+    expect(result.draft.reviewTasks ?? []).toEqual([]);
+
+    const line = addAskResultToAppBuildDraft(root, draft.id, {
+      expectedRevision: result.draft.revision, expectedProposalHash: result.draft.proposalHash, pageId: draft.pages[0].id,
+      title: 'Revenue: unusual?', question: 'Is online revenue unusual this month?', answer: 'No.',
+    }, { seriesTile: { record, tile: { kind: 'line', query: { dimensions: [{ field: 'order_date', timeGrain: 'month' }], measures: [{ measure: 'revenue' }] }, unusual: { version: 1, level: 0.99 } } } });
+    expect(line.draft.pages[0].layout.items.find((item) => item.i === line.tileId)).toMatchObject({
+      query: { dimensions: [{ field: 'order_date', timeGrain: 'month' }] }, unusual: { version: 1, level: 0.99 }, viz: { type: 'line' }, trustState: 'certified',
+    });
+  });
+
   it('puts an answer added from the App\'s Ask AI panel under the tile it was asked from', () => {
     const root = createProject();
     const draft = createStoredAppBuildDraft(root, {

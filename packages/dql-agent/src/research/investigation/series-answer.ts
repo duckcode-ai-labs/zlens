@@ -81,6 +81,8 @@ export interface SeriesAnswerV1 {
   trust: 'governed' | 'ai_generated';
   checks: Array<{ id: string; passed: boolean; required: boolean; text: string }>;
   metric: { ref: string; label: string };
+  /** The date field the series was measured on, as a vocabulary ref: an App tile made from the answer reads the same one. */
+  timeRef?: string;
   grain: Grain;
   /** The restrictions every query kept, as stable JSON. */
   filters: string;
@@ -756,7 +758,7 @@ export async function runSeriesInvestigation(input: {
     ].filter(Boolean).join(' ') || undefined;
   };
   const base = (): Omit<SeriesAnswerV1, 'text' | 'checks' | 'trust'> => ({
-    version: 1, program: request.kind, metric: frame.metric, grain: frame.grain, filters: frame.filters, ...(tableNote ? { tableNote } : {}), ...(filterNote ? { filterNote } : {}),
+    version: 1, program: request.kind, metric: frame.metric, timeRef: frame.timeRef, grain: frame.grain, filters: frame.filters, ...(tableNote ? { tableNote } : {}), ...(filterNote ? { filterNote } : {}),
   });
   const refusedAnswer = (reason: NonNullable<SeriesAnswerV1['refused']>['reason'], message: string, checks: SeriesAnswerV1['checks'], trust: SeriesAnswerV1['trust'], extra: Partial<SeriesAnswerV1> = {}): SeriesAnswerV1 => ({
     ...base(), ...extra, trust, checks, refused: { reason, message }, withheld: message, text: message,

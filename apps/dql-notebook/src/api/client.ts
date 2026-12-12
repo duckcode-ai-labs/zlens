@@ -8901,6 +8901,8 @@ export const api = {
     ok: true; draft: AppStudioBuildDraft; pageId: string; tileId: string; deduped: boolean;
     /** The answer was saved as a saved query draft, the App's data for this tile. */
     savedQuery?: { sourceId: string; title: string; path?: string };
+    /** A forecast, "since when" or "unusual" answer became a live tile on the App's Metrics (advanced analytics). */
+    seriesTile?: { kind: 'forecast' | 'line' };
   }> {
     return request(`/api/app-builds/${encodeURIComponent(id)}/ask-results`, {
       method: 'POST',

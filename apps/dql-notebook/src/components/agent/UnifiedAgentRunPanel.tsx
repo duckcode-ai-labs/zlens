@@ -5844,7 +5844,7 @@ function AddToAppMenu({
     name: string;
     pageTitle?: string;
     tileTitle: string;
-    kind: 'certified' | 'review' | 'narrative' | 'existing';
+    kind: 'certified' | 'review' | 'narrative' | 'existing' | 'forecast' | 'series';
     /** The saved query draft the answer became (its project path). */
     savedQueryPath?: string;
   } | null>(null);
@@ -5932,7 +5932,9 @@ function AddToAppMenu({
       name,
       pageTitle: result.draft.pages.find((page) => page.id === result.pageId)?.metadata.title ?? pageTitle,
       tileTitle,
-      kind: result.deduped ? 'existing' : certifiedBlock ? 'certified' : (dqlArtifact?.source || answerSqlFromRun(run)) ? 'review' : 'narrative',
+      kind: result.deduped ? 'existing'
+        : result.seriesTile ? (result.seriesTile.kind === 'forecast' ? 'forecast' : 'series')
+          : certifiedBlock ? 'certified' : (dqlArtifact?.source || answerSqlFromRun(run)) ? 'review' : 'narrative',
       ...(result.savedQuery?.path ? { savedQueryPath: result.savedQuery.path } : {}),
     });
     window.dispatchEvent(new CustomEvent('dql-app-build-updated', {
@@ -6043,9 +6045,13 @@ function AddToAppMenu({
                 ? 'Already on this page'
                 : done.kind === 'certified'
                   ? 'Saved as a certified tile'
-                  : done.kind === 'review'
-                    ? 'Saved — review required'
-                    : 'Saved as editable narrative'}
+                  : done.kind === 'forecast'
+                    ? 'Saved as a live forecast tile'
+                    : done.kind === 'series'
+                      ? 'Saved as a live chart, unusual values marked'
+                      : done.kind === 'review'
+                        ? 'Saved — review required'
+                        : 'Saved as editable narrative'}
             </b>
             <span title={appPinDestinationLabel(done.name, done.pageTitle)} style={{ fontSize: 10.5, color: t.textSecondary, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
               {appPinDestinationLabel(done.name, done.pageTitle)} · editable draft

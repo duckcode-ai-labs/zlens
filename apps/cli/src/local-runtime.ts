@@ -795,6 +795,7 @@ import { addPageMonitor, listPageMonitors, MonitorStoreError, removePageMonitor 
 import { loadOrCreateSnapshotKey, localSnapshotSigner, readSnapshotPublicKey, signSnapshotWith, snapshotBodyIssues, snapshotFigures, snapshotFileName, verifySnapshot } from './snapshot/app-snapshot.js';
 import { DriverProbeError, dashboardDriverProbeItem, dashboardExploreProbeItem, expandDashboardDriverItems, foldDashboardDriverTiles, withDriverFilterScopes } from './datasets/dashboard-drivers.js';
 import { appSourceAiWritten, attachUnusualChecks, expandDashboardForecastItems, expectedRangeMonitorProblem, foldDashboardForecastTiles, measureAddsUp, readExpectedRangeRequests } from './datasets/dashboard-forecasts.js';
+import type { AskSeriesAnswer } from './datasets/ask-series-tile.js';
 import { compileDatasetTileQuery, datasetTileRowsAsTheyAre, sourceColumnReference, type CompiledDatasetTileQuery } from './datasets/tile-query-compiler.js';
 import { decorateDatasetDescriptor, joinableTables, joinRepeatsKeyMessage, joinUniquenessSql, readDbtArtifacts, relatedTablesContext, type RelatedTablesContext } from './datasets/related-tables.js';
 import { joinCertifyDecision, nextRelationshipId, savedQueryReview, type RowKeyCheck } from './datasets/inline-certify.js';
@@ -28570,6 +28571,17 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
           scheduleProjectRefresh: (reason) => { scheduleProjectRefresh(reason); },
           saveDatasetTileAsBlock,
           saveAskAnswerAsSavedQuery,
+          // A forecast, "since when" or "unusual" answer, as the reader's own run stored it (advanced analytics).
+          ...(advancedAnalytics ? {
+            askRunSeries: async (runId: string) => {
+              const run = await agentRunStore.get(runId);
+              for (const artifact of (run as { artifacts?: Array<{ payload?: unknown }> } | null | undefined)?.artifacts ?? []) {
+                const payload = artifact.payload && typeof artifact.payload === 'object' ? artifact.payload as { kind?: unknown; analysis?: unknown } : {};
+                if (payload.kind === 'series_analysis' && payload.analysis && typeof payload.analysis === 'object') return payload.analysis as AskSeriesAnswer;
+              }
+              return null;
+            },
+          } : {}),
           replaceDatasetTileWithReviewBlock,
           previewSemanticTileConversion,
           acceptSemanticTileConversion,
