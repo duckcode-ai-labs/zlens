@@ -119,13 +119,14 @@ const appSettings: SnowflakeAppQuery = (async (sql: string) => {
   return [];
 }) as SnowflakeAppQuery;
 
-async function start(options: { snowflakeApp: boolean; viewTotals?: number[] }) {
+async function start(options: { snowflakeApp: boolean; viewTotals?: number[]; files?: Record<string, string> }) {
   const root = mkdtempSync(join(tmpdir(), 'zlens-send-back-routes-'));
   roots.push(root);
   const files: Record<string, string> = {
     'blocks/sales_by_store.dql': BLOCK,
     'semantic-layer/blocks/sales_by_store.yaml': COMPANION,
     'semantic-layer/imports/manifest.json': IMPORT_MANIFEST,
+    ...options.files,
   };
   for (const [path, content] of Object.entries(files)) {
     mkdirSync(join(root, path, '..'), { recursive: true });
@@ -287,5 +288,50 @@ describe('sending a certified answer back to a semantic view: the routes', () =>
     expect(prepared.body.script).toBeUndefined();
     const other = await app.prepare({ view: 'SALES.PUBLIC.OTHER_SV', deployment: 'git' });
     expect(other).toEqual({ status: 400, body: { error: 'Choose one of the semantic views this app imported.' } });
+  }, 30_000);
+
+  it('sends an answer saved from Ask with the question Ask answered (source_question), when it has no example question', async () => {
+    // As Ask's save writes it: the question it answered, and no examples line.
+    const fromAsk = BLOCK.replace('    examples = [{ question = "What were sales by store?" }]\n', '    source_question = "What were sales by store?"\n');
+    expect(fromAsk).not.toContain('examples');
+    const app = await start({ snowflakeApp: true, files: { 'blocks/sales_by_store.dql': fromAsk, 'semantic-layer/blocks/sales_by_store.yaml': COMPANION.replace(/sourceSha256: .*/, `sourceSha256: ${certifiedSourceSha256(fromAsk)}`) } });
+    const overview = await (await app.call('/api/snowflake-app/verified-queries/send-back?path=blocks/sales_by_store.dql')).json() as Record<string, unknown>;
+    expect(overview).toMatchObject({ answer: { certified: true, question: 'What were sales by store?' } });
+    const prepared = await app.prepare({ deployment: 'git' });
+    expect(prepared.body).toMatchObject({ status: 'ready', entry: { name: 'ZLENS_SALES_BY_STORE', question: 'What were sales by store?' }, test: { same: true } });
+  }, 30_000);
+
+  it('refuses a From Metrics answer whose dates are inputs for its inputs, not for a missing question', async () => {
+    const semantic = [
+      'block "Total net sales" {',
+      '  source_question = "What was net sales in the first quarter of 2025?"',
+      '  domain = "retail"',
+      '  type = "semantic"',
+      '  status = "certified"',
+      '  owner = "jsmith"',
+      '  parameterPolicy {',
+      '    order_date_gte = "dynamic"',
+      '    order_date_lt = "dynamic"',
+      '  }',
+      '  filterBindings {',
+      '    order_date_gte = "store_sales.sold_at"',
+      '    order_date_lt = "store_sales.sold_at"',
+      '  }',
+      '  metrics = ["total_sales"]',
+      '  dimensions = []',
+      '  params {',
+      '    order_date_gte: string = "2025-01-01"',
+      '    order_date_lt: string = "2025-04-01"',
+      '  }',
+      '}',
+      '',
+    ].join('\n');
+    const companion = COMPANION.replace(/sales_by_store/g, 'Total net sales').replace(/sourceSha256: .*/, `sourceSha256: ${certifiedSourceSha256(semantic)}`);
+    const app = await start({ snowflakeApp: true, files: { 'blocks/total_net_sales.dql': semantic, 'semantic-layer/blocks/total_net_sales.yaml': companion } });
+    const overview = await (await app.call('/api/snowflake-app/verified-queries/send-back?path=blocks/total_net_sales.dql')).json() as Record<string, unknown>;
+    expect(overview).toMatchObject({ answer: { question: 'What was net sales in the first quarter of 2025?' } });
+    const prepared = await app.prepare({ path: 'blocks/total_net_sales.dql', deployment: 'git' });
+    expect(prepared.body).toMatchObject({ status: 'refused', reason: 'It cannot be run as it stands: it takes parameters, and a verified query cannot.' });
+    expect(app.warehouse.statements).toEqual([]);
   }, 30_000);
 });

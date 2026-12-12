@@ -91,7 +91,10 @@ export interface CertifiedAnswerSource {
   name: string;
   /** The manifest's status: only `certified` is listed. */
   status?: string;
-  /** The certified question (its first example question, else its description when that asks one). */
+  /**
+   * The certified question (`certifiedQuestionOf`: its first example question, else the question Ask answered when it
+   * was saved from Ask, else its description when that asks one).
+   */
   question?: string;
   description?: string;
   /** The `.dql` source and its companion YAML, as they are on disk. */
@@ -104,6 +107,9 @@ export interface CertifiedAnswerSource {
   /** Its newest certified version in History. */
   certifiedVersion?: number;
 }
+
+/** Why a certified answer with no question is not offered. Use in your agents links it to the saved query's Example question field. */
+export const NO_QUESTION_REASON = 'It has no question. Give it an example question, word for word as people ask it, and certify it again.';
 
 const oneLine = (text: string | undefined, max: number): string | null => {
   const line = (text ?? '').replace(/\s+/g, ' ').trim();
@@ -139,7 +145,7 @@ export function certifiedAnswerRow(input: CertifiedAnswerSource): CertifiedAnswe
     tables: 'sql' in input.compiled ? tablesRead(input.compiled.sql) : [],
   };
   if (!receipt || !base.approver || !base.certifiedAt) return notOffered(base, 'It has no certification record (who certified it, and when).');
-  if (!base.question) return notOffered(base, 'It has no question. Give it an example question, word for word as people ask it, and certify it again.');
+  if (!base.question) return notOffered(base, NO_QUESTION_REASON);
   if (!base.version) return notOffered(base, 'ZLens cannot tell which certified version it is: History has no certified version of it.');
   if ('reason' in input.compiled) return notOffered(base, `It cannot run as it stands: ${input.compiled.reason.replace(/\.$/, '')}.`);
   if (input.semantic && input.compiled.parameters.length > 0) {

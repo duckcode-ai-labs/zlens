@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import {
   buildVerifiedQueryEntry,
   certifiedDay,
+  certifiedQuestionOf,
   checkSentYaml,
   editVerifiedQueriesYaml,
   prepareSendBack,
@@ -507,5 +508,18 @@ describe('prepareSendBack, when the line cannot be added as a column', () => {
       certifiedLine: 'Certified: certified_sales (v2). Approved by Dana Lee, 10 Dec 2026.',
       lineLeftOut: 'its answer already has a column named certified',
     }]);
+  });
+});
+
+describe('the certified question', () => {
+  it('is the first example question, else the question Ask answered when it was saved (source_question), else a description that asks one', () => {
+    // As the project's manifest holds a saved query: Ask's save writes source_question, which the manifest keeps with the draft fields.
+    const fromAsk = { description: 'Total net sales for the first quarter of 2025 (January through March 2025), as a single number.', draftMetadata: { sourceQuestion: 'What was net sales in the first quarter of 2025?' } };
+    expect(certifiedQuestionOf(fromAsk)).toBe('What was net sales in the first quarter of 2025?');
+    // An example question someone gave wins over the question Ask answered.
+    expect(certifiedQuestionOf({ ...fromAsk, examples: [{ question: '  ' }, { question: 'Net sales in Q1 2025?' }] })).toBe('Net sales in Q1 2025?');
+    // No example and no question from Ask: a description that asks one, else none.
+    expect(certifiedQuestionOf({ description: 'What were sales by store?' })).toBe('What were sales by store?');
+    expect(certifiedQuestionOf({ description: 'Sales by store', draftMetadata: { sourceQuestion: '   ' } })).toBeUndefined();
   });
 });

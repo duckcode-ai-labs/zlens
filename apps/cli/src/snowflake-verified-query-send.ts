@@ -792,10 +792,22 @@ export function readAnswerFiles(projectRoot: string, path: string): { source: st
   return { source: readFileSync(absolute, 'utf-8'), companion };
 }
 
-/** The certified question: the saved query's first example question, else its description when that asks one. */
-export function certifiedQuestionOf(block: { examples?: Array<{ question?: string }>; description?: string }): string | undefined {
+/**
+ * The certified question, the one reader of it for the app's agent list (and so the keep-right check and Use in your
+ * agents) and for Send to a semantic view: the saved query's first example question; else the question Ask answered
+ * when it was saved from Ask (`source_question`, which the manifest keeps as `draftMetadata.sourceQuestion`); else its
+ * description when that asks one. Ask's save writes `source_question` and no example, so without it every answer
+ * certified from Ask had no question and was not offered.
+ */
+export function certifiedQuestionOf(block: {
+  examples?: Array<{ question?: string }>;
+  description?: string;
+  draftMetadata?: { sourceQuestion?: string };
+}): string | undefined {
   const example = (block.examples ?? []).map((item) => item.question?.trim()).find((question): question is string => Boolean(question));
   if (example) return example;
+  const asked = block.draftMetadata?.sourceQuestion?.replace(/\s+/g, ' ').trim();
+  if (asked) return asked;
   const description = block.description?.trim();
   return description && description.endsWith('?') ? description : undefined;
 }

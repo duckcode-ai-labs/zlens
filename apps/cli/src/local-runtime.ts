@@ -17556,7 +17556,9 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
       }
       // The keep-right check's holds, as ZLens last read them (no query): "N held" in Where things stand.
       const held = keepRight ? Object.keys(certifiedAnswerHolds(projectRoot)) : undefined;
-      send(200, { managed: true, ...agentToolsPage({ appName, list: certifiedAnswersList.status(), rows, tools, ...(held ? { held } : {}) }) });
+      // Each answer's saved query: a line not offered for want of a question links to its Example question field.
+      const paths = new Map(Object.values(safeBuildProjectManifest(projectRoot).blocks ?? {}).map((block) => [block.name, block.filePath] as const));
+      send(200, { managed: true, ...agentToolsPage({ appName, list: certifiedAnswersList.status(), rows, tools, paths, ...(held ? { held } : {}) }) });
       return;
     }
 
