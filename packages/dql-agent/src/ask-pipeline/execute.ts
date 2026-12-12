@@ -23,6 +23,8 @@ export interface ResultColumnMeta {
   ref?: string;
   /** The time grain of a date column. */
   grain?: string;
+  /** The name readers see, when it is not the column's own (a metric a semantic view import named with the view in front). */
+  label?: string;
 }
 
 export interface ExecutedRows {
@@ -590,8 +592,11 @@ export function statementFailure(error: unknown, statement?: { sql?: string; rel
   return { message: `${warehouseFailureClause(failure)} (reference ${hosted.warehouseReference})`, warehouse: failure, repair: said };
 }
 
-/** Why a single all-null aggregate row is empty: the restriction that matched nothing. */
-export type EmptyAggregateCause = { kind: 'member'; literals: string[] } | { kind: 'window'; start: string; end: string } | { kind: 'predicate'; refs: string[] };
+/**
+ * Why a single all-null aggregate row is empty: the restriction that matched nothing; or, for a certified saved query,
+ * that it returned nothing at all (`certified`).
+ */
+export type EmptyAggregateCause = { kind: 'member'; literals: string[] } | { kind: 'window'; start: string; end: string } | { kind: 'predicate'; refs: string[] } | { kind: 'certified' };
 
 const plainWord = (word: string): string => word.replace(/ies$/, 'y').replace(/(ses|xes|shes|ches)$/, (m) => m.slice(0, -2)).replace(/s$/, '');
 /** Text in one spelling: lower case, one space between words, each word singular. */
@@ -635,7 +640,23 @@ export function emptyAggregateCause(intent: AnalyticalIntentV1, result: Executed
   return undefined;
 }
 
+/**
+ * A result that holds no value: no rows; one row of nulls, or of nulls beside zeros (a sum and a count over no rows);
+ * or rows whose every cell is null.
+ */
+export function resultHoldsNothing(result: Pick<ExecutedRows, 'rows'>): boolean {
+  const isNull = (value: unknown) => value === null || value === undefined;
+  const isZero = (value: unknown) => value === 0 || value === 0n || value === '0';
+  if (result.rows.length === 0) return true;
+  if (result.rows.length === 1) {
+    const cells = Object.values(result.rows[0] ?? {});
+    return cells.length === 0 || (cells.some(isNull) && cells.every((value) => isNull(value) || isZero(value)));
+  }
+  return result.rows.every((row) => Object.values(row).every(isNull));
+}
+
 function describeEmptyAggregate(cause: EmptyAggregateCause): string {
+  if (cause.kind === 'certified') return 'the certified saved query returned nothing for this question: no rows, or only empty values';
   if (cause.kind === 'member') return `no rows matched ${cause.literals.map((value) => JSON.stringify(value)).join(', ')} on the warehouse; the aggregate was empty, so nothing about the member was answered`;
   if (cause.kind === 'window') return `no rows fell inside the window ${cause.start}..${cause.end}; the aggregate was empty, so nothing about that period was answered`;
   return `no rows matched the restriction on ${cause.refs.join(', ')}; the aggregate was empty, so nothing under that restriction was answered`;
@@ -711,7 +732,11 @@ export async function executeCandidate(candidate: PreparedCandidate, intent: Ana
     proofs.push(`executed on the warehouse: ${result.rowCount} row${result.rowCount === 1 ? '' : 's'} in ${Math.round(result.executionTimeMs)} ms`);
     if (candidate.derived?.length) proofs.push(`ratio${candidate.derived.length > 1 ? 's' : ''} ${candidate.derived.map((item) => `${item.alias} = ${item.numerator} / ${item.denominator}`).join('; ')} computed from the executed columns`);
     if (candidate.changes?.length) proofs.push(`comparison${candidate.changes.length > 1 ? 's' : ''} ${candidate.changes.map((item) => `${item.alias} = ${item.comparison} - ${item.base}${item.as === 'percent' ? ` over ${item.base}` : ''}`).join('; ')} computed from the semantic result${candidate.changes.some((item) => item.as === 'percent') ? ' (null when the earlier value is 0)' : ''}`);
-    const cause = emptyAggregateCause(intent, result, deps.fieldNames);
+    // A certified answer is approved logic, not a frozen number; but an empty or null result is never served under
+    // the Certified label (new-user test, run 25, I11: "Certified answer ... total net sales: null" after the data
+    // changed). Under a restriction the question named, the restriction is said; otherwise that it returned nothing.
+    const cause = emptyAggregateCause(intent, result, deps.fieldNames)
+      ?? (candidate.tier === 'certified' && resultHoldsNothing(result) ? { kind: 'certified' as const } : undefined);
     if (cause) return { ok: false, code: 'no_rows_matched', message: describeEmptyAggregate(cause), proofs, cause };
     return { ok: true, result, proofs };
   } catch (error) {

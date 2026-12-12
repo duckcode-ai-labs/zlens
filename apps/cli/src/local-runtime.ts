@@ -30412,6 +30412,11 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
           askedTimes?: number;
           /** The file an import read it from, as its companion records (`import.sourceKind`, `import.sourcePath`). */
           importedFrom?: { kind: string; path?: string };
+          /**
+           * The ZLens app for Snowflake: the certified version (from History) and who approved it (its certification
+           * receipt), for Saved queries' list. Not sent outside the app.
+           */
+          certification?: { version?: number; approver?: string };
         }> = [];
         const seen = new Set<string>();
         const servedBranch = hostHooks ? currentGitBranch(projectRoot) : undefined;
@@ -30469,6 +30474,23 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
                 const questionMatch = /^\s*source_question\s*=\s*"((?:[^"\\]|\\.)*)"/m.exec(source);
                 const askedMatch = /^\s*asked_times\s*=\s*(\d+)/m.exec(source);
                 const importedFrom = blockImportOrigin(projectRoot, relPath);
+                // The app for Snowflake: which certified version it is, and who approved it (new-user test, run 25,
+                // C7: the list said neither). A held answer keeps the version the check held.
+                let certification: { version?: number; approver?: string } | undefined;
+                if (snowflakeApp && (status === 'certified' || keepRightHold)) {
+                  let version = keepRightHold?.version;
+                  if (!version) {
+                    try {
+                      version = snowflakeHistory?.item(relPath).versions.find((row) => row.state === 'certified')?.version;
+                    } catch {
+                      version = undefined;
+                    }
+                  }
+                  const companion = coreBlockCompanionRelativePath(projectRoot, relPath, companionRegistry);
+                  const receipt = companion && existsSync(join(projectRoot, companion)) ? readCompanionCertification(readFileSync(join(projectRoot, companion), 'utf-8')) : null;
+                  const approver = (receipt?.certifiedByName ?? receipt?.certifiedBy)?.trim();
+                  if (version || approver) certification = { ...(version ? { version } : {}), ...(approver ? { approver } : {}) };
+                }
                 blocks.push({
                   name: nameMatch?.[1] ?? entry.name.replace('.dql', ''),
                   domain: (domainMatch?.[1] ?? inferBlockStudioPathDomain(projectRoot, relPath)) || 'uncategorized',
@@ -30488,6 +30510,7 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
                   ...(questionMatch?.[1]?.trim() ? { sourceQuestion: questionMatch[1].replace(/\\(.)/g, '$1').trim() } : {}),
                   ...(askedMatch ? { askedTimes: Number(askedMatch[1]) } : {}),
                   ...(importedFrom ? { importedFrom } : {}),
+                  ...(certification ? { certification } : {}),
                 });
               } catch { /* skip unreadable files */ }
             }

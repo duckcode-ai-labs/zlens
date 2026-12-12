@@ -153,6 +153,8 @@ describe('the keep-right check, in the server', () => {
       expect(library.blocks.find((block) => block.name === 'sales_by_year')).toMatchObject({
         status: 'pending_recertification',
         keepRightHold: { reason: 'Column AMOUNT in STORE_SALES is now text.', foundAt: '2026-12-14T06:00:00.000Z', version: 1 },
+        // Saved queries' list names the version the check held, and who approved it (run 25, C7).
+        certification: { version: 1, approver: 'Jo Smith' },
       });
     }, { timeout: 10_000, interval: 100 });
     const opened = await (await app.call('/api/block-studio/open?path=blocks%2Fsales_by_year.dql')).json() as { metadata: Record<string, unknown> };
@@ -193,7 +195,7 @@ describe('the keep-right check, in the server', () => {
     const app = await start('app', { held: false });
     await vi.waitFor(() => expect(app.keepRightStatements().some((sql) => sql.includes('FROM ZLENS_APP.CORE.KEEP_RIGHT k JOIN'))).toBe(true), { timeout: 10_000, interval: 50 });
     const library = await (await app.call('/api/blocks/library')).json() as { blocks: Array<Record<string, unknown>> };
-    expect(library.blocks.find((block) => block.name === 'sales_by_year')).toMatchObject({ status: 'certified' });
+    expect(library.blocks.find((block) => block.name === 'sales_by_year')).toMatchObject({ status: 'certified', certification: { version: 1, approver: 'Jo Smith' } });
     expect(library.blocks.find((block) => block.name === 'sales_by_year')?.keepRightHold).toBeUndefined();
   });
 
@@ -209,6 +211,8 @@ describe('the keep-right check, in the server', () => {
       const library = await (await off.call('/api/blocks/library')).json() as { blocks: Array<Record<string, unknown>> };
       expect(library.blocks.find((block) => block.name === 'sales_by_year')).toMatchObject({ status: 'certified' });
       expect(library.blocks.find((block) => block.name === 'sales_by_year')?.keepRightHold).toBeUndefined();
+      // The certified version and approver are the app's: the standard list is as before.
+      expect(library.blocks.find((block) => block.name === 'sales_by_year')?.certification).toBeUndefined();
     });
   }
 });

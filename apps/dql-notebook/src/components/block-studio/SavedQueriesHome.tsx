@@ -54,6 +54,8 @@ export interface SavedQueryRow {
   path: string;
   importId?: string;
   lastModified?: string;
+  /** The app for Snowflake: "Certified v3, approved by DATA_LEAD", on a certified (or held) saved query. */
+  certifiedLine?: string;
 }
 
 const DRAFT_STATES = new Set(['draft', 'review', 'proposed', 'pending_recertification']);
@@ -105,6 +107,15 @@ export function savedQuerySourceLine(block: Pick<BlockEntry, 'owner' | 'sourceQu
   return parts.join(' · ');
 }
 
+/** Which certified version a saved query is, and who approved it: "Certified v3, approved by DATA_LEAD". */
+export function certifiedVersionLine(certification: BlockEntry['certification']): string | undefined {
+  const version = certification?.version && certification.version > 0 ? Math.floor(certification.version) : undefined;
+  const approver = certification?.approver?.trim();
+  if (version && approver) return `Certified v${version}, approved by ${approver}`;
+  if (version) return `Certified v${version}`;
+  return approver ? `Approved by ${approver}` : undefined;
+}
+
 /**
  * The rows a tab shows: drafts (saved queries waiting for review, and metric drafts) or certified saved queries,
  * most asked first, then the most recently changed. Retired saved queries are in neither.
@@ -127,6 +138,7 @@ export function savedQueryRows(input: {
     .filter((block) => (input.tab === 'certified' ? block.status === 'certified' || heldNow(block) : DRAFT_STATES.has(block.status) && !heldNow(block)))
     .map((block) => {
       const times = askedOf(block);
+      const certifiedLine = block.status === 'certified' || heldNow(block) ? certifiedVersionLine(block.certification) : undefined;
       return {
         key: `query:${block.path}`,
         kind: 'query' as const,
@@ -136,6 +148,7 @@ export function savedQueryRows(input: {
         state: heldNow(block) ? 'Held' : block.status === 'certified' ? 'Certified' : block.status === 'pending_recertification' ? 'Changed since certified' : 'Draft',
         path: block.path,
         lastModified: block.lastModified,
+        ...(certifiedLine ? { certifiedLine } : {}),
       };
     });
   const metrics: SavedQueryRow[] = input.tab === 'drafts' && input.kind !== 'queries'
@@ -601,7 +614,7 @@ export function SavedQueryListRow({ row, first, actionLabel, onOpen, buttonStyle
           {row.name}
         </button>
         <span style={{ fontSize: 11.5, color: t.textMuted, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-          {row.source}{row.state === 'Changed since certified' ? ' · changed since certified' : row.state === 'Held' ? ' · held, not certified now' : ''}
+          {row.source}{row.certifiedLine ? ` · ${row.certifiedLine}` : ''}{row.state === 'Changed since certified' ? ' · changed since certified' : row.state === 'Held' ? ' · held, not certified now' : ''}
         </span>
       </div>
       <span style={{ fontSize: 10.5, fontWeight: 700, letterSpacing: '0.04em', textTransform: 'uppercase', color: t.textSecondary, border: `1px solid ${t.headerBorder}`, borderRadius: 999, padding: '2px 8px' }}>

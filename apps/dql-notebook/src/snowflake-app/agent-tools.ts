@@ -1,4 +1,5 @@
 import { requestJson } from '../api/client';
+import { localDayTime } from './local-time';
 
 /**
  * USE IN YOUR AGENTS, ON THE PAGE: the ZLens app for Snowflake only.
@@ -47,12 +48,9 @@ export const AGENT_TOOLS_CALLER_GRANTS_NOTE = 'ZLens does not check the app\'s c
 
 export const AGENT_TOOLS_ENTRY_LINE = 'Your agents in Snowflake can answer from certified answers too, with the Certified line.';
 
-const DAY_TIME = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false, timeZone: 'UTC' });
-
-/** "11 Dec 2026, 11:58 UTC", or null when it is not a time. */
+/** "11 Dec 2026, 11:58" on the reader's clock, or null when it is not a time. */
 export function agentToolsTime(iso: string | undefined): string | null {
-  if (!iso || !Number.isFinite(Date.parse(iso))) return null;
-  return `${DAY_TIME.format(new Date(iso))} UTC`;
+  return localDayTime(iso);
 }
 
 const count = (value: number, one: string, many = `${one}s`) => `${value.toLocaleString('en-US')} ${value === 1 ? one : many}`;

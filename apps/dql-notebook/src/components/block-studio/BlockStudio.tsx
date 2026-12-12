@@ -82,6 +82,7 @@ import { EngineBlockNote } from '../engine/EngineChangeNotice';
 import { isSnowflakeApp, useSnowflakeApp } from '../../snowflake-app/snowflake-app-mode';
 import { VerifiedQueryProvenance } from '../../snowflake-app/VerifiedQueryProvenance';
 import { SendToSemanticView } from '../../snowflake-app/SendToSemanticView';
+import { localDay } from '../../snowflake-app/local-time';
 import { importableUpload, importUploadAccept, uploadAsBase64, usePowerBiWholeReport } from './powerbi-whole-report-mode';
 import { builderQueryWords, editedSavedQueryTags, importAddSqlStep, importContextHint, importDraftWords, importEmptyMessage, importHelpLine, importSourceModes, noDomainLabel, savedQueryDomainWords, savedQueryFolderWords, savedQueryTagsShown, sourceEditorWords, sqlConvertHint, sqlPlaceholder } from '../../snowflake-app/snowflake-app-words';
 import { SQLCellEditor } from '../cells/SQLCellEditor';
@@ -3113,11 +3114,9 @@ const CERTIFICATION_SURFACE_LABELS: Record<string, string> = {
 export const BLOCK_TESTS_HINT = 'Optional. Certify runs them: a declared test must pass, and a column test must hold on every row.';
 
 /** Why a certified block shows Recertify: its source changed after the receipt was written. */
-/** "14 Dec 2026", in UTC; null when there is no date. */
+/** "14 Dec 2026" on the reader's clock; null when there is no date. */
 function heldDay(iso: string | undefined): string | null {
-  const at = iso ? new Date(iso) : null;
-  if (!at || Number.isNaN(at.getTime())) return null;
-  return `${at.getUTCDate()} ${['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][at.getUTCMonth()]} ${at.getUTCFullYear()}`;
+  return localDay(iso);
 }
 
 /** The ZLens app for Snowflake: what the keep-right check found broken in a certified answer, in plain words. */

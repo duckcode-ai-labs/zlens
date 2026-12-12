@@ -4823,6 +4823,7 @@ export function gapPresentation(gap: Extract<PipelineOutcome, { kind: 'gap' }>['
   // period" over a body about a member nobody could find contradicts itself,
   // and the reader believes the heading.
   if (gap === 'not_retrieved') {
+    if (message && /^the certified saved query\b.* returned nothing for this question$/.test(message)) return { title: 'The certified saved query returned nothing', code: 'no_data' };
     if (message && /no rows matched\s+"/.test(message)) return { title: 'No matching data for that name', code: 'no_data' };
     if (message && /no rows matched the restriction/.test(message)) return { title: 'No matching data under those filters', code: 'no_data' };
     return { title: 'No matching data for that period', code: 'no_data' };

@@ -1,4 +1,5 @@
 import { requestJson } from '../api/client';
+import { localDay, localDayTime } from './local-time';
 
 /**
  * THE KEEP-RIGHT CHECK, ON THE PAGE: the ZLens app for Snowflake only.
@@ -79,21 +80,14 @@ export async function checkKeepRightNow(): Promise<{ started: boolean; running: 
   return { started: Boolean(body?.started), running: Boolean(body?.running) };
 }
 
-const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-
-/** "14 Dec 2026", in UTC; null when there is no date. */
+/** "14 Dec 2026" on the reader's clock; null when there is no date. */
 export function keepRightDay(iso: string | null | undefined): string | null {
-  const at = iso ? new Date(iso) : null;
-  if (!at || Number.isNaN(at.getTime())) return null;
-  return `${at.getUTCDate()} ${MONTHS[at.getUTCMonth()]} ${at.getUTCFullYear()}`;
+  return localDay(iso);
 }
 
-/** "14 Dec 2026, 06:00 UTC". */
+/** "14 Dec 2026, 06:00" on the reader's clock. */
 function keepRightTime(iso: string | null | undefined): string | null {
-  const day = keepRightDay(iso);
-  if (!day) return null;
-  const at = new Date(iso!);
-  return `${day}, ${String(at.getUTCHours()).padStart(2, '0')}:${String(at.getUTCMinutes()).padStart(2, '0')} UTC`;
+  return localDayTime(iso);
 }
 
 /** A sentence that ends once. A loop, not a regular expression: linear in the text's length (it comes from the app). */

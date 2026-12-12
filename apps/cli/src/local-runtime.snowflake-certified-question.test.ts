@@ -214,6 +214,10 @@ describe('the certified question of an answer saved from Ask, in the app for Sno
       { name: 'Gross margin', path: 'blocks/gross_margin.dql', needsQuestion: true, reason: 'It has no question. Give it an example question, word for word as people ask it, and certify it again.' },
       { name: 'Total net sales', path: 'blocks/total_net_sales.dql', reason: 'It is built from metrics, and its inputs filter them. Agents can pass inputs only to a saved query written in SQL.' },
     ]);
+    // Saved queries' list names each certified query's version and who approved it (run 25, C7).
+    const library = await (await app.call('/api/blocks/library')).json() as { blocks: Array<{ name: string; certification?: unknown }> };
+    expect(library.blocks.find((block) => block.name === 'Vendor rejected rate 2025')?.certification).toEqual({ version: 1, approver: 'DATA_LEAD' });
+    expect(library.blocks.find((block) => block.name === 'Total net sales')?.certification).toEqual({ version: 1, approver: 'DATA_LEAD' });
     // The offered answers' tables get their caller grants.
     expect(body.snippets.grants).toContain('GRANT CALLER SELECT ON TABLE SALES.ERP.PURCHASE_LINES TO APPLICATION ZLENS_APP;');
   }, 30_000);
