@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { themes } from '../themes/notebook-theme';
 import { SavedQueriesHome } from '../components/block-studio/SavedQueriesHome';
 import {
+  agentToolsHeldLine,
   agentToolsListLine,
   agentToolsServerLine,
   agentToolsTime,
@@ -143,5 +144,26 @@ describe('the page', () => {
     expect(home).toContain("{snowflakeApp && tab === 'certified' ? <UseInYourAgentsEntry onOpen={() => setAgentsOpen(true)} t={t} /> : null}");
     expect(home).toContain('if (snowflakeApp && agentsOpen) return <UseInYourAgents onBack={() => setAgentsOpen(false)} t={t} />;');
     expect(home.match(/<UseInYourAgents(Entry)? /g)).toHaveLength(2);
+  });
+
+  it('the keep-right check: "N held" in Where things stand, and the optional daily task of their own, after the warehouse', () => {
+    const daily = [
+      '-- Optional, by your Snowflake admin: a daily keep-right check on days nobody opens ZLens.',
+      'GRANT APPLICATION ROLE ZLENS_APP.APP_ADMIN TO ROLE <task_role>;',
+      'CREATE OR REPLACE TASK MY_DB.MY_SCHEMA.ZLENS_KEEP_RIGHT_DAILY',
+      "  CALL ZLENS_APP.APP_PUBLIC.KEEP_RIGHT_CHECK(NULL, 'task');",
+    ].join('\n');
+    const data = { ...DATA, held: { count: 1, names: ['net_sales_by_channel'] }, snippets: { ...DATA.snippets, dailyCheck: daily } };
+    const page = text(renderToStaticMarkup(<UseInYourAgentsView data={data} t={t} />));
+    expect(page).toContain('1 certified answer held: net_sales_by_channel. Their logic broke, so find_certified_answers marks them held and run_certified_answer gives no number from them until they are certified again.');
+    expect(page).toContain('Optional: a daily check on days nobody opens ZLens');
+    expect(page).toContain('The task is yours: you see it, you pay for it and you stop it. ZLens asks for nothing.');
+    expect(page).toContain("CALL ZLENS_APP.APP_PUBLIC.KEEP_RIGHT_CHECK(NULL, 'task');");
+    expect(page.indexOf('Optional: a daily check')).toBeGreaterThan(page.indexOf('Optional: another warehouse for the tools'));
+    expect(agentToolsHeldLine({ count: 0, names: [] })).toBe('None of the certified answers is held: the keep-right check found no break in their logic.');
+    expect(agentToolsHeldLine({ count: 7, names: ['a', 'b', 'c', 'd', 'e', 'f', 'g'] })).toMatch(/^7 certified answers held: a, b, c, d, e and 2 more\./);
+    // A server from before the check: no line, no section.
+    const before = text(renderToStaticMarkup(<UseInYourAgentsView data={DATA} t={t} />));
+    expect(before).not.toMatch(/held|daily check/i);
   });
 });

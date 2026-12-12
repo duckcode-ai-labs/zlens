@@ -206,6 +206,8 @@ export interface AgentToolsSnippets {
   procedureSpec: string;
   /** The agent's instruction lines. */
   instructions: string;
+  /** SQL, optional: a daily task of the customer's own that calls the keep-right check (never the app's). */
+  dailyCheck: string;
 }
 
 /** A YAML string: JSON's double-quoted form is valid YAML and keeps every character. */
@@ -349,7 +351,54 @@ export function agentToolsSnippets(input: {
     ...resource('run_certified_answer'),
   ].join('\n');
 
-  return { grants, schemaGrants, warehouseOption, check, mcpSpec, procedureSpec, instructions: AGENT_INSTRUCTION_LINES };
+  const dailyCheck = keepRightTaskSnippet({ appName: input.appName, warehouse: input.warehouse, warehouseChosen: input.warehouseChosen });
+
+  return { grants, schemaGrants, warehouseOption, check, mcpSpec, procedureSpec, instructions: AGENT_INSTRUCTION_LINES, dailyCheck };
+}
+
+const TASK_ROLE = '<task_role>';
+const TASK_SCHEMA = 'MY_DB.MY_SCHEMA';
+
+/**
+ * The optional daily check (item 3, D1): the lines an admin runs to make a task in a database of their own that calls
+ * the keep-right check once a day, on days nobody opens ZLens. The task is the customer's: they see it, pay for it
+ * and stop it. The app owns no task and asks for no task privilege; these lines are only shown, never run.
+ */
+export function keepRightTaskSnippet(input: { appName: string; warehouse: string; warehouseChosen: boolean }): string {
+  const app = appSqlName(input.appName) ?? input.appName;
+  const task = `${TASK_SCHEMA}.ZLENS_KEEP_RIGHT_DAILY`;
+  return [
+    '-- Optional, by your Snowflake admin: a daily keep-right check on days nobody opens ZLens.',
+    '-- The task is yours, in a database and schema of your own: you see it, you pay for its warehouse time, and you',
+    `-- stop it. ZLens asks for nothing and runs none of this. Replace ${TASK_ROLE} and ${TASK_SCHEMA}.`,
+    '',
+    '-- 1. Once: what the role that owns the task needs.',
+    `GRANT APPLICATION ROLE ${app}.APP_ADMIN TO ROLE ${TASK_ROLE};`,
+    `GRANT EXECUTE TASK ON ACCOUNT TO ROLE ${TASK_ROLE};`,
+    `GRANT USAGE ON DATABASE ${TASK_SCHEMA.split('.')[0]} TO ROLE ${TASK_ROLE};`,
+    `GRANT USAGE, CREATE TASK ON SCHEMA ${TASK_SCHEMA} TO ROLE ${TASK_ROLE};`,
+    ...(input.warehouseChosen
+      ? [`GRANT USAGE ON WAREHOUSE ${input.warehouse} TO ROLE ${TASK_ROLE};`]
+      : [`-- The app's warehouse, ${input.warehouse}, comes with the app role while the agent tools run on it.`]),
+    '',
+    '-- 2. As that role: the task, every day at 06:00 UTC, and start it. A run stops after 15 minutes; an answer',
+    '-- still running then is not checked that day.',
+    `CREATE OR REPLACE TASK ${task}`,
+    `  WAREHOUSE = ${input.warehouse}`,
+    "  SCHEDULE = 'USING CRON 0 6 * * * UTC'",
+    '  USER_TASK_TIMEOUT_MS = 900000',
+    "  COMMENT = 'Calls the ZLens keep-right check once a day.'",
+    'AS',
+    `  CALL ${app}.APP_PUBLIC.KEEP_RIGHT_CHECK(NULL, 'task');`,
+    `ALTER TASK ${task} RESUME;`,
+    '',
+    '-- To pause it, and to start it again:',
+    `ALTER TASK ${task} SUSPEND;`,
+    `ALTER TASK ${task} RESUME;`,
+    '',
+    '-- To stop it for good:',
+    `DROP TASK ${task};`,
+  ].join('\n');
 }
 
 /* ------------------------------------------------------------------------------------------------------------------
@@ -378,6 +427,8 @@ export interface AgentToolsPage {
   unreadableTables: string[];
   snippets: AgentToolsSnippets;
   exactWordingNote: string;
+  /** The certified answers the keep-right check holds now (item 3), when ZLens knows. */
+  held?: { count: number; names: string[] };
 }
 
 export function agentToolsPage(input: {
@@ -386,6 +437,8 @@ export function agentToolsPage(input: {
   /** The certified answers as ZLens lists them now. */
   rows: ReadonlyArray<CertifiedAnswerRow>;
   tools: AgentToolsRecordRead;
+  /** The names of the certified answers the keep-right check holds now. */
+  held?: ReadonlyArray<string>;
   now?: Date;
 }): AgentToolsPage {
   const app = appSqlName(input.appName) ?? input.appName;
@@ -438,5 +491,6 @@ export function agentToolsPage(input: {
       ...(input.now ? { now: input.now } : {}),
     }),
     exactWordingNote: EXACT_WORDING_NOTE,
+    ...(input.held ? { held: { count: input.held.length, names: [...input.held].sort((left, right) => left.localeCompare(right)) } } : {}),
   };
 }

@@ -3,8 +3,10 @@ import { ArrowLeft } from 'lucide-react';
 import type { Theme } from '../themes/notebook-theme';
 import {
   AGENT_TOOLS_CALLER_GRANTS_NOTE,
+  AGENT_TOOLS_DAILY_CHECK_NOTE,
   AGENT_TOOLS_ENTRY_LINE,
   AGENT_TOOLS_INTRO,
+  agentToolsHeldLine,
   agentToolsListLine,
   agentToolsServerLine,
   agentToolsUnreadableLine,
@@ -78,6 +80,7 @@ export function UseInYourAgentsView({ data, t }: { data: AgentToolsPageData; t: 
         <p data-testid="agent-tools-list" style={line}>{agentToolsListLine(data.list)}</p>
         <p data-testid="agent-tools-server" style={{ ...line, color: refused || data.server.status === 'unread' ? t.warning : t.textPrimary }}>{agentToolsServerLine(data.server)}</p>
         <p data-testid="agent-tools-warehouse" style={line}>{agentToolsWarehouseLine(data.warehouse)}</p>
+        {data.held ? <p data-testid="agent-tools-held" style={{ ...line, color: data.held.count ? t.warning : t.textPrimary }}>{agentToolsHeldLine(data.held)}</p> : null}
         {data.notOffered.length ? (
           <div data-testid="agent-tools-not-offered" style={{ marginTop: 8 }}>
             <div style={{ fontSize: 12.5, color: t.textPrimary }}>Not offered to agents ({data.notOffered.length}):</div>
@@ -115,6 +118,13 @@ export function UseInYourAgentsView({ data, t }: { data: AgentToolsPageData; t: 
       <Section title={warehouseNeedsAction(data.warehouse) ? "The tools' warehouse" : 'Optional: another warehouse for the tools'} t={t}>
         <Snippet label="The tools' warehouse" text={snippets.warehouseOption} t={t} />
       </Section>
+
+      {/* Item 3, D1: the app owns no task. An admin may make one of their own that calls the keep-right check. */}
+      {snippets.dailyCheck ? (
+        <Section title="Optional: a daily check on days nobody opens ZLens" t={t}>
+          <Snippet label="The daily task" note={AGENT_TOOLS_DAILY_CHECK_NOTE} text={snippets.dailyCheck} t={t} />
+        </Section>
+      ) : null}
 
       <div data-testid="agent-tools-exact-wording" style={{ fontSize: 12, color: t.textMuted, lineHeight: 1.55, maxWidth: 760 }}>{data.exactWordingNote}</div>
     </div>

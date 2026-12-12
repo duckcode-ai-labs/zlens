@@ -243,3 +243,44 @@ describe('alerts the person set on App pages', () => {
     expect(result.text.nothing).toBeUndefined();
   });
 });
+
+describe('the keep-right check (the ZLens app for Snowflake)', () => {
+  const held = { name: 'net_sales_by_channel', path: 'blocks/net_sales_by_channel.dql', version: 2, outcome: 'held' as const, detail: 'Column NET_SALES in SALES_LINES is now text', foundAt: '2026-12-02T06:00:00.000Z' };
+  const note = { name: 'q3_total', version: 1, outcome: 'note' as const, detail: 'A past period changed since it was approved.', foundAt: '2026-12-02T06:00:00.000Z', oldTotals: { rows: 1204, NET_SALES: 1204330 }, newTotals: { rows: 1230, NET_SALES: 1229880 } };
+
+  it('lists a held answer first, as not certified now, and a past-period note last, as a note; neither asks Ask why', () => {
+    const alert: WatchedAlertV1 = { id: 'alert:a', label: 'Revenue below plan', source: { kind: 'app_monitor', appId: 'c', appName: 'Commerce', pageId: 'o', pageTitle: 'Overview', scheduleId: 's', monitorId: 'm' }, condition: { kind: 'threshold', op: '<', value: 10 }, lastRunAt: '2026-12-01T06:00:00.000Z', firingSince: '2026-12-01T06:00:00.000Z', message: 'Revenue below plan is 9, below 10.' };
+    const result = buildWhatChanged({ series: [], alerts: [alert], keepRight: [note, held], queries: 0, now: NOW });
+    expect(result.items.map((item) => item.kind)).toEqual(['held', 'alert', 'past_changed']);
+    expect(result.items[0]).toMatchObject({
+      label: 'net_sales_by_channel',
+      moved: 'Held: Column NET_SALES in SALES_LINES is now text. Found 2 Dec 2026.',
+      trust: 'held',
+      source: { kind: 'keep_right', name: 'net_sales_by_channel', path: 'blocks/net_sales_by_channel.dql' },
+      followUps: [],
+    });
+    expect(result.items[2]).toMatchObject({
+      moved: 'A past period it reports changed since it was approved: NET_SALES 1,204,330 to 1,229,880; rows 1,204 to 1,230. Found 2 Dec 2026.',
+      trust: 'note',
+      notes: ['A note for its approver. It is still certified: its logic did not change.'],
+      followUps: [],
+    });
+    expect(result.text.summary).toBe('Checked 1 number you watch. 1 stands out. 1 certified answer is held: its logic broke.');
+    // Not numbers watched: the counts are the series and alerts only.
+    expect(result.watched).toMatchObject({ total: 1, checked: 1, standOut: 1 });
+  });
+
+  it('lists the same hold as still there at the next visit, not as new', () => {
+    const first = buildWhatChanged({ series: [], alerts: [], keepRight: [held], queries: 0, now: NOW });
+    const next = buildWhatChanged({ series: [], alerts: [], keepRight: [held], seenBefore: new Set(first.items.map((item) => item.id)), since: NOW.toISOString(), queries: 0, now: NOW });
+    expect(next.items).toEqual([]);
+    expect(next.stillStanding.map((item) => item.kind)).toEqual(['held']);
+  });
+
+  it('without the check (every other install) the list is exactly as before', () => {
+    const without = buildWhatChanged({ series: [], alerts: [], queries: 0, now: NOW });
+    const empty = buildWhatChanged({ series: [], alerts: [], keepRight: [], queries: 0, now: NOW });
+    expect(empty).toEqual(without);
+    expect(without.text.summary).not.toContain('held');
+  });
+});

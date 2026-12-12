@@ -33,8 +33,12 @@ export interface AgentToolsPageData {
     mcpSpec: string;
     procedureSpec: string;
     instructions: string;
+    /** Optional: a daily task of the customer's own that calls the keep-right check. */
+    dailyCheck?: string;
   };
   exactWordingNote: string;
+  /** The certified answers the keep-right check holds now. */
+  held?: { count: number; names: string[] };
 }
 
 export const AGENT_TOOLS_INTRO = 'Your agents in Snowflake can answer from these certified answers through the app\'s two tools, find_certified_answers and run_certified_answer, and give the Certified line with the number. Copy these three things. ZLens applies none of them: it changes nothing in your grants or your agents.';
@@ -100,6 +104,17 @@ export function agentToolsWarehouseLine(warehouse: AgentToolsPageData['warehouse
   // in them on this warehouse; the asker's own warehouse only ran Snowflake's skill lookups for the agent.
   return `The tools run on the app's own warehouse, ${warehouse.name}: X-Small, suspended after a minute without use. Nothing to set up.`;
 }
+
+/** "N held" in Where things stand: the certified answers the keep-right check holds now. */
+export function agentToolsHeldLine(held: NonNullable<AgentToolsPageData['held']>): string {
+  if (!held.count) return 'None of the certified answers is held: the keep-right check found no break in their logic.';
+  const names = held.names.slice(0, 5).join(', ');
+  const more = held.count > 5 ? ` and ${(held.count - 5).toLocaleString('en-US')} more` : '';
+  return `${count(held.count, 'certified answer')} held: ${names}${more}. Their logic broke, so find_certified_answers marks them held and run_certified_answer gives no number from them until they are certified again.`;
+}
+
+/** The optional daily check: what it is, and whose it is. */
+export const AGENT_TOOLS_DAILY_CHECK_NOTE = 'ZLens checks its certified answers when it starts and once a day while it runs. To check them on days nobody opens ZLens, your admin can make a daily task that calls the check. The task is yours: you see it, you pay for it and you stop it. ZLens asks for nothing.';
 
 /** Table names ZLens could not write a grant for; null when there are none. */
 export function agentToolsUnreadableLine(tables: ReadonlyArray<string>): string | null {

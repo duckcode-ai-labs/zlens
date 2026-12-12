@@ -19,6 +19,8 @@ import {
 import { SentFromZlensList } from '../../snowflake-app/SyncStatus';
 import { UseInYourAgents, UseInYourAgentsEntry } from '../../snowflake-app/UseInYourAgents';
 import type { VerifiedQuerySync } from '../../snowflake-app/sync-status';
+import { checkKeepRightNow, fetchKeepRight, keepRightHeld, type KeepRightAnswer, type KeepRightState } from '../../snowflake-app/keep-right';
+import { KeepRightBar, KeepRightCard } from '../../snowflake-app/KeepRight';
 
 /**
  * SAVED QUERIES, opened on the list (the trust flow approved 2026-11-27). Two states only: a draft waits for a
@@ -47,7 +49,7 @@ export interface SavedQueryRow {
   /** Where it came from, in a line: "From Ask · asked 4 times · saved by TEST_ADMIN". */
   source: string;
   askedTimes: number;
-  /** "Draft", "Changed since certified", "Certified". */
+  /** "Draft", "Changed since certified", "Certified", or (the app for Snowflake) "Held". */
   state: string;
   path: string;
   importId?: string;
@@ -55,6 +57,12 @@ export interface SavedQueryRow {
 }
 
 const DRAFT_STATES = new Set(['draft', 'review', 'proposed', 'pending_recertification']);
+
+/**
+ * The app for Snowflake: a certified answer the keep-right check holds. It is listed under Certified, as held, not
+ * among the drafts: nobody changed it, its logic broke. Never true elsewhere (no block has a hold).
+ */
+const heldNow = (block: BlockEntry) => Boolean(block.keepRightHold) && block.status === 'pending_recertification';
 
 const IMPORT_KIND_WORDS: Record<string, string> = {
   'tableau-workbook': 'Tableau',
@@ -116,7 +124,7 @@ export function savedQueryRows(input: {
   );
   const live = input.blocks.filter((block) => !block.replacedBy && !block.deprecatedOn && block.status !== 'deprecated');
   const queries: SavedQueryRow[] = (input.kind === 'metrics' && input.tab === 'drafts' ? [] : live)
-    .filter((block) => (input.tab === 'certified' ? block.status === 'certified' : DRAFT_STATES.has(block.status)))
+    .filter((block) => (input.tab === 'certified' ? block.status === 'certified' || heldNow(block) : DRAFT_STATES.has(block.status) && !heldNow(block)))
     .map((block) => {
       const times = askedOf(block);
       return {
@@ -125,7 +133,7 @@ export function savedQueryRows(input: {
         name: block.name,
         source: savedQuerySourceLine(block, times),
         askedTimes: times,
-        state: block.status === 'certified' ? 'Certified' : block.status === 'pending_recertification' ? 'Changed since certified' : 'Draft',
+        state: heldNow(block) ? 'Held' : block.status === 'certified' ? 'Certified' : block.status === 'pending_recertification' ? 'Changed since certified' : 'Draft',
         path: block.path,
         lastModified: block.lastModified,
       };
@@ -164,6 +172,8 @@ export function SavedQueriesHome({
   onBuildManually,
   onBlankSql,
   onReviewMetricDraft,
+  onEditSavedQuery,
+  onCertifySavedQuery,
   readOnlyReason,
   openNewMenu,
   onNewMenuShown,
@@ -175,6 +185,10 @@ export function SavedQueriesHome({
   onBlankSql?: () => void;
   /** Opens the import a metric draft came from: it is reviewed and approved there. */
   onReviewMetricDraft: (importId: string) => void;
+  /** The app for Snowflake, on a held answer: Edit opens it in the builder. Absent when saved queries are read-only. */
+  onEditSavedQuery?: (path: string) => void;
+  /** The app for Snowflake, on a held answer: Certify again opens it and starts the usual certification. */
+  onCertifySavedQuery?: (path: string) => void;
   readOnlyReason?: string;
   /** Show New saved query's choices at once (the toolbar's New saved query, pressed on a saved query's page). */
   openNewMenu?: boolean;
@@ -201,6 +215,11 @@ export function SavedQueriesHome({
   const [zlensSync, setZlensSync] = useState<VerifiedQuerySync[]>([]);
   // The app only: "Use in your agents", opened from the Certified tab.
   const [agentsOpen, setAgentsOpen] = useState(false);
+  // The app only: the keep-right check's outcomes and its last run, on the Certified tab.
+  const [keepRight, setKeepRight] = useState<KeepRightState | null>(null);
+  const [keepRightRead, setKeepRightRead] = useState(0);
+  const [checkingNow, setCheckingNow] = useState(false);
+  const [libraryRead, setLibraryRead] = useState(0);
 
   useEffect(() => {
     // Saving or certifying anywhere changes the list.
@@ -223,7 +242,54 @@ export function SavedQueriesHome({
       setRuns((history?.runs ?? []) as unknown as ListedRun[]);
     });
     return () => { cancelled = true; };
-  }, [version]);
+  }, [version, libraryRead]);
+
+  useEffect(() => {
+    if (!snowflakeApp) {
+      setKeepRight(null);
+      return undefined;
+    }
+    let cancelled = false;
+    void fetchKeepRight().then((found) => { if (!cancelled) setKeepRight(found); });
+    return () => { cancelled = true; };
+  }, [snowflakeApp, version, keepRightRead]);
+
+  // While a check runs, read again every few seconds; when it is done, the list too (a hold may have come or gone).
+  const keepRightRunning = Boolean(keepRight?.running);
+  const wasRunning = useRef(false);
+  useEffect(() => {
+    if (wasRunning.current && !keepRightRunning) setLibraryRead((current) => current + 1);
+    wasRunning.current = keepRightRunning;
+    if (!snowflakeApp || !keepRightRunning) return undefined;
+    const timer = setTimeout(() => setKeepRightRead((current) => current + 1), 4_000);
+    return () => clearTimeout(timer);
+  }, [snowflakeApp, keepRightRunning, keepRight]);
+
+  // The holds the page read and the ones the list shows differ: the list is older, so read it again once.
+  const heldNames = useMemo(() => (keepRight ? keepRightHeld(keepRight.answers).map((answer) => answer.name).sort().join('\n') : null), [keepRight]);
+  const listedHeld = useMemo(() => (blocks ? blocks.filter(heldNow).map((block) => block.name).sort().join('\n') : null), [blocks]);
+  const relisted = useRef<string | null>(null);
+  useEffect(() => {
+    if (heldNames === null || listedHeld === null || heldNames === listedHeld || relisted.current === heldNames) return;
+    relisted.current = heldNames;
+    setLibraryRead((current) => current + 1);
+  }, [heldNames, listedHeld]);
+
+  const keepRightByName = useMemo(() => new Map((keepRight?.answers ?? []).map((answer) => [answer.name, answer] as const)), [keepRight]);
+  const checkNow = () => {
+    setCheckingNow(true);
+    void checkKeepRightNow()
+      .catch(() => undefined)
+      .finally(() => {
+        setCheckingNow(false);
+        setKeepRightRead((current) => current + 1);
+      });
+  };
+  const withdraw = async (path: string) => {
+    const result = await api.updateBlockStatus(path, 'draft');
+    if (!result.ok) throw new Error(result.error ?? 'the status did not change');
+    window.dispatchEvent(new CustomEvent('dql:block-library-invalidated'));
+  };
 
   useEffect(() => {
     if (!snowflakeApp) {
@@ -421,6 +487,7 @@ export function SavedQueriesHome({
       </div>
 
       {snowflakeApp && tab === 'certified' ? <UseInYourAgentsEntry onOpen={() => setAgentsOpen(true)} t={t} /> : null}
+      {snowflakeApp && tab === 'certified' && keepRight ? <KeepRightBar state={keepRight} checking={checkingNow} onCheckNow={checkNow} t={t} /> : null}
 
       {tab === 'drafts' ? (
         <div role="group" aria-label="Show" style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
@@ -465,9 +532,25 @@ export function SavedQueriesHome({
         </div>
       ) : (
         <div role="list" style={{ border: `1px solid ${t.headerBorder}`, borderRadius: 8, background: t.cellBg, overflow: 'hidden' }}>
-          {rows.map((row, index) => (
-            <SavedQueryListRow key={row.key} row={row} first={index === 0} actionLabel={tab === 'certified' ? 'Open' : 'Review'} onOpen={openRow} buttonStyle={buttonStyle(false)} t={t} />
-          ))}
+          {rows.map((row, index) => {
+            // The app only: what the keep-right check found on a certified answer (held, or a note), under its row.
+            const found: KeepRightAnswer | undefined = snowflakeApp && tab === 'certified' && row.kind === 'query' ? keepRightByName.get(row.name) : undefined;
+            const shown = found && (found.outcome === 'held' || found.outcome === 'note') ? found : undefined;
+            return (
+              <React.Fragment key={row.key}>
+                <SavedQueryListRow row={row} first={index === 0} actionLabel={tab === 'certified' ? 'Open' : 'Review'} onOpen={openRow} buttonStyle={buttonStyle(false)} t={t} />
+                {shown ? (
+                  <KeepRightCard
+                    answer={shown.outcome === 'held' && !shown.path ? { ...shown, path: row.path } : shown}
+                    {...(onEditSavedQuery ? { onEdit: () => onEditSavedQuery(row.path) } : {})}
+                    {...(onCertifySavedQuery ? { onCertifyAgain: () => onCertifySavedQuery(row.path) } : {})}
+                    {...(onEditSavedQuery ? { onWithdraw: () => withdraw(row.path) } : {})}
+                    t={t}
+                  />
+                ) : null}
+              </React.Fragment>
+            );
+          })}
         </div>
       )}
 
@@ -518,7 +601,7 @@ export function SavedQueryListRow({ row, first, actionLabel, onOpen, buttonStyle
           {row.name}
         </button>
         <span style={{ fontSize: 11.5, color: t.textMuted, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-          {row.source}{row.state === 'Changed since certified' ? ' · changed since certified' : ''}
+          {row.source}{row.state === 'Changed since certified' ? ' · changed since certified' : row.state === 'Held' ? ' · held, not certified now' : ''}
         </span>
       </div>
       <span style={{ fontSize: 10.5, fontWeight: 700, letterSpacing: '0.04em', textTransform: 'uppercase', color: t.textSecondary, border: `1px solid ${t.headerBorder}`, borderRadius: 999, padding: '2px 8px' }}>

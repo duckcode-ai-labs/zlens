@@ -13,6 +13,7 @@ import {
   appWarehouse,
   callerGrantTargets,
   EXACT_WORDING_NOTE,
+  keepRightTaskSnippet,
 } from './snowflake-agent-tools-page.js';
 import type { CertifiedAnswerRow } from './snowflake-certified-answers.js';
 
@@ -315,5 +316,62 @@ describe('the page: where things stand', () => {
     expect(waiting.list).toEqual({ state: 'waiting', answers: 0, offered: 0, current: { answers: 3, offered: 2 } });
     const failed = agentToolsPage({ appName: 'ZLENS_APP', list: { state: 'failed', answers: 0, offered: 0, error: 'Insufficient privileges' }, rows: [], tools: created });
     expect(failed.list).toEqual({ state: 'failed', answers: 0, offered: 0, error: 'Insufficient privileges', current: { answers: 0, offered: 0 } });
+  });
+});
+
+describe('the optional daily check (item 3): a task of the customer\'s own, shown, never run', () => {
+  const created = { read: 'ok' as const, record: { chosenWarehouse: null, chosenAt: null, serverStatus: 'created' as const, serverError: null, serverWarehouse: 'ZLENS_APP_WH', warehouseGrant: 'granted', checkedAt: '2026-12-11T10:00:00.000Z' } };
+
+  it('makes, starts, pauses and drops a daily task in their own schema that calls the check on the app\'s warehouse', () => {
+    expect(keepRightTaskSnippet({ appName: 'ZLENS_APP', warehouse: 'ZLENS_APP_WH', warehouseChosen: false })).toBe([
+      '-- Optional, by your Snowflake admin: a daily keep-right check on days nobody opens ZLens.',
+      '-- The task is yours, in a database and schema of your own: you see it, you pay for its warehouse time, and you',
+      '-- stop it. ZLens asks for nothing and runs none of this. Replace <task_role> and MY_DB.MY_SCHEMA.',
+      '',
+      '-- 1. Once: what the role that owns the task needs.',
+      'GRANT APPLICATION ROLE ZLENS_APP.APP_ADMIN TO ROLE <task_role>;',
+      'GRANT EXECUTE TASK ON ACCOUNT TO ROLE <task_role>;',
+      'GRANT USAGE ON DATABASE MY_DB TO ROLE <task_role>;',
+      'GRANT USAGE, CREATE TASK ON SCHEMA MY_DB.MY_SCHEMA TO ROLE <task_role>;',
+      "-- The app's warehouse, ZLENS_APP_WH, comes with the app role while the agent tools run on it.",
+      '',
+      '-- 2. As that role: the task, every day at 06:00 UTC, and start it. A run stops after 15 minutes; an answer',
+      '-- still running then is not checked that day.',
+      'CREATE OR REPLACE TASK MY_DB.MY_SCHEMA.ZLENS_KEEP_RIGHT_DAILY',
+      '  WAREHOUSE = ZLENS_APP_WH',
+      "  SCHEDULE = 'USING CRON 0 6 * * * UTC'",
+      '  USER_TASK_TIMEOUT_MS = 900000',
+      "  COMMENT = 'Calls the ZLens keep-right check once a day.'",
+      'AS',
+      "  CALL ZLENS_APP.APP_PUBLIC.KEEP_RIGHT_CHECK(NULL, 'task');",
+      'ALTER TASK MY_DB.MY_SCHEMA.ZLENS_KEEP_RIGHT_DAILY RESUME;',
+      '',
+      '-- To pause it, and to start it again:',
+      'ALTER TASK MY_DB.MY_SCHEMA.ZLENS_KEEP_RIGHT_DAILY SUSPEND;',
+      'ALTER TASK MY_DB.MY_SCHEMA.ZLENS_KEEP_RIGHT_DAILY RESUME;',
+      '',
+      '-- To stop it for good:',
+      'DROP TASK MY_DB.MY_SCHEMA.ZLENS_KEEP_RIGHT_DAILY;',
+    ].join('\n'));
+  });
+
+  it('on the warehouse an admin chose for the tools, with its grant, when the app\'s own is not theirs to use', () => {
+    const chosen = keepRightTaskSnippet({ appName: 'ZLENS_APP', warehouse: 'ANALYTICS_WH', warehouseChosen: true });
+    expect(chosen).toContain('GRANT USAGE ON WAREHOUSE ANALYTICS_WH TO ROLE <task_role>;');
+    expect(chosen).toContain('  WAREHOUSE = ANALYTICS_WH');
+    expect(chosen).not.toContain('ZLENS_APP_WH');
+  });
+
+  it('is on the page with "N held"; a page with no holds read says nothing about them', () => {
+    const list = { state: 'written' as const, answers: 3, offered: 2 };
+    const page = agentToolsPage({ appName: 'ZLENS_APP', list, rows: ROWS, tools: created, held: ['net_sales_by_channel', 'avg_basket'], now: NOW });
+    expect(page.held).toEqual({ count: 2, names: ['avg_basket', 'net_sales_by_channel'] });
+    expect(page.snippets.dailyCheck).toContain("CALL ZLENS_APP.APP_PUBLIC.KEEP_RIGHT_CHECK(NULL, 'task');");
+    expect(agentToolsPage({ appName: 'ZLENS_APP', list, rows: ROWS, tools: created, now: NOW }).held).toBeUndefined();
+  });
+
+  it('the app itself still makes no task: the lines live only in the page, never in the setup script', () => {
+    expect(setup).not.toMatch(/CREATE (OR REPLACE )?TASK\b/i);
+    expect(setup).not.toContain('ZLENS_KEEP_RIGHT_DAILY');
   });
 });

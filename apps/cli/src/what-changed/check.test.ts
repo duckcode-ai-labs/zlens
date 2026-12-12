@@ -247,3 +247,23 @@ describe('the routes', () => {
     expect(typeof after.lastSeenAt).toBe('string');
   });
 });
+
+describe('a check, with the keep-right check (the ZLens app for Snowflake)', () => {
+  it('adds the held answers it reads, and leaves them out when the read fails', async () => {
+    const root = tempRoot('zlens-what-changed-keep-right-');
+    const base: WhatChangedDeps = {
+      projectRoot: root,
+      personKey: () => 'local',
+      manifest: () => ({ blocks: {} } as unknown as DQLManifest),
+      semanticLayer: () => undefined,
+      ledger: () => [],
+      runCertifiedQuery: async () => { throw new Error('not used'); },
+      runSemanticSource: async () => { throw new Error('not used'); },
+      now: () => NOW,
+    };
+    const held = await runWhatChangedCheck({ ...base, keepRight: async () => [{ name: 'net_sales', version: 1, outcome: 'held', detail: 'It returns nothing now, where it returned rows when it was approved.', foundAt: NOW.toISOString() }] }, 'open');
+    expect(held.items.map((item) => [item.kind, item.label])).toEqual([['held', 'net_sales']]);
+    const failed = await runWhatChangedCheck({ ...base, keepRight: async () => { throw new Error('warehouse suspended'); } }, 'refresh');
+    expect(failed.items).toEqual([]);
+  });
+});

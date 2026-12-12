@@ -155,3 +155,36 @@ describe('What changed since your last visit: with the switch on', () => {
     expect(html).not.toContain('data-what-changed-item');
   });
 });
+
+describe('What changed since your last visit: the keep-right check (the app for Snowflake)', () => {
+  const held = {
+    id: 'keep-right:net_sales_by_channel:v2:held:2026-12-14T06:00:00.000Z', kind: 'held' as const, numberId: 'keep-right:net_sales_by_channel', label: 'net_sales_by_channel',
+    moved: 'Held: Column NET_SALES in SALES_LINES is now text. Found 14 Dec 2026.', trust: 'held' as const,
+    notes: ['Not served as certified, to people or agents, until it is certified again or a later check finds it fixed.'],
+    source: { kind: 'keep_right' as const, name: 'net_sales_by_channel', path: 'blocks/net_sales_by_channel.dql' }, followUps: [],
+  };
+  const note = {
+    id: 'keep-right:q3_total:v1:note:2026-12-14T06:00:00.000Z', kind: 'past_changed' as const, numberId: 'keep-right:q3_total', label: 'q3_total',
+    moved: 'A past period it reports changed since it was approved: NET_SALES 1,204,330 to 1,229,880. Found 14 Dec 2026.', trust: 'note' as const,
+    notes: ['A note for its approver. It is still certified: its logic did not change.'],
+    source: { kind: 'keep_right' as const, name: 'q3_total' }, followUps: [],
+  };
+
+  it('lists a held answer as not certified now, and a past-period note as a note, with no Ask follow-ups', () => {
+    const html = render({ phase: 'done', result: result({ items: [held, note], belowCorrection: [], notChecked: [] }) });
+    expect(html).toContain('data-what-changed-item="held"');
+    expect(html).toContain('data-what-changed-item="past_changed"');
+    const words = html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ');
+    expect(words).toContain('Not certified now');
+    expect(words).toContain('Held: Column NET_SALES in SALES_LINES is now text. Found 14 Dec 2026.');
+    expect(words).toContain('Note for the approver');
+    expect(words).toContain('It is still certified: its logic did not change.');
+    expect(words).toContain('The keep-right check, on the saved query net_sales_by_channel');
+    expect(words).not.toContain('Why did it change?');
+  });
+
+  it('names them in a few words when they are still there from before', () => {
+    const html = render({ phase: 'done', result: result({ items: [], stillStanding: [held, note], belowCorrection: [], notChecked: [] }) });
+    expect(html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ')).toContain('Still standing out from before: net_sales_by_channel (held), q3_total (note for the approver).');
+  });
+});
