@@ -219,7 +219,7 @@ export function ConnectionPanel({
    * Setup in two stages (onboarding design P3): "Read these tables" reads names only and the data checks run in
    * the background, in place of Apply and synchronize. `credits`: say the checks' warehouse credits.
    */
-  stagedSetup?: { onReady: (status: WarehouseSetupStatus) => void; credits: boolean };
+  stagedSetup?: { onReady: (status: WarehouseSetupStatus, watched: boolean) => void; credits: boolean };
 } = {}) {
   const state = useNotebookStore(useShallow((store) => ({
     settingsTab: store.settingsTab,

@@ -3,6 +3,7 @@ import { api, type LocalOperation, type SnowflakeAppSetupStatus, type WarehouseS
 import { useDispatch } from '../../store/NotebookStore';
 import type { themes } from '../../themes/notebook-theme';
 import { askReadinessSetupLine } from '../agent/AskReadinessStrip';
+import { reviewDraftsInModeling } from '../modeling/review-drafts-handoff';
 
 const RUNNING_POLL_MS = 2_000;
 
@@ -204,7 +205,7 @@ export function SetupStatusPanel({ connectionId, credits, t }: { connectionId: s
           <button type="button" disabled={busy} style={button} onClick={() => void act(() => api.startSetupRead(connectionId, { mode: 'selected_scopes', scopes: setup.scopes, check: setup.check }))}>Read again</button>
         ) : null}
         {checks?.proposalId ? (
-          <button type="button" style={button} onClick={() => dispatch({ type: 'SET_MAIN_VIEW', view: 'modeling' })}>Review the drafts</button>
+          <button type="button" style={button} onClick={() => reviewDraftsInModeling(dispatch, checks.proposalId)}>Review the drafts</button>
         ) : null}
       </div>
       {(status.stage === 'checked' || status.stage === 'ready') && connectionId ? (

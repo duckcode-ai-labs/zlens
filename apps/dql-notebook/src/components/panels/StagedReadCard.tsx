@@ -42,7 +42,8 @@ export function StagedReadCard({
   credits: boolean;
   /** Why reading cannot start (nothing ticked, too much at once), or null. */
   blocked: string | null;
-  onReady: (status: WarehouseSetupStatus) => void;
+  /** A read is done. `watched`: this card started it or saw it running, rather than finding it done when it opened. */
+  onReady: (status: WarehouseSetupStatus, watched: boolean) => void;
   t: (typeof themes)[keyof typeof themes];
 }) {
   const [check, setCheck] = useState(true);
@@ -52,6 +53,8 @@ export function StagedReadCard({
   const [starting, setStarting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const readySent = useRef<string | null>(null);
+  // This card started the read, or saw it running: setup may move on when it is done (A3, V18 p25).
+  const watched = useRef(false);
 
   // A setup already under way (a reload, a restart) is picked up where it is.
   useEffect(() => {
@@ -71,16 +74,18 @@ export function StagedReadCard({
   }, [connectionId, reading]);
 
   useEffect(() => {
+    if (status?.stage === 'reading') watched.current = true;
     const done = status && (status.stage === 'ready' || status.stage === 'checking' || status.stage === 'checked');
     const key = status?.setup?.read.operationId ?? null;
     if (done && key && readySent.current !== key) {
       readySent.current = key;
-      onReady(status);
+      onReady(status, watched.current);
     }
   }, [status, onReady]);
 
   const start = async () => {
     if (!connectionId || blocked) return;
+    watched.current = true;
     setStarting(true);
     setError(null);
     try {

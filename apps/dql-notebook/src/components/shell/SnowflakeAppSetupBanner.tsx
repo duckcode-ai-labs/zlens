@@ -3,6 +3,7 @@ import { api, CONTEXT_PROPOSALS_CHANGED_EVENT, type SnowflakeAppBackups, type Sn
 import { useDispatch, useNotebookStore } from '../../store/NotebookStore';
 import type { NotebookState } from '../../store/types';
 import { askNotReadyHeadline } from '../agent/AskReadinessStrip';
+import { reviewDraftsInModeling } from '../modeling/review-drafts-handoff';
 
 const POLL_MS = 3000;
 /** The restore offer the person hid ("restore:<file>"), or a drafts strip hidden before the flag below. */
@@ -233,7 +234,7 @@ export function SnowflakeAppSetupBanner({ enabled }: { enabled: boolean }) {
     >
       <span style={{ fontWeight: 600 }}>{message.text}</span>
       {message.action === 'review' && (
-        <button type="button" style={linkStyle} onClick={() => dispatch({ type: 'SET_MAIN_VIEW', view: 'modeling' })}>Review the drafts</button>
+        <button type="button" style={linkStyle} onClick={() => reviewDraftsInModeling(dispatch, message.key)}>Review the drafts</button>
       )}
       {(message.action === 'retry' || message.action === 'start' || message.action === 'check') && (
         <button type="button" style={linkStyle} onClick={() => { void api.retrySnowflakeAppSetup().then(setStatus).catch(() => undefined); }}>{setupStripActionLabel(message.action, status)}</button>
