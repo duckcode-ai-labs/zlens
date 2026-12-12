@@ -1026,6 +1026,32 @@ interface StoreShape extends NotebookState {
   dispatch: (action: NotebookAction) => void;
 }
 
+/** What "unsaved changes" compares on Saved queries: the open saved query's source and the fields edited beside it. */
+function blockStudioSnapshot(state: NotebookState): string {
+  const metadata = state.blockStudioMetadata;
+  return JSON.stringify([
+    state.activeBlockPath,
+    state.blockStudioDraft,
+    metadata ? [metadata.name, metadata.domain, metadata.folderPath ?? '', metadata.description, metadata.owner, metadata.tags ?? [], metadata.reviewStatus ?? ''] : null,
+  ]);
+}
+
+/**
+ * A saved query has unsaved changes only when it differs from what was last opened, saved or certified (run 25,
+ * bug 12: the builder asked "Save your changes before leaving?" when nothing was changed). Each clean state is that
+ * baseline; a change that writes the same source, or is undone, leaves the page clean.
+ */
+export function settleBlockStudioDirty(previous: NotebookState, next: NotebookState, action: NotebookAction): NotebookState {
+  if (previous.blockStudioDraft === next.blockStudioDraft
+    && previous.blockStudioMetadata === next.blockStudioMetadata
+    && previous.blockStudioDirty === next.blockStudioDirty
+    && previous.activeBlockPath === next.activeBlockPath) return next;
+  const snapshot = blockStudioSnapshot(next);
+  if (!next.blockStudioDirty) return next.blockStudioSaved === snapshot ? next : { ...next, blockStudioSaved: snapshot };
+  const edit = action.type === 'SET_BLOCK_STUDIO_DRAFT' || action.type === 'SET_BLOCK_STUDIO_METADATA';
+  return edit && next.blockStudioSaved === snapshot ? { ...next, blockStudioDirty: false } : next;
+}
+
 /**
  * The singleton store. Exported for tests and rare cross-component access
  * (e.g. event handlers outside React). Components should prefer the hooks
@@ -1034,7 +1060,8 @@ interface StoreShape extends NotebookState {
 export const useNotebookStore: UseBoundStore<StoreApi<StoreShape>> = create<StoreShape>((set, get) => ({
   ...initialState,
   dispatch: (action: NotebookAction) => {
-    const next = notebookReducer(get(), action);
+    const previous = get();
+    const next = settleBlockStudioDirty(previous, notebookReducer(previous, action), action);
     // Drop the dispatch fn from the reducer's returned state — reducer only
     // sees NotebookState, so we preserve dispatch ourselves.
     set(next);

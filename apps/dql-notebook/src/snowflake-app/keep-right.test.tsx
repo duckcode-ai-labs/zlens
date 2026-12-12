@@ -1,7 +1,7 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { themes } from '../themes/notebook-theme';
-import { SavedQueriesHome, savedQueryRows } from '../components/block-studio/SavedQueriesHome';
+import { certifiedVersionLine, SavedQueriesHome, SavedQueryListRow, savedQueryRows } from '../components/block-studio/SavedQueriesHome';
 import type { BlockEntry } from '../components/blocks/block-types';
 import { KeepRightBar, KeepRightCard } from './KeepRight';
 import {
@@ -15,6 +15,11 @@ import {
   type KeepRightState,
 } from './keep-right';
 import { setSnowflakeApp } from './snowflake-app-mode';
+
+// Times show on the reader's clock (local-time.ts); these lines are read on a UTC clock unless a test moves it.
+const readerClock = process.env.TZ;
+beforeAll(() => { process.env.TZ = 'UTC'; });
+afterAll(() => { if (readerClock === undefined) delete process.env.TZ; else process.env.TZ = readerClock; });
 
 /**
  * The keep-right check on Saved queries, in the ZLens app for Snowflake only: a held answer's card (what broke and
@@ -68,12 +73,12 @@ describe('the lines', () => {
 
   it('the last check: when, how many, and its warehouse time; running; none yet; did not finish', () => {
     const run = { startedAt: '2026-12-14T05:59:50.000Z', endedAt: '2026-12-14T06:00:04.000Z', trigger: 'daily', onlyName: null, lookedAt: 12, rerun: 3, held: 1, noted: 0, elapsedMs: 14_000, queryMs: 8_400, stoppedEarly: false, tokenError: null, error: null };
-    expect(keepRightLastCheckLine({ lastRun: run, running: false, read: 'ok' })).toBe('Last check 14 Dec 2026, 06:00 UTC: 12 answers looked at, 3 re-run, 8 s on the warehouse.');
+    expect(keepRightLastCheckLine({ lastRun: run, running: false, read: 'ok' })).toBe('Last check 14 Dec 2026, 06:00: 12 answers looked at, 3 re-run, 8 s on the warehouse.');
     expect(keepRightLastCheckLine({ lastRun: { ...run, stoppedEarly: true }, running: false, read: 'ok' })).toContain('It stopped early and finishes at the next check.');
     expect(keepRightLastCheckLine({ lastRun: run, running: true, read: 'ok' })).toBe('Checking now. This page shows the outcome when it is done.');
     expect(keepRightLastCheckLine({ lastRun: null, running: false, read: 'ok' })).toBe('No check has run yet.');
     expect(keepRightLastCheckLine({ lastRun: null, running: false, read: 'failed' })).toBe('ZLens could not read the last check.');
-    expect(keepRightLastCheckLine({ lastRun: { ...run, error: 'Warehouse is suspended' }, running: false, read: 'ok' })).toBe('The last check, 14 Dec 2026, 06:00 UTC, did not finish: Warehouse is suspended.');
+    expect(keepRightLastCheckLine({ lastRun: { ...run, error: 'Warehouse is suspended' }, running: false, read: 'ok' })).toBe('The last check, 14 Dec 2026, 06:00, did not finish: Warehouse is suspended.');
   });
 });
 
@@ -163,6 +168,26 @@ describe('Saved queries lists a held answer under Certified, as held', () => {
     expect(certified.map((row) => [row.name, row.state])).toEqual([['net_sales_by_channel', 'Held'], ['orders_by_store', 'Certified']].sort((a, b) => a[0]!.localeCompare(b[0]!)));
     const drafts = savedQueryRows({ blocks, metricDrafts: [], runs: [], tab: 'drafts', kind: 'all' });
     expect(drafts.map((row) => [row.name, row.state])).toEqual([['edited_after_certify', 'Changed since certified']]);
+  });
+
+  it('names each certified query\'s version and who approved it (run 25, C7)', () => {
+    const listed = savedQueryRows({
+      blocks: [
+        block('orders_by_store', { owner: 'DATA_LEAD', sourceQuestion: 'Which stores sold the most?', certification: { version: 3, approver: 'DATA_LEAD' } }),
+        block('net_sales_by_channel', { status: 'pending_recertification', keepRightHold: { reason: 'Column NET_SALES in SALES_LINES is now text.', version: 2 }, certification: { version: 2, approver: 'Jo Smith' } }),
+      ],
+      metricDrafts: [], runs: [], tab: 'certified', kind: 'all',
+    });
+    expect(listed.map((row) => [row.name, row.certifiedLine])).toEqual([['net_sales_by_channel', 'Certified v2, approved by Jo Smith'], ['orders_by_store', 'Certified v3, approved by DATA_LEAD']]);
+    const shown = text(renderToStaticMarkup(<SavedQueryListRow row={listed[1]!} first actionLabel="Open" onOpen={noop} buttonStyle={{}} t={t} />));
+    expect(shown).toContain('From Ask · saved by DATA_LEAD · Certified v3, approved by DATA_LEAD');
+    expect(text(renderToStaticMarkup(<SavedQueryListRow row={listed[0]!} first actionLabel="Open" onOpen={noop} buttonStyle={{}} t={t} />))).toContain('Certified v2, approved by Jo Smith · held, not certified now');
+    expect(certifiedVersionLine({ version: 4 })).toBe('Certified v4');
+    expect(certifiedVersionLine({ approver: 'Jo Smith' })).toBe('Approved by Jo Smith');
+    expect(certifiedVersionLine(undefined)).toBeUndefined();
+    // A draft never carries the line, and outside the app the server sends no certification.
+    expect(savedQueryRows({ blocks: [block('a_draft', { status: 'draft', certification: { version: 1, approver: 'Jo Smith' } })], metricDrafts: [], runs: [], tab: 'drafts', kind: 'all' })[0]?.certifiedLine).toBeUndefined();
+    expect(savedQueryRows({ blocks: [block('orders_by_store')], metricDrafts: [], runs: [], tab: 'certified', kind: 'all' })[0]?.certifiedLine).toBeUndefined();
   });
 
   it('with the switch off nothing has a hold, so the lists are as before, and the page shows no keep-right bar', () => {

@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { themes } from '../themes/notebook-theme';
 import { SavedQueriesHome } from '../components/block-studio/SavedQueriesHome';
 import {
@@ -15,6 +15,11 @@ import {
 } from './agent-tools';
 import { UseInYourAgents, UseInYourAgentsEntry, UseInYourAgentsView } from './UseInYourAgents';
 import { setSnowflakeApp } from './snowflake-app-mode';
+
+// Times show on the reader's clock (local-time.ts); these lines are read on a UTC clock unless a test moves it.
+const readerClock = process.env.TZ;
+beforeAll(() => { process.env.TZ = 'UTC'; });
+afterAll(() => { if (readerClock === undefined) delete process.env.TZ; else process.env.TZ = readerClock; });
 
 /**
  * "Use in your agents", on the page, in the ZLens app for Snowflake only: what to copy and where things stand, from
@@ -47,9 +52,9 @@ const DATA: AgentToolsPageData = {
 
 describe('the status lines', () => {
   it('the list: written, empty, waiting, failed', () => {
-    expect(agentToolsTime('2026-12-11T11:58:00.000Z')).toBe('11 Dec 2026, 11:58 UTC');
+    expect(agentToolsTime('2026-12-11T11:58:00.000Z')).toBe('11 Dec 2026, 11:58');
     expect(agentToolsTime('not a time')).toBeNull();
-    expect(agentToolsListLine(DATA.list)).toBe('3 certified answers in the list, 2 offered to agents. Last written 11 Dec 2026, 11:58 UTC.');
+    expect(agentToolsListLine(DATA.list)).toBe('3 certified answers in the list, 2 offered to agents. Last written 11 Dec 2026, 11:58.');
     expect(agentToolsListLine({ state: 'written', answers: 1, offered: 1, current: { answers: 1, offered: 1 } })).toBe('1 certified answer in the list, 1 offered to agents.');
     expect(agentToolsListLine({ state: 'written', answers: 0, offered: 0, current: { answers: 0, offered: 0 } })).toBe('No certified answers in the list yet. Certify a saved query to list it.');
     expect(agentToolsListLine({ state: 'waiting', answers: 0, offered: 0, current: { answers: 3, offered: 2 } }))
@@ -59,7 +64,7 @@ describe('the status lines', () => {
   });
 
   it('the MCP server: in place, refused, no record, record not read', () => {
-    expect(agentToolsServerLine(DATA.server)).toBe('The MCP server ZLENS_APP.APP_PUBLIC.ZLENS_TOOLS is in place, on warehouse ZLENS_APP_WH. Made 11 Dec 2026, 10:00 UTC.');
+    expect(agentToolsServerLine(DATA.server)).toBe('The MCP server ZLENS_APP.APP_PUBLIC.ZLENS_TOOLS is in place, on warehouse ZLENS_APP_WH. Made 11 Dec 2026, 10:00.');
     expect(agentToolsServerLine({ name: 'ZLENS_APP.APP_PUBLIC.ZLENS_TOOLS', status: 'refused', error: 'MCP servers are blocked by a feature policy.' }))
       .toBe('Snowflake did not make the MCP server ZLENS_APP.APP_PUBLIC.ZLENS_TOOLS: MCP servers are blocked by a feature policy. A feature policy can block MCP servers in apps. Agents can still name the two procedures as their tools: use the second spec below.');
     expect(agentToolsServerLine({ name: 'ZLENS_APP.APP_PUBLIC.ZLENS_TOOLS', status: 'unknown' })).toBe('The app has no record of its MCP server yet. The app makes it when it is installed or upgraded.');
@@ -142,7 +147,8 @@ describe('the page', () => {
     expect(standard).not.toContain('agents in Snowflake');
     const home = readFileSync(fileURLToPath(new URL('../components/block-studio/SavedQueriesHome.tsx', import.meta.url)), 'utf-8');
     expect(home).toContain("{snowflakeApp && tab === 'certified' ? <UseInYourAgentsEntry onOpen={() => setAgentsOpen(true)} t={t} /> : null}");
-    expect(home).toContain('if (snowflakeApp && agentsOpen) return <UseInYourAgents onBack={() => setAgentsOpen(false)} t={t} />;');
+    // Its not-offered lines open a saved query at its Example question field (run 25, I4).
+    expect(home).toContain('if (snowflakeApp && agentsOpen) return <UseInYourAgents onBack={() => setAgentsOpen(false)} {...(onGiveExampleQuestion ? { onGiveQuestion: onGiveExampleQuestion } : {})} t={t} />;');
     expect(home.match(/<UseInYourAgents(Entry)? /g)).toHaveLength(2);
   });
 

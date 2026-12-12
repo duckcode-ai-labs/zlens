@@ -28,6 +28,11 @@ import { appCoreTable } from './history/history-sql-log.js';
  * (`EXECUTE IMMEDIATE ... USING`, one branch per number of markers and place of the row count). So a row count may
  * sit in one place only. Values are never written into the SQL text.
  *
+ * A saved query built from metrics whose inputs filter it is listed as it was certified: compiled with each input at
+ * its saved value, as fixed SQL with no inputs (its certified question names that period; another period is a new
+ * question for Ask). Those values are part of what was certified, as a date written in a SQL saved query is. Without
+ * a saved value for every input it is not offered.
+ *
  * THE CHECKS. `checks` holds what the app's keep-right check watches in an offered answer, read from its certified SQL
  * with each input at its default (`keepRightChecks` in @zlens/core): the columns it references per table, its equality
  * joins per side, whether it uses a relative date, and the latest date it filters up to. Names and one date, never a
@@ -91,7 +96,10 @@ export interface CertifiedAnswerSource {
   name: string;
   /** The manifest's status: only `certified` is listed. */
   status?: string;
-  /** The certified question (its first example question, else its description when that asks one). */
+  /**
+   * The certified question (`certifiedQuestionOf`: its first example question, else the question Ask answered when it
+   * was saved from Ask, else its description when that asks one).
+   */
   question?: string;
   description?: string;
   /** The `.dql` source and its companion YAML, as they are on disk. */
@@ -99,11 +107,29 @@ export interface CertifiedAnswerSource {
   companion: string | null;
   /** Built from metrics and dimensions, not SQL. */
   semantic?: boolean;
-  /** Its SQL as ZLens compiles it, with `${input}` places, and its declared inputs; or why it does not compile. */
+  /**
+   * Its SQL as ZLens compiles it, with `${input}` places, and its declared inputs; or why it does not compile. A
+   * saved query built from metrics comes compiled with each input at its saved value, as fixed SQL with no inputs,
+   * when every input has one (`certifiedAnswerSql` in local-runtime.ts); otherwise with its inputs, and is not offered.
+   */
   compiled: { sql: string; parameters: BlockParameterDefinition[] } | { reason: string };
   /** Its newest certified version in History. */
   certifiedVersion?: number;
 }
+
+/** An input's saved value (its `params` default) is there: not missing, not null, not blank. */
+export function hasSavedValue(value: unknown): boolean {
+  if (value === undefined || value === null) return false;
+  if (typeof value === 'string') return value.trim() !== '';
+  if (Array.isArray(value)) return value.length > 0;
+  return true;
+}
+
+const namesList = (names: string[]): string => names.length <= 1 ? (names[0] ?? '')
+  : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
+
+/** Why a certified answer with no question is not offered. Use in your agents links it to the saved query's Example question field. */
+export const NO_QUESTION_REASON = 'It has no question. Give it an example question, word for word as people ask it, and certify it again.';
 
 const oneLine = (text: string | undefined, max: number): string | null => {
   const line = (text ?? '').replace(/\s+/g, ' ').trim();
@@ -139,11 +165,16 @@ export function certifiedAnswerRow(input: CertifiedAnswerSource): CertifiedAnswe
     tables: 'sql' in input.compiled ? tablesRead(input.compiled.sql) : [],
   };
   if (!receipt || !base.approver || !base.certifiedAt) return notOffered(base, 'It has no certification record (who certified it, and when).');
-  if (!base.question) return notOffered(base, 'It has no question. Give it an example question, word for word as people ask it, and certify it again.');
+  if (!base.question) return notOffered(base, NO_QUESTION_REASON);
   if (!base.version) return notOffered(base, 'ZLens cannot tell which certified version it is: History has no certified version of it.');
   if ('reason' in input.compiled) return notOffered(base, `It cannot run as it stands: ${input.compiled.reason.replace(/\.$/, '')}.`);
+  // Built from metrics, with inputs: offered only as certified, compiled with each input at its saved value (then it
+  // arrives here with no inputs). Another period is a new question for Ask.
   if (input.semantic && input.compiled.parameters.length > 0) {
-    return notOffered(base, 'It is built from metrics, and its inputs filter them. Agents can pass inputs only to a saved query written in SQL.');
+    const unsaved = input.compiled.parameters.filter((parameter) => !hasSavedValue(parameter.default)).map((parameter) => parameter.name);
+    return notOffered(base, unsaved.length > 0
+      ? `Agents can run it only for the period it was certified for, and it has no saved value for ${namesList(unsaved)}. Save a value for each input and certify it again.`
+      : 'Agents can run it only for the period it was certified for, and ZLens could not compile it with its saved values.');
   }
   const partial = base.tables.find((table) => nameParts(table).length < 3);
   if (partial) {

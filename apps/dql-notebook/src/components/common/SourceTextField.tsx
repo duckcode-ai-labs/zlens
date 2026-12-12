@@ -23,6 +23,7 @@ export function SourceTextField({
   style,
   ariaLabel,
   rows,
+  inputRef,
 }: {
   /** Current value as parsed from the source. */
   value: string;
@@ -33,6 +34,8 @@ export function SourceTextField({
   style?: React.CSSProperties;
   ariaLabel?: string;
   rows?: number;
+  /** The single-line input, for a caller that moves focus to it. */
+  inputRef?: React.Ref<HTMLInputElement>;
 }) {
   const [text, setText] = useState(value);
   const focused = useRef(false);
@@ -62,5 +65,5 @@ export function SourceTextField({
 
   return multiline
     ? <textarea {...shared} rows={rows} />
-    : <input type="text" {...shared} />;
+    : <input type="text" ref={inputRef} {...shared} />;
 }

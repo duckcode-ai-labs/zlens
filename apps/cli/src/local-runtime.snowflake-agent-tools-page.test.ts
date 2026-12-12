@@ -105,7 +105,7 @@ describe('Use in your agents, in the server', () => {
     const body = await response.json() as {
       managed: boolean; appName: string;
       list: { state: string; answers: number; offered: number; lastWrittenAt?: string; current: { answers: number; offered: number } };
-      notOffered: Array<{ name: string; reason: string }>;
+      notOffered: Array<{ name: string; reason: string; path?: string }>;
       server: { status: string; warehouse?: string };
       warehouse: { name: string; chosen: boolean; known: boolean; ownWarehouseGrant?: string };
       snippets: { grants: string; check: string; mcpSpec: string; procedureSpec: string; instructions: string };
@@ -116,7 +116,7 @@ describe('Use in your agents, in the server', () => {
     expect(body).toMatchObject({ managed: true, appName: 'ZLENS_APP' });
     expect(body.list).toMatchObject({ state: 'written', answers: 2, offered: 1, current: { answers: 2, offered: 1 } });
     expect(body.list.lastWrittenAt).toMatch(/^\d{4}-\d{2}-\d{2}T/);
-    expect(body.notOffered).toEqual([{ name: 'top_stores', reason: 'Its SQL has a row count in 2 places. Agents can pass a row count in one place only.' }]);
+    expect(body.notOffered).toEqual([{ name: 'top_stores', path: 'blocks/top_stores.dql', reason: 'Its SQL has a row count in 2 places. Agents can pass a row count in one place only.' }]);
     expect(body.server).toMatchObject({ status: 'created', warehouse: 'ZLENS_APP_WH' });
     expect(body.warehouse).toEqual({ name: 'ZLENS_APP_WH', chosen: false, known: true, ownWarehouseGrant: 'granted' });
     expect(body.snippets.grants).toContain('GRANT APPLICATION ROLE ZLENS_APP.APP_USER TO ROLE <your_role>;');

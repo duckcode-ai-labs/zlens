@@ -1,5 +1,5 @@
 import { appCoreTable } from './history/history-sql-log.js';
-import { sqlTextLiteral, type CertifiedAnswerRow, type CertifiedAnswersListState } from './snowflake-certified-answers.js';
+import { NO_QUESTION_REASON, sqlTextLiteral, type CertifiedAnswerRow, type CertifiedAnswersListState } from './snowflake-certified-answers.js';
 
 /**
  * "USE IN YOUR AGENTS" (the ZLens app for Snowflake only): what a Snowflake admin and an agent builder copy so their
@@ -418,7 +418,11 @@ export interface AgentToolsPage {
     /** The certified answers ZLens has to list now. */
     current: { answers: number; offered: number };
   };
-  notOffered: Array<{ name: string; reason: string }>;
+  /**
+   * The certified answers not offered, with why. `path` is the saved query, when ZLens knows it; `needsQuestion` marks
+   * one with no question, which the page links to the saved query's Example question field.
+   */
+  notOffered: Array<{ name: string; reason: string; path?: string; needsQuestion?: true }>;
   /** The tools' MCP server, from the app's record. */
   server: { name: string; status: 'created' | 'refused' | 'unknown' | 'unread'; warehouse?: string; error?: string; checkedAt?: string };
   /** The warehouse the tools run on. */
@@ -439,6 +443,8 @@ export function agentToolsPage(input: {
   tools: AgentToolsRecordRead;
   /** The names of the certified answers the keep-right check holds now. */
   held?: ReadonlyArray<string>;
+  /** Each certified answer's saved query, by name. */
+  paths?: ReadonlyMap<string, string>;
   now?: Date;
 }): AgentToolsPage {
   const app = appSqlName(input.appName) ?? input.appName;
@@ -472,7 +478,15 @@ export function agentToolsPage(input: {
     },
     notOffered: input.rows
       .filter((row) => !row.offered)
-      .map((row) => ({ name: row.name, reason: row.notOfferedReason ?? 'No reason was recorded.' }))
+      .map((row) => {
+        const path = input.paths?.get(row.name);
+        return {
+          name: row.name,
+          reason: row.notOfferedReason ?? 'No reason was recorded.',
+          ...(path ? { path } : {}),
+          ...(row.notOfferedReason === NO_QUESTION_REASON ? { needsQuestion: true as const } : {}),
+        };
+      })
       .sort((left, right) => left.name.localeCompare(right.name)),
     server,
     warehouse: {

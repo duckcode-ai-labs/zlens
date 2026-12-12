@@ -1753,6 +1753,11 @@ export interface NotebookState {
   activeBlockPath: string | null;
   blockStudioDraft: string;
   blockStudioDirty: boolean;
+  /**
+   * The saved query as it was last opened, saved or certified (its source and the fields people edit beside it).
+   * "Unsaved changes" means the page differs from it: an edit that changed nothing, or was undone, is not one.
+   */
+  blockStudioSaved?: string;
   blockStudioPreview: BlockStudioPreview | null;
   blockStudioLastRun: BlockStudioRunSummary | null;
   blockStudioValidation: BlockStudioValidation | null;

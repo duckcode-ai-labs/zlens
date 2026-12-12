@@ -440,10 +440,18 @@ export function setSemanticScalar(content: string, key: string, value: string): 
  * Remove semantic members that are no longer approved by the current
  * multi-metric compatibility answer. This keeps source mode, visual mode, and
  * runtime filter bindings on the same fail-closed selection contract.
+ *
+ * When every member is still allowed the source comes back unchanged: the builder runs this as soon as it opens,
+ * and rewriting a field that was simply absent (`requested_filters = []`) marked a saved query changed when nobody
+ * had touched it (run 25, bug 12).
  */
 export function reconcileSemanticCompatibility(content: string, compatibleNames: string[]): string {
   const allowed = new Set(compatibleNames.filter(Boolean));
   const current = parseSemanticVisualFields(content);
+  const dropsNothing = current.dimensions.every((dimension) => allowed.has(dimension))
+    && current.requestedFilters.every((dimension) => allowed.has(dimension))
+    && (!current.timeDimension || allowed.has(current.timeDimension));
+  if (dropsNothing) return content;
   let next = setSemanticArray(
     content,
     'dimensions',
@@ -629,6 +637,12 @@ export function blockExampleQuestions(content: string): string[] {
   const questions: string[] = [];
   for (const match of list.matchAll(/\bquestion\s*=\s*"((?:[^"\\]|\\.)*)"/gi)) questions.push(match[1]!.replace(/\\(.)/g, '$1'));
   return questions;
+}
+
+/** The question Ask answered when the block was saved from Ask (`source_question`), if it has one. */
+export function blockSourceQuestion(content: string): string | undefined {
+  const question = content.match(/^\s*source_question\s*=\s*"((?:[^"\\]|\\.)*)"/m)?.[1]?.replace(/\\(.)/g, '$1').trim();
+  return question || undefined;
 }
 
 /** Writes the questions the block answers; the SQL an example carried is kept for a question that stays. */

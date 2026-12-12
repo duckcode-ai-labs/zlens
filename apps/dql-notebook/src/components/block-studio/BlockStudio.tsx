@@ -82,6 +82,7 @@ import { EngineBlockNote } from '../engine/EngineChangeNotice';
 import { isSnowflakeApp, useSnowflakeApp } from '../../snowflake-app/snowflake-app-mode';
 import { VerifiedQueryProvenance } from '../../snowflake-app/VerifiedQueryProvenance';
 import { SendToSemanticView } from '../../snowflake-app/SendToSemanticView';
+import { localDay } from '../../snowflake-app/local-time';
 import { importableUpload, importUploadAccept, uploadAsBase64, usePowerBiWholeReport } from './powerbi-whole-report-mode';
 import { builderQueryWords, editedSavedQueryTags, importAddSqlStep, importContextHint, importDraftWords, importEmptyMessage, importHelpLine, importSourceModes, noDomainLabel, savedQueryDomainWords, savedQueryFolderWords, savedQueryTagsShown, sourceEditorWords, sqlConvertHint, sqlPlaceholder } from '../../snowflake-app/snowflake-app-words';
 import { SQLCellEditor } from '../cells/SQLCellEditor';
@@ -119,6 +120,7 @@ import {
   setBlockName,
   setBlockArray,
   blockExampleQuestions,
+  blockSourceQuestion,
   setBlockExampleQuestions,
   setBlockStringField,
   setBlockQuery,
@@ -230,8 +232,11 @@ export function BlockStudio() {
   // read-only detail overview when the user just created the block from an answer.
   const openIntentRef = useRef<'builder' | null>(null);
   // The app for Snowflake, from a held answer on Saved queries: Edit opens that saved query in the builder; Certify
-  // again opens it there and starts the usual certification. Used by the next open only, and only for that path.
-  const heldOpenRef = useRef<{ path: string; intent: 'builder' | 'certify' } | null>(null);
+  // again opens it there and starts the usual certification. From Use in your agents, 'question' opens its page at
+  // the Example question field. Used by the next open only, and only for that path.
+  const heldOpenRef = useRef<{ path: string; intent: 'builder' | 'certify' | 'question' } | null>(null);
+  // Moves to the Example question field once, after an open from Use in your agents.
+  const [focusExampleQuestion, setFocusExampleQuestion] = useState(0);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [identityGapNotice, setIdentityGapNotice] = useState<string | null>(null);
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
@@ -609,6 +614,14 @@ export function BlockStudio() {
     if (!state.activeBlockPath) return;
     const heldOpen = heldOpenRef.current?.path === state.activeBlockPath ? heldOpenRef.current : null;
     heldOpenRef.current = null;
+    if (heldOpen?.intent === 'question') {
+      // The saved query's page, with its Metadata tab open at the Example question field.
+      setEditorMode('detail');
+      setResultTab('save');
+      setBottomPaneCollapsed(false);
+      setFocusExampleQuestion((count) => count + 1);
+      return;
+    }
     if (openIntentRef.current === 'builder' || heldOpen) {
       openIntentRef.current = null;
       setEditorMode(parseBlockFields(state.blockStudioDraft)?.blockType === 'semantic' ? 'visual' : 'source');
@@ -800,7 +813,7 @@ export function BlockStudio() {
   };
 
   /** The app for Snowflake, from a held answer on Saved queries: open it in the builder, or open it and certify again. */
-  const openSavedBlockWithIntent = (path: string, intent: 'builder' | 'certify') => {
+  const openSavedBlockWithIntent = (path: string, intent: 'builder' | 'certify' | 'question') => {
     heldOpenRef.current = { path, intent };
     void openSavedBlock({ name: path.split('/').pop()?.replace(/\.dql$/, '') ?? path, path } as BlockEntry);
   };
@@ -1872,6 +1885,7 @@ export function BlockStudio() {
               }}
               onEditSavedQuery={readOnlyBlocks ? undefined : (path) => openSavedBlockWithIntent(path, 'builder')}
               onCertifySavedQuery={readOnlyBlocks ? undefined : (path) => openSavedBlockWithIntent(path, 'certify')}
+              onGiveExampleQuestion={readOnlyBlocks ? undefined : (path) => openSavedBlockWithIntent(path, 'question')}
               readOnlyReason={readOnlyBlocksReason}
               openNewMenu={newMenuRequested}
               onNewMenuShown={() => setNewMenuRequested(false)}
@@ -2212,6 +2226,9 @@ export function BlockStudio() {
               <SavePanel
                 metadata={state.blockStudioMetadata}
                 draftMetadata={draftMetadata}
+                source={state.blockStudioDraft}
+                focusExampleQuestion={focusExampleQuestion}
+                onSourceChange={handleDraftChange}
                 onChange={(next) => {
                   if (!state.blockStudioMetadata) return;
                   dispatch({ type: 'SET_BLOCK_STUDIO_METADATA', metadata: { ...state.blockStudioMetadata, ...next } });
@@ -3113,11 +3130,9 @@ const CERTIFICATION_SURFACE_LABELS: Record<string, string> = {
 export const BLOCK_TESTS_HINT = 'Optional. Certify runs them: a declared test must pass, and a column test must hold on every row.';
 
 /** Why a certified block shows Recertify: its source changed after the receipt was written. */
-/** "14 Dec 2026", in UTC; null when there is no date. */
+/** "14 Dec 2026" on the reader's clock; null when there is no date. */
 function heldDay(iso: string | undefined): string | null {
-  const at = iso ? new Date(iso) : null;
-  if (!at || Number.isNaN(at.getTime())) return null;
-  return `${at.getUTCDate()} ${['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][at.getUTCMonth()]} ${at.getUTCFullYear()}`;
+  return localDay(iso);
 }
 
 /** The ZLens app for Snowflake: what the keep-right check found broken in a certified answer, in plain words. */
@@ -6836,18 +6851,30 @@ function BlockLineagePanel({
   );
 }
 
-function SavePanel({
+export function SavePanel({
   metadata,
   draftMetadata,
+  source,
+  focusExampleQuestion = 0,
+  onSourceChange,
   onChange,
   t,
 }: {
   metadata: { name: string; domain: string; folderPath?: string; description: string; owner: string; tags: string[] } | null;
   draftMetadata: ReturnType<typeof parseBlockFields> | null;
+  /** The saved query's source: the app's Example question field reads and writes it. */
+  source?: string;
+  /** Moves to the Example question field each time it changes (from Use in your agents). */
+  focusExampleQuestion?: number;
+  onSourceChange?: (source: string) => void;
   onChange: (next: Partial<{ name: string; domain: string; folderPath?: string; description: string; owner: string; tags: string[] }>) => void;
   t: Theme;
 }) {
   const snowflakeApp = useSnowflakeApp();
+  const questionRef = useRef<HTMLInputElement | null>(null);
+  useEffect(() => {
+    if (focusExampleQuestion > 0) questionRef.current?.focus();
+  }, [focusExampleQuestion]);
   const inputStyle: React.CSSProperties = {
     width: '100%',
     background: t.inputBg,
@@ -6877,7 +6904,55 @@ function SavePanel({
       <input value={values.owner} onChange={(event) => onChange({ owner: event.target.value })} placeholder="Owner" style={inputStyle} />
       <input value={values.description} onChange={(event) => onChange({ description: event.target.value })} placeholder="Description" style={inputStyle} />
       <CommaListInput values={savedQueryTagsShown(values.tags, snowflakeApp)} onChange={(tags) => onChange({ tags: editedSavedQueryTags(tags, values.tags, snowflakeApp) })} placeholder="Tags" style={inputStyle} />
+      {snowflakeApp && source !== undefined && onSourceChange ? (
+        <ExampleQuestionField source={source} onSourceChange={onSourceChange} inputRef={questionRef} inputStyle={inputStyle} t={t} />
+      ) : null}
     </div>
+  );
+}
+
+/** What the Example question field says under it: who uses it, and that a change needs certifying again. */
+export const EXAMPLE_QUESTION_HINT = 'Agents in Snowflake and Send to a semantic view use this question word for word. Write it as people ask it. A change here needs the saved query certified again.';
+
+/**
+ * The question a saved query shows in its Example question field: its first example question, else the question Ask
+ * answered when it was saved from Ask (`source_question`), the one agents get until someone gives an example.
+ */
+export function exampleQuestionShown(source: string): string {
+  return blockExampleQuestions(source)[0] ?? blockSourceQuestion(source) ?? '';
+}
+
+/** The source with its first example question set to `question` (cleared, the examples line goes). Other examples stay. */
+export function withExampleQuestion(source: string, question: string): string {
+  const [, ...others] = blockExampleQuestions(source);
+  return setBlockExampleQuestions(source, [question, ...others]);
+}
+
+/**
+ * The app for Snowflake, on a saved query's Metadata tab: the certified question agents and Send use (run 25, I4:
+ * "Give it an example question", with no place to type one). Pre-filled with the question Ask answered; the source
+ * changes only when someone types.
+ */
+function ExampleQuestionField({ source, onSourceChange, inputRef, inputStyle, t }: {
+  source: string;
+  onSourceChange: (source: string) => void;
+  inputRef: React.Ref<HTMLInputElement>;
+  inputStyle: React.CSSProperties;
+  t: Theme;
+}) {
+  return (
+    <label style={{ display: 'grid', gap: 4 }}>
+      <span style={{ fontSize: 11.5, fontWeight: 700, color: t.textSecondary, fontFamily: t.font }}>Example question</span>
+      <SourceTextField
+        value={exampleQuestionShown(source)}
+        onChange={(next) => onSourceChange(withExampleQuestion(source, next))}
+        placeholder="What was net sales in the first quarter of 2025?"
+        ariaLabel="Example question"
+        inputRef={inputRef}
+        style={inputStyle}
+      />
+      <span style={{ fontSize: 11, color: t.textMuted, fontFamily: t.font, lineHeight: 1.45 }}>{EXAMPLE_QUESTION_HINT}</span>
+    </label>
   );
 }
 
