@@ -47,6 +47,17 @@ export function checkEstimates(operation: Pick<LocalOperation, 'detail'> | null,
   return `${parts.join(' · ')} (estimate)`;
 }
 
+/**
+ * The server's words when the project changed while the checks drafted and its own second try failed too (bug 15,
+ * V18 p25; warehouse-setup-state.ts DATA_CHANGED_WHILE_CHECKING). The page offers Check again for it.
+ */
+export const DATA_CHANGED_WHILE_CHECKING = 'your data changed while ZLens was checking it';
+
+/** Whether checks that did not finish stopped because the data changed while ZLens was checking it. */
+export function dataChangedWhileChecking(error: string | undefined): boolean {
+  return typeof error === 'string' && error.startsWith(DATA_CHANGED_WHILE_CHECKING);
+}
+
 /** The lines of the Setup page, stage by stage. Exported for tests. */
 export function setupStageLines(status: WarehouseSetupStatus): Array<{ key: string; tone: 'done' | 'running' | 'waiting' | 'caution'; text: string }> {
   const setup = status.setup;
@@ -74,6 +85,7 @@ export function setupStageLines(status: WarehouseSetupStatus): Array<{ key: stri
     return lines;
   }
   if (checks.state === 'stopped') lines.push({ key: 'checks', tone: 'caution', text: 'Data checks: stopped. Resume picks up where they stopped.' });
+  else if (checks.state === 'failed' && dataChangedWhileChecking(checks.error)) lines.push({ key: 'checks', tone: 'caution', text: `Data checks did not finish: ${checks.error}. Check again to draft from your data as it is now.` });
   else if (checks.state === 'failed') lines.push({ key: 'checks', tone: 'caution', text: `Data checks did not finish: ${checks.error ?? 'unknown error'}. Resume picks up where they stopped.` });
   else {
     const sampled = checks.sampled ? ` · ${count(checks.sampled, 'table', 'tables')} checked on samples` : '';
@@ -183,7 +195,7 @@ export function SetupStatusPanel({ connectionId, credits, t }: { connectionId: s
           <button type="button" disabled={busy} style={button} onClick={() => void act(() => api.cancelOperation(status.operation!.id))}>{status.stage === 'checking' ? 'Pause' : 'Stop'}</button>
         ) : null}
         {status.stage === 'ready' && connectionId ? (
-          <button type="button" disabled={busy} style={button} onClick={() => void act(() => api.startSetupCheck(connectionId))}>{checks?.state === 'stopped' || checks?.state === 'failed' ? 'Resume' : 'Check the data'}</button>
+          <button type="button" disabled={busy} style={button} onClick={() => void act(() => api.startSetupCheck(connectionId))}>{checks?.state === 'failed' && dataChangedWhileChecking(checks.error) ? 'Check again' : checks?.state === 'stopped' || checks?.state === 'failed' ? 'Resume' : 'Check the data'}</button>
         ) : null}
         {status.stage === 'checked' && connectionId ? (
           <button type="button" disabled={busy} style={button} title={CHECK_AGAIN_HINT} onClick={() => void act(() => api.startSetupCheck(connectionId, { fresh: true }))}>Check again</button>

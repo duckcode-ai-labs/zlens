@@ -142,6 +142,7 @@ import {
   shouldSynthesizeAgentRunAnswer,
   planAgentRunNarration,
   serializeJSON,
+  setupCheckProblems,
   staticResponseCacheControl,
   appAutopilotPreviewRequirementFor,
   startLocalServer,
@@ -1221,6 +1222,32 @@ describe('serializeJSON', () => {
     expect(sent).not.toMatch(/EXAMPLEORG|EXAMPLEACCT|QZ90817/);
     expect(sent).toContain('APP_ROLE');
     expect(sent).toContain('SALES_DB');
+  });
+});
+
+describe('Settings › Database says what a failed check means, never the warehouse\'s words (L2, V18 p25)', () => {
+  it('a failed join check and a join Snowflake refused read in plain words; a time-out and ZLens\'s own reasons are kept', () => {
+    const failures = [
+      { relations: ['SALES.PUBLIC.PRODUCT_CATEGORY', 'SALES.PUBLIC.PURCHASE_LINES'], error: "Snowflake query failed: Numeric value 'Components' is not recognized", timedOut: false },
+      // Another value in the same pair is the same problem: listed once.
+      { relations: ['SALES.PUBLIC.PRODUCT_CATEGORY', 'SALES.PUBLIC.PURCHASE_LINES'], error: "Snowflake query failed: Numeric value 'Bikes' is not recognized", timedOut: false },
+      { relations: ['SALES.PUBLIC.ORDERS'], error: 'Snowflake query failed: SQL execution canceled', timedOut: true },
+    ];
+    const report = {
+      relationships: [
+        { fromRelation: 'SALES.PUBLIC.A', toRelation: 'SALES.PUBLIC.B', validationError: "Snowflake query failed: Numeric value 'Touring-1000 Promotion' is not recognized" },
+        { fromRelation: 'SALES.PUBLIC.C', toRelation: 'SALES.PUBLIC.D', validationError: 'not validated: D has 9,000,000 rows, over the read budget' },
+      ],
+      readNotes: [],
+    };
+    const problems = setupCheckProblems(report as never, { failures: () => failures } as never, 1_000_000, 60_000);
+    expect(problems.map((problem) => problem.text)).toEqual([
+      'PRODUCT_CATEGORY and PURCHASE_LINES: the columns that join these tables hold different kinds of values, so this join was skipped.',
+      expect.stringContaining('ORDERS: not checked. A check took longer than the 60-second limit'),
+      'A → B: the columns that join these tables hold different kinds of values, so this join was skipped.',
+      'C → D: join not checked: D has 9,000,000 rows, over the read budget',
+    ]);
+    expect(JSON.stringify(problems)).not.toMatch(/Snowflake query failed|is not recognized/);
   });
 });
 

@@ -166,6 +166,8 @@ export class SetupCheckCache {
         const line: CacheFailure = { kind: 'failure', key, ...(relations?.length ? { relations } : {}), error: message, ...(timedOut ? { timedOut } : {}) };
         this.answers.set(key, line);
         appendFileSync(this.path, `${JSON.stringify(line)}\n`, 'utf-8');
+        // The Setup page says what a failed check means in plain words; the warehouse's own words are logged here.
+        if (!timedOut) console.warn(`[zlens] A setup check on ${relations?.length ? relations.join(' and ') : 'a table'} failed: ${message}`);
         throw error;
       }
     };

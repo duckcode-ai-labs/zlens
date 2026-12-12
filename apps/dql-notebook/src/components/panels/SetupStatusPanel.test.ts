@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { WarehouseSetupStatus } from '../../api/client';
-import { CHECK_AGAIN_HINT, checkEstimates, setupStageLines, shortDuration } from './SetupStatusPanel';
+import { CHECK_AGAIN_HINT, DATA_CHANGED_WHILE_CHECKING, checkEstimates, dataChangedWhileChecking, setupStageLines, shortDuration } from './SetupStatusPanel';
 
 const base = (setup: Partial<NonNullable<WarehouseSetupStatus['setup']>>, stage: WarehouseSetupStatus['stage'], operation: WarehouseSetupStatus['operation'] = null): WarehouseSetupStatus => ({
   stage,
@@ -24,6 +24,17 @@ describe('the Setup page (onboarding design P5)', () => {
     ]);
     expect(setupStageLines(base({ checks: { state: 'stopped' } }, 'ready'))[2]).toEqual({ key: 'checks', tone: 'caution', text: 'Data checks: stopped. Resume picks up where they stopped.' });
     expect(setupStageLines(base({ read: { state: 'failed', error: 'no access' } }, 'failed'))).toEqual([{ key: 'read', tone: 'caution', text: 'Reading names failed: no access' }]);
+  });
+
+  it('says the data changed while ZLens was checking it, and offers Check again (bug 15, V18 p25)', () => {
+    // The server's words (warehouse-setup-state.ts), for the project changing while the checks drafted.
+    expect(DATA_CHANGED_WHILE_CHECKING).toBe('your data changed while ZLens was checking it');
+    const changed = setupStageLines(base({ checks: { state: 'failed', error: DATA_CHANGED_WHILE_CHECKING } }, 'ready'))[2];
+    expect(changed).toEqual({ key: 'checks', tone: 'caution', text: 'Data checks did not finish: your data changed while ZLens was checking it. Check again to draft from your data as it is now.' });
+    expect(dataChangedWhileChecking(DATA_CHANGED_WHILE_CHECKING)).toBe(true);
+    expect(dataChangedWhileChecking('warehouse suspended')).toBe(false);
+    // Any other failure resumes, as before.
+    expect(setupStageLines(base({ checks: { state: 'failed', error: 'warehouse suspended' } }, 'ready'))[2]?.text).toBe('Data checks did not finish: warehouse suspended. Resume picks up where they stopped.');
   });
 
   it('says whether Ask\'s Snowflake Cortex is set up, after the ready line (fix plan risk 3)', () => {
