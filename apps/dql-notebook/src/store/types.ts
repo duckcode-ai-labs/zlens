@@ -196,6 +196,14 @@ export interface AnalysisCellConfig {
   dimensions?: string[];
   horizon?: number;
   level?: number;
+  /** Keep only the rows where each field holds (or does not hold) one of the values, matched exactly as typed. */
+  filters?: AnalysisCellFilter[];
+}
+
+export interface AnalysisCellFilter {
+  field: string;
+  op: 'eq' | 'neq' | 'in' | 'not_in';
+  values: string[];
 }
 
 /** One statement a breakdown or forecast cell ran, exactly as executed, with its rows. */
