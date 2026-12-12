@@ -638,9 +638,13 @@ export function publicationReadiness(
     const open = issue.match(/^Review task is still open: (.+)$/);
     return open ? [open[1]!] : [];
   }));
+  // A task on local analysis is listed once, by the "Local analysis cannot publish" row, before and after the server
+  // check: the count does not change when the server names it (bug 9).
+  const localOnlySourceIds = new Set(localOnlySources.map((source) => source.id));
   const tasks = [
     ...listedTasks,
-    ...draft.reviewTasks.filter((task) => task.status === 'open' && serverOpenTasks.has(task.message) && !listedTasks.includes(task)),
+    ...draft.reviewTasks.filter((task) => task.status === 'open' && serverOpenTasks.has(task.message) && !listedTasks.includes(task)
+      && !(task.sourceId && localOnlySourceIds.has(task.sourceId))),
   ];
   const remainingIssues = publicationIssueSummaries(serverIssues).filter((issue) => {
     if (issue.id.startsWith('tile-review:')) return !reviewTileKeys.has(issue.id.slice('tile-review:'.length));
@@ -652,6 +656,7 @@ export function publicationReadiness(
   // A task the server named that this copy of the draft no longer has: its words, and one run to reload the draft.
   for (const message of serverOpenTasks) {
     if (tasks.some((task) => task.message === message)) continue;
+    if (draft.reviewTasks.some((task) => task.message === message && task.sourceId && localOnlySourceIds.has(task.sourceId))) continue;
     remainingIssues.push({ id: `review-task:${message}`, title: 'Check before publishing', detail: plainReviewTaskMessage(message), action: 'preview' });
   }
   const fixCount = clarifications.length

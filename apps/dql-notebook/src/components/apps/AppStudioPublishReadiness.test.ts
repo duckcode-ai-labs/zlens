@@ -570,13 +570,25 @@ describe('an App made from Ask answers can be published (Snowflake test 1, B12)'
 
   it('a task the server still refuses to publish for is listed with its words, never hidden', () => {
     const draft = askAnswerDraft();
-    // App-local analysis keeps its review task: it blocks, and the dialog lists it even though its source is listed as not certified.
-    draft.sources[0]!.kind = 'review_dql';
+    // A saved query's task the server still names is listed, with its "Mark resolved", though its source is listed as not certified.
     const serverIssues = ['Review task is still open: Validate the joins, grain, filters, and business interpretation for Revenue by day.'];
     const readiness = publicationReadiness(draft, serverIssues);
     expect(readiness.tasks.map((task) => task.id)).toEqual(['review-ask-abc']);
     expect(readiness.ready).toBe(false);
     expect(readiness.fixCount).toBeGreaterThan(0);
+  });
+
+  it('a task on App-local analysis is listed once, by the local analysis row, before and after the server check (bug 9)', () => {
+    const draft = askAnswerDraft();
+    draft.sources[0]!.kind = 'review_dql';
+    const before = publicationReadiness(draft);
+    const after = publicationReadiness(draft, ['Review task is still open: Validate the joins, grain, filters, and business interpretation for Revenue by day.']);
+    expect(after.localOnlySources.map((source) => source.id)).toEqual(['source:ask-revenue']);
+    expect(after.tasks).toEqual([]);
+    expect(after.serverIssues).toEqual([]);
+    expect(after.ready).toBe(false);
+    // The count the Publish button shows does not change when the server names the same task.
+    expect(after.fixCount).toBe(before.fixCount);
   });
 
   it('a task the server names that this copy of the App does not have is a row with its words', () => {

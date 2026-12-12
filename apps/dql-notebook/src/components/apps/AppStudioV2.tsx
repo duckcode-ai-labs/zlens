@@ -2861,7 +2861,8 @@ export function AppStudioV2({
     if (!draft) return;
     if (!isDatasetSourceRecoveryTask(draft, task)) {
       const next = await mutate([{ type: 'set_review_task', task: { ...task, status: 'resolved' } }]);
-      if (next) setPublishIssues([]);
+      // Only this task's own server line goes: the other items stay listed until the next check (bug 9).
+      if (next) setPublishIssues((current) => current.filter((issue) => issue !== `Review task is still open: ${task.message}`));
       return;
     }
     if (!task.sourceId) return;
@@ -4526,7 +4527,14 @@ export function AppStudioV2({
         reviseLabel={askWords.revise}
         onAnswerQuestion={(questionId, answerId) => void answerBuildFrameQuestion(questionId, answerId)}
         onResolveTask={(task) => void resolveReviewTask(task)}
-        onOpenSources={() => { setPublishReviewOpen(false); setPanel('sources'); setPanelOpen(true); }}
+        onOpenSources={() => {
+          // "Replace with saved data": the place to add it opens, and the next step is said (bug 9).
+          setPublishReviewOpen(false);
+          setPanel('sources');
+          setPanelOpen(true);
+          setAddDataOpen(true);
+          setSavedMessage('Add the saved query or Metrics that answer it, build its tile, then remove the local analysis');
+        }}
         onOpenFilters={() => { setPublishReviewOpen(false); setPanel('filters'); setPanelOpen(true); }}
         onRefreshSources={() => void refreshCertifiedSourceTrust()}
         onApproveSemantic={() => void approveSemanticPreview()}
