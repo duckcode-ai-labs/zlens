@@ -48,6 +48,9 @@ const SAVED = `block "${NAME}" {
 
 /** The first quarter, as the composed SQL must bound it. */
 const FIRST_QUARTER = /order_date\W*\s*>=\s*'2025-01-01'[\s\S]*order_date\W*\s*<\s*'2025-04-01'/i;
+/** The second quarter, which the query's own date inputs can run too. */
+const SECOND_QUARTER = /order_date\W*\s*>=\s*'2025-04-01'[\s\S]*order_date\W*\s*<\s*'2025-07-01'/i;
+const Q2_NET_SALES = 14_027_550.77;
 
 interface Harness { base: string; root: string; statements: string[]; prompts: string[]; server?: Server; reading: (ref: string, prompt: string) => Record<string, unknown> }
 
@@ -83,7 +86,7 @@ function project(blocks: Record<string, string> = { 'net_sales_first_quarter_of_
   return root;
 }
 
-/** A warehouse with the sample's sales lines: the first quarter's net sales for a statement bounded to it, nothing for any other. */
+/** A warehouse with the sample's sales lines: each of the first two quarters' net sales for a statement bounded to it, nothing for any other. */
 function warehouse(statements: string[]): QueryExecutor {
   const answer = (rows: Array<Record<string, unknown>>) => ({ columns: Object.keys(rows[0] ?? {}), rows, rowCount: rows.length, executionTimeMs: 1 });
   return {
@@ -95,7 +98,7 @@ function warehouse(statements: string[]): QueryExecutor {
         })));
       }
       if (/information_schema\.tables/i.test(sql)) return answer([{ table_catalog: 'erp_sample', table_schema: 'erp', table_name: 'sales_lines', table_type: 'BASE TABLE' }]);
-      if (/net_sales/i.test(sql) && /sales_lines/i.test(sql)) return answer([{ net_sales: FIRST_QUARTER.test(sql) ? Q1_NET_SALES : null }]);
+      if (/net_sales/i.test(sql) && /sales_lines/i.test(sql)) return answer([{ net_sales: FIRST_QUARTER.test(sql) ? Q1_NET_SALES : SECOND_QUARTER.test(sql) ? Q2_NET_SALES : null }]);
       return answer([]);
     },
   } as unknown as QueryExecutor;
@@ -199,15 +202,19 @@ describe('a certified query saved from a From Metrics answer (B26)', () => {
     expect(harness.statements.filter((sql) => /net_sales/i.test(sql) && /sales_lines/i.test(sql))).toEqual([expect.stringMatching(FIRST_QUARTER)]);
   });
 
-  it('a reading of another quarter that names it is refused, never answered with the first quarter', async () => {
+  // Its two dates are `dynamic` inputs, so another quarter runs through them (C3 of the run on V18 p25). This test
+  // once expected a refusal ("fixed to order_date from 2025-01-01 up to 2025-04-01"): that refusal was the bug. A query
+  // whose dates are not inputs is still refused (ask-certified-semantic-inputs.test.ts).
+  it('a reading of another quarter that names it runs it for that quarter, never with the first quarter', async () => {
     harness.reading = (ref) => ({
       ...namesTheQuery('Total net sales for the second quarter of 2025.')(ref),
       time: { ref: 'dimension:sales_lines.order_date', window: { start: '2025-04-01', end: '2025-07-01', expression: 'the second quarter of 2025' } },
     });
     const run = await ask(harness, 'What was net sales in the second quarter of 2025?');
-    expect(run.trustState, evidence(run)).not.toBe('certified');
+    expect(run.trustState, evidence(run)).toBe('certified');
+    expect(text(run), evidence(run)).toContain('14,027,550.77');
     expect(text(run), evidence(run)).not.toContain('12,830,208.58');
-    expect(JSON.stringify(receipt(run)?.refusals ?? [])).toMatch(/fixed to order_date from 2025-01-01 up to 2025-04-01/);
+    expect(harness.statements.filter((sql) => /net_sales/i.test(sql) && /sales_lines/i.test(sql))).toEqual([expect.stringMatching(SECOND_QUARTER)]);
   });
 });
 

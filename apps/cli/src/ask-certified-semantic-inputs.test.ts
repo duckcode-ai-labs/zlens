@@ -25,7 +25,7 @@ import { startLocalServer } from './local-runtime.js';
 
 const DRAFTER = 'You write exactly ONE read-only SQL statement';
 
-/** C3, as the tester's screenshot shows it: saved from Ask with its question, certified, no examples line. */
+/** C3, as the run's screenshot shows it: saved from Ask with its question, certified, no examples line. */
 const NET_SALES = `// dql-format: 1
 
 block "Total net sales" {
@@ -35,7 +35,7 @@ block "Total net sales" {
   type = "semantic"
   status = "certified"
   description = "Total net sales for the first quarter of 2025 (January through March 2025), as a single number."
-  owner = "DATA_LEAD"
+  owner = "sales_analyst"
   parameterPolicy {
     order_date_gte = "dynamic"
     order_date_lt = "dynamic"
@@ -64,7 +64,7 @@ block "Total net sales by store name, Reseller" {
   type = "semantic"
   status = "certified"
   description = "Top 5 stores in the Reseller channel ranked by total net sales in 2024."
-  owner = "DATA_LEAD"
+  owner = "sales_analyst"
   metrics = ["total_net_sales"]
   dimensions = ["erp_tool_d_sales.store_name"]
   order_by = ["total_net_sales desc"]
@@ -379,5 +379,53 @@ describe('C4: a certified top 5 whose row count is an input answers a top 3', ()
     harness.reading = (prompt) => ({ ...topStores(3)(prompt), ordering: { ref: metricRef(prompt), direction: 'asc' }, reading: 'Bottom 3 stores in the Reseller channel by total net sales in 2024.' });
     const run = await ask(harness, 'bottom 3 reseller stores in 2024');
     expect(run.trustState, evidence(run)).not.toBe('certified');
+  });
+});
+
+describe('a certified semantic query whose period or row count is not an input', () => {
+  // The same two queries, with their dates `static` and their row count fixed: nothing a question asks can change them.
+  const FIXED_QUARTER = NET_SALES.replace('order_date_gte = "dynamic"\n    order_date_lt = "dynamic"', 'order_date_gte = "static"\n    order_date_lt = "static"');
+  const FIXED_FIVE = TOP_STORES.replace('    top_n: number = 5\n', '').replace('    top_n = "dynamic"\n', '').replace('    top_n = "limit"\n', '');
+  let harness: Harness;
+  beforeAll(async () => { harness = await start({ 'total_net_sales.dql': FIXED_QUARTER, 'total_net_sales_by_store_name_reseller.dql': FIXED_FIVE }); }, 120_000);
+  afterAll(async () => { await stop(harness); });
+
+  it('another quarter is refused as fixed, and never answered with its own quarter', async () => {
+    expect(FIXED_QUARTER).toContain('order_date_lt = "static"');
+    harness.reading = (prompt) => ({
+      ...base('Total net sales for the first quarter of 2024.'),
+      measures: [{ ref: metricRef(prompt) }], expectedShape: 'scalar', time: quarter(2024, prompt),
+      provenance: { [metricRef(prompt)]: 'q:net sales' },
+    });
+    const run = await ask(harness, 'net sales in the first quarter of 2024');
+    expect(run.trustState, evidence(run)).not.toBe('certified');
+    expect(text(run), evidence(run)).not.toContain('12,830,208.58');
+    expect(JSON.stringify(receipt(run)?.refusals ?? [])).toMatch(/fixed to order_date from 2025-01-01 up to 2025-04-01 and has no input for another period/);
+  });
+
+  it('its own quarter is still Certified', async () => {
+    harness.reading = (prompt) => ({
+      ...base('Total net sales for the first quarter of 2025.'),
+      measures: [{ ref: metricRef(prompt) }], expectedShape: 'scalar', time: quarter(2025, prompt),
+      provenance: { [metricRef(prompt)]: 'q:net sales' },
+    });
+    const run = await ask(harness, 'What was net sales in the first quarter of 2025?');
+    expect(run.trustState, evidence(run)).toBe('certified');
+    expect(text(run), evidence(run)).toContain('12,830,208.58');
+  });
+
+  it('a top 3 of a query fixed to 5 rows is never labelled Certified', async () => {
+    expect(FIXED_FIVE).not.toContain('top_n');
+    harness.reading = (prompt) => ({
+      ...base('Top 3 stores in the Reseller channel ranked by total net sales in 2024.'),
+      measures: [{ ref: metricRef(prompt) }], expectedShape: 'ranking', time: year2024(prompt),
+      groupBy: [{ ref: fieldRef(prompt, 'store_name'), role: 'categorical' }],
+      filters: [{ ref: fieldRef(prompt, 'channel'), op: 'eq', values: ['Reseller'] }],
+      ordering: { ref: metricRef(prompt), direction: 'desc' }, limit: 3,
+      provenance: { [metricRef(prompt)]: 'q:sales', [fieldRef(prompt, 'store_name')]: 'q:stores', [fieldRef(prompt, 'channel')]: 'q:reseller' },
+    });
+    const run = await ask(harness, 'top 3 reseller stores in 2024');
+    expect(run.trustState, evidence(run)).not.toBe('certified');
+    expect(JSON.stringify(receipt(run)?.refusals ?? [])).toMatch(/returns 5 rows; the question asks for 3/);
   });
 });
