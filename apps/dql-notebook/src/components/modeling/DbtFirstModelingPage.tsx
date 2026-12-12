@@ -770,7 +770,7 @@ export function DbtFirstModelingPage({ initialSection }: { initialSection?: Doma
           domain={selectedDomain}
           t={t}
           onClose={() => setMetricDrawerOpen(false)}
-          onSaved={(path) => { setMetricDrawerOpen(false); setNotice(`Metric saved to ${path}. Ask and saved queries can use it now.`); }}
+          onSaved={(label) => { setMetricDrawerOpen(false); setNotice(metricSavedNotice(label)); }}
         />
       ) : null}
       {dbtMetricOpen ? (
@@ -2470,7 +2470,12 @@ const flowStep = (t: Theme): React.CSSProperties => ({
  * table (revenue = SUM(quantity * price)). It is checked as it is typed and
  * again by the server, and saved as the same kind of file (`sql` + `type`).
  */
-function NewMetricDrawer({ data, domain, t, onClose, onSaved }: { data: DbtFirstModelingResponse; domain: string | null; t: Theme; onClose: () => void; onSaved: (path: string) => void }) {
+/** What Modeling says once a metric is saved: its name, never its file (L2, V18 p25: "semantic-layer/metrics/revenue.yaml"). */
+export function metricSavedNotice(label: string): string {
+  return `Saved the metric “${label}”. Ask and saved queries can use it now.`;
+}
+
+function NewMetricDrawer({ data, domain, t, onClose, onSaved }: { data: DbtFirstModelingResponse; domain: string | null; t: Theme; onClose: () => void; onSaved: (label: string) => void }) {
   const tables = useMemo(() => Object.values(data.dbtProvenance.nodes)
     .filter((node) => Boolean(node.relation))
     .sort((a, b) => (a.relation ?? '').localeCompare(b.relation ?? '')), [data.dbtProvenance.nodes]);
@@ -2554,7 +2559,7 @@ function NewMetricDrawer({ data, domain, t, onClose, onSaved }: { data: DbtFirst
         : await api.createMetric({ name: slugName, label: label.trim() || titleCase(slugName), description: description.trim(), domain: metricDomain.trim(), sql: expression, type: aggregation, table: relation, ifAbsent: true, ...dated });
       if (!result.ok || !result.path) throw new Error(result.error ?? 'The metric could not be saved.');
       await api.reloadSemanticLayer().catch(() => undefined);
-      onSaved(result.path);
+      onSaved(label.trim() || titleCase(slugName));
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
     } finally {

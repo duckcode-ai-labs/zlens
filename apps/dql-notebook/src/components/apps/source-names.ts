@@ -5,6 +5,8 @@
  * "Customers" and "Monthly Revenue".
  */
 
+import { appSourceIdsUsedByTiles, type AppDataSourceLike, type AppDataTileLike } from '@zlens/core/apps/app-data-sources';
+
 const IDENTITY_KINDS = new Set(['block', 'semantic', 'dataset', 'metric', 'metrics', 'model']);
 
 /** "top_customers" reads "Top Customers"; a name with spaces is kept as written. */
@@ -124,4 +126,40 @@ export function sameNameOrigins(items: NamedSource[]): Map<string, string> {
     }
   }
   return out;
+}
+
+/** A name ZLens made up: "ask-5c0e9d2a4f6b1e87", a bare hash. */
+const GENERATED_NAME = /(?:^|[-_])[0-9a-f]{8,}$/i;
+
+/**
+ * The name in a file path a person may read: the last part, without folders or extension ("net_sales_by_region"
+ * reads "Net Sales By Region"). Null for a name ZLens generated ("ask-5c0e9d2a4f6b1e87"): never shown.
+ */
+export function fileDisplayName(path: string | null | undefined): string | null {
+  const base = (String(path ?? '').split(/[\\/]/).pop() ?? '').replace(/\.[a-z0-9]+$/i, '').trim();
+  if (!base || GENERATED_NAME.test(base)) return null;
+  return readableSourceName(base);
+}
+
+/** What a draft from Ask is called when nothing better names it. */
+export const DRAFT_FROM_ASK = 'a draft from Ask';
+
+/**
+ * What the publish checklist calls local analysis (a draft from Ask kept only on this machine): the titles of the
+ * tiles that show it, else its file's own name, never the file or its id (L2, V18 p25: it read
+ * "Analysis/Ask 5c0e9d2a4f6b1e87.Dql"). Each name once.
+ */
+export function localAnalysisNames(
+  sources: ReadonlyArray<AppDataSourceLike & { sourceRef?: string }>,
+  pages: ReadonlyArray<{ layout: { items: ReadonlyArray<AppDataTileLike & { title?: string }> } }>,
+): string[] {
+  const tiles = pages.flatMap((page) => page.layout.items);
+  const names = sources.flatMap((source) => {
+    const titles = tiles
+      .filter((tile) => appSourceIdsUsedByTiles({ sources: [source], pages: [{ layout: { items: [tile] } }] }).has(source.id))
+      .map((tile) => tile.title?.trim())
+      .filter((title): title is string => Boolean(title));
+    return titles.length ? titles : [fileDisplayName(source.sourceRef ?? source.sourcePath) ?? DRAFT_FROM_ASK];
+  });
+  return [...new Set(names)];
 }
