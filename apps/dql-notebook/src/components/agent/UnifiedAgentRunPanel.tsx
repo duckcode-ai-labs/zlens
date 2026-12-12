@@ -4652,9 +4652,9 @@ function AnalyticalHowAnswered({
     ['Compile target', displayValue(semanticCompileTarget?.kind)],
     ['Local semantic snapshot', displayValue(semanticSnapshot?.semanticCatalogFingerprint ?? semanticSnapshot?.sourceFingerprint)],
     ['Runtime metric inventory proof', displayValue(semanticCompileTarget?.semanticCatalogFingerprint)],
+    // Never the warehouse account (end-to-end run on V18 p25, L1): the database, schema, role and warehouse say where it ran.
     ['Execution target', [
       semanticExecutionTarget?.driver,
-      semanticTargetContext?.account,
       semanticTargetContext?.database,
       semanticTargetContext?.schema,
       semanticTargetContext?.role,

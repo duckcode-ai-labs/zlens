@@ -81,6 +81,7 @@ import {
   type WarehouseSetupStateV1,
 } from './warehouse-setup-state.js';
 import { createPhaseTimer, logSlowRequest, type PhaseTimer } from './phase-timing.js';
+import { withoutAccountIdentity } from './screen-safe.js';
 import {
   buildMixedSourceWarehouseFallbackSql,
   findMentionedNotebookDataset,
@@ -34330,7 +34331,7 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
       });
       const controller = new AbortController();
       req.on('close', () => controller.abort());
-      const emit = (turn: unknown) => { res.write(`data: ${JSON.stringify(turn)}\n\n`); };
+      const emit = (turn: unknown) => { res.write(`data: ${serializeJSON(turn)}\n\n`); };
       try {
         // The raw runner endpoint answers through the Ask pipeline like every
         // other analytical surface; its SSE contract (a governed_answer tool
@@ -38276,12 +38277,12 @@ function dashboardVizToChart(value: string): string {
 }
 
 export function serializeJSON(value: unknown): string {
-  return JSON.stringify(value, (_key, current) => {
+  return JSON.stringify(value, (key, current) => {
     if (typeof current === 'bigint') {
       const asNumber = Number(current);
       return Number.isSafeInteger(asNumber) ? asNumber : current.toString();
     }
-    return current;
+    return withoutAccountIdentity(key, current);
   });
 }
 

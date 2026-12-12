@@ -1212,6 +1212,16 @@ describe('serializeJSON', () => {
     const value = BigInt(Number.MAX_SAFE_INTEGER) + 1n;
     expect(serializeJSON({ revenue: value })).toBe(`{"revenue":"${value.toString()}"}`);
   });
+
+  it('never sends the warehouse account to the browser (V18 p25, L1)', () => {
+    const sent = serializeJSON({
+      metadataStatus: { observedTarget: { driver: 'snowflake', accountOrWorkspace: 'EXAMPLEORG-EXAMPLEACCT', role: 'APP_ROLE' } },
+      execution: { targetBinding: { executionTarget: { redactedContext: { account: 'EXAMPLEORG-EXAMPLEACCT', accountLocator: 'QZ90817', database: 'SALES_DB' } } } },
+    });
+    expect(sent).not.toMatch(/EXAMPLEORG|EXAMPLEACCT|QZ90817/);
+    expect(sent).toContain('APP_ROLE');
+    expect(sent).toContain('SALES_DB');
+  });
 });
 
 describe('authorized analytical freshness observation (AGT-019, SEC-004)', () => {

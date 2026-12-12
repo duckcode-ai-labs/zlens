@@ -57,7 +57,19 @@ export interface WarehouseMetadataStatus {
   truncated?: boolean;
   source?: string;
   scopes: RuntimeSchemaScope[];
-  observedTarget?: RuntimeSchemaObservedTarget;
+  /** What the read signed in as, for the screen: never the account (see `screenObservedTarget`). */
+  observedTarget?: Omit<RuntimeSchemaObservedTarget, 'accountOrWorkspace'>;
+}
+
+/**
+ * The observed target as Settings › Database may show it: role, warehouse, database and schema. The account
+ * identifier (organization-account name, or the locator) is kept in the snapshot for the identity check and
+ * never sent to the browser: a screenshot of Settings must not carry it (end-to-end run on V18 p25, L1).
+ */
+export function screenObservedTarget(target: RuntimeSchemaObservedTarget | undefined): WarehouseMetadataStatus['observedTarget'] {
+  if (!target) return undefined;
+  const { accountOrWorkspace: _account, ...shown } = target;
+  return shown;
 }
 
 /**
@@ -666,7 +678,7 @@ export function warehouseMetadataStatus(
     truncated: snapshot.truncated,
     source: snapshot.source,
     scopes: snapshot.scopes ?? [],
-    observedTarget: snapshot.observedTarget,
+    ...(snapshot.observedTarget ? { observedTarget: screenObservedTarget(snapshot.observedTarget) } : {}),
   };
 }
 

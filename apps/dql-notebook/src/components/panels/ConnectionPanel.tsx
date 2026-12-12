@@ -40,7 +40,6 @@ import { SnowflakeAppBackupsPanel } from '../settings/SnowflakeAppBackupsPanel';
 import {
   additionalDiscoveredSchemaCount,
   formatMetadataScopeEditor,
-  looksLikeGeneratedId,
   metadataScopeIncludes,
   onlyDiscoveredSchema,
   parseMetadataScopeEditor,
@@ -60,7 +59,7 @@ import { NotListedGrants } from './NotListedGrants';
 import { SemanticViewImportCard } from '../modals/SemanticViewImportCard';
 import { projectDbtCard, projectReadsDbt } from './project-dbt-status';
 import { AppearanceSettings } from '../settings/AppearanceSettings';
-import { connectionDetailRows } from './connection-values';
+import { connectionDetailRows, observedTargetParts } from './connection-values';
 import { metadataIndexDetail, metadataSyncingMessage } from '../../snowflake-app/snowflake-app-words';
 import { isSnowflakeApp, useSnowflakeApp } from '../../snowflake-app/snowflake-app-mode';
 
@@ -144,7 +143,9 @@ function isSensitiveField(field: string): boolean {
     key.includes('privatekey') ||
     key.includes('serviceaccountjson') ||
     key.includes('secretaccesskey') ||
-    key.includes('clientsecret')
+    key.includes('clientsecret') ||
+    // A connection URL can hold the host, the user and the password in one line: never shown in the rows.
+    key.includes('connectionstring')
   );
 }
 
@@ -1236,15 +1237,7 @@ export function ConnectionPanel({
   // warehouse schemas are optional there and sit under Advanced (Codex F06).
   const setupDbtProject = isSetup && (setupSource === 'dbt' || (setupSource === 'existing' && !warehouseFirst));
   const setupSchemaQuestion = isSetup && !setupDbtProject;
-  const observedTarget = metadataStatus?.observedTarget
-    ? [
-      metadataStatus.observedTarget.accountOrWorkspace,
-      metadataStatus.observedTarget.role,
-      metadataStatus.observedTarget.warehouse,
-      metadataStatus.observedTarget.defaultCatalogOrDatabase,
-      metadataStatus.observedTarget.defaultSchema,
-    ].filter((value): value is string => Boolean(value) && !looksLikeGeneratedId(String(value)))
-    : [];
+  const observedTarget = observedTargetParts(metadataStatus?.observedTarget);
   const metadataScopeEditor = connected ? (
     <div style={{ maxWidth: 640, border: `1px solid ${t.cellBorder}`, borderRadius: 12, background: t.cellBg, padding: '16px 18px', display: 'flex', flexDirection: 'column', gap: 12 }}>
       <div>

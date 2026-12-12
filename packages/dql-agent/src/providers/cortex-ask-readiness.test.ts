@@ -24,7 +24,7 @@ describe('the Ask readiness check', () => {
     const readiness = await checkCortexAsk(new CortexClaudeProvider({ host: 'ready.snowflakecomputing.com', token }), { appName: 'ZLENS_APP', now });
     expect(readiness).toEqual({
       state: 'ready',
-      headline: 'Ask is ready: it uses claude-sonnet-5-5 through Snowflake Cortex.',
+      headline: 'Ask is ready: it uses claude-sonnet-5-5 through Snowflake Cortex\'s REST API.',
       model: 'claude-sonnet-5-5',
       route: 'rest',
       checkedAt: '2026-11-25T18:00:00.000Z',
@@ -76,7 +76,7 @@ describe('the Ask readiness check', () => {
       state: 'ready',
       model: 'claude-opus-5-5',
       fellBackFrom: 'claude-sonnet-5-5',
-      headline: 'Ask is ready: it uses claude-opus-5-5 through Snowflake Cortex, because Snowflake Cortex does not offer claude-sonnet-5-5 to your account.',
+      headline: 'Ask is ready: it uses claude-opus-5-5 through Snowflake Cortex\'s REST API, because Snowflake Cortex does not offer claude-sonnet-5-5 to your account.',
     });
 
     // Every Claude model refused (an Azure account, or cross-region DISABLED), whether as "region" or "unknown model".
