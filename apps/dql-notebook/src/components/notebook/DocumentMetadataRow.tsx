@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { useNotebook } from '../../store/NotebookStore';
 import { themes, type Theme } from '../../themes/notebook-theme';
 import type { NotebookDocMetadata } from '../../store/types';
+import { notebookDisplayName } from '../panels/notebook-sidebar';
 
 type PopoverKind = 'status' | 'categories' | 'description' | 'projectFilter' | null;
 
@@ -41,7 +42,8 @@ export function DocumentMetadataRow() {
 
   if (!state.activeFile) return null;
 
-  const title = state.activeFile.name.replace(/\.dqlnb$/, '');
+  // The notebook's title as typed ("Weekly Orders Check"), not its file name (weekly_orders_check).
+  const title = state.notebookTitle?.trim() || notebookDisplayName(state.activeFile);
   const meta = state.notebookMetadata;
 
   const update = (patch: Partial<NotebookDocMetadata>) => {
