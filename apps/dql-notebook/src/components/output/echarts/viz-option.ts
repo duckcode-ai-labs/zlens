@@ -192,7 +192,8 @@ function cartesianOption(
   // Shelves (RFC 0009) set the orientation: a dimension on Rows lists
   // down (horizontal bars). Lines always run along x.
   const horizontal = config?.orientation && !isLine ? config.orientation === 'horizontal' : !isLine && !timeAxis;
-  const categoryLabels = categories.map((value) => formatCategoryLabel(value, labelCol, 16));
+  const labelGrain = metaFor(result, labelCol)?.grain;
+  const categoryLabels = categories.map((value) => formatCategoryLabel(value, labelCol, 16, labelGrain));
 
   // An App's bar chart with few bars writes each value on its bar, unless its style chose labels (V12).
   const autoLabels = !style.labels && config?.valueLabels === 'auto' && !isLine && categories.length * series.length <= AUTO_VALUE_LABEL_MAX_BARS;
@@ -284,7 +285,7 @@ function cartesianOption(
   const labelEveryBar = !isLine && !timeAxis;
   const categoryAxis = {
     type: 'category' as const,
-    data: labelEveryBar ? categories.map((value) => formatCategoryLabel(value, labelCol, 80)) : categoryLabels,
+    data: labelEveryBar ? categories.map((value) => formatCategoryLabel(value, labelCol, 80, labelGrain)) : categoryLabels,
     ...(horizontal ? { inverse: true } : {}),
     axisLine: { lineStyle: { color: tokens.axis } },
     axisTick: { show: false },
@@ -294,7 +295,7 @@ function cartesianOption(
           fontSize: 11,
           interval: 0,
           hideOverlap: false,
-          formatter: (value: string) => formatCategoryLabel(value, labelCol, horizontal ? 18 : 14),
+          formatter: (value: string) => formatCategoryLabel(value, labelCol, horizontal ? 18 : 14, labelGrain),
           ...(!horizontal && categories.length > 6 ? { rotate: 35 } : {}),
         }
       : { color: tokens.muted, fontSize: 11, hideOverlap: true },

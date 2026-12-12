@@ -113,7 +113,7 @@ const expectVerified = (report: InvestigationReportV1) => {
 describe('where the change came from', () => {
   it('breaks the drop down by each dimension, finds it all in beverage, rules out location, drills into beverage and checks it a year earlier', async () => {
     const { report, receipt: ledger } = await investigate();
-    expect(report.headline).toMatchObject({ verdict: 'change', text: 'Revenue fell 150.00 (15.0%) in August 2025 compared with July 2025: 850.00 against 1000.00. Compared with August 2024 (1000.00), it was down 150.00 (15.0%).' });
+    expect(report.headline).toMatchObject({ verdict: 'change', text: 'Revenue fell 150.00 (15.0%) in August 2025 compared with July 2025: 850.00 against 1,000.00. Compared with August 2024 (1,000.00), it was down 150.00 (15.0%).' });
     expect(report.drivers.map((driver) => [driver.path.map((step) => step.member.label).join(' › '), driver.verdict, driver.share, driver.excess, driver.delta.value])).toEqual([
       ['beverage', 'supported', '1', '0.7', '-150'],
     ]);

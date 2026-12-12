@@ -161,7 +161,7 @@ describe('an investigation over a numeric season', () => {
       question: 'Research deeper', source: { kind: 'run', runId: 'run-a1', intent: seasonReading([{ ref: SEASON, op: 'eq', values: [2017], source: 'question' }]) }, runtime: script.runtime,
     });
     if (outcome.kind !== 'report') throw new Error(`expected a report, got ${outcome.kind}`);
-    expect(outcome.report.headline.text).toBe('Total points rose 431 (16.7%) in 2017 season compared with 2016 season: 3016 against 2585.');
+    expect(outcome.report.headline.text).toBe('Total points rose 431 (16.7%) in 2017 season compared with 2016 season: 3,016 against 2,585.');
     expect(outcome.report.headline.yearAgo).toBeUndefined();
     expect(outcome.report.frame.periodAxis).toEqual({ ref: SEASON, name: 'season' });
     expect(outcome.receipt.programs.map((program) => program.kind)).toEqual(['frame', 'headline', 'report']);
@@ -196,7 +196,7 @@ describe('an investigation of a change', () => {
     expect(Number(report.headline.prior!.value)).toBe(30 * 100);
     expect(Number(report.headline.delta!.value)).toBe(31 * 80 - 30 * 100);
     expect(Number(report.headline.yearAgo!.value)).toBe(31 * 100);
-    expect(report.headline.text).toBe('Revenue fell 520.00 (17.3%) in July 2025 compared with June 2025: 2480.00 against 3000.00. Compared with July 2024 (3100.00), it was down 620.00 (20.0%).');
+    expect(report.headline.text).toBe('Revenue fell 520.00 (17.3%) in July 2025 compared with June 2025: 2,480.00 against 3,000.00. Compared with July 2024 (3,100.00), it was down 620.00 (20.0%).');
     expect(report.caveats.map((caveat) => caveat.code)).toEqual(['shifted_to_data']);
     expect(report.confidence.level).toBe('high');
     expectVerified(report);
@@ -257,7 +257,7 @@ describe('an investigation of a change', () => {
       headline: { current: parseExactDecimal('2820')!, prior: parseExactDecimal('2511')!, yearAgo: parseExactDecimal('2511')!, queryIds: ['q1'], aiSql: false, noData: false },
       caveats: [], queries: [], context: [],
     });
-    expect(report.headline.text).toBe('Points scored rose 309 (12.3%) in 2017 compared with 2016: 2820 against 2511.');
+    expect(report.headline.text).toBe('Points scored rose 309 (12.3%) in 2017 compared with 2016: 2,820 against 2,511.');
     expect(report.headline.yearAgo).toBeUndefined();
     expectVerified(report);
   });
@@ -371,7 +371,7 @@ describe('an investigation of a change', () => {
 describe('a year earlier with no rows (B17)', () => {
   const FROM_2025 = DAYS.filter((row) => row.day >= '2025-01-01');
   const WITHOUT_JULY_2024 = DAYS.filter((row) => !row.day.startsWith('2024-07'));
-  const JULY = 'Revenue fell 520.00 (17.3%) in July 2025 compared with June 2025: 2480.00 against 3000.00.';
+  const JULY = 'Revenue fell 520.00 (17.3%) in July 2025 compared with June 2025: 2,480.00 against 3,000.00.';
 
   it('a year earlier before the data starts: one sentence says there is no data for it', async () => {
     const { report } = await investigate({ kind: 'question' }, scripted({ read: readingOutcome(reading()), data: FROM_2025 }));
@@ -390,7 +390,7 @@ describe('a year earlier with no rows (B17)', () => {
 
   it('pin: a year earlier with rows reads word for word as before', async () => {
     const { report } = await investigate({ kind: 'question' }, scripted({ read: readingOutcome(reading()) }));
-    expect(report.headline.text).toBe(`${JULY} Compared with July 2024 (3100.00), it was down 620.00 (20.0%).`);
+    expect(report.headline.text).toBe(`${JULY} Compared with July 2024 (3,100.00), it was down 620.00 (20.0%).`);
     expect(report.text).not.toContain('There is no data for');
   });
 
@@ -398,7 +398,7 @@ describe('a year earlier with no rows (B17)', () => {
     // June 2025 against May 2025: June 2024 has rows; May 2024 is before the data starts.
     const june = reading({ reading: 'Revenue in June 2025.', time: { ref: TIME, grain: 'month', window: { start: '2025-06-01', end: '2025-07-01' } } });
     const { report } = await investigate(fromRun(june), scripted());
-    expect(report.headline.text).toBe('Revenue fell 100.00 (3.2%) in June 2025 compared with May 2025: 3000.00 against 3100.00. Compared with June 2024 (3000.00), it was up 0.00 (0.0%).');
+    expect(report.headline.text).toBe('Revenue fell 100.00 (3.2%) in June 2025 compared with May 2025: 3,000.00 against 3,100.00. Compared with June 2024 (3,000.00), it was up 0.00 (0.0%).');
     expect(report.text).not.toContain('There is no data for');
   });
 });

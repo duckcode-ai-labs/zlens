@@ -157,6 +157,7 @@ export type DisplayValueKind =
   | 'number'
   | 'year'
   | 'month'
+  | 'quarter'
   | 'date'
   | 'boolean'
   | 'json'
@@ -264,7 +265,7 @@ export interface DisplayColumnMeta {
 function kindFromMeta(meta: DisplayColumnMeta): DisplayValueKind {
   switch (meta.kind) {
     case 'count': return 'integer';
-    case 'date': return meta.grain === 'month' ? 'month' : meta.grain === 'year' ? 'year' : 'date';
+    case 'date': return meta.grain === 'month' ? 'month' : meta.grain === 'quarter' ? 'quarter' : meta.grain === 'year' ? 'year' : 'date';
     case 'duration': return 'number';
     default: return meta.kind;
   }
@@ -316,6 +317,10 @@ export function formatDisplayValue(
   if (kind === 'month') {
     const formattedMonth = formatMonth(value);
     if (formattedMonth) return formattedMonth;
+  }
+  if (kind === 'quarter') {
+    const formattedQuarter = formatQuarter(value);
+    if (formattedQuarter) return formattedQuarter;
   }
   if (kind === 'date' && typeof value === 'string') {
     const formattedDate = formatDate(value);
@@ -373,6 +378,16 @@ function currencyFractionDigits(currency: string): number {
 
 export function formatChartValue(column: string, value: number, format?: string, meta?: DisplayColumnMeta): string {
   return formatDisplayValue(column, value, [value], { compact: true, format, ...(meta ? { meta } : {}) });
+}
+
+/** A quarter's first day (or any day in it) as the quarter: "2024-01-01" reads "Q1 2024", never "Jan 1, 2024". */
+export function formatQuarter(value: unknown): string | undefined {
+  const text = value instanceof Date ? (Number.isFinite(value.getTime()) ? value.toISOString() : '') : typeof value === 'string' ? value : '';
+  const match = ISO_DATE_RE.exec(text) ?? (ISO_TIMESTAMP_RE.test(text) ? ISO_DATE_RE.exec(text.slice(0, 10)) : null);
+  if (!match) return undefined;
+  const month = Number(match[2]);
+  if (month < 1 || month > 12) return undefined;
+  return `Q${Math.floor((month - 1) / 3) + 1} ${match[1]}`;
 }
 
 function formatMonth(value: unknown): string | undefined {
