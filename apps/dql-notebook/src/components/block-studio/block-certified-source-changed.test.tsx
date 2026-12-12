@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { BLOCK_TESTS_HINT, BlockDetailView, BlockToolbarActions, blockIdentityDialogCopy, certificationPanelHeading, certificationPassedLine, certificationProposalLine, certifyButtonLabel } from './BlockStudio';
+import { BLOCK_TESTS_HINT, BlockDetailView, BlockToolbarActions, blockIdentityDialogCopy, certificationPanelHeading, certificationPassedLine, certificationProposalLine, certifyButtonLabel, keepRightHeldLine } from './BlockStudio';
 import { BlockRow } from '../panels/BuildSidebar';
 import { HostUiProvider, type HostUi } from '../../host/host-ui';
 import { blockDisplayStatus, blockStatusLabel } from '../blocks/BlockStatusBadge';
@@ -46,6 +46,21 @@ describe('Block overview of a certified block', () => {
     expect(html).toContain('block-certification-source-changed');
     expect(html).toContain('Edited after it was certified');
     expect(html).toContain('Recertify');
+  });
+});
+
+describe('Block overview of a certified answer the keep-right check holds (the app for Snowflake)', () => {
+  it('is not labelled Certified, and says what broke and when', () => {
+    const html = overview({ keepRightHold: { reason: 'Column NET_SALES in SALES_LINES is now text.', foundAt: '2026-12-14T06:00:00.000Z', version: 2 } });
+    expect(html).toContain('block-keep-right-held');
+    expect(html).toContain('Held: Column NET_SALES in SALES_LINES is now text. Found 14 Dec 2026.');
+    expect(html).not.toContain('block-certification-source-changed');
+    expect(keepRightHeldLine({ reason: 'It returns nothing now, where it returned rows when it was approved' }))
+      .toBe('Held: It returns nothing now, where it returned rows when it was approved. Not served as certified until it is certified again or a check finds it fixed.');
+  });
+
+  it('shows no hold without one, as before', () => {
+    expect(overview({})).not.toContain('block-keep-right-held');
   });
 });
 

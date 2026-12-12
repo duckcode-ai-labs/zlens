@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, isAbsolute, join, normalize } from 'node:path';
-import { addCertifiedLineColumn, blockCompanionRelativePath, certifiedSourceState, mapCertifiedSqlToView, semanticViewYamlModel, wrapVerifiedQuerySql, type SemanticViewYamlModel } from '@zlens/core';
+import { addCertifiedLineColumn, blockCompanionRelativePath, certifiedSourceState, mapCertifiedSqlToView, semanticViewYamlModel, withoutTrailingDots, wrapVerifiedQuerySql, type SemanticViewYamlModel } from '@zlens/core';
 import { readCompanionCertification } from './certification-receipt.js';
 import { dump as dumpYaml, load as loadYaml } from 'js-yaml';
 import { compareWithCertified, VERIFIED_QUERY_LIMITS, type VerifiedQueryResult } from './snowflake-verified-queries.js';
@@ -477,7 +477,8 @@ export function sendBackScript(input: {
   yaml: string;
   action: 'add' | 'replace' | 'remove';
   entryName: string;
-  answer: { name: string; version?: number };
+  /** heldReason: the keep-right check holds the answer (the app for Snowflake), and why; for a removal only. */
+  answer: { name: string; version?: number; heldReason?: string };
   preparedAt: string;
   preparedBy?: string;
 }): string {
@@ -485,7 +486,8 @@ export function sendBackScript(input: {
   const fqn = `${quoteIdentifier(input.view.database)}.${quoteIdentifier(input.view.schema)}.${quoteIdentifier(input.view.name)}`;
   const schema = `${simpleName(input.view.database)}.${simpleName(input.view.schema)}`;
   const what = input.action === 'remove'
-    ? `removes verified query ${input.entryName} (the answer "${oneLine(input.answer.name)}" is no longer certified)`
+    ? `removes verified query ${input.entryName} (the answer "${oneLine(input.answer.name)}" ${input.answer.heldReason
+      ? `is held: ${withoutTrailingDots(oneLine(input.answer.heldReason))}` : 'is no longer certified'})`
     : `${input.action === 'add' ? 'adds' : 'replaces'} verified query ${input.entryName} (the certified answer "${oneLine(input.answer.name)}"${input.answer.version ? `, Certified v${input.answer.version}` : ''})`;
   const done = input.action === 'remove' ? `removed ${input.entryName} from ${key}` : `${input.action === 'add' ? 'added' : 'replaced'} ${input.entryName} in ${key}`;
   return [
@@ -635,7 +637,7 @@ export interface PrepareSendBackInput {
   view: SendBackView;
   deployment: SendBackDeployment;
   /** Send a certified answer, or remove the entry of one that is no longer certified. */
-  change: { kind: 'send'; answer: SendBackAnswer } | { kind: 'remove'; answer: { path: string; name: string } };
+  change: { kind: 'send'; answer: SendBackAnswer } | { kind: 'remove'; answer: { path: string; name: string }; heldReason?: string };
   /** The connection's database and schema: what a table named without them is read from. */
   defaults: { database?: string; schema?: string };
   preparedBy?: string;
@@ -737,7 +739,11 @@ export async function prepareSendBack(input: PrepareSendBackInput): Promise<Send
         yaml: edited.yaml,
         action: edited.action,
         entryName,
-        answer: { name: answerRecord.name, ...(input.change.kind === 'send' ? { version: input.change.answer.version } : {}) },
+        answer: {
+          name: answerRecord.name,
+          ...(input.change.kind === 'send' ? { version: input.change.answer.version } : {}),
+          ...(input.change.kind === 'remove' && input.change.heldReason ? { heldReason: input.change.heldReason } : {}),
+        },
         preparedAt,
         ...(input.preparedBy ? { preparedBy: input.preparedBy } : {}),
       }),

@@ -1,5 +1,6 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
+import type { CertifiedAnswerHold } from '@zlens/core';
 import { appCoreTable } from './history/history-sql-log.js';
 import { sqlTextLiteral } from './snowflake-certified-answers.js';
 
@@ -238,6 +239,30 @@ export interface KeepRightCheckOptions {
   warn?: (message: string) => void;
   log?: (message: string) => void;
   now?: () => Date;
+  /**
+   * The held answers, by name, each time ZLens reads them: at start from the state file (the last ones it read), then
+   * after each call and each read for the page. The server serves them as not certified.
+   */
+  onHolds?: (holds: Record<string, CertifiedAnswerHold>) => void;
+}
+
+/** The held answers among the outcomes, by name: what broke, when it was found, and the version it holds. */
+export function keepRightHoldsFrom(answers: KeepRightAnswer[]): Record<string, CertifiedAnswerHold> {
+  const holds: Record<string, CertifiedAnswerHold> = {};
+  for (const answer of answers) {
+    if (answer.outcome !== 'held') continue;
+    holds[answer.name] = {
+      reason: answer.detail ?? 'Its logic changed since it was certified.',
+      ...(answer.foundAt ? { foundAt: answer.foundAt } : {}),
+      ...(answer.version !== null ? { version: answer.version } : {}),
+    };
+  }
+  return holds;
+}
+
+interface KeepRightState {
+  lastRunAt?: string;
+  holds?: Record<string, CertifiedAnswerHold>;
 }
 
 /**
@@ -257,6 +282,9 @@ export class KeepRightCheck {
 
   constructor(private readonly options: KeepRightCheckOptions) {
     this.procedure = keepRightProcedure(options.appName);
+    // The holds ZLens last read, until it reads them again: a held answer is never served as certified at a start.
+    const saved = this.procedure ? this.readState().holds : undefined;
+    if (saved && Object.keys(saved).length) this.options.onHolds?.(saved);
   }
 
   get enabled(): boolean {
@@ -272,24 +300,56 @@ export class KeepRightCheck {
     return this.last;
   }
 
-  /** The last full run ZLens knows of (its own, or one the procedure told it about). */
-  lastRunAt(): string | undefined {
-    if (!this.options.stateFile || !existsSync(this.options.stateFile)) return undefined;
+  private readState(): KeepRightState {
+    if (!this.options.stateFile || !existsSync(this.options.stateFile)) return {};
     try {
-      const saved = JSON.parse(readFileSync(this.options.stateFile, 'utf-8')) as { lastRunAt?: unknown };
-      return typeof saved.lastRunAt === 'string' ? saved.lastRunAt : undefined;
+      const saved = JSON.parse(readFileSync(this.options.stateFile, 'utf-8')) as { lastRunAt?: unknown; holds?: unknown };
+      const holds = saved.holds && typeof saved.holds === 'object' && !Array.isArray(saved.holds)
+        ? Object.fromEntries(Object.entries(saved.holds as Record<string, CertifiedAnswerHold>).filter(([, hold]) => hold && typeof hold.reason === 'string'))
+        : undefined;
+      return { ...(typeof saved.lastRunAt === 'string' ? { lastRunAt: saved.lastRunAt } : {}), ...(holds ? { holds } : {}) };
     } catch {
-      return undefined;
+      return {};
     }
   }
 
-  private remember(at: string): void {
+  private writeState(change: KeepRightState): void {
     if (!this.options.stateFile) return;
     try {
       mkdirSync(dirname(this.options.stateFile), { recursive: true });
-      writeFileSync(this.options.stateFile, `${JSON.stringify({ lastRunAt: at }, null, 2)}\n`, 'utf-8');
+      writeFileSync(this.options.stateFile, `${JSON.stringify({ ...this.readState(), ...change }, null, 2)}\n`, 'utf-8');
     } catch {
-      // Not kept: the next start asks the procedure, which skips when a run is recent.
+      // Not kept: the next start asks the procedure, which skips when a run is recent, and reads the holds again.
+    }
+  }
+
+  /** The last full run ZLens knows of (its own, or one the procedure told it about). */
+  lastRunAt(): string | undefined {
+    return this.readState().lastRunAt;
+  }
+
+  private remember(at: string): void {
+    this.writeState({ lastRunAt: at });
+  }
+
+  /** Takes the outcomes ZLens just read: the held answers go to the server, and are kept for the next start. */
+  applyAnswers(answers: KeepRightAnswer[]): void {
+    if (!this.enabled) return;
+    const holds = keepRightHoldsFrom(answers);
+    this.writeState({ holds });
+    this.options.onHolds?.(holds);
+  }
+
+  /** Reads the outcomes again (one short read on the app's warehouse). Never throws; keeps the last holds on a failure. */
+  async refreshHolds(): Promise<KeepRightAnswer[] | undefined> {
+    const reads = keepRightReadStatements(this.options.appName);
+    if (!reads || !this.enabled || (this.options.ready && !this.options.ready())) return undefined;
+    try {
+      const answers = keepRightAnswersFrom(await this.options.query(reads.answers));
+      this.applyAnswers(answers);
+      return answers;
+    } catch {
+      return undefined;
     }
   }
 
@@ -351,6 +411,8 @@ export class KeepRightCheck {
     const full = !onlyName && trigger !== 'certify';
     if (full && (result.status === 'done' || result.status === 'nothing')) this.remember(this.now().toISOString());
     if (full && result.status === 'skipped' && result.lastRunAt) this.remember(result.lastRunAt);
+    // What the check found (or a run an admin's task made since): the holds, read again.
+    if (result.status !== 'failed' && result.status !== 'error' && result.status !== 'refused') await this.refreshHolds();
     if (result.status === 'failed' || result.status === 'error') {
       if (!this.warned) {
         this.warned = true;

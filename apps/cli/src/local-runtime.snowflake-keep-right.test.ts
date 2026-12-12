@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import type { Server } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -7,6 +7,7 @@ import type { QueryExecutor, QueryResult } from '@zlens/connectors';
 import { certifiedSourceSha256 } from '@zlens/core';
 import { startLocalServer } from './local-runtime.js';
 import type { SnowflakeAppQuery } from './snowflake-app-settings.js';
+import type { CertifiedAnswersList } from './snowflake-certified-answers.js';
 import type { KeepRightCheck } from './snowflake-keep-right.js';
 
 /**
@@ -38,10 +39,15 @@ afterEach(async () => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
 
-async function start(mode: 'app' | 'laptop' | 'sign-in-only', options: { holdCalls?: boolean } = {}) {
+async function start(mode: 'app' | 'laptop' | 'sign-in-only', options: { holdCalls?: boolean; held?: boolean } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'zlens-keep-right-'));
   roots.push(root);
-  for (const [path, content] of Object.entries({ 'blocks/sales_by_year.dql': CERTIFIED, 'semantic-layer/blocks/sales_by_year.yaml': COMPANION })) {
+  const files: Record<string, string> = { 'blocks/sales_by_year.dql': CERTIFIED, 'semantic-layer/blocks/sales_by_year.yaml': COMPANION };
+  // Item 1's record: this answer was sent to one semantic view, and its entry is still there.
+  files['.dql/local/snowflake-send-back.json'] = JSON.stringify({ version: 1, views: {}, sends: [
+    { view: 'SALES.RETAIL.STORE_VIEW', entry: 'ZLENS_SALES_BY_YEAR', action: 'add', mode: 'script', answer: { path: 'blocks/sales_by_year.dql', name: 'sales_by_year' }, preparedAt: '2026-12-10T10:00:00.000Z', yamlSha256: 'a'.repeat(64) },
+  ] });
+  for (const [path, content] of Object.entries(files)) {
     mkdirSync(join(root, path, '..'), { recursive: true });
     writeFileSync(join(root, path), content);
   }
@@ -70,7 +76,9 @@ async function start(mode: 'app' | 'laptop' | 'sign-in-only', options: { holdCal
       return [{ KEEP_RIGHT_CHECK: JSON.stringify({ status: 'done', looked_at: 1, rerun: 1, held: 0, notes: 0, query_ms: 800 }) }];
     }
     if (sql.includes('FROM ZLENS_APP.CORE.KEEP_RIGHT k JOIN')) {
-      return [{ NAME: 'sales_by_year', VERSION: 1, CHECKED_AT: '2026-12-14T06:00:00Z', OUTCOME: 'held', REASON: 'column_changed', DETAIL: 'Column AMOUNT in SALES.RETAIL.STORE_SALES is now text.', FOUND_AT: '2026-12-14T06:00:00Z' }];
+      return options.held === false
+        ? [{ NAME: 'sales_by_year', VERSION: 1, CHECKED_AT: '2026-12-14T06:00:00Z', OUTCOME: 'ok' }]
+        : [{ NAME: 'sales_by_year', VERSION: 1, CHECKED_AT: '2026-12-14T06:00:00Z', OUTCOME: 'held', REASON: 'column_changed', DETAIL: 'Column AMOUNT in STORE_SALES is now text.', FOUND_AT: '2026-12-14T06:00:00Z' }];
     }
     if (sql.includes('FROM ZLENS_APP.CORE.KEEP_RIGHT_RUNS')) {
       return [{ STARTED_AT: '2026-12-14T06:00:00Z', ENDED_AT: '2026-12-14T06:00:05Z', RUN_TRIGGER: 'start', LOOKED_AT: 1, RERUN: 1, HELD: 1, NOTED: 0, ELAPSED_MS: 5000, QUERY_MS: 800, STOPPED_EARLY: false, COLUMN_ERROR: 'SALES.RETAIL.STORE_SALES: Insufficient privileges' }];
@@ -81,6 +89,7 @@ async function start(mode: 'app' | 'laptop' | 'sign-in-only', options: { holdCal
   const clock = { now: Date.parse('2026-12-14T06:00:00Z') };
   let idle: { due: () => boolean } | undefined;
   let keepRight: KeepRightCheck | undefined;
+  let list: CertifiedAnswersList | undefined;
   const port = await startLocalServer({
     rootDir: root, projectRoot: root, executor, preferredPort: 0, host: '127.0.0.1',
     ...(mode === 'app'
@@ -91,13 +100,13 @@ async function start(mode: 'app' | 'laptop' | 'sign-in-only', options: { holdCal
       }
       : mode === 'sign-in-only' ? { snowflakeIngress: {} } : {}),
     snowflakeAppQuery: appQuery,
-    certifiedAnswersList: { refreshDelayMs: 0 },
+    certifiedAnswersList: { refreshDelayMs: 0, capture: (captured) => { list = captured; } },
     keepRight: { capture: (captured) => { keepRight = captured; } },
     captureServer: (created) => { servers.push(created); },
   });
   const call = (path: string, init: RequestInit = {}) => fetch(`http://127.0.0.1:${port}${path}`, { ...init, headers: { 'Sf-Context-Current-User': 'JSMITH', 'Content-Type': 'application/json', ...(init.headers ?? {}) } });
   const keepRightStatements = () => statements.filter((sql) => /KEEP_RIGHT/i.test(sql));
-  return { call, root, statements, keepRightStatements, timeouts, clock, idle: () => idle, keepRight: () => keepRight };
+  return { call, root, statements, keepRightStatements, timeouts, clock, idle: () => idle, keepRight: () => keepRight, list: () => list };
 }
 
 describe('the keep-right check, in the server', () => {
@@ -109,6 +118,8 @@ describe('the keep-right check, in the server', () => {
     const body = await response.json() as { managed: boolean; read: string; answers: Array<Record<string, unknown>>; lastRun: Record<string, unknown> };
     expect(body).toMatchObject({ managed: true, read: 'ok' });
     expect(body.answers).toEqual([expect.objectContaining({ name: 'sales_by_year', outcome: 'held', reason: 'column_changed', foundAt: '2026-12-14T06:00:00.000Z' })]);
+    // Held, and sent to a semantic view: the view its entry is in, for a removal script its owner may apply.
+    expect(body.answers[0]).toMatchObject({ path: 'blocks/sales_by_year.dql', sentTo: [{ view: 'SALES.RETAIL.STORE_VIEW', entry: 'ZLENS_SALES_BY_YEAR' }] });
     expect(body.lastRun).toMatchObject({ trigger: 'start', rerun: 1, queryMs: 800, columnError: 'SALES.RETAIL.STORE_SALES: Insufficient privileges' });
     // Only the app's own tables and procedure; never a customer table.
     for (const sql of app.keepRightStatements()) expect(sql).toMatch(/^(CALL ZLENS_APP\.APP_PUBLIC\.KEEP_RIGHT_CHECK\(|SELECT [^;]* FROM ZLENS_APP\.CORE\.KEEP_RIGHT(_RUNS)? )/);
@@ -134,6 +145,36 @@ describe('the keep-right check, in the server', () => {
     expect(app.idle()!.due()).toBe(true);
   });
 
+  it('serves a held answer as not certified in Saved queries and its page, keeps it in the agents\' list, and releases it', async () => {
+    const app = await start('app');
+    await vi.waitFor(async () => {
+      const library = await (await app.call('/api/blocks/library')).json() as { blocks: Array<Record<string, unknown>> };
+      expect(library.blocks.find((block) => block.name === 'sales_by_year')).toMatchObject({
+        status: 'pending_recertification',
+        keepRightHold: { reason: 'Column AMOUNT in STORE_SALES is now text.', foundAt: '2026-12-14T06:00:00.000Z', version: 1 },
+      });
+    }, { timeout: 10_000, interval: 100 });
+    const opened = await (await app.call('/api/block-studio/open?path=blocks%2Fsales_by_year.dql')).json() as { metadata: Record<string, unknown> };
+    expect(opened.metadata).toMatchObject({ reviewStatus: 'certified', keepRightHold: { reason: 'Column AMOUNT in STORE_SALES is now text.' } });
+    expect(opened.metadata.certificationSourceChanged).toBeUndefined();
+    // Still in the list the agent tools read, where find marks it held and run refuses it.
+    const before = app.statements.length;
+    await app.list()!.refresh();
+    expect(app.statements.slice(before).some((sql) => sql.startsWith('MERGE INTO ZLENS_APP.CORE.CERTIFIED_ANSWERS') && sql.includes("'sales_by_year'"))).toBe(true);
+    // Kept for the next start, so a held answer is never served as certified before ZLens reads again.
+    expect(JSON.parse(readFileSync(join(app.root, '.dql', 'local', 'keep-right.json'), 'utf-8')).holds).toEqual({
+      sales_by_year: { reason: 'Column AMOUNT in STORE_SALES is now text.', foundAt: '2026-12-14T06:00:00.000Z', version: 1 },
+    });
+  });
+
+  it('serves the answer as certified when the check finds nothing broken', async () => {
+    const app = await start('app', { held: false });
+    await vi.waitFor(() => expect(app.keepRightStatements().some((sql) => sql.includes('FROM ZLENS_APP.CORE.KEEP_RIGHT k JOIN'))).toBe(true), { timeout: 10_000, interval: 50 });
+    const library = await (await app.call('/api/blocks/library')).json() as { blocks: Array<Record<string, unknown>> };
+    expect(library.blocks.find((block) => block.name === 'sales_by_year')).toMatchObject({ status: 'certified' });
+    expect(library.blocks.find((block) => block.name === 'sales_by_year')?.keepRightHold).toBeUndefined();
+  });
+
   for (const mode of ['laptop', 'sign-in-only'] as const) {
     it(`does not exist off the switch (${mode}): both paths answer 404 and nothing names the check`, async () => {
       const off = await start(mode);
@@ -142,6 +183,10 @@ describe('the keep-right check, in the server', () => {
       expect((await off.call('/api/snowflake-app/keep-right/check', { method: 'POST', body: '{}' })).status).toBe(404);
       expect(off.keepRight()).toBeUndefined();
       expect(off.keepRightStatements()).toEqual([]);
+      // Saved queries list it as certified, as before.
+      const library = await (await off.call('/api/blocks/library')).json() as { blocks: Array<Record<string, unknown>> };
+      expect(library.blocks.find((block) => block.name === 'sales_by_year')).toMatchObject({ status: 'certified' });
+      expect(library.blocks.find((block) => block.name === 'sales_by_year')?.keepRightHold).toBeUndefined();
     });
   }
 });

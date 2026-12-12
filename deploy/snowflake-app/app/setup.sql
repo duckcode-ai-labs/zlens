@@ -379,7 +379,9 @@ CREATE TABLE IF NOT EXISTS core.agent_tools (
 -- Find: the certified answers that share words with the question, best first; the agent's model picks one. It reads
 -- only the list, never the customer's data, so it runs with the app's own rights and reads the table itself. At most
 -- 20 answers, fewer when they are long, to stay well under the 32 KB an agent reads of a tool's result: the name,
--- question, description, inputs, version and approver of each, never its SQL. Answers not offered are left out.
+-- question, description, inputs, version and approver of each, never its SQL. Answers not offered are left out. An
+-- answer the keep-right check holds (below) stays listed, marked held with what broke, so the agent does not run it
+-- or call a result certified.
 CREATE OR REPLACE PROCEDURE app_public.find_certified_answers(asked VARCHAR)
 RETURNS VARIANT
 LANGUAGE SQL
@@ -399,6 +401,9 @@ BEGIN
              SUM(OCTET_LENGTH(TO_JSON(s.answer))) OVER (ORDER BY s.score DESC, s.name
                ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS running_bytes
         FROM (
+          SELECT s0.name, s0.score,
+                 IFF(h.line IS NULL, s0.answer, OBJECT_INSERT(s0.answer::OBJECT, 'held', h.line)) AS answer
+            FROM (
           SELECT c.name, COUNT(DISTINCT w.value) AS score,
                  ANY_VALUE(OBJECT_CONSTRUCT('name', c.name, 'question', c.question, 'description', c.description,
                    'inputs', c.inputs, 'version', c.version, 'approver', c.approver)) AS answer
@@ -411,6 +416,14 @@ BEGIN
              AND CONTAINS(' ' || REGEXP_REPLACE(LOWER(c.name || ' ' || COALESCE(c.question, '') || ' '
                || COALESCE(c.description, '')), '[^a-z0-9]+', ' ') || ' ', ' ' || w.value)
            GROUP BY c.name
+            ) s0
+            LEFT JOIN (
+              SELECT k.name, k.version, 'Held since ' || TO_VARCHAR(DAY(CONVERT_TIMEZONE('UTC', k.found_at))) || ' '
+                       || TO_CHAR(CONVERT_TIMEZONE('UTC', k.found_at), 'Mon YYYY') || ': ' || COALESCE(k.detail, 'its logic changed.')
+                       || ' It is not certified now. Do not call any result for it certified.' AS line
+                FROM core.keep_right k
+               WHERE k.outcome = 'held'
+            ) h ON h.name = s0.name AND h.version = s0.answer:version::NUMBER
         ) s
     ) m
    WHERE m.pos <= 20 AND (m.pos = 1 OR m.running_bytes <= 24000);
@@ -495,6 +508,8 @@ DECLARE
   cols ARRAY DEFAULT ARRAY_CONSTRUCT();
   rows_out ARRAY DEFAULT ARRAY_CONSTRUCT();
   cut VARCHAR DEFAULT '';
+  held_reason VARCHAR;
+  held_since VARCHAR;
 BEGIN
   -- The answer, from the view.
   BEGIN
@@ -516,6 +531,22 @@ BEGIN
   IF (NOT COALESCE(GET(ans, 'offered')::BOOLEAN, FALSE) OR GET(ans, 'sql_text') IS NULL) THEN
     RETURN OBJECT_CONSTRUCT('status', 'refused', 'message', 'This certified answer is not offered to agents. '
       || COALESCE(GET(ans, 'reason')::VARCHAR, '') || ' Answer as usual, and do not call the result certified.');
+  END IF;
+
+  -- Held by the keep-right check: its logic broke since it was approved. Nothing runs, and no number comes back.
+  BEGIN
+    SELECT MAX(h.held_reason), MAX(TO_VARCHAR(DAY(CONVERT_TIMEZONE('UTC', h.held_since))) || ' ' || TO_CHAR(CONVERT_TIMEZONE('UTC', h.held_since), 'Mon YYYY'))
+      INTO :held_reason, :held_since
+      FROM app_public.certified_answer_holds h
+     WHERE h.name = :answer_name AND h.version = GET(PARSE_JSON(:ans_txt), 'version')::NUMBER AND h.held;
+  EXCEPTION
+    WHEN OTHER THEN
+      held_reason := NULL;
+  END;
+  IF (held_reason IS NOT NULL) THEN
+    RETURN OBJECT_CONSTRUCT('status', 'held', 'answer', answer_name, 'reason', held_reason, 'held_since', held_since,
+      'message', 'This certified answer is held: its logic broke since it was approved. ' || held_reason
+        || ' It is not certified now. Do not call any result for it certified.');
   END IF;
 
   -- The inputs: a JSON object with only declared names.
@@ -734,7 +765,7 @@ tools:
   - name: "find_certified_answers"
     identifier: "app_public.find_certified_answers"
     type: "GENERIC"
-    description: "Finds certified answers: numbers that a named person in the company reviewed and approved. Call this first for any question that asks for a number, with the question as the user asked it. It returns up to 20 candidates with their question, inputs, version and approver, or says there is none. If one fits, call run_certified_answer with its name. If none fits, answer as usual and do not call the result certified."
+    description: "Finds certified answers: numbers that a named person in the company reviewed and approved. Call this first for any question that asks for a number, with the question as the user asked it. It returns up to 20 candidates with their question, inputs, version and approver, or says there is none. One marked held is not certified now, so do not run it. If one fits, call run_certified_answer with its name. If none fits, answer as usual and do not call the result certified."
     config:
       type: "procedure"
       warehouse: "<WAREHOUSE>"
@@ -748,7 +779,7 @@ tools:
   - name: "run_certified_answer"
     identifier: "app_public.run_certified_answer"
     type: "GENERIC"
-    description: "Runs one certified answer by its name from find_certified_answers, with values for its inputs, as the person asking. It returns the rows and a Certified line. Give the user the number and the Certified line word for word. If its status is not certified, give no number from it and do not call any answer certified."
+    description: "Runs one certified answer by its name from find_certified_answers, with values for its inputs, as the person asking. It returns the rows and a Certified line, or status held with the reason when its logic broke. Give the user the number and the Certified line word for word. If its status is not certified, give no number from it and do not call any answer certified."
     config:
       type: "procedure"
       warehouse: "<WAREHOUSE>"
@@ -948,6 +979,16 @@ CREATE TABLE IF NOT EXISTS core.keep_right_runs (
   column_error VARCHAR
 );
 ALTER TABLE core.keep_right_runs ADD COLUMN IF NOT EXISTS column_error VARCHAR;
+
+-- Each listed answer's hold, for the agent tools: held or not, what broke in plain words, and when it was found. Only
+-- for the version listed now, so certifying again clears it. No totals and no other values. The run tool runs as the
+-- person asking and cannot read core, so it reads this view, granted to app_user, before it runs anything.
+CREATE OR REPLACE VIEW app_public.certified_answer_holds AS
+  SELECT c.name, c.version, COALESCE(k.outcome = 'held', FALSE) AS held,
+    IFF(k.outcome = 'held', k.detail, NULL) AS held_reason, IFF(k.outcome = 'held', k.found_at, NULL) AS held_since
+  FROM core.certified_answers c
+  LEFT JOIN core.keep_right k ON k.name = c.name AND k.version = c.version;
+GRANT SELECT ON VIEW app_public.certified_answer_holds TO APPLICATION ROLE app_user;
 
 -- The judge: what the facts of one check mean, against the baseline. A pure function of the numbers and names it is
 -- given (no SQL, no rows); ZLens's tests run this same text. Holds come first, most specific first; then a note for a
@@ -1279,7 +1320,7 @@ BEGIN
              OBJECT_CONSTRUCT('name', a.name, 'version', a.version, 'sql_text', a.sql_text, 'binds', a.binds,
                'inputs', a.inputs, 'tables_read', a.tables_read, 'checks', a.checks,
                'prev', IFF(k.name IS NULL, NULL, OBJECT_CONSTRUCT('version', k.version, 'outcome', k.outcome,
-                 'rerun_ms', DATE_PART(EPOCH_MILLISECOND, k.rerun_at), 'tokens', k.tokens)),
+                 'reason', k.reason, 'rerun_ms', DATE_PART(EPOCH_MILLISECOND, k.rerun_at), 'tokens', k.tokens)),
                'baseline', IFF(b.name IS NULL, NULL, OBJECT_CONSTRUCT('column_types', b.column_types,
                  'join_keys', b.join_keys, 'ran', b.ran, 'had_rows', b.had_rows, 'tokens', b.tokens, 'past', b.past,
                  'row_count', b.row_count, 'totals', b.totals))) AS item
@@ -1659,6 +1700,19 @@ BEGIN
       END IF;
       held_count := held_count + IFF(outcome = 'held', 1, 0);
       note_count := note_count + IFF(outcome = 'note', 1, 0);
+      -- History's change log: a row when an answer is held, and when a check finds a held one fixed (released).
+      IF (NOT keep_verdict AND ((outcome = 'held' AND (COALESCE(GET(prev, 'outcome')::VARCHAR, '') <> 'held'
+            OR COALESCE(GET(prev, 'reason')::VARCHAR, '') <> COALESCE(reason, '')))
+          OR (outcome IN ('ok', 'note') AND COALESCE(GET(prev, 'outcome')::VARCHAR, '') = 'held'))) THEN
+        BEGIN
+          INSERT INTO core.history_log (commit_id, changed_at, changed_by, item, kind, version, change, certified)
+            VALUES (:this_run, CURRENT_TIMESTAMP(), 'Keep-right check', :aname, 'saved_query', :aversion,
+              IFF(:outcome = 'held', 'held: ' || COALESCE(:reason, ''), 'released'), FALSE);
+        EXCEPTION
+          WHEN OTHER THEN
+            NULL;
+        END;
+      END IF;
       IF (keep_verdict) THEN
         UPDATE core.keep_right SET checked_at = CURRENT_TIMESTAMP(), run_id = :this_run WHERE name = :aname;
       ELSE

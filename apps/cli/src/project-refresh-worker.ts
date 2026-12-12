@@ -3,13 +3,15 @@ import { statSync } from 'node:fs';
 import { rename, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { parentPort, workerData } from 'node:worker_threads';
-import { buildManifest, collectInputFiles } from '@zlens/core';
+import { buildManifest, collectInputFiles, setCertifiedAnswerHolds, type CertifiedAnswerHold } from '@zlens/core';
 import { defaultKgPath, reindexProject } from '@zlens/agent';
 
 export interface ProjectRefreshWorkerInput {
   projectRoot: string;
   dbtManifestPath?: string;
   writeManifest: boolean;
+  /** The ZLens app for Snowflake: certified answers the keep-right check holds, served as not certified. */
+  holds?: Record<string, CertifiedAnswerHold>;
 }
 
 export interface ProjectRefreshWorkerResult {
@@ -44,6 +46,8 @@ async function run(input: ProjectRefreshWorkerInput): Promise<ProjectRefreshWork
   parentPort?.postMessage({ type: 'progress', phase: 'compiling', progress: 15, message: 'Compiling project snapshot.' });
   // Read before the files are: a change after this point makes the snapshot older than the project.
   const readSignature = projectInputSignature(input);
+  // This thread has its own list of holds: the server's, as it was when the refresh started.
+  if (input.holds && Object.keys(input.holds).length) setCertifiedAnswerHolds(input.projectRoot, input.holds);
   const manifest = buildManifest({
     projectRoot: input.projectRoot,
     dqlVersion: 'notebook',

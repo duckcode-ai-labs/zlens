@@ -345,7 +345,9 @@ FROM ZLENS_APP.app_public.history
 ORDER BY changed_at DESC;
 ```
 
-If ZLens cannot write this log, History itself keeps working and ZLens logs one warning.
+If ZLens cannot write this log, History itself keeps working and ZLens logs one warning. The log also gets
+a row when the keep-right check holds a certified answer (`held:` and the reason) and when a later check
+finds it fixed (`released`), written by the check itself, `Keep-right check` as who.
 
 ### Certified answers in Snowflake
 
@@ -476,6 +478,20 @@ your session's statement timeout applies, and the first line below gives it the 
 ALTER SESSION SET STATEMENT_TIMEOUT_IN_SECONDS = 900;
 CALL ZLENS_APP.app_public.keep_right_check();
 CALL ZLENS_APP.app_public.keep_right_check('Net sales by channel');
+```
+
+**A held answer** is not called certified anywhere ZLens controls. In ZLens, Ask, Apps, notebooks and Saved
+queries treat it as a certified saved query edited after its certification: waiting to be certified again, with
+what broke. `find_certified_answers` still lists it, marked held with the reason, and `run_certified_answer` returns
+status `held` with the reason, without running it: no number and no Certified line. Certifying it again (a new
+version) clears the hold; so does a later check that finds it fixed. If it was sent to one of your semantic views,
+ZLens offers the view's owner a removal script with the reason, and never runs it. The holds are readable by anyone
+with `app_user`:
+
+```sql
+SELECT name, version, held, held_reason, held_since
+FROM ZLENS_APP.app_public.certified_answer_holds
+WHERE held;
 ```
 
 It runs on the warehouse in use, and does nothing on a call within a day of the last full check when ZLens starts
