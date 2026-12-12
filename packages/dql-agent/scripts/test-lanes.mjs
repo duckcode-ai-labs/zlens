@@ -340,10 +340,13 @@ const EXPECTED_TEST_FILES = 238;
 // computes, tried as that query before AI-written SQL, and the reason when it is not used (certified-reading.test.ts +19).
 // 3429 with a pattern outcome marked by a condition on a number (pattern-answer.test.ts +1, D5) and answer prose that reads
 // a warehouse's numeric text, a quarter and the why answer's cards as the table does (number-format-parity.test.ts +1, D1 B3).
-const EXPECTED_TESTS = 3429;
+// 3433 with a notebook forecast of a distinct count read from its one value column (analysis-cells.test.ts +1, G2), the
+// date field a forecast read kept in its ledger entry (forecast-ledger.test.ts +1), and a condition's count read only
+// from words that say what it counts (pattern-answer.test.ts +2, D5).
+const EXPECTED_TESTS = 3433;
 // The heavy lane's share of EXPECTED_TESTS (catalog.test.ts 77 + project-state.test.ts 4), pinned so
 // a lane run on its own (CI runs the two lanes as separate steps) is audited as exactly as both together.
-// The ordinary lane's share is the difference: 3348.
+// The ordinary lane's share is the difference: 3352.
 const EXPECTED_HEAVY_TESTS = 81;
 
 const LANES = ['all', 'ordinary', 'heavy'];
