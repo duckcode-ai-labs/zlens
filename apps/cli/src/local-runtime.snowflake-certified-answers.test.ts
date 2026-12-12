@@ -99,7 +99,9 @@ describe('the list of certified answers for agents, in the server', () => {
     expect(merge).toContain('MERGE INTO ZLENS_APP.CORE.CERTIFIED_ANSWERS t');
     expect(merge).toContain("'sales_by_year', 'What were sales by store in 2024?', 'Sales by store in a year'");
     expect(merge).toContain("WHERE YEAR(SOLD_AT) = TO_NUMBER(?) GROUP BY STORE_NAME', '[\"year\"]'");
-    expect(merge).toContain("'Jo Smith', '2026-12-09T08:00:00.000Z', '[\"SALES.RETAIL.STORE_SALES\"]', TRUE, NULL)");
+    expect(merge).toContain("'Jo Smith', '2026-12-09T08:00:00.000Z', '[\"SALES.RETAIL.STORE_SALES\"]', TRUE, NULL, '{\"parsed\":true,");
+    // What the keep-right check watches, read with the default year written in: up to the end of 2024.
+    expect(merge).toContain('\"latestDate\":\"2024-12-31\"');
     // The current certified version, from History.
     expect(merge).toMatch(/, 1, 'Jo Smith'/);
     expect(merge).not.toContain('draft_returns');
@@ -121,7 +123,7 @@ describe('the list of certified answers for agents, in the server', () => {
     await vi.waitFor(() => expect(app.list()?.status().state).toBe('written'), { timeout: 10_000, interval: 50 });
     const merge = app.listStatements().find((sql) => sql.startsWith('MERGE INTO'))!;
     expect(merge).toContain("WHERE YEAR(SOLD_AT) = TO_NUMBER(?) GROUP BY STORE_NAME'");
-    expect(merge).toContain("FALSE, 'Its SQL has a row count in 2 places. Agents can pass a row count in one place only.')");
+    expect(merge).toContain("FALSE, 'Its SQL has a row count in 2 places. Agents can pass a row count in one place only.', NULL)");
     expect(merge).not.toContain('LIMIT ?');
     expect(app.list()?.status()).toMatchObject({ answers: 2, offered: 1 });
   });

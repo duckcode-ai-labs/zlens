@@ -104,6 +104,7 @@ import { SnowflakeAppBackups } from './snowflake-app-backups.js';
 import { HistoryService } from './history/history-service.js';
 import type { IndexedCommit } from './history/history-index.js';
 import { CertifiedAnswersList, certifiedAnswerRow, type CertifiedAnswerRow } from './snowflake-certified-answers.js';
+import { KEEP_RIGHT_CHECK_ROUTE, KEEP_RIGHT_ROUTE, KeepRightCheck, keepRightAnswersFrom, keepRightReadStatements, keepRightRunFrom } from './snowflake-keep-right.js';
 import { AGENT_TOOLS_PAGE_ROUTE, agentToolsPage, agentToolsRecordFrom, agentToolsRecordStatement, type AgentToolsRecordRead } from './snowflake-agent-tools-page.js';
 import { HISTORY_ROUTE_PREFIX, handleHistoryRequest } from './history/history-routes.js';
 import { ZLENS_AUTHOR } from './history/history-store.js';
@@ -1435,6 +1436,11 @@ export interface LocalServerOptions {
    * (default 5 s), and a handle on the list.
    */
   certifiedAnswersList?: { refreshDelayMs?: number; capture?: (list: CertifiedAnswersList) => void };
+  /**
+   * Tests: how often the ZLens app for Snowflake runs its keep-right check while it runs (default once a day), and a
+   * handle on it.
+   */
+  keepRight?: { dailyMs?: number; capture?: (check: KeepRightCheck) => void };
   /**
    * Receives the underlying HTTP server once created, so short-lived callers
    * (e.g. `zlens agent ask` starting an ephemeral runtime) can `close()` it and
@@ -5717,9 +5723,11 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
   let connection = configuredConnection ?? resolveDbtProfileRuntimeConnection(projectRoot, projectConfig);
   // The ZLens app for Snowflake: the person and the database come from Snowsight while ZLens runs.
   const snowflakeAppOptions = snowflakeIngress ? (opts.snowflakeAppSettings ?? snowflakeAppSettingsFromEnv()) : undefined;
-  const snowflakeAppQuery: SnowflakeAppQuery = opts.snowflakeAppQuery ?? (async (sql) => {
+  const snowflakeAppQuery: SnowflakeAppQuery = opts.snowflakeAppQuery ?? (async (sql, options) => {
     if (!connection) throw new Error('No Snowflake connection');
-    return (await executor.executeQuery(sql, [], {}, connection)).rows as Array<Record<string, unknown>>;
+    return (await executor.executeQuery(sql, [], {}, connection, options?.statementTimeoutSeconds
+      ? { statementTimeoutSeconds: options.statementTimeoutSeconds }
+      : undefined)).rows as Array<Record<string, unknown>>;
   });
   const snowflakeApp = snowflakeAppOptions ? new SnowflakeAppSettings(snowflakeAppOptions, snowflakeAppQuery) : undefined;
   // Advanced analytics that stays in the app for Snowflake only: forecast tiles and the "unusual" marker on Apps, the
@@ -16201,6 +16209,23 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
     }
     return rows;
   };
+  // The keep-right check (the app for Snowflake only; snowflake-keep-right.ts): the app's own procedure re-runs each
+  // certified answer and holds one only when its logic breaks. Called after the list is written (the answers with no
+  // baseline yet; the first time after a start, the whole check when the last one is over a day old), once a day while
+  // ZLens runs, and on Check now. Server work: it never counts as someone using ZLens. Off the switch, nothing exists.
+  const keepRight = snowflakeApp && snowflakeAppOptions?.appName
+    ? new KeepRightCheck({
+      appName: snowflakeAppOptions.appName,
+      query: (sql, options) => snowflakeAppQuery(sql, options),
+      ready: () => connection?.driver === 'snowflake',
+      stateFile: join(projectRoot, '.dql', 'local', 'keep-right.json'),
+      ...(opts.keepRight?.dailyMs ? { dailyMs: opts.keepRight.dailyMs } : {}),
+    })
+    : undefined;
+  if (keepRight) {
+    opts.keepRight?.capture?.(keepRight);
+    keepRight.startDaily();
+  }
   const certifiedAnswersList = snowflakeApp && snowflakeAppOptions?.appName
     ? new CertifiedAnswersList({
       appName: snowflakeAppOptions.appName,
@@ -16208,6 +16233,7 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
       current: currentCertifiedAnswerRows,
       // The app's table is in Snowflake: before setup points the project at it, the first write waits.
       ready: () => connection?.driver === 'snowflake',
+      ...(keepRight ? { onWritten: () => { void keepRight.afterListWritten(); } } : {}),
     })
     : undefined;
   if (certifiedAnswersList) {
@@ -17484,6 +17510,54 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
         }
       }
       send(200, { managed: true, ...agentToolsPage({ appName, list: certifiedAnswersList.status(), rows, tools }) });
+      return;
+    }
+
+    // The keep-right check (the app for Snowflake only; snowflake-keep-right.ts). GET: each certified answer's latest
+    // outcome from the app's own core.keep_right, and the latest finished run (its time, answers re-run, warehouse
+    // time), two short reads on the app's warehouse; the page asks with x-dql-background, so it never counts as use.
+    // POST .../check: Check now, which starts a run and answers at once (the page reads the outcome when it ends).
+    // Off the switch, both paths answer 404 and read nothing.
+    if (path === KEEP_RIGHT_ROUTE || path === KEEP_RIGHT_CHECK_ROUTE) {
+      const send = (status: number, body: unknown) => {
+        res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(serializeJSON(body));
+      };
+      const appName = snowflakeAppOptions?.appName;
+      const reads = appName ? keepRightReadStatements(appName) : null;
+      if (!snowflakeApp || !keepRight || !reads) {
+        send(404, { managed: false, error: 'The keep-right check is part of the ZLens app for Snowflake.' });
+        return;
+      }
+      if (path === KEEP_RIGHT_CHECK_ROUTE) {
+        if (req.method !== 'POST') {
+          send(405, { error: 'Use POST.' });
+          return;
+        }
+        if (connection?.driver !== 'snowflake') {
+          send(409, { managed: true, error: 'ZLens is not connected to Snowflake yet.' });
+          return;
+        }
+        const already = keepRight.running();
+        void keepRight.run('check_now');
+        send(202, { managed: true, started: !already, running: true });
+        return;
+      }
+      if (req.method !== 'GET') {
+        send(405, { error: 'Use GET, or POST .../check to check now.' });
+        return;
+      }
+      if (connection?.driver !== 'snowflake') {
+        send(200, { managed: true, read: 'failed', error: 'ZLens is not connected to Snowflake yet.', running: keepRight.running(), answers: [], lastRun: null });
+        return;
+      }
+      try {
+        const answers = keepRightAnswersFrom(await snowflakeAppQuery(reads.answers));
+        const lastRun = keepRightRunFrom(await snowflakeAppQuery(reads.lastRun));
+        send(200, { managed: true, read: 'ok', running: keepRight.running(), answers, lastRun, lastResult: keepRight.lastResult() ?? null });
+      } catch (error) {
+        send(200, { managed: true, read: 'failed', error: error instanceof Error ? error.message : String(error), running: keepRight.running(), answers: [], lastRun: null });
+      }
       return;
     }
 
@@ -36225,6 +36299,7 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
     if (snowflakeIngress) ownersFromSignInOnly(false);
     if (certifiedAnswersStart) clearTimeout(certifiedAnswersStart);
     certifiedAnswersList?.stop();
+    keepRight?.stop();
     snowflakeHistory?.stop();
     unregisterServerHooks(scope.id);
     unregisterRelatedFields();

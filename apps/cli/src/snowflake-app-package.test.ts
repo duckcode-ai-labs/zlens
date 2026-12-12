@@ -76,7 +76,7 @@ describe('the app package for Snowflake', () => {
 
   it('documents every procedure the app gives the customer, and names the Cortex model', () => {
     const procedures = [...setup.matchAll(/CREATE OR REPLACE PROCEDURE app_public\.(\w+)\(/g)].map((match) => match[1]!);
-    expect(procedures).toEqual(['start_app', 'stop_app', 'app_url', 'backups', 'back_up_now', 'restore_backup', 'find_certified_answers', 'run_certified_answer', 'set_agent_tools_warehouse', 'launcher_status', 'launcher_start', 'launcher_data']);
+    expect(procedures).toEqual(['start_app', 'stop_app', 'app_url', 'backups', 'back_up_now', 'restore_backup', 'find_certified_answers', 'run_certified_answer', 'set_agent_tools_warehouse', 'keep_right_check', 'launcher_status', 'launcher_start', 'launcher_data']);
     for (const name of procedures) expect(readme).toMatch(new RegExp('```sql\\n[^`]*app_public\\.' + name + '\\('));
     expect(readme).toContain(`\`${CORTEX_DEFAULT_MODEL}\``);
     expect(readme).toContain('AI_COMPLETE');
