@@ -219,4 +219,74 @@ describe('"what goes with orders that have a discount": an outcome marked by a c
     expect(sent.filter((intent) => intent.filters.some((filter) => filter.ref === DISCOUNT)).length).toBe(sent.length / 2);
     expect(outcome.receipt.budget.statementsUsed).toBeLessThanOrEqual(20);
   });
+
+  /** Most orders have no discount: 3% online, 20% through resellers. */
+  function mostlyZero(count: number, seed: number): Order[] {
+    const next = random(seed);
+    return Array.from({ length: count }, () => {
+      const channel = next() < 0.5 ? 'reseller' : 'online';
+      return { territory: ['NA', 'EU', 'APAC'][Math.floor(next() * 3)]!, channel, discount_amount: next() < (channel === 'reseller' ? 0.2 : 0.03) ? 25 : 0 };
+    });
+  }
+  /**
+   * The AI lane, as the live re-test ran it: SQL drafted from the reading's words. Words that ask for "orders and those
+   * with a discount" get both counts in one statement and no WHERE (the condition read as a second count, so the filter
+   * column is read and the filter check passes); words that ask for one count get the reading's filters as a WHERE.
+   * `twoCounts` drafts both counts whatever the words say.
+   */
+  function drafted(intent: AnalyticalIntentV1, data: Order[], twoCounts = false): PipelineOutcome {
+    const both = twoCounts || / and those with /.test(intent.reading);
+    const filtered = both ? { ...intent, filters: intent.filters.filter((filter) => leaf(filter.ref) !== 'discount_amount') } : intent;
+    const all = counted({ ...filtered, filters: filtered.filters }, data);
+    if (all.kind !== 'answered' || !both) return all.kind === 'answered' ? { ...all, result: { ...all.result, columns: all.result.columns.map((column) => (column === 'rows' ? 'orders' : column)), rows: all.result.rows.map(({ rows, ...rest }) => ({ ...rest, orders: rows })), columnsMeta: undefined }, candidate: { ...all.candidate, tier: 'exploratory', trust: 'ai_generated' } as typeof all.candidate } : all;
+    const some = counted({ ...filtered, filters: [...filtered.filters, { ref: COLUMN_DISCOUNT, op: 'gt', values: [0], source: 'inherited' }] }, data);
+    const withDiscount = new Map((some.kind === 'answered' ? some.result.rows : []).map((row) => [JSON.stringify(intent.groupBy.map((group) => row[leaf(group.ref)])), row.rows]));
+    const rows = all.result.rows.map(({ rows: total, ...rest }) => ({ ...rest, orders: total, orders_with_discount: withDiscount.get(JSON.stringify(intent.groupBy.map((group) => rest[leaf(group.ref)]))) ?? 0 }));
+    return { ...all, result: { columns: [...intent.groupBy.map((group) => leaf(group.ref) as string), 'orders', 'orders_with_discount'], rows, rowCount: rows.length, executionTimeMs: 1 }, candidate: { ...all.candidate, tier: 'exploratory', trust: 'ai_generated' } as typeof all.candidate };
+  }
+  /** The AI lane reads the metric's table: its columns are the segments, and the discount is a column too (a fact, live). */
+  const COLUMN_DISCOUNT = 'column:erp.sales.discount_amount';
+  const onTables = buildVocabularyIndex({
+    metrics: [{ name: 'orders', model: 'sales', label: 'Sales orders', aggregation: 'count_distinct', physical: { relation: 'erp.sales', column: 'sales_order_id' } }],
+    relations: [{ schema: 'erp', name: 'sales', columns: [
+      { name: 'sales_order_id', dataType: 'number' }, { name: 'channel', dataType: 'varchar' }, { name: 'territory', dataType: 'varchar' }, { name: 'discount_amount', dataType: 'number' },
+    ] }],
+  });
+  const aiReading = { ...discountReading, filters: [{ ref: COLUMN_DISCOUNT, op: 'gt', values: [0], source: 'question' }] } as unknown as AnalyticalIntentV1;
+  const aiRuntime = (data: Order[], sent: AnalyticalIntentV1[], twoCounts = false): InvestigationRuntime => ({
+    read: async () => ({ kind: 'reading', intent: aiReading, lane: 'ai', text: '', receipt: { ...receipt(), dispatches: [{ purpose: 'intent:resolve', ms: 1 }] } as PipelineReceipt }),
+    runIntent: async (intent) => { sent.push(intent); return drafted(intent, data, twoCounts); },
+    vocabulary: () => onTables,
+    remainingMs: () => 180_000,
+    onStep: () => undefined,
+  });
+
+  it('most orders have no discount: each reading says only what it counts, so the AI\'s SQL applies the condition and the answer never says every order had one', async () => {
+    const sent: AnalyticalIntentV1[] = [];
+    const data = mostlyZero(6000, 21);
+    const discounted = data.filter((row) => row.discount_amount > 0).length;
+    const outcome = await runPatternInvestigation({ question: 'What goes with orders that have a discount?', source: { kind: 'question' }, runtime: aiRuntime(data, sent) });
+    if (outcome.kind !== 'pattern') throw new Error(`expected a pattern answer, got ${outcome.kind}`);
+    const { analysis } = outcome;
+    expect(analysis.refused).toBeUndefined();
+    expect(analysis.text).not.toMatch(/\(100\.0%\)/);
+    expect(analysis.overall).toMatchObject({ rows: 6000, events: discounted });
+    expect(analysis.findings[0]?.words).toMatch(/channel is reseller/i);
+    // The words each reading is drafted from: all orders, or only the orders that meet the condition.
+    const total = sent.filter((intent) => !intent.filters.some((filter) => filter.ref === COLUMN_DISCOUNT));
+    const meeting = sent.filter((intent) => intent.filters.some((filter) => filter.ref === COLUMN_DISCOUNT));
+    expect(total.length).toBe(meeting.length);
+    for (const intent of total) expect(intent.reading).toMatch(/^Count of sales orders( by [^.]+)?\.$/);
+    for (const intent of meeting) expect(intent.reading).toMatch(/^Count of sales orders with discount amount above 0( by [^.]+)?\.$/);
+  });
+
+  it('a statement that returns a second count is not read as the condition\'s count: no reading, never a figure for every order', async () => {
+    const sent: AnalyticalIntentV1[] = [];
+    const outcome = await runPatternInvestigation({ question: 'What goes with orders that have a discount?', source: { kind: 'question' }, runtime: aiRuntime(mostlyZero(6000, 21), sent, true) });
+    if (outcome.kind !== 'pattern') throw new Error(`expected a pattern answer, got ${outcome.kind}`);
+    expect(outcome.analysis.refused).toBeDefined();
+    expect(outcome.analysis.text).not.toMatch(/6,000 of 6,000|\(100\.0%\)/);
+    expect(outcome.analysis.findings).toEqual([]);
+    expect(outcome.analysis.text).toContain('returned more than one count, so it is not known which one is the count asked for');
+  });
 });
