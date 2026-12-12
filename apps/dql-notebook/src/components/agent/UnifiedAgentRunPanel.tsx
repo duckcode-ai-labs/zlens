@@ -1193,7 +1193,7 @@ export function UnifiedAgentRunPanel({
     if (action.id === 'select-app-dataset-tile') {
       const selectTile = onSelectAppAutopilotTileRef.current;
       if (selectTile) selectTile();
-      else setError('Choose “Edit with AI” on a saved Dataset tile in App Studio first.');
+      else setError('Choose “Change with AI” in a tile’s “…” menu in App Studio first. Only a tile built from fields can be changed with AI.');
       return;
     }
     if (action.id === 'review-app-autopilot-change') {

@@ -129,12 +129,12 @@ test('a new App is on the Apps list as soon as you go Back, with one wording for
   await expect(page.locator('article.dql-app-card').filter({ hasText: /Not published yet/ })).toHaveCount(2);
 });
 
-test('no AI controls without an AI provider: no Edit with AI or Change with AI on tiles', async ({ page }) => {
+test('no AI controls without an AI provider: no Change with AI button or menu item on tiles', async ({ page }) => {
   test.setTimeout(150_000);
   await openStudio(page);
   const tiles = page.locator('article.studio-component-card[data-tile-id]');
   await expect(tiles.first()).toBeVisible();
-  await expect(page.getByRole('button', { name: 'Edit with AI' })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Change with AI' })).toHaveCount(0);
   const first = tiles.first();
   await first.hover();
   await first.getByRole('button', { name: 'Tile actions' }).click();

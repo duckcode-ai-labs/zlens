@@ -427,6 +427,12 @@ export function manualLaunchLabel(template: StudioTemplate): string {
  */
 export const UNTITLED_APP_NAME = 'Untitled Analytics App';
 
+/**
+ * Where AI changes a tile, in the words the canvas shows: the ✦ button and "Change with AI" in the tile's "…" menu.
+ * Only a tile built from fields has them; a text tile or one added from an Ask answer as text does not.
+ */
+export const TILE_AI_HINT = 'Use the ✦ button on a tile, or “Change with AI” in its “…” menu. Only a tile built from fields can be changed with AI.';
+
 /** The add saved the tile; the save after it (chart, place, story spot) failed. */
 class TileAddedFollowUpError extends Error {}
 
@@ -4076,8 +4082,10 @@ export function AppStudioV2({
     if (!added) setDraftTile((current) => current ?? committed);
   };
   // No AI provider, no AI controls on tiles (round 3): Quick tiles and Tile
-  // settings stay; "Edit with AI" / "Change with AI" would only open a dead end.
+  // settings stay; the ✦ button and "Change with AI" would only open a dead end.
   const tileAiAvailable = aiConnected !== false;
+  /** Whether a tile's "…" menu has anything in it: everything while editing; in Preview, a tile built from fields. */
+  const tileHasMenu = (tile: { query?: unknown }) => editing || Boolean(tile.query);
   const askAiAboutTile = (tileId: string) => {
     selectAppAutopilotTile(tileId);
     setAiScope('tile');
@@ -4130,10 +4138,11 @@ export function AppStudioV2({
                       return <>{dot}<span className="tile-trust-warning" role="status" aria-label={trust.warning} title={`${trust.warning}${trust.warningDetail ? `: ${trust.warningDetail}` : ''}. The receipt keeps what was true when it was certified.`}><AlertTriangle size={11} aria-hidden="true" />{trust.warningShort ?? trust.warning}</span></>;
                     })()}
                     <div className={`tile-tools ${tileMenuId === tile.i ? 'open' : ''}`} onClick={(event) => event.stopPropagation()}>
-                      {editing && tileAiAvailable && tile.sourceId && tile.query ? <button type="button" className={`studio-autopilot-target ${selectedDatasetTile?.i === tile.i ? 'on' : ''}`} aria-pressed={selectedDatasetTile?.i === tile.i} aria-label="Edit with AI" title="Edit with AI" onClick={() => askAiAboutTile(tile.i)}><Sparkles size={13} /></button> : null}
+                      {editing && tileAiAvailable && tile.sourceId && tile.query ? <button type="button" className={`studio-autopilot-target ${selectedDatasetTile?.i === tile.i ? 'on' : ''}`} aria-pressed={selectedDatasetTile?.i === tile.i} aria-label="Change with AI" title="Change with AI" onClick={() => askAiAboutTile(tile.i)}><Sparkles size={13} /></button> : null}
                       {tile.query ? <button type="button" className={`studio-tile-dql-toggle ${dqlTileId === tile.i ? 'on' : ''}`} aria-pressed={dqlTileId === tile.i} aria-label="View DQL" title="View DQL" onClick={() => setDqlTileId((current) => current === tile.i ? null : tile.i)}><Code2 size={13} /></button> : null}
-                      <button type="button" className="tile-more" aria-label="Tile actions" aria-haspopup="menu" aria-expanded={tileMenuId === tile.i} title="More" onClick={() => setTileMenuId((current) => current === tile.i ? null : tile.i)}><MoreHorizontal size={14} /></button>
-                      {tileMenuId === tile.i ? <div className="tile-menu" role="menu">
+                      {/* In Preview only a tile built from fields has actions (its DQL, asking about it): no empty menu on the others. */}
+                      {tileHasMenu(tile) ? <button type="button" className="tile-more" aria-label="Tile actions" aria-haspopup="menu" aria-expanded={tileMenuId === tile.i} title="More" onClick={() => setTileMenuId((current) => current === tile.i ? null : tile.i)}><MoreHorizontal size={14} /></button> : null}
+                      {tileMenuId === tile.i && tileHasMenu(tile) ? <div className="tile-menu" role="menu">
                         {tile.query ? <button type="button" role="menuitem" onClick={() => { setDqlTileId(tile.i); setTileMenuId(null); }}><Code2 size={14} /> View DQL and SQL</button> : null}
                         {tileAiAvailable && tile.sourceId && tile.query ? <button type="button" role="menuitem" onClick={() => askAiAboutTile(tile.i)}><Sparkles size={14} /> {editing ? 'Change with AI' : 'Ask about this tile'}</button> : null}
                         {editing ? <button type="button" role="menuitem" onClick={() => { setSelectedTileId(tile.i); setTileMenuId(null); setCopilotOpen(false); }}><Settings2 size={14} /> Tile settings</button> : null}
@@ -4278,7 +4287,7 @@ export function AppStudioV2({
             </div> : null}
             {autopilotTileSelectionRequested && !selectedDatasetTile ? <div className="studio-autopilot-selection-hint" role="status">
               <strong>Choose a tile to change with AI</strong>
-              <span>Use “Edit with AI” on a tile. Clicking a chart keeps its own behavior and does not select the tile.</span>
+              <span>{TILE_AI_HINT} Clicking a chart keeps its own behavior and does not select the tile.</span>
             </div> : null}
             {projectedPage ? <div className={`proposal-banner ${proposalSummaryText(projectedPage).removed ? 'warn' : ''}`} role="status"><Sparkles size={14} /><span><strong>{planWords.bannerLabel}</strong> · {proposalSummaryText(projectedPage).text}. Nothing is saved until you apply.</span></div> : null}
             {/* A report or custom layout shows the tile being built above it; Add to page puts it at the end. */}
@@ -4462,14 +4471,14 @@ export function AppStudioV2({
         {aiScope === 'tile' && askVoice !== 'keywords' ? <Suspense fallback={<div className="studio-copilot-loading">Loading…</div>}>
           <UnifiedAgentRunPanel
             themeMode={themeMode}
-            title="Edit tile with AI"
+            title="Change a tile with AI"
             scopeHint={selectedDatasetTile
               ? `Draft · ${activePage?.metadata.title ?? 'Overview'} · ${selectedDatasetTile.title || humanize(selectedDatasetTile.i)}${autopilotRepairAvailability === 'healthy' ? ' · preview healthy' : autopilotRepairAvailability === 'failed_tile' ? ' · failed tile' : ''}`
               : `Draft · ${activePage?.metadata.title ?? 'Overview'} · select a tile`}
             composerPlaceholder="Explain, repair, or change the selected tile…"
             emptyHint={selectedDatasetTile
               ? `AI reads the saved draft and ${selectedDatasetTile.title || humanize(selectedDatasetTile.i)} before it answers, and proposes a change for you to review. ${appAutopilotRepairShortcutHint(autopilotRepairAvailability)}`
-              : 'Choose “Edit with AI” on a tile first.'}
+              : `Choose a tile first. ${TILE_AI_HINT}`}
             audience="analyst"
             initialMode="app"
             selectedObject={{ kind: 'app', id: draft.appId, title: draft.name }}
@@ -4480,7 +4489,7 @@ export function AppStudioV2({
             onRunningChange={setCopilotRunning}
             onSelectAppAutopilotTile={() => {
               setAutopilotTileSelectionRequested(true);
-              setSavedMessage('Choose “Edit with AI” on a tile to continue');
+              setSavedMessage('Choose “Change with AI” in a tile’s “…” menu to continue');
               workspaceRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
             }}
             onReviewAppAutopilotChange={(artifact, run) => {
