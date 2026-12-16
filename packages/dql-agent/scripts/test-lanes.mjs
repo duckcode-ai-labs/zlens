@@ -344,12 +344,13 @@ const EXPECTED_TEST_FILES = 240;
 // row-count input another top N, and anything else it does not take is refused (certified-semantic-inputs.test.ts +27, C3 C4).
 // 3459 with a certified answer that returned no rows or only empty values said as a gap with no number, a zero still
 // served, and a view-prefixed metric shown by its plain name (certified-empty-answer.test.ts +5, I11).
-// 3460 (15 Dec 2026) with a saved query built from Metrics listed as App data, App-only for Ask
+// 3460 with the Cortex route Settings names, the one that last answered (claude-cortex.test.ts +1, A1b).
+// 3461 (15 Dec 2026) with a saved query built from Metrics listed as App data, App-only for Ask
 // (app-source-catalog.test.ts +1, run 26 F1).
-const EXPECTED_TESTS = 3460;
+const EXPECTED_TESTS = 3461;
 // The heavy lane's share of EXPECTED_TESTS (catalog.test.ts 77 + project-state.test.ts 4), pinned so
 // a lane run on its own (CI runs the two lanes as separate steps) is audited as exactly as both together.
-// The ordinary lane's share is the difference: 3379.
+// The ordinary lane's share is the difference: 3380.
 const EXPECTED_HEAVY_TESTS = 81;
 
 const LANES = ['all', 'ordinary', 'heavy'];

@@ -3,6 +3,7 @@ import { api, CONTEXT_PROPOSALS_CHANGED_EVENT, type SnowflakeAppBackups, type Sn
 import { useDispatch, useNotebookStore } from '../../store/NotebookStore';
 import type { NotebookState } from '../../store/types';
 import { askNotReadyHeadline } from '../agent/AskReadinessStrip';
+import { reviewDraftsInModeling } from '../modeling/review-drafts-handoff';
 
 const POLL_MS = 3000;
 /** The restore offer the person hid ("restore:<file>"), or a drafts strip hidden before the flag below. */
@@ -117,6 +118,17 @@ export function snowflakeAppSetupMessage(status: SnowflakeAppSetupStatus | null)
 }
 
 /**
+ * The words on the strip's button that runs the setup again. Checks that did not finish offer Check again (bug 15,
+ * V18 p25: after the data changed while ZLens was checking it, the strip said so and offered only "Check the data").
+ * Exported for tests.
+ */
+export function setupStripActionLabel(action: 'retry' | 'start' | 'check', status: Pick<SnowflakeAppSetupStatus, 'error'> | null): string {
+  if (action === 'start') return 'Start again';
+  if (action === 'check') return status?.error ? 'Check again' : 'Check the data';
+  return 'Try again';
+}
+
+/**
  * After a reinstall the project is empty, but the customer's stage may hold a copy of the old one (backup design
  * B5): offer the newest. Nothing to offer once anything is saved, or with no copies. Exported for tests.
  */
@@ -222,10 +234,10 @@ export function SnowflakeAppSetupBanner({ enabled }: { enabled: boolean }) {
     >
       <span style={{ fontWeight: 600 }}>{message.text}</span>
       {message.action === 'review' && (
-        <button type="button" style={linkStyle} onClick={() => dispatch({ type: 'SET_MAIN_VIEW', view: 'modeling' })}>Review the drafts</button>
+        <button type="button" style={linkStyle} onClick={() => reviewDraftsInModeling(dispatch, message.key)}>Review the drafts</button>
       )}
       {(message.action === 'retry' || message.action === 'start' || message.action === 'check') && (
-        <button type="button" style={linkStyle} onClick={() => { void api.retrySnowflakeAppSetup().then(setStatus).catch(() => undefined); }}>{message.action === 'start' ? 'Start again' : message.action === 'check' ? 'Check the data' : 'Try again'}</button>
+        <button type="button" style={linkStyle} onClick={() => { void api.retrySnowflakeAppSetup().then(setStatus).catch(() => undefined); }}>{setupStripActionLabel(message.action, status)}</button>
       )}
       {message.action === 'choose' && (
         <button type="button" style={linkStyle} onClick={() => dispatch({ type: 'OPEN_SETUP' })}>Choose your data</button>

@@ -4,7 +4,7 @@ import {
   CortexClaudeProvider,
   cortexBaseUrl,
   cortexModelChoice,
-  cortexRoute,
+  cortexRouteInUse,
   snowflakeHost,
   snowflakeKeyPairToken,
   snowflakeTokenFileToken,
@@ -204,8 +204,9 @@ export function createCortexProvider(projectRoot: string, options: { connection?
 export function cortexModelInUse(projectRoot: string, options: { connection?: string; model?: string } = {}): { model: string; instead?: string; route?: 'rest' | 'sql' } {
   const found = lookUp(projectRoot, options.connection);
   const host = found.connection ? snowflakeHost(found.connection) : undefined;
-  // Through SQL (AI_COMPLETE) once this server has seen Snowflake keep the REST API off: the usual route.
-  const route = host ? { route: cortexRoute(host) } : {};
+  // Through SQL (AI_COMPLETE) once this server has seen Snowflake keep the REST API off: the usual route. Settings
+  // says which, the route that last answered, so it stays right after a remembered refusal runs out (A1b, V18 p25).
+  const route = host ? { route: cortexRouteInUse(host) } : {};
   const named = options.model?.trim();
   if (named) return { model: named, ...route };
   const choice = host ? cortexModelChoice(host) : undefined;

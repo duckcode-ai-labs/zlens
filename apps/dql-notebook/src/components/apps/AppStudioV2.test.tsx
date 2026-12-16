@@ -535,7 +535,11 @@ describe('Studio Dataset review-draft save (M4-PROM-01)', () => {
       />,
     );
 
-    expect(markup).toContain('Saved review draft: domains/commerce/blocks/_drafts/revenue.dql');
+    // Its name, never its file path (L2, V18 p25).
+    expect(markup).toContain('Saved review draft: Revenue');
+    expect(markup).not.toContain('_drafts/revenue.dql');
+    // No page or tile id under the inspector ("overview / ask-5c0e9d2a4f6b1e87").
+    expect(markup).not.toContain('inspector-id');
     expect(markup).toContain('Replace with this review draft');
     expect(markup).toContain('Save this settled result as a separate review draft');
   });

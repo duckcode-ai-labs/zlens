@@ -73,7 +73,8 @@ export function cortexAskHeadline(readiness: Pick<CortexAskReadiness, 'state' | 
   switch (readiness.state) {
     case 'ready': {
       // Through SQL is the usual route: Snowflake keeps the Cortex REST API off for most accounts (error 003001).
-      const through = readiness.route === 'sql' ? 'Cortex SQL (AI_COMPLETE)' : 'Snowflake Cortex';
+      // Either way the headline says which (A1b, V18 p25).
+      const through = readiness.route === 'sql' ? 'Cortex SQL (AI_COMPLETE)' : 'Snowflake Cortex\'s REST API';
       return readiness.fellBackFrom
         ? `Ask is ready: it uses ${readiness.model} through ${through}, because Snowflake Cortex does not offer ${readiness.fellBackFrom} to your account.`
         : `Ask is ready: it uses ${readiness.model ?? 'Claude'} through ${through}.`;
