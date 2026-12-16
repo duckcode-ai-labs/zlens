@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
+  acquireActiveKnowledgeSnapshot,
   appStudioDraftPath,
   createAppBuildHandoffDraft,
   ensureAgentProjectReady,
@@ -13,9 +14,11 @@ import {
   rankAppSourcesByTrust,
   registerAppSourceRecordDecorator,
   resolveAppSourceCatalogRecords,
+  retrieveMetadataSnapshotCandidates,
   shortlistAppSources,
 } from './index.js';
 import type { AppSourceCatalogRecord } from './index.js';
+import { isAppOnlySemanticDatasetSource } from './metadata/catalog.js';
 import { blockCompanionRelativePath, certifiedSourceSha256, renderTableDatasetBlock } from '@zlens/core';
 
 describe('AppSourceCatalogService', () => {
@@ -385,6 +388,85 @@ describe('AppSourceCatalogService', () => {
     const withReview = createAppBuildHandoffDraft({ goal: 'Sales and customers', sources: all, sourcePolicy: 'include_review_required' });
     expect(withReview.sources).toHaveLength(all.length);
     expect(withReview.sources.find((source) => source.trustState === 'review_required')).toMatchObject({ reviewStatus: 'required' });
+  });
+
+  it('run 26 F1 lists a saved query built from Metrics (no SQL of its own) as a saved query, and keeps it out of Ask\'s evidence', async () => {
+    mkdirSync(join(projectRoot, 'semantic-layer', 'cubes'), { recursive: true });
+    mkdirSync(join(projectRoot, 'semantic-layer', 'metrics'), { recursive: true });
+    writeFileSync(join(projectRoot, 'dql.config.json'), JSON.stringify({ name: 'app-source-test', semanticLayer: { provider: 'dql', path: 'semantic-layer' } }));
+    writeFileSync(join(projectRoot, 'semantic-layer', 'cubes', 'sales_lines.yaml'), [
+      'name: sales_lines', 'table: erp.sales_lines', 'sql: SELECT * FROM erp.sales_lines',
+      'measures:', '  - { name: total_net_sales, sql: SUM(net_sales), type: sum, aggregation: sum, agg_time_dimension: order_date }',
+      'dimensions:', '  - { name: channel, sql: channel, type: string }',
+      'time_dimensions:', '  - { name: order_date, sql: order_date, granularities: [day, month, year], primary_time: true }', '',
+    ].join('\n'));
+    writeFileSync(join(projectRoot, 'semantic-layer', 'metrics', 'sales.yaml'), [
+      'metrics:',
+      '  - { name: total_net_sales, cube: sales_lines, table: erp.sales_lines, sql: SUM(net_sales), type: sum, aggregation: sum, metric_type: simple, type_params: { measure: total_net_sales }, agg_time_dimension: order_date }', '',
+    ].join('\n'));
+    // What Ask saves from a From Metrics answer, certified: metrics, a filter and a period, no SQL.
+    writeFileSync(join(projectRoot, 'domains', 'sales', 'blocks', 'reseller-net-sales.dql'), `block "Reseller net sales in 2024" {
+  domain = "sales"
+  type = "semantic"
+  status = "certified"
+  owner = "DATA_LEAD"
+  description = "Total net sales for the Reseller channel in 2024."
+  metrics = ["total_net_sales"]
+  dimensions = []
+  requested_filters = ["sales_lines.channel=Reseller"]
+  params {
+    order_date_gte: string = "2024-01-01"
+    order_date_lt: string = "2025-01-01"
+  }
+}`);
+    // A semantic block that names no metric is still not data for an App.
+    writeFileSync(join(projectRoot, 'domains', 'sales', 'blocks', 'no-metric.dql'), `block "Channels only" {
+  domain = "sales"
+  type = "semantic"
+  status = "certified"
+  owner = "DATA_LEAD"
+  dimensions = ["sales_lines.channel"]
+}`);
+    await ensureAgentProjectReady(projectRoot);
+
+    const listed = queryAppSourceCatalog(projectRoot, { sourcePolicy: 'include_review_required', limit: 100 }).items;
+    const saved = listed.find((item) => item.name === 'Reseller net sales in 2024');
+    expect(saved).toMatchObject({
+      kind: 'block',
+      trust: 'certified',
+      lifecycle: 'certified',
+      sourcePath: 'domains/sales/blocks/reseller-net-sales.dql',
+      executable: true,
+      capabilities: expect.objectContaining({ measures: ['total_net_sales'] }),
+      eligibility: { discoverable: true, localPreview: true, projectPublish: true, reasonCodes: [] },
+    });
+    expect(saved!.capabilities.dataset).toBeUndefined();
+    expect(saved!.capabilities.semanticModelId).toBeUndefined();
+    expect(listed.some((item) => item.name === 'Channels only')).toBe(false);
+    // Found by its own words, and by id, name and path like any saved query.
+    expect(queryAppSourceCatalog(projectRoot, { query: 'Reseller', sourcePolicy: 'include_review_required' }).items.map((item) => item.name)).toContain('Reseller net sales in 2024');
+    expect(resolveAppSourceCatalogRecords(projectRoot, [saved!.sourceId], 'governed_only').items[0]?.sourcePath).toBe(saved!.sourcePath);
+    expect(matchAppBlockSourceRefs(projectRoot, ['Reseller net sales in 2024'], 'governed_only').get('Reseller net sales in 2024')?.sourceId).toBe(saved!.sourceId);
+
+    // Ask reads it as its `dql_block`: the App source of the same saved query is App-only.
+    const lease = acquireActiveKnowledgeSnapshot(projectRoot);
+    try {
+      const object = lease.catalog.getObjectsByKeys([saved!.sourceId])[0]!;
+      expect(isAppOnlySemanticDatasetSource(object)).toBe(true);
+      const retrieved = await retrieveMetadataSnapshotCandidates(lease.catalog, { question: 'Reseller net sales in 2024', projectRoot });
+      expect(retrieved.selected.some((candidate) => candidate.objectKey === saved!.sourceId)).toBe(false);
+      expect(retrieved.selected.some((candidate) => candidate.objectType === 'dql_block' && candidate.name === 'Reseller net sales in 2024')).toBe(true);
+    } finally {
+      lease.release();
+    }
+    // A saved query with SQL of its own is still Ask evidence, as before.
+    const performance = listed.find((item) => item.name === 'Performance' && item.domain === 'sales')!;
+    const again = acquireActiveKnowledgeSnapshot(projectRoot);
+    try {
+      expect(isAppOnlySemanticDatasetSource(again.catalog.getObjectsByKeys([performance.sourceId])[0]!)).toBe(false);
+    } finally {
+      again.release();
+    }
   });
 
   it('V18 p8 shortlists the certified queries drafted from the Power BI report a request names, first, with where they came from', async () => {

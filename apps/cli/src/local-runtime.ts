@@ -786,6 +786,7 @@ import {
   thisPerson,
   appDraftsForLineage,
   type AskAnswerSavedQueryInput,
+  type AskAnswerSavedQueryOutcome,
 } from './apps-api.js';
 import { withAppDraftLineage } from './app-draft-lineage.js';
 import { withImportedReportVisuals } from './report-visual-origin.js';
@@ -1081,6 +1082,9 @@ import { readEnv, sqlFlavorForModel } from '@zlens/core';
 import { useProjectDataFolder } from './project-data-folder.js';
 
 export const APP_SOURCE_REUSABLE_TAG = 'app-source';
+/** Why a saved query built from Metrics gets no fields read from its result: it has no SQL of its own. */
+const SAVED_QUERY_BUILT_FROM_METRICS_MESSAGE = (title: string): string =>
+  `${title} is built from Metrics, so it has no SQL of its own to read columns from. Add it as it is: a table, chart or KPI.`;
 const NOTEBOOK_EXECUTE_PREVIEW_ROW_LIMIT = 500;
 /** A file from an export holds the whole result up to this many rows; a larger one is refused, never cut without a word. */
 export const EXPORT_MAX_ROWS = 100_000;
@@ -14840,6 +14844,9 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
     }
     if (source.capabilities.dataset) return { ok: true, source, read: false };
     const block = source.kind === 'block' ? resolveDatasetSourceManifestBlock(snapshot.manifest, source.executionRef) : null;
+    if (block && source.capabilities.builtFromMetrics) {
+      return { ok: false, status: 409, code: 'SAVED_QUERY_BUILT_FROM_METRICS', error: SAVED_QUERY_BUILT_FROM_METRICS_MESSAGE(source.title) };
+    }
     if (!block || block.blockType === 'semantic' || source.capabilities.semanticModelId) {
       return { ok: false, status: 409, code: 'SAVED_QUERY_NOT_A_BLOCK', error: `${source.title} is not a saved query. Only a saved query's result columns can be read as fields.` };
     }
@@ -15262,11 +15269,24 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
    * saved (the answer is then added as an App-local draft, as before).
    */
   const saveAskAnswerAsSavedQuery = async (input: AskAnswerSavedQueryInput): Promise<ReturnType<typeof resolveAppSourceCatalogRecords>['items'][number] | null> => {
+    const outcome = await saveAnswerAsSavedQueryDraft(input);
+    return outcome.ok ? outcome.source : null;
+  };
+
+  /**
+   * The same save, with why it did not happen. "Save as a saved query" on an
+   * App's local analysis (run 26, F2) uses it: it says why in plain words, and
+   * a saved query the App cannot use as data is not left behind.
+   */
+  const saveAnswerAsSavedQueryDraft = async (
+    input: AskAnswerSavedQueryInput,
+    options: { removeUnusable?: boolean } = {},
+  ): Promise<AskAnswerSavedQueryOutcome> => {
     const content = input.dqlSource?.trim() || input.sql?.trim();
-    if (!content) return null;
+    if (!content) return { ok: false, code: 'NO_QUERY' };
+    let created: ReturnType<typeof createBlockArtifacts> | undefined;
     try {
       const owner = hostActor() ?? resolveLocalOwner(projectRoot) ?? 'local';
-      let created: ReturnType<typeof createBlockArtifacts> | undefined;
       for (let attempt = 1; attempt <= 20 && !created; attempt += 1) {
         try {
           created = createBlockArtifacts(projectRoot, {
@@ -15284,7 +15304,7 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
           if (!(error instanceof Error && error.message === 'BLOCK_EXISTS')) throw error;
         }
       }
-      if (!created) return null;
+      if (!created) return { ok: false, code: 'NAME_TAKEN' };
       setBlockStudioStatus(projectRoot, created.path, 'draft');
       projectSnapshots.invalidate();
       const snapshot = projectSnapshot();
@@ -15297,12 +15317,28 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
         cursor = page.nextCursor;
         if (!cursor) break;
       }
-      if (!found) return null;
+      if (!found) {
+        if (options.removeUnusable) removeUnusableSavedQueryDraft(created);
+        return { ok: false, code: 'NOT_APP_DATA', path: created.path };
+      }
       const fields = await readSavedQueryResultFields({ sourceId: found.sourceId }).catch(() => undefined);
-      return fields?.ok ? fields.source : found;
-    } catch {
-      return null;
+      return { ok: true, source: fields?.ok ? fields.source : found };
+    } catch (error) {
+      if (options.removeUnusable && created) removeUnusableSavedQueryDraft(created);
+      return { ok: false, code: 'SAVE_FAILED', error: error instanceof Error ? error.message : String(error) };
     }
+  };
+
+  /** The saved query draft this request wrote, and its companion file, when the App cannot use it. */
+  const removeUnusableSavedQueryDraft = (created: ReturnType<typeof createBlockArtifacts>): void => {
+    for (const path of [created.path, created.companionPath]) {
+      const absolute = resolve(projectRoot, path);
+      const inside = relative(projectRoot, absolute);
+      if (!inside || inside.startsWith('..') || isAbsolute(inside)) continue;
+      rmSync(absolute, { force: true });
+    }
+    projectSnapshots.invalidate();
+    scheduleProjectRefresh('Removed a saved query draft the App could not use as data.');
   };
 
   /**
@@ -24478,6 +24514,10 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
           return;
         }
         const block = source.kind === 'block' ? resolveDatasetSourceManifestBlock(snapshot.manifest, source.executionRef) : null;
+        if (block && source.capabilities.builtFromMetrics) {
+          reply(409, { ok: false, code: 'SAVED_QUERY_BUILT_FROM_METRICS', error: SAVED_QUERY_BUILT_FROM_METRICS_MESSAGE(source.title) });
+          return;
+        }
         if (!block || block.blockType === 'semantic' || source.capabilities.dataset?.kind === 'semantic' || source.capabilities.semanticModelId) {
           reply(409, { ok: false, code: 'SAVED_QUERY_NOT_A_BLOCK', error: `${source.title} is not a saved query. Only a saved query can get fields; Metrics already have them.` });
           return;
@@ -28568,6 +28608,7 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
           scheduleProjectRefresh: (reason) => { scheduleProjectRefresh(reason); },
           saveDatasetTileAsBlock,
           saveAskAnswerAsSavedQuery,
+          saveAnalysisAsSavedQuery: (input) => saveAnswerAsSavedQueryDraft(input, { removeUnusable: true }),
           replaceDatasetTileWithReviewBlock,
           previewSemanticTileConversion,
           acceptSemanticTileConversion,

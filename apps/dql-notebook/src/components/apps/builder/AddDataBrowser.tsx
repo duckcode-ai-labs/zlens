@@ -515,7 +515,8 @@ function AddDataDetail({ item, fieldsEnabled, fieldRead }: { item: AppBlockRecom
       <section><h4>Columns</h4><p>{outputs.length ? outputs.map((column) => <span key={column} className="chip">{humanize(column)}</span>) : <small>No columns listed yet.</small>}</p></section>
       {fieldRead?.state === 'reading' ? <small className="add-data-muted" role="status">Reading its columns…</small> : null}
       {fieldRead?.state === 'failed' ? <small className="add-data-muted" role="status">ZLens couldn’t read its columns as fields: {fieldRead.error} You can still add it; it shows as it is (a table, chart or KPI).</small> : null}
-      {!fieldsEnabled ? <small className="add-data-muted">It shows as it is: a table, chart or KPI.</small> : null}
+      {item.capabilities?.builtFromMetrics ? <small className="add-data-muted">Built from Metrics. It shows as it is: a table, chart or KPI.</small> : null}
+      {!fieldsEnabled && !item.capabilities?.builtFromMetrics ? <small className="add-data-muted">It shows as it is: a table, chart or KPI.</small> : null}
     </div>}
     {sampleQuery ? <div className="add-data-sample">
       {!sample ? <button type="button" className="link" disabled={sampling} onClick={showSample}>{sampling ? 'Reading rows…' : 'Show 10 sample rows'}</button> : null}

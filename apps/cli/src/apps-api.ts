@@ -245,6 +245,12 @@ interface Ctx {
    */
   saveAskAnswerAsSavedQuery?: (input: AskAnswerSavedQueryInput) => Promise<AppSourceCatalogRecord | null>;
   /**
+   * "Save as a saved query" on an App's local analysis (run 26, F2): the same
+   * saved query draft, with why it could not be saved. A draft the App cannot
+   * use as data is not left behind.
+   */
+  saveAnalysisAsSavedQuery?: (input: AskAnswerSavedQueryInput) => Promise<AskAnswerSavedQueryOutcome>;
+  /**
    * Replacing an App Dataset tile is a separate, proof-gated action. The
    * browser may name only an already-saved review-draft path and optimistic
    * guards; the runtime reloads the current App, source, and block authority
@@ -997,6 +1003,22 @@ export async function handleAppsApi(ctx: Ctx): Promise<boolean> {
       }
       const result = addAskResultToAppBuildDraft(projectRoot, id, body, { hosted, ...(reads?.relations ? { relations: reads.relations } : {}), ...(savedQuery ? { savedQuery } : {}) });
       sendJson(res, result.deduped ? 200 : 201, { ...result, ...(savedQuery ? { savedQuery: { sourceId: savedQuery.sourceId, title: savedQuery.title, path: savedQuery.sourcePath } } : {}) });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      sendJson(res, message.includes('APP_BUILD_') ? 409 : 400, { ok: false, error: message });
+    }
+    return true;
+  }
+
+  // "Save as a saved query" on a tile of local analysis (run 26, F2): one step from "Local analysis cannot publish"
+  // to a tile that reads a saved query draft, with the tile kept as it was.
+  const localAnalysisSaveMatch = path.match(/^\/api\/app-builds\/([^/]+)\/local-analysis\/save-as-saved-query$/);
+  if (localAnalysisSaveMatch && req.method === 'POST') {
+    try {
+      const id = decodeURIComponent(localAnalysisSaveMatch[1]);
+      const body = await readJson<LocalAnalysisSaveInput>(req);
+      const result = await saveLocalAnalysisTileAsSavedQuery(projectRoot, id, body, ctx.saveAnalysisAsSavedQuery);
+      sendJson(res, result.ok ? 200 : result.status, result.ok ? result : { ok: false, code: result.code, error: result.error });
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       sendJson(res, message.includes('APP_BUILD_') ? 409 : 400, { ok: false, error: message });
@@ -4705,7 +4727,7 @@ async function withSavedQueryResultFields(
   include: (record: AppSourceCatalogRecord) => boolean = () => true,
 ): Promise<AppSourceCatalogRecord[]> {
   if (!read) return records;
-  const plain = records.filter((record) => record.kind === 'block' && !record.capabilities.dataset && !record.capabilities.semanticModelId && include(record));
+  const plain = records.filter((record) => record.kind === 'block' && !record.capabilities.dataset && !record.capabilities.semanticModelId && !record.capabilities.builtFromMetrics && include(record));
   if (plain.length === 0) return records;
   try {
     await read(plain.map((record) => record.sourceId));
@@ -8221,6 +8243,17 @@ export interface AskAnswerSavedQueryInput {
   sql?: string;
 }
 
+/** Whether an answer was saved as a saved query draft the App can use, and if not, why. */
+export type AskAnswerSavedQueryOutcome =
+  | { ok: true; source: AppSourceCatalogRecord }
+  /** The answer has no query of its own (text only). */
+  | { ok: false; code: 'NO_QUERY' }
+  /** Twenty saved queries already use this name and its numbered forms. */
+  | { ok: false; code: 'NAME_TAKEN' }
+  /** Saved, but it is not data an App can use (no SQL and no metric); the draft is not kept. */
+  | { ok: false; code: 'NOT_APP_DATA'; path?: string }
+  | { ok: false; code: 'SAVE_FAILED'; error?: string };
+
 /**
  * Ask runs an answer's statement for one row more than it shows (`LIMIT 501`
  * to show 500) to tell whether there were more. That check is Ask's own, never
@@ -8572,6 +8605,121 @@ export function addAskResultToAppBuildDraft(
     if (artifactWasCreated && artifactPath) rmSync(artifactPath, { force: true });
     throw error;
   }
+}
+
+export interface LocalAnalysisSaveInput {
+  pageId?: string;
+  tileId?: string;
+  expectedRevision?: number;
+  expectedProposalHash?: string;
+}
+
+export type LocalAnalysisSaveResult =
+  | { ok: true; draft: AppBuildDraft; pageId: string; tileId: string; savedQuery: { sourceId: string; title: string; path: string } }
+  | { ok: false; status: number; code: string; error: string };
+
+/**
+ * "Save as a saved query" on a tile of local analysis (run 26, F2). An answer
+ * added from Ask that lives only on this machine is saved as a saved query
+ * draft (never certified here, as Ask's "Save as saved query" makes it), and
+ * the tile reads it instead: its title, chart, place and story spot stay, and
+ * it runs the same query. The local analysis, and its review task, go when no
+ * other tile uses them. When it cannot be saved, the reason is in plain words
+ * and nothing changes.
+ */
+export async function saveLocalAnalysisTileAsSavedQuery(
+  projectRoot: string,
+  draftId: string,
+  input: LocalAnalysisSaveInput,
+  save: ((input: AskAnswerSavedQueryInput) => Promise<AskAnswerSavedQueryOutcome>) | undefined,
+): Promise<LocalAnalysisSaveResult> {
+  const refuse = (status: number, code: string, error: string): LocalAnalysisSaveResult => ({ ok: false, status, code, error });
+  const draft = loadStoredAppBuildDraft(projectRoot, draftId);
+  if (!draft) return refuse(404, 'APP_BUILD_NOT_FOUND', 'This App draft is not on this machine any more.');
+  if (input.expectedRevision !== draft.revision || input.expectedProposalHash !== draft.proposalHash) {
+    return refuse(409, 'APP_BUILD_REVISION_CONFLICT', 'This App draft changed since you opened it. Refresh it, then try again.');
+  }
+  const page = draft.pages.find((candidate) => candidate.id === cleanString(input.pageId));
+  const tile = page?.layout.items.find((candidate) => candidate.i === cleanString(input.tileId));
+  if (!page || !tile) return refuse(404, 'TILE_NOT_FOUND', 'That tile is not in this App draft any more.');
+  const name = tile.title?.trim() || 'This tile';
+  if (tile.text || !tile.draftAnalysis) {
+    return tile.text
+      ? refuse(409, 'LOCAL_ANALYSIS_HAS_NO_QUERY', `${name} is text from Ask, with no query of its own, so it can't be a saved query. Remove it, or add saved data in its place.`)
+      : refuse(409, 'NOT_LOCAL_ANALYSIS', `${name} already reads saved data: there is nothing to save.`);
+  }
+  if (!save) return refuse(501, 'SAVE_NOT_AVAILABLE', 'Saving local analysis as a saved query is not available here. Replace it with saved data, or remove it.');
+  const analysis = tile.draftAnalysis;
+  const localSource = draft.sources.find((source) => (source.kind === 'review_dql' || source.kind === 'exploratory_sql') && source.sourceRef === analysis.ref);
+  const artifactRoot = join(projectRoot, '.dql', 'local', 'app-builds', draft.id);
+  const artifactPath = join(artifactRoot, analysis.ref);
+  const inside = relative(artifactRoot, artifactPath);
+  if (!inside || inside.startsWith('..') || inside.startsWith(sep)) return refuse(400, 'LOCAL_ANALYSIS_NOT_FOUND', `ZLens can't find ${name}'s query on this machine, so it can't save it. Remove the tile, or add the answer from Ask again.`);
+  let source: string;
+  try {
+    source = readFileSync(artifactPath, 'utf-8');
+  } catch {
+    return refuse(409, 'LOCAL_ANALYSIS_NOT_FOUND', `ZLens can't find ${name}'s query on this machine, so it can't save it. Remove the tile, or add the answer from Ask again.`);
+  }
+  if (`sha256:${createHash('sha256').update(source).digest('hex')}` !== analysis.artifactFingerprint) {
+    return refuse(409, 'LOCAL_ANALYSIS_CHANGED', `${name}'s query changed on this machine since it was added, so ZLens won't save it as it is now. Add the answer from Ask again.`);
+  }
+  const question = (tile.sourceEvidence ?? [])
+    .map((evidence) => evidence.reason?.match(/^Ask generated this private analysis for: (.+)$/)?.[1])
+    .find((value): value is string => Boolean(value?.trim())) ?? '';
+  const outcome = await save({
+    draftId: draft.id,
+    title: name === 'This tile' ? (localSource?.qualifiedIdentity || 'Ask result') : name,
+    question: question.slice(0, 500),
+    ...(page.metadata.domain && page.metadata.domain !== 'general' ? { domain: page.metadata.domain } : {}),
+    dqlSource: dqlSourceWithoutAskRowCheck(source),
+  });
+  if (!outcome.ok) {
+    const why = outcome.code === 'NO_QUERY'
+      ? `${name} has no query of its own, so it can't be a saved query. Remove it, or add saved data in its place.`
+      : outcome.code === 'NOT_APP_DATA'
+        ? `${name} has no SQL and names no metric, so a saved query made from it would show no data. Ask the question again and add the answer, or remove the tile.`
+        : outcome.code === 'NAME_TAKEN'
+          ? `Saved queries already use the name ${name}. Rename the tile, then try again.`
+          : `ZLens could not save ${name} as a saved query${outcome.error ? `: ${outcome.error}` : '.'}`;
+    return refuse(outcome.code === 'SAVE_FAILED' ? 500 : 409, `LOCAL_ANALYSIS_${outcome.code}`, why);
+  }
+  const saved = outcome.source;
+  // The tile as it was, reading the saved query: same title, chart, place and story spot.
+  const { draftAnalysis: _local, ...kept } = tile;
+  const swapped: DashboardGridItem = {
+    ...kept,
+    sourceId: saved.sourceId,
+    sourceRevision: saved.sourceRevision,
+    block: { ref: saved.executionRef },
+    sourceClass: 'exploratory_analysis',
+    ...(tile.filterBindings?.length ? {} : { filterBindings: saved.capabilities.filters.map((filter: string) => ({ filter, binding: filter, mode: 'predicate' as const, capability: 'preflight_required' as const })) }),
+    sourceEvidence: [{ source: saved.sourcePath || saved.executionRef, reason: question ? `Saved from Ask as a saved query draft for: ${question}` : 'Saved from Ask as a saved query draft.', kind: 'block', trustState: 'review_required' }],
+    review: { status: 'required', sourceFingerprint: saved.sourceRevision },
+    trustState: saved.trust === 'certified' ? 'certified' : 'review_required',
+    reviewStatus: saved.trust === 'certified' ? 'certified' : 'review_required',
+  };
+  const stillUsed = draft.pages.some((candidate) => candidate.layout.items.some((item) => item.i !== tile.i && item.draftAnalysis?.ref === analysis.ref));
+  const operations: AppBuildDraftOperation[] = [
+    { type: 'upsert_source', source: appDraftSourceFromCatalog(saved) },
+    { type: 'upsert_page', page: { ...page, layout: { ...page.layout, items: page.layout.items.map((item) => (item.i === tile.i ? swapped : item)) } } },
+  ];
+  if (localSource && !stillUsed) {
+    operations.push({
+      type: 'set_coverage',
+      coverage: draft.coverage.map((item) => ({
+        ...item,
+        sourceIds: Array.from(new Set(item.sourceIds.map((sourceId) => (sourceId === localSource.id ? saved.sourceId : sourceId)))),
+      })),
+    });
+    for (const task of draft.reviewTasks) {
+      if (task.sourceId === localSource.id || task.tileId === tile.i) operations.push({ type: 'remove_review_task', taskId: task.id });
+    }
+    operations.push({ type: 'remove_source', sourceId: localSource.id });
+  }
+  const next = applyAppBuildDraftOperations(draft, draft.revision, operations);
+  writeStoredAppBuildDraft(projectRoot, next, { expectedRevision: draft.revision, operations });
+  return { ok: true, draft: next, pageId: page.id, tileId: tile.i, savedQuery: { sourceId: saved.sourceId, title: saved.title, path: saved.sourcePath } };
 }
 
 /** Descriptions App Studio sends when the author wrote none: not what the App is for. */

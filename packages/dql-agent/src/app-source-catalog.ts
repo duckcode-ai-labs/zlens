@@ -584,6 +584,7 @@ function appSourceFromMetadata(
     ...(dataset ? { dataset } : {}),
     ...(Object.keys(metricCapabilities).length > 0 ? { metricCapabilities } : {}),
     ...(stringValue(payload.semanticModelId) ? { semanticModelId: stringValue(payload.semanticModelId) } : {}),
+    ...(payload.semanticSavedQuery === true ? { builtFromMetrics: true } : {}),
     parameters: Array.isArray(payload.parameters)
       ? payload.parameters.flatMap((value) => {
         if (!value || typeof value !== 'object' || Array.isArray(value)) return [];

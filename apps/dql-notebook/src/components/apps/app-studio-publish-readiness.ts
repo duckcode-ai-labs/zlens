@@ -339,6 +339,34 @@ export function publicationBlockingSources(draft: AppStudioBuildDraft): AppStudi
 }
 
 /**
+ * The tiles of local analysis that "Save as a saved query" can save (run 26,
+ * F2): each reads an App-local query that blocks publishing. A text tile has
+ * no query and is not here.
+ */
+export function localAnalysisTiles(draft: AppStudioBuildDraft): Array<{ pageId: string; tileId: string; title: string }> {
+  const refs = new Set(publicationBlockingSources(draft)
+    .filter((source) => source.kind === 'review_dql' || source.kind === 'exploratory_sql')
+    .map((source) => source.sourceRef));
+  return draft.pages.flatMap((page) => page.layout.items
+    .filter((tile) => tile.draftAnalysis && refs.has(tile.draftAnalysis.ref))
+    .map((tile) => ({ pageId: page.id, tileId: tile.i, title: tile.title?.trim() || tile.i })));
+}
+
+/**
+ * An App none of whose tiles shows data (run 26: it published as "No data
+ * tiles" once every tile added from Ask was removed). Publishing it is the
+ * author's choice, but never a silent one: the publish dialog warns first.
+ */
+export function publicationHasNoDataTiles(draft: AppStudioBuildDraft): boolean {
+  return !draft.pages.some((page) => page.layout.items.some((tile) => !tile.text && Boolean(
+    tile.block || tile.semantic || tile.draftAnalysis || tile.query || tile.driver || tile.forecast || tile.aiPin,
+  )));
+}
+
+/** The publish dialog's warning for an App with no data tiles. */
+export const NO_DATA_TILES_WARNING = 'Readers will see only its text: no tile shows data. Add data first, or publish it as it is.';
+
+/**
  * The App's data that nobody certified yet (design Q1): tables (checked or
  * not) and saved queries. Each can be certified from the publish dialog — a
  * table through a short review ("I vouch for this — certify"), a saved query
