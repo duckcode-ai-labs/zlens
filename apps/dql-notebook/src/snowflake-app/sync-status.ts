@@ -8,6 +8,8 @@
  * outside the app.
  */
 
+import { localDay, localDayTime } from './local-time';
+
 export type VerifiedQuerySyncStatus =
   | 'in_sync'
   | 'not_applied'
@@ -67,12 +69,9 @@ export const VERIFIED_QUERY_SYNC_WORDS: Record<VerifiedQuerySyncStatus, string> 
   not_sent_here: 'Not sent from here',
 };
 
-const DAY = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' });
-
-/** "10 Dec 2026", or null when it is not a time. */
+/** "10 Dec 2026" on the reader's clock, or null when it is not a time. */
 export function syncDay(iso: string | undefined): string | null {
-  if (!iso || !Number.isFinite(Date.parse(iso))) return null;
-  return DAY.format(new Date(iso));
+  return localDay(iso);
 }
 
 /** The view as a line names it: its own name, or its full name when another view in the lines has the same name. */
@@ -116,7 +115,7 @@ const FIELD_WORDS: Record<VerifiedQuerySyncDifference['field'], string> = {
 
 const shownValue = (field: VerifiedQuerySyncDifference['field'], value: string) => {
   if (!value.trim()) return 'nothing';
-  if (field === 'verified_at' && Number.isFinite(Date.parse(value))) return `${new Date(value).toISOString().slice(0, 19).replace('T', ' ')} UTC`;
+  if (field === 'verified_at' && Number.isFinite(Date.parse(value))) return localDayTime(value, { seconds: true })!;
   return `"${value.replace(/\s+/g, ' ').trim()}"`;
 };
 

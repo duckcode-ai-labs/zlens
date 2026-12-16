@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { themes } from '../themes/notebook-theme';
 import { SemanticViewImportView, type SemanticViewsImportResponse } from '../components/modals/SemanticViewImportCard';
 import { savedQuerySourceLine, type SavedQueryRow } from '../components/block-studio/SavedQueriesHome';
@@ -17,6 +17,11 @@ import {
   type VerifiedQueriesSummary,
   type VerifiedQueryCheck,
 } from './verified-queries';
+
+// Times show on the reader's clock (local-time.ts); these lines are read on a UTC clock unless a test moves it.
+const readerClock = process.env.TZ;
+beforeAll(() => { process.env.TZ = 'UTC'; });
+afterAll(() => { if (readerClock === undefined) delete process.env.TZ; else process.env.TZ = readerClock; });
 
 /**
  * Their verified queries on the page, in the ZLens app for Snowflake only: the import card's line, the Saved queries

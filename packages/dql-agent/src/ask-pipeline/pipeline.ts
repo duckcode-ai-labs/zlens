@@ -2047,6 +2047,18 @@ async function runAskPipelineOnce(input: RunAskPipelineInput): Promise<PipelineO
     // the member did not empty the result, the other restrictions did, and
     // the answer names them instead of doubting the spelling.
     const cause = executed.cause;
+    // A certified saved query that returned nothing: said so, with no number and no Certified label.
+    if (cause?.kind === 'certified') {
+      const name = candidate.sourceRef ? label(candidate.sourceRef) : undefined;
+      const query = name ? `The certified saved query "${name}"` : 'The certified saved query';
+      const ran = inputsSentence(candidate.inputs);
+      const message = `${name ? `the certified saved query "${name}"` : 'the certified saved query'} returned nothing for this question`;
+      return {
+        kind: 'gap', gap: 'not_retrieved', message, nearest: [],
+        text: `${query} ran${ran ? ` (${ran})` : ''}, but it returned nothing for this question: no rows, or only empty values. No number is shown, and it is not labelled Certified. If its data changed, its logic may no longer match the data: open the saved query to check it.`,
+        receipt, intent, offerExploration: false, executedSql,
+      };
+    }
     if (cause?.kind === 'member' && cause.literals.length > 0 && cause.literals.every((literal) => memberLookups.get(literal))) {
       const others = [...intent.filters, ...intent.measures.flatMap((measure) => measure.scope ?? [])]
         .filter((predicate) => !predicate.values.some((value) => typeof value === 'string' && cause.literals.includes(value)))

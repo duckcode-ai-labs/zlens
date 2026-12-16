@@ -1,8 +1,13 @@
 import { renderToStaticMarkup } from 'react-dom/server';
-import { describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { themes } from '../themes/notebook-theme';
 import { SendToSemanticViewView, type SendToSemanticViewState } from './SendToSemanticView';
 import { deploymentLine, lastSendLine, preparedLine, shownCell, type SendBackOverview, type SendBackPrepared } from './send-back';
+
+// Times show on the reader's clock (local-time.ts); these lines are read on a UTC clock unless a test moves it.
+const readerClock = process.env.TZ;
+beforeAll(() => { process.env.TZ = 'UTC'; });
+afterAll(() => { if (readerClock === undefined) delete process.env.TZ; else process.env.TZ = readerClock; });
 
 /**
  * "Send to a semantic view" on a certified saved query's page, in the ZLens app for Snowflake only: the views, the

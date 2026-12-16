@@ -1,5 +1,6 @@
 import { requestJson } from '../api/client';
 import type { VerifiedQuerySync } from './sync-status';
+import { localDay } from './local-time';
 
 /**
  * THEIR VERIFIED QUERIES, ON THE PAGE: the ZLens app for Snowflake only.
@@ -97,12 +98,9 @@ export function verifiedQueriesImportLine(summary: VerifiedQueriesSummary): stri
   return `${head}; ${summary.drafted === 1 ? 'it runs' : 'they all run'}.`;
 }
 
-/** A day as people read it: "6 Dec 2025". */
+/** A day as people read it, on their own clock: "6 Dec 2025". */
 export function verifiedOnDay(iso: string | undefined): string | null {
-  if (!iso) return null;
-  const date = new Date(iso);
-  if (Number.isNaN(date.getTime())) return null;
-  return date.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' });
+  return localDay(iso);
 }
 
 /** The provenance line on a draft's page: who verified it in Snowflake, and when. Never a trust label. */
