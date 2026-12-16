@@ -145,7 +145,7 @@ describe('the removal script stays on screen (run 26: I12, I1r)', () => {
     scriptFileName: 'zlens_remove_zlens_net_sales_q1.sql',
     preparedAt: '2026-12-11T04:31:00.000Z',
   };
-  const removalSent = { view: 'DEMO_DB.ERP.SALES_SV', entry: 'ZLENS_NET_SALES_Q1', action: 'remove' as const, mode: 'script' as const, answer: { path: 'blocks/net_sales_q1.dql', name: 'net_sales_q1' }, preparedAt: '2026-12-11T04:31:00.000Z', preparedBy: 'DATA_LEAD' };
+  const removalSent = { view: 'DEMO_DB.ERP.SALES_SV', entry: 'ZLENS_NET_SALES_Q1', action: 'remove' as const, mode: 'script' as const, answer: { path: 'blocks/net_sales_q1.dql', name: 'net_sales_q1' }, preparedAt: '2026-12-11T04:31:00.000Z', preparedBy: 'JSMITH' };
   const noLonger = (view: SendBackOverview['views'][number]): SendBackOverview => overview({ answer: { path: 'blocks/net_sales_q1.dql', name: 'net_sales_q1', certified: false }, views: [view] });
 
   for (const which of ['held', 'deprecated'] as const) {
@@ -161,7 +161,7 @@ describe('the removal script stays on screen (run 26: I12, I1r)', () => {
     it(`a ${which} answer: the script again after a reload, as the server keeps it`, () => {
       const html = render(noLonger({ view: 'DEMO_DB.ERP.SALES_SV', deployment: 'snowflake', last: removalSent, canRemove: true, prepared: REMOVE }));
       const shown = text(html);
-      expect(shown).toContain('Script prepared to remove ZLENS_NET_SALES_Q1, 11 Dec 2026, by DATA_LEAD.');
+      expect(shown).toContain('Script prepared to remove ZLENS_NET_SALES_Q1, 11 Dec 2026, by JSMITH.');
       expect(shown).toContain('This script removes ZLENS_NET_SALES_Q1 in DEMO_DB.ERP.SALES_SV.');
       expect(shown).toContain('Script Copy Download');
       expect(html).toContain('EXECUTE IMMEDIATE $$');

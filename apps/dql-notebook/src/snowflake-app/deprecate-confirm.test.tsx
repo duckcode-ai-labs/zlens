@@ -68,15 +68,15 @@ describe('Deprecate on a saved query', () => {
 
   it('the confirm says what happens, names the entry that stays in a semantic view, and deprecates only on its own button', () => {
     expect(deprecateConfirmLines([])).toEqual(['Deprecate this saved query? It stops being certified: people and agents no longer get it as a certified answer.']);
-    const lines = deprecateConfirmLines([{ view: 'DEMO_DB.ERP.ERP_TOOL_D', entry: 'ZLENS_TOTAL_NET_SALES' }]);
+    const lines = deprecateConfirmLines([{ view: 'DEMO_DB.ERP.ORDERS_SV', entry: 'ZLENS_TOTAL_NET_SALES' }]);
     expect(lines).toEqual([
       'Deprecate this saved query? It stops being certified: people and agents no longer get it as a certified answer.',
-      'ZLENS_TOTAL_NET_SALES stays in ERP_TOOL_D until its removal script is applied there, so Cortex Analyst and agents can still answer from it. Once it is deprecated, prepare the removal script here.',
+      'ZLENS_TOTAL_NET_SALES stays in ORDERS_SV until its removal script is applied there, so Cortex Analyst and agents can still answer from it. Once it is deprecated, prepare the removal script here.',
     ]);
     for (const line of lines) expect(line).not.toMatch(/[—–]/);
     const onConfirm = vi.fn();
     const onCancel = vi.fn();
-    const tree = DeprecateConfirmView({ entries: [{ view: 'DEMO_DB.ERP.ERP_TOOL_D', entry: 'ZLENS_TOTAL_NET_SALES' }], busy: false, onConfirm, onCancel, t });
+    const tree = DeprecateConfirmView({ entries: [{ view: 'DEMO_DB.ERP.ORDERS_SV', entry: 'ZLENS_TOTAL_NET_SALES' }], busy: false, onConfirm, onCancel, t });
     expect(text(renderToStaticMarkup(tree))).toContain(lines[1]!);
     button(tree, 'Cancel')!.props.onClick!();
     expect(onCancel).toHaveBeenCalled();
