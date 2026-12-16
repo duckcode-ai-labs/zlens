@@ -4882,10 +4882,16 @@ export function prepareBlockForAsk(
   if (missing.length) return { error: `no value bound for ${missing.join(', ')}`, unresolved: missing };
   if (/\$\{\s*[A-Za-z_][A-Za-z0-9_]*\s*\}/.test(plan.sql)) return { error: 'a template placeholder survived compilation' };
   const sources = new Map(invocation.resolvedParameters.map((parameter) => [parameter.name, parameter.source]));
+  // A semantic block's inputs are composed into its SQL as values, not bound to
+  // placeholders: they are still the values it ran with (its period, its row
+  // count), so the certified guard and the answer read them here.
+  const composedInputs = semanticSql !== undefined
+    ? invocation.resolvedParameters.filter((parameter) => !specs.some((spec) => spec.name === parameter.name)).map((parameter) => ({ name: parameter.name, position: 0, value: parameter.value, source: parameter.source }))
+    : [];
   return {
     sql: plan.sql,
     params,
-    parameters: specs.map((spec, index) => ({ name: spec.name, position: spec.position, value: params[index], source: sources.get(spec.name) ?? 'default' })),
+    parameters: [...specs.map((spec, index) => ({ name: spec.name, position: spec.position, value: params[index], source: sources.get(spec.name) ?? 'default' })), ...composedInputs],
     ...(entry.contract?.outputs?.length ? { outputs: entry.contract.outputs } : {}),
     source,
     sourcePath: entry.sourcePath,
