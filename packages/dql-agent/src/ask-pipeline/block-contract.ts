@@ -81,6 +81,13 @@ export interface BlockContractV1 {
   relations: string[];
   /** True when the SQL was simple enough to read structurally; false means only declared fields are trustworthy. */
   structural: boolean;
+  /**
+   * A semantic block (a saved From Metrics answer) has no SQL: what it
+   * selects is its declaration, read here by semantic name. The fields above
+   * are filled from it too (outputs, measures, grouping, period inputs, row
+   * count), and the matcher compares a reading with this by identity.
+   */
+  semantic?: BlockContractSemantic;
 }
 
 export interface BlockContractPeriodInput {
@@ -91,6 +98,46 @@ export interface BlockContractPeriodInput {
   /** The input that holds the last year (included) or the day after the period (excluded). */
   end: string;
   where: string[];
+  /** A semantic block's period: the semantic field its two inputs bound (`sales.order_date`). */
+  field?: string;
+}
+
+/** One filter a semantic block runs with: fixed in its source, or an input's (its saved value unless a question sets it). */
+export interface BlockContractSemanticFilter {
+  /** The semantic field, as the block names it (`sales.channel`). */
+  field: string;
+  operator: 'equals' | 'in' | 'gt' | 'gte' | 'lt' | 'lte';
+  values: string[];
+  /** The input that holds the value, when it is one. */
+  input?: string;
+  /** True when that input's policy lets a run set it (`dynamic`). */
+  dynamic?: boolean;
+  /** A bound of the block's period: one of a `gte` and `lt` pair on one field (`periodInputs` or `periods`). */
+  period?: boolean;
+}
+
+export interface BlockContractSemantic {
+  /** The metrics it computes, as the block names them. */
+  metrics: string[];
+  /** The dimensions it groups by, as the block names them (`sales.store_name`). */
+  dimensions: string[];
+  timeDimension?: { field: string; granularity?: string };
+  filters: BlockContractSemanticFilter[];
+  orderBy: Array<{ name: string; direction: 'asc' | 'desc' }>;
+}
+
+/** A semantic block's declaration: it has no SQL; the composer builds its query from these. */
+export interface SemanticBlockDeclarationLike {
+  metrics: string[];
+  dimensions?: string[];
+  timeDimension?: string;
+  granularity?: string;
+  /** `order_by`: `"total_net_sales desc"`. */
+  orderBy?: string[];
+  limit?: number;
+  /** `requested_filters`: only `field=value` is applied by the composer; an input on the same field replaces it. */
+  requestedFilters?: string[];
+  parameters?: Array<{ name: string; default?: unknown; policy?: string; binding?: { kind: string; field?: string; operator?: string } }>;
 }
 
 export interface BlockDeclarationLike {
@@ -108,6 +155,8 @@ export interface BlockDeclarationLike {
   rawTableRefs?: string[];
   /** Declared `metricMappings`: output column -> semantic metric, and the filter that metric is read under. */
   metricMappings?: Array<{ output: string; metric: string; filter?: string }>;
+  /** Set for a semantic block: its declaration is its contract (`semanticBlockContract`). */
+  semantic?: SemanticBlockDeclarationLike;
 }
 
 /** Split a WHERE clause on top-level AND. */
@@ -283,8 +332,131 @@ export function periodInputValues(period: BlockContractPeriodInput, window: { st
   return { values: { [period.start]: first, [period.end]: last } };
 }
 
+const SEMANTIC_OPERATORS = new Set(['equals', 'in', 'gt', 'gte', 'lt', 'lte']);
+const ISO_DAY = /^\d{4}-\d{2}-\d{2}$/;
+/** The last part of a semantic name (`sales.store_name` -> `store_name`), without a granularity suffix (`order_date__month`). */
+export const semanticLeaf = (name: string): string => (name.split('.').pop() ?? name).replace(/__[a-z]+$/i, '');
+
+const LINE_BREAK = /[\n\r\u2028\u2029]/;
+const isSpace = (char: string | undefined) => char !== undefined && char.trim() === '';
+
+/**
+ * A requested filter `field=value`: the text before the first `=` (with no
+ * `<`, `>` or `!` in it) and the text after it, both trimmed. Read with
+ * indexOf and slices, so a long text costs one pass.
+ */
+export function semanticEquality(text: string): { field: string; value: string } | undefined {
+  const trimmed = text.trim();
+  const at = trimmed.indexOf('=');
+  if (at <= 0) return undefined;
+  const head = trimmed.slice(0, at);
+  if (head.includes('<') || head.includes('>') || head.includes('!')) return undefined;
+  const field = head.trim();
+  const value = trimmed.slice(at + 1).trim();
+  return field && value && !LINE_BREAK.test(value) ? { field, value } : undefined;
+}
+
+/**
+ * An `order_by` item: `name`, `name asc` or `name desc` (any case). The last
+ * word is read by one scan back from the end, so a long text costs one pass.
+ */
+export function semanticOrderItem(text: string): { name: string; direction: 'asc' | 'desc' } | undefined {
+  const trimmed = text.trim();
+  if (!trimmed) return undefined;
+  let cut = trimmed.length;
+  while (cut > 0 && !isSpace(trimmed[cut - 1])) cut -= 1;
+  const word = trimmed.slice(cut).toLowerCase();
+  const directed = cut > 0 && (word === 'asc' || word === 'desc');
+  const name = directed ? trimmed.slice(0, cut).trim() : trimmed;
+  if (!name || LINE_BREAK.test(name)) return undefined;
+  return { name, direction: directed && word === 'desc' ? 'desc' : 'asc' };
+}
+
+/**
+ * What a semantic block (a saved From Metrics answer) promises, read from its
+ * declaration as the semantic composer runs it: its metrics, grouped by its
+ * dimensions, under every filter it runs with (each input's saved value
+ * replaces a `field=value` request on the same field), ordered and limited as
+ * declared. A `gte` and an `lt` input on one date field whose policy is
+ * `dynamic` are the period a question may set (`periodInputs`, whole days);
+ * with any other policy they are the period it is fixed to (`periods`). A
+ * `dynamic` row-count input is the row count a question may set.
+ */
+export function semanticBlockContract(block: BlockDeclarationLike & { semantic: SemanticBlockDeclarationLike }): BlockContractV1 {
+  const declaration = block.semantic;
+  const unique = (values: string[]) => [...new Set(values.map((value) => value.trim()).filter(Boolean))];
+  const metrics = unique(declaration.metrics);
+  const dimensions = unique(declaration.dimensions ?? []);
+  const timeDimension = declaration.timeDimension?.trim() ? { field: declaration.timeDimension.trim(), ...(declaration.granularity?.trim() ? { granularity: declaration.granularity.trim().toLowerCase() } : {}) } : undefined;
+  const parameters = declaration.parameters ?? [];
+  const valuesOf = (value: unknown): string[] => (value === undefined || value === null || value === '' ? [] : Array.isArray(value) ? value.map(String) : [String(value)]);
+  const inputFilters: BlockContractSemanticFilter[] = parameters.flatMap((parameter) => {
+    const binding = parameter.binding;
+    if (binding?.kind !== 'semantic_filter' || !binding.field?.trim() || !SEMANTIC_OPERATORS.has(binding.operator ?? '')) return [];
+    return [{ field: binding.field.trim(), operator: binding.operator as BlockContractSemanticFilter['operator'], values: valuesOf(parameter.default), input: parameter.name, ...(parameter.policy === 'dynamic' ? { dynamic: true } : {}) }];
+  });
+  // The composer applies a requested `field=value` only when no input filters that field.
+  const inputFields = new Set(inputFilters.map((filter) => filter.field.toLowerCase()));
+  const requested: BlockContractSemanticFilter[] = (declaration.requestedFilters ?? []).flatMap((text) => {
+    const equality = semanticEquality(text);
+    return equality && !inputFields.has(equality.field.toLowerCase()) ? [{ field: equality.field, operator: 'equals' as const, values: [equality.value] }] : [];
+  });
+  // A period: exactly one `gte` and one `lt` bound on one field.
+  const periodInputs: BlockContractPeriodInput[] = [];
+  const periods: Array<{ column: string; start: string; end: string }> = [];
+  const periodFields = new Set<string>();
+  const unmarked = [...requested, ...inputFilters];
+  for (const field of new Set(unmarked.map((filter) => filter.field))) {
+    const bounds = unmarked.filter((filter) => filter.field === field);
+    const start = bounds.find((bound) => bound.operator === 'gte');
+    const end = bounds.find((bound) => bound.operator === 'lt');
+    if (bounds.length !== 2 || !start || !end) continue;
+    if (start.dynamic && end.dynamic && start.input && end.input) {
+      periodInputs.push({ column: semanticLeaf(field), unit: 'day', start: start.input, end: end.input, where: [], field });
+      periodFields.add(field);
+    } else if (start.values.length === 1 && end.values.length === 1 && ISO_DAY.test(start.values[0]!) && ISO_DAY.test(end.values[0]!) && start.values[0]! < end.values[0]!) {
+      periods.push({ column: semanticLeaf(field), start: start.values[0]!, end: end.values[0]! });
+      periodFields.add(field);
+    }
+  }
+  const filters = unmarked.map((filter) => (periodFields.has(filter.field) ? { ...filter, period: true } : filter));
+  const limitInput = parameters.find((parameter) => parameter.binding?.kind === 'limit');
+  const limitValue = limitInput ? Number(limitInput.default) : undefined;
+  const limitParameter = limitInput?.policy === 'dynamic' ? limitInput.name : undefined;
+  const limit = limitParameter ? undefined : limitValue !== undefined && Number.isInteger(limitValue) && limitValue > 0 ? limitValue : declaration.limit;
+  const orderBy = (declaration.orderBy ?? []).flatMap((text) => {
+    const item = semanticOrderItem(text);
+    return item ? [item] : [];
+  });
+  const OPS: Record<BlockContractSemanticFilter['operator'], BlockContractPredicate['op']> = { equals: 'eq', in: 'in', gt: 'gt', gte: 'gte', lt: 'lt', lte: 'lte' };
+  const grouping = [...dimensions, ...(timeDimension ? [timeDimension.field] : [])].map(semanticLeaf);
+  return {
+    version: 1,
+    name: block.name,
+    ...(block.domain ? { domain: block.domain } : {}),
+    outputs: [...new Set([...grouping, ...metrics.map(semanticLeaf)])],
+    // The block computes each metric by its semantic definition: the declaration is the measure.
+    measures: metrics.map((metric) => ({ output: semanticLeaf(metric), declaredMetric: { metric, filter: [] } })),
+    groupBy: [...new Set(grouping)],
+    staticScope: filters.filter((filter) => !periodFields.has(filter.field) && filter.values.length > 0).map((filter) => ({ column: semanticLeaf(filter.field), op: OPS[filter.operator], values: filter.values })),
+    allowedFilters: block.allowedFilters ?? [],
+    parameters: parameters.map((parameter) => parameter.name),
+    ...(orderBy.length ? { orderBy: orderBy.map((item) => ({ column: semanticLeaf(item.name), direction: item.direction })) } : {}),
+    ...(limit !== undefined ? { limit } : {}),
+    ...(limitParameter ? { limitParameter } : {}),
+    ...(periods.length ? { periods } : {}),
+    ...(periodInputs.length ? { periodInputs } : {}),
+    ...(block.grain ? { grain: block.grain } : {}),
+    entities: block.entities ?? [],
+    relations: [],
+    structural: false,
+    semantic: { metrics, dimensions, ...(timeDimension ? { timeDimension } : {}), filters, orderBy },
+  };
+}
+
 /** Read the promise a block makes. Declared metadata always wins over what the SQL suggests. */
 export function extractBlockContract(block: BlockDeclarationLike): BlockContractV1 {
+  if (block.semantic) return semanticBlockContract({ ...block, semantic: block.semantic });
   const declaredOutputs = block.declaredOutputs ?? block.outputs?.map((output) => (typeof output === 'string' ? output : output.name)) ?? [];
   const sql = (block.sql ?? '').trim();
   // The SELECT list is read in dql-core, shared with the certify-time identity warning.

@@ -103,7 +103,9 @@ const REQUIRED_TEST_FILES = [
 // 236 with a certified answer that runs with the values its question states (ask-pipeline/stated-values.test.ts, +1 file).
 // 237 with a certified query whose period is set by its inputs (ask-pipeline/prepare/certified-period-inputs.test.ts, +1 file).
 // 238 with a reading over table columns tried as the certified saved query it is (ask-pipeline/certified-reading.test.ts, +1 file).
-const EXPECTED_TEST_FILES = 238;
+// 239 with a certified semantic query whose period and row count are its inputs (ask-pipeline/prepare/certified-semantic-inputs.test.ts, +1 file, C3 C4).
+// 240 with a certified answer that returned nothing never labelled Certified (ask-pipeline/certified-empty-answer.test.ts, +1 file, I11).
+const EXPECTED_TEST_FILES = 240;
 // Keep the aggregate receipt exact. The Ask pipeline suites (intent contract,
 // vocabulary, governed defaults and host proofs, prepare tiers), the engine,
 // observability, retrieval, semantic-proof, research-ledger, conversation and
@@ -338,15 +340,20 @@ const EXPECTED_TEST_FILES = 238;
 // return (stated-values.test.ts +13, certified-period-inputs.test.ts +2).
 // 3427 with a reading that names a certified saved query, or reads over the columns exactly what one with period inputs
 // computes, tried as that query before AI-written SQL, and the reason when it is not used (certified-reading.test.ts +19).
-// 3429 with a pattern outcome marked by a condition on a number (pattern-answer.test.ts +1, D5) and answer prose that reads
+// 3454 with a certified semantic query read by what it declares: its dynamic date inputs set another period and its
+// row-count input another top N, and anything else it does not take is refused (certified-semantic-inputs.test.ts +27, C3 C4).
+// 3459 with a certified answer that returned no rows or only empty values said as a gap with no number, a zero still
+// served, and a view-prefixed metric shown by its plain name (certified-empty-answer.test.ts +5, I11).
+// 3460 with the Cortex route Settings names, the one that last answered (claude-cortex.test.ts +1, A1b).
+// 3462 with a pattern outcome marked by a condition on a number (pattern-answer.test.ts +1, D5) and answer prose that reads
 // a warehouse's numeric text, a quarter and the why answer's cards as the table does (number-format-parity.test.ts +1, D1 B3).
-// 3433 with a notebook forecast of a distinct count read from its one value column (analysis-cells.test.ts +1, G2), the
+// 3466 with a notebook forecast of a distinct count read from its one value column (analysis-cells.test.ts +1, G2), the
 // date field a forecast read kept in its ledger entry (forecast-ledger.test.ts +1), and a condition's count read only
 // from words that say what it counts (pattern-answer.test.ts +2, D5).
-const EXPECTED_TESTS = 3433;
+const EXPECTED_TESTS = 3466;
 // The heavy lane's share of EXPECTED_TESTS (catalog.test.ts 77 + project-state.test.ts 4), pinned so
 // a lane run on its own (CI runs the two lanes as separate steps) is audited as exactly as both together.
-// The ordinary lane's share is the difference: 3352.
+// The ordinary lane's share is the difference: 3385.
 const EXPECTED_HEAVY_TESTS = 81;
 
 const LANES = ['all', 'ordinary', 'heavy'];

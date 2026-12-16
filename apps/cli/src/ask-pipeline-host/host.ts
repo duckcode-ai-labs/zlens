@@ -4823,6 +4823,7 @@ export function gapPresentation(gap: Extract<PipelineOutcome, { kind: 'gap' }>['
   // period" over a body about a member nobody could find contradicts itself,
   // and the reader believes the heading.
   if (gap === 'not_retrieved') {
+    if (message && /^the certified saved query\b.* returned nothing for this question$/.test(message)) return { title: 'The certified saved query returned nothing', code: 'no_data' };
     if (message && /no rows matched\s+"/.test(message)) return { title: 'No matching data for that name', code: 'no_data' };
     if (message && /no rows matched the restriction/.test(message)) return { title: 'No matching data under those filters', code: 'no_data' };
     return { title: 'No matching data for that period', code: 'no_data' };
@@ -4882,10 +4883,16 @@ export function prepareBlockForAsk(
   if (missing.length) return { error: `no value bound for ${missing.join(', ')}`, unresolved: missing };
   if (/\$\{\s*[A-Za-z_][A-Za-z0-9_]*\s*\}/.test(plan.sql)) return { error: 'a template placeholder survived compilation' };
   const sources = new Map(invocation.resolvedParameters.map((parameter) => [parameter.name, parameter.source]));
+  // A semantic block's inputs are composed into its SQL as values, not bound to
+  // placeholders: they are still the values it ran with (its period, its row
+  // count), so the certified guard and the answer read them here.
+  const composedInputs = semanticSql !== undefined
+    ? invocation.resolvedParameters.filter((parameter) => !specs.some((spec) => spec.name === parameter.name)).map((parameter) => ({ name: parameter.name, position: 0, value: parameter.value, source: parameter.source }))
+    : [];
   return {
     sql: plan.sql,
     params,
-    parameters: specs.map((spec, index) => ({ name: spec.name, position: spec.position, value: params[index], source: sources.get(spec.name) ?? 'default' })),
+    parameters: [...specs.map((spec, index) => ({ name: spec.name, position: spec.position, value: params[index], source: sources.get(spec.name) ?? 'default' })), ...composedInputs],
     ...(entry.contract?.outputs?.length ? { outputs: entry.contract.outputs } : {}),
     source,
     sourcePath: entry.sourcePath,

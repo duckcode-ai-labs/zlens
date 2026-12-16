@@ -6,7 +6,8 @@ import { checkCalculatedMetric, isCalculationColumnName, metricDateColumns, type
 import { newMetricIntro } from './new-metric-words';
 import type { DbtMetricAuthoringInput, DbtMetricPatchPreview, ExistingSemanticModel, DbtNodeAuthoringDetail, DbtSourceAuthoringInput, DbtSourcePatchPreview, ManifestModelArea, ManifestModelEntity, ManifestModelRelationship, ModelingAuthoringChange, ModelingChangePreview } from '@zlens/core';
 import { hostAllows, hostReadOnly, readOnlyReason, useHostUi, type HostUiState } from '../../host/host-ui';
-import { api, type AgentRunArtifact, type ContextAuthoringProposalV1, type DbtFirstModelingResponse, type DraftScopeRequest, type WaitingWarehouseDrafts } from '../../api/client';
+import { api, CONTEXT_PROPOSALS_CHANGED_EVENT, type AgentRunArtifact, type ContextAuthoringProposalV1, type DbtFirstModelingResponse, type DraftScopeRequest, type WaitingWarehouseDrafts } from '../../api/client';
+import { REVIEW_DRAFTS_EVENT, takeProposalHandoff } from './review-drafts-handoff';
 import { useNotebook } from '../../store/NotebookStore';
 import type { NotebookFile } from '../../store/types';
 import { themes, type ThemeMode } from '../../themes/notebook-theme';
@@ -181,18 +182,18 @@ export function DbtFirstModelingPage({ initialSection }: { initialSection?: Doma
   useEffect(() => {
     void refresh();
   }, []);
-  useEffect(() => {
-    let proposalId: string | null = null;
-    try {
-      proposalId = window.sessionStorage.getItem('dql-context-proposal-handoff');
-      if (proposalId) window.sessionStorage.removeItem('dql-context-proposal-handoff');
-    } catch { /* best effort */ }
-    if (!proposalId) return;
+  const openHandedProposal = useCallback((): boolean => {
+    const proposalId = takeProposalHandoff();
+    if (!proposalId) return false;
     void api.getContextProposal(proposalId).then((next) => {
       setProposal(next);
       setTab(next.impact.skillChanges > 0 && next.impact.modelingChanges === 0 ? 'skills' : 'diagram');
     }).catch(() => undefined);
+    return true;
   }, []);
+  useEffect(() => {
+    openHandedProposal();
+  }, [openHandedProposal]);
 
   // "Save this join as a relationship" from an answer: open the builder with
   // the two models and keys the AI used, or say which table to add first.
@@ -227,6 +228,25 @@ export function DbtFirstModelingPage({ initialSection }: { initialSection?: Doma
     setWaitingDrafts(await api.getWaitingWarehouseDrafts().catch(() => null));
   }, [draftsMode]);
   useEffect(() => { void loadWaitingDrafts(); }, [loadWaitingDrafts]);
+  // "Review the drafts" while Modeling is open (A7, V18 p25): open the drafts now, with the waiting list read anew
+  // (the background checks may have written them after this page opened). Saved or discarded drafts elsewhere too.
+  useEffect(() => {
+    const review = () => {
+      void loadWaitingDrafts();
+      if (openHandedProposal()) return;
+      void api.getWaitingWarehouseDrafts().then((waiting) => {
+        if (!waiting) return;
+        return api.getContextProposal(waiting.proposalId).then((next) => { setProposal(next); setTab('diagram'); });
+      }).catch(() => undefined);
+    };
+    const changed = () => { void loadWaitingDrafts(); };
+    window.addEventListener(REVIEW_DRAFTS_EVENT, review);
+    window.addEventListener(CONTEXT_PROPOSALS_CHANGED_EVENT, changed);
+    return () => {
+      window.removeEventListener(REVIEW_DRAFTS_EVENT, review);
+      window.removeEventListener(CONTEXT_PROPOSALS_CHANGED_EVENT, changed);
+    };
+  }, [loadWaitingDrafts, openHandedProposal]);
   const reviewWaitingDrafts = async () => {
     if (!waitingDrafts) return;
     try {
@@ -750,7 +770,7 @@ export function DbtFirstModelingPage({ initialSection }: { initialSection?: Doma
           domain={selectedDomain}
           t={t}
           onClose={() => setMetricDrawerOpen(false)}
-          onSaved={(path) => { setMetricDrawerOpen(false); setNotice(`Metric saved to ${path}. Ask and saved queries can use it now.`); }}
+          onSaved={(label) => { setMetricDrawerOpen(false); setNotice(metricSavedNotice(label)); }}
         />
       ) : null}
       {dbtMetricOpen ? (
@@ -2450,7 +2470,12 @@ const flowStep = (t: Theme): React.CSSProperties => ({
  * table (revenue = SUM(quantity * price)). It is checked as it is typed and
  * again by the server, and saved as the same kind of file (`sql` + `type`).
  */
-function NewMetricDrawer({ data, domain, t, onClose, onSaved }: { data: DbtFirstModelingResponse; domain: string | null; t: Theme; onClose: () => void; onSaved: (path: string) => void }) {
+/** What Modeling says once a metric is saved: its name, never its file (L2, V18 p25: "semantic-layer/metrics/revenue.yaml"). */
+export function metricSavedNotice(label: string): string {
+  return `Saved the metric “${label}”. Ask and saved queries can use it now.`;
+}
+
+function NewMetricDrawer({ data, domain, t, onClose, onSaved }: { data: DbtFirstModelingResponse; domain: string | null; t: Theme; onClose: () => void; onSaved: (label: string) => void }) {
   const tables = useMemo(() => Object.values(data.dbtProvenance.nodes)
     .filter((node) => Boolean(node.relation))
     .sort((a, b) => (a.relation ?? '').localeCompare(b.relation ?? '')), [data.dbtProvenance.nodes]);
@@ -2534,7 +2559,7 @@ function NewMetricDrawer({ data, domain, t, onClose, onSaved }: { data: DbtFirst
         : await api.createMetric({ name: slugName, label: label.trim() || titleCase(slugName), description: description.trim(), domain: metricDomain.trim(), sql: expression, type: aggregation, table: relation, ifAbsent: true, ...dated });
       if (!result.ok || !result.path) throw new Error(result.error ?? 'The metric could not be saved.');
       await api.reloadSemanticLayer().catch(() => undefined);
-      onSaved(result.path);
+      onSaved(label.trim() || titleCase(slugName));
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
     } finally {

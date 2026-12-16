@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { OUTCOME_WORDS, REFUSAL_SENTENCES, checksPassedSentence, containsInternalCode, explainAskRun, isAskPipelineReceipt, passedCheckCount, plainReason, plainRefs, readerDetail, rowCountWords, withoutConfigHints, type RunExplanation } from './ask-run-explanation';
+import { OUTCOME_WORDS, REFUSAL_SENTENCES, savedQueryWords, checksPassedSentence, containsInternalCode, explainAskRun, isAskPipelineReceipt, passedCheckCount, plainReason, plainRefs, readerDetail, rowCountWords, withoutConfigHints, type RunExplanation } from './ask-run-explanation';
 
 const base = (overrides: Record<string, unknown>) => ({ version: 1, dispatches: [], tiers: [], candidates: [], refusals: [], story: [], timings: {}, ...overrides });
 
@@ -118,7 +118,8 @@ describe('how an Ask run was answered, as steps in plain words', () => {
     expect(steps.slice(0, 3).map((step) => [step.title, OUTCOME_WORDS[step.outcome]])).toEqual([
       ['Read the question', 'Done'], ['Certified saved queries', OUTCOME_WORDS.refused], ['AI wrote SQL', 'Done'],
     ]);
-    expect(steps[1]!.reason).toBe(`A certified saved query exists, but it does not answer this question as asked: Top customers by number of orders: ${why}.`);
+    // "the block" is the engine's word: the reader reads "the saved query" (C3, V18 p25; the old output was that bug).
+    expect(steps[1]!.reason).toBe(`A certified saved query exists, but it does not answer this question as asked: Top customers by number of orders: ${why.replace("the block's", "the saved query's")}.`);
     expect(steps.some((step) => /is not about a certified saved query/.test(step.reason))).toBe(false);
   });
 
@@ -377,3 +378,27 @@ describe('a semantic metric read by a table column (Snowflake test 1, B6)', () =
   });
 });
 
+
+describe('"Not used" reasons in plain words (C3, V18 p25)', () => {
+  it('says the saved query, never the block, and drops the author\'s metricMappings hint', () => {
+    expect(plainReason('block_not_applicable', 'block:sales.Net sales Q1: the block is fixed to order_date from 2025-01-01 up to 2025-04-01 and has no filter for another period (the question asks for 2024-01-01 up to 2024-04-01)'))
+      .toBe('A certified saved query exists, but it does not answer this question as asked: Net sales Q1: the saved query is fixed to order_date from 2025-01-01 up to 2025-04-01 and has no filter for another period (the question asks for 2024-01-01 up to 2024-04-01).');
+    const mapped = plainReason('block_not_applicable', 'net sales is not a plain aggregate over one column (sum of quantity * price), so it cannot be compared with the block; the block can declare it with metricMappings');
+    expect(mapped).toBe('A certified saved query exists, but it does not answer this question as asked: net sales is not a plain aggregate over one column (sum of quantity * price), so it cannot be compared with the saved query.');
+    for (const reason of [mapped, plainReason('block_not_applicable', 'grouping by region is not an output of the block (net_sales, year); the block SQL could not be read structurally')]) {
+      expect(reason).not.toMatch(/\bblocks?\b|metricMappings/);
+    }
+  });
+
+  it('names a table by its own name, never its full path, and leaves web addresses and SQL alone', () => {
+    expect(plainReason('block_not_applicable', 'net sales reads "ACME_DB"."SALES"."SALES_COPY", the block reads ACME_DB.SALES.RESELLER_SALES.'))
+      .toBe('A certified saved query exists, but it does not answer this question as asked: net sales reads SALES_COPY, the saved query reads RESELLER_SALES.');
+    expect(savedQueryWords('see docs.example.com for more')).toBe('see docs.example.com for more');
+    expect(savedQueryWords('SELECT * FROM DB.SCHEMA.T WHERE block = 1')).toBe('SELECT * FROM DB.SCHEMA.T WHERE block = 1');
+    expect(savedQueryWords('a.b.c.d stays whole; the blocked row stays as written')).toBe('a.b.c.d stays whole; the blocked row stays as written');
+  });
+
+  it('the story under the step says it the same way', () => {
+    expect(readerDetail('the block\'s period on ORDER_DATE is set by its inputs')).toBe("the saved query's period on ORDER_DATE is set by its inputs");
+  });
+});

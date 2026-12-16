@@ -73,6 +73,9 @@ import {
   plainSetupError,
   readWarehouseSetupState,
   settleInterruptedStages,
+  draftOnceMoreIfDataChanged,
+  plainCheckFailure,
+  isWarehouseError,
   timeLimitProblemText,
   setupStatusLine,
   warehouseSetupStage,
@@ -81,6 +84,7 @@ import {
   type WarehouseSetupStateV1,
 } from './warehouse-setup-state.js';
 import { createPhaseTimer, logSlowRequest, type PhaseTimer } from './phase-timing.js';
+import { withoutAccountIdentity } from './screen-safe.js';
 import {
   buildMixedSourceWarehouseFallbackSql,
   findMentionedNotebookDataset,
@@ -103,7 +107,7 @@ import { IdleSuspender, SnowflakeAppSettings, chooseDatabase, countsAsUse, idleS
 import { SnowflakeAppBackups } from './snowflake-app-backups.js';
 import { HistoryService } from './history/history-service.js';
 import type { IndexedCommit } from './history/history-index.js';
-import { CertifiedAnswersList, certifiedAnswerRow, type CertifiedAnswerRow } from './snowflake-certified-answers.js';
+import { CertifiedAnswersList, certifiedAnswerRow, hasSavedValue, type CertifiedAnswerRow } from './snowflake-certified-answers.js';
 import { KEEP_RIGHT_CHECK_ROUTE, KEEP_RIGHT_ROUTE, KeepRightCheck, keepRightAnswersFrom, keepRightReadStatements, keepRightRunFrom } from './snowflake-keep-right.js';
 import { AGENT_TOOLS_PAGE_ROUTE, agentToolsPage, agentToolsRecordFrom, agentToolsRecordStatement, type AgentToolsRecordRead } from './snowflake-agent-tools-page.js';
 import { HISTORY_ROUTE_PREFIX, handleHistoryRequest } from './history/history-routes.js';
@@ -16189,12 +16193,8 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
       if (!files) continue;
       let compiled: Parameters<typeof certifiedAnswerRow>[0]['compiled'];
       try {
-        const validation = validateBlockStudioSource(files.source, semanticLayer);
-        const sql = validation.executableSql?.trim();
-        const problem = validation.diagnostics.find((diagnostic) => diagnostic.severity === 'error');
-        compiled = problem ? { reason: `it does not compile: ${problem.message}` }
-          : sql ? { sql, parameters: validation.parameters ?? [] }
-            : { reason: 'it has no SQL to run' };
+        // Built from metrics with saved input values: fixed SQL for the period it was certified for.
+        compiled = certifiedAnswerSql(files.source, semanticLayer);
       } catch (error) {
         compiled = { reason: `it does not compile: ${(error instanceof Error ? error.message : String(error)).split('\n')[0]}` };
       }
@@ -16435,11 +16435,13 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
             progress.update({ drafts: { done, total } });
           }
         };
-        const { report: drafted, proposal } = await draftWarehouseProposal({
+        // The project can change while the checks run (an import, a save): then the drafts are made once more, by
+        // themselves, from the project as it is then (bug 15, V18 p25).
+        const { report: drafted, proposal } = await draftOnceMoreIfDataChanged(() => draftWarehouseProposal({
           validate: true,
           ...(draftOptions.domain ? { domain: draftOptions.domain } : {}),
           ...(draftOptions.includeStaging ? { includeStaging: true } : {}),
-        }, projectSnapshot(), signal, setupChecks, onDrafts);
+        }, projectSnapshot(), signal, setupChecks, onDrafts), signal);
         signal.throwIfAborted();
         // What could not be checked, by table, for the Setup page (onboarding design P4, P5).
         problems = setupCheckProblems(drafted, cache, CHECK_ROW_BUDGET, SETUP_CHECK_STATEMENT_MS);
@@ -17297,12 +17299,11 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
           certified,
           certifiedSql: async (blockPath) => {
             await refreshSemanticLayer();
-            const validation = validateBlockStudioSource(readBlockSource(projectRoot, blockPath), semanticLayer);
-            if (validation.parameters?.length) return { reason: 'it takes parameters' };
-            const sql = validation.executableSql?.trim().replace(/;\s*$/, '');
-            const problem = validation.diagnostics.find((diagnostic) => diagnostic.severity === 'error');
-            if (!sql || problem) return { reason: problem ? `it does not compile: ${problem.message.replace(/\.$/, '')}` : 'it has no SQL to run' };
-            return { sql };
+            // The SQL Send sends: built from metrics, compiled with its saved input values.
+            const answerSql = certifiedAnswerSql(readBlockSource(projectRoot, blockPath), semanticLayer);
+            if ('reason' in answerSql) return answerSql;
+            if (answerSql.parameters.length) return { reason: 'it takes parameters' };
+            return { sql: answerSql.sql };
           },
         };
       };
@@ -17439,12 +17440,13 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
             if (!block || !files) return { status: 404, body: { error: 'That saved query is not in the project.' } };
             let compiled: { sql: string } | { reason: string };
             try {
-              const validation = validateBlockStudioSource(files.source, semanticLayer);
-              const sql = validation.executableSql?.trim().replace(/;\s*$/, '');
-              const problem = validation.diagnostics.find((diagnostic) => diagnostic.severity === 'error');
-              compiled = validation.parameters?.length ? { reason: 'it takes parameters, and a verified query cannot' }
-                : !sql || problem ? { reason: problem ? `it does not compile: ${problem.message.replace(/\.$/, '')}` : 'it has no SQL to run' }
-                  : { sql };
+              // As agents get it: built from metrics, with its saved input values, it is sent as fixed SQL.
+              const answerSql = certifiedAnswerSql(files.source, semanticLayer);
+              compiled = 'reason' in answerSql ? answerSql
+                : answerSql.parameters.length === 0 ? { sql: answerSql.sql }
+                  : block.blockType === 'semantic'
+                    ? { reason: `it has no saved value for ${answerSql.parameters.filter((parameter) => !hasSavedValue(parameter.default)).map((parameter) => parameter.name).join(', ')}, and it is sent only for the period it was certified for` }
+                    : { reason: 'it takes parameters, and a verified query cannot' };
             } catch (error) {
               compiled = { reason: `it does not compile: ${(error instanceof Error ? error.message : String(error)).split('\n')[0]}` };
             }
@@ -17557,7 +17559,9 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
       }
       // The keep-right check's holds, as ZLens last read them (no query): "N held" in Where things stand.
       const held = keepRight ? Object.keys(certifiedAnswerHolds(projectRoot)) : undefined;
-      send(200, { managed: true, ...agentToolsPage({ appName, list: certifiedAnswersList.status(), rows, tools, ...(held ? { held } : {}) }) });
+      // Each answer's saved query: a line not offered for want of a question links to its Example question field.
+      const paths = new Map(Object.values(safeBuildProjectManifest(projectRoot).blocks ?? {}).map((block) => [block.name, block.filePath] as const));
+      send(200, { managed: true, ...agentToolsPage({ appName, list: certifiedAnswersList.status(), rows, tools, paths, ...(held ? { held } : {}) }) });
       return;
     }
 
@@ -30422,6 +30426,11 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
           askedTimes?: number;
           /** The file an import read it from, as its companion records (`import.sourceKind`, `import.sourcePath`). */
           importedFrom?: { kind: string; path?: string };
+          /**
+           * The ZLens app for Snowflake: the certified version (from History) and who approved it (its certification
+           * receipt), for Saved queries' list. Not sent outside the app.
+           */
+          certification?: { version?: number; approver?: string };
         }> = [];
         const seen = new Set<string>();
         const servedBranch = hostHooks ? currentGitBranch(projectRoot) : undefined;
@@ -30479,6 +30488,23 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
                 const questionMatch = /^\s*source_question\s*=\s*"((?:[^"\\]|\\.)*)"/m.exec(source);
                 const askedMatch = /^\s*asked_times\s*=\s*(\d+)/m.exec(source);
                 const importedFrom = blockImportOrigin(projectRoot, relPath);
+                // The app for Snowflake: which certified version it is, and who approved it (new-user test, run 25,
+                // C7: the list said neither). A held answer keeps the version the check held.
+                let certification: { version?: number; approver?: string } | undefined;
+                if (snowflakeApp && (status === 'certified' || keepRightHold)) {
+                  let version = keepRightHold?.version;
+                  if (!version) {
+                    try {
+                      version = snowflakeHistory?.item(relPath).versions.find((row) => row.state === 'certified')?.version;
+                    } catch {
+                      version = undefined;
+                    }
+                  }
+                  const companion = coreBlockCompanionRelativePath(projectRoot, relPath, companionRegistry);
+                  const receipt = companion && existsSync(join(projectRoot, companion)) ? readCompanionCertification(readFileSync(join(projectRoot, companion), 'utf-8')) : null;
+                  const approver = (receipt?.certifiedByName ?? receipt?.certifiedBy)?.trim();
+                  if (version || approver) certification = { ...(version ? { version } : {}), ...(approver ? { approver } : {}) };
+                }
                 blocks.push({
                   name: nameMatch?.[1] ?? entry.name.replace('.dql', ''),
                   domain: (domainMatch?.[1] ?? inferBlockStudioPathDomain(projectRoot, relPath)) || 'uncategorized',
@@ -30498,6 +30524,7 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
                   ...(questionMatch?.[1]?.trim() ? { sourceQuestion: questionMatch[1].replace(/\\(.)/g, '$1').trim() } : {}),
                   ...(askedMatch ? { askedTimes: Number(askedMatch[1]) } : {}),
                   ...(importedFrom ? { importedFrom } : {}),
+                  ...(certification ? { certification } : {}),
                 });
               } catch { /* skip unreadable files */ }
             }
@@ -34342,7 +34369,7 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
       });
       const controller = new AbortController();
       req.on('close', () => controller.abort());
-      const emit = (turn: unknown) => { res.write(`data: ${JSON.stringify(turn)}\n\n`); };
+      const emit = (turn: unknown) => { res.write(`data: ${serializeJSON(turn)}\n\n`); };
       try {
         // The raw runner endpoint answers through the Ask pipeline like every
         // other analytical surface; its SSE contract (a governed_answer tool
@@ -38288,12 +38315,12 @@ function dashboardVizToChart(value: string): string {
 }
 
 export function serializeJSON(value: unknown): string {
-  return JSON.stringify(value, (_key, current) => {
+  return JSON.stringify(value, (key, current) => {
     if (typeof current === 'bigint') {
       const asNumber = Number(current);
       return Number.isSafeInteger(asNumber) ? asNumber : current.toString();
     }
-    return current;
+    return withoutAccountIdentity(key, current);
   });
 }
 
@@ -42474,13 +42501,15 @@ export function setupCheckProblems(report: WarehouseDiscoveryReport, cache: Setu
     // A check Snowflake cancelled at its time limit, kept by a version before the driver said so ("SQL execution
     // canceled"): a time-out too. Stop's own cancels are never kept.
     const timedOut = failure.timedOut === true || isTimeLimitError(failure.error);
-    const key = `${failure.relations.map((relation) => relation.toLowerCase()).sort().join('|')}#${timedOut ? 'time' : failure.error}`;
+    const plain = timedOut ? 'time' : plainCheckFailure(failure.error, failure.relations.length);
+    const key = `${failure.relations.map((relation) => relation.toLowerCase()).sort().join('|')}#${plain}`;
     if (seen.has(key)) continue;
     seen.add(key);
     const names = failure.relations.length ? failure.relations.map(nameOf).join(' and ') : 'A check';
+    // The warehouse's own error is in the server log (setup-check-cache.ts); the page says what it means (L2).
     problems.push(timedOut
       ? { relations: failure.relations, kind: 'too_big', text: timeLimitProblemText(names, failure.relations.length, Math.round(statementMs / 1000)) }
-      : { relations: failure.relations, kind: 'failed', text: `${names}: a check failed: ${failure.error}` });
+      : { relations: failure.relations, kind: 'failed', text: `${names}: ${plain}` });
   }
   for (const note of report.readNotes ?? []) {
     if (note.kind === 'skipped') problems.push({ relations: [note.relation], kind: 'skipped', text: note.text });
@@ -42495,7 +42524,9 @@ export function setupCheckProblems(report: WarehouseDiscoveryReport, cache: Setu
     const key = `join#${from}#${to}#${error}`;
     if (seen.has(key)) continue;
     seen.add(key);
-    problems.push({ relations: [relationship.fromRelation, relationship.toRelation], kind: 'join', text: `${from} → ${to}: join not checked: ${error.replace(/^not validated: /, '')}` });
+    // ZLens's own reason ("not validated: …") is said as it is; the warehouse's error in plain words (L2).
+    const why = /^not validated: /.test(error) || !isWarehouseError(error) ? `join not checked: ${error.replace(/^not validated: /, '')}` : plainCheckFailure(error, 2);
+    problems.push({ relations: [relationship.fromRelation, relationship.toRelation], kind: 'join', text: `${from} → ${to}: ${why}` });
   }
   // Checked but over the draft budget: listed, so a person can draft them next (Modeling » Draft from warehouse).
   if (report.scope?.description === 'the tables setup read' && report.scope.leftOut.length > 0) {
@@ -47836,6 +47867,36 @@ export function validateBlockStudioSource(
     executableSql,
     parameters,
   };
+}
+
+/**
+ * A certified saved query's SQL as the app's agent tools, its keep-right check and Send to a semantic view take it
+ * (the app for Snowflake), without the trailing semicolon. SQL written by hand keeps its `${input}` places, which
+ * agents fill. A saved query built from metrics whose inputs filter it (run 25: "Total net sales", dynamic order
+ * dates, certified from a From Metrics answer) is compiled with each input at the value it was saved and certified
+ * with: its certified question names that period, so this is the certified answer to the certified question, as fixed
+ * SQL with no inputs. Another period is a new question for Ask. When an input has no saved value it keeps its inputs
+ * (and is not offered); it has a reason when it does not compile or compiles to more than one statement.
+ */
+export function certifiedAnswerSql(
+  source: string,
+  semanticLayer?: SemanticLayer,
+): { sql: string; parameters: NonNullable<BlockStudioValidationResult['parameters']> } | { reason: string } {
+  const validation = validateBlockStudioSource(source, semanticLayer);
+  const problem = validation.diagnostics.find((diagnostic) => diagnostic.severity === 'error');
+  if (problem) return { reason: `it does not compile: ${problem.message.replace(/\.$/, '')}` };
+  const parameters = validation.parameters ?? [];
+  const sql = validation.executableSql?.trim().replace(/;\s*$/, '').trimEnd();
+  if (!sql) return { reason: 'it has no SQL to run' };
+  if (parseSemanticBlockConfig(source).blockType !== 'semantic' || parameters.length === 0) return { sql, parameters };
+  if (!semanticLayer || !parameters.every((parameter) => hasSavedValue(parameter.default))) return { sql, parameters };
+  const saved = Object.fromEntries(parameters.map((parameter) => [parameter.name, parameter.default]));
+  const composed = composeSemanticBlockSql(source, semanticLayer, { parameters: saved });
+  const failed = composed.diagnostics.find((diagnostic) => diagnostic.severity === 'error');
+  const fixed = composed.sql?.trim().replace(/;\s*$/, '').trimEnd();
+  if (failed || !fixed) return { reason: `it does not compile with its saved input values: ${(failed?.message ?? 'no SQL').replace(/\.$/, '')}` };
+  if (stripSqlStringsAndComments(fixed).includes(';')) return { reason: 'it compiles to more than one statement' };
+  return { sql: fixed, parameters: [] };
 }
 
 export interface CreateDqlGenerationSessionForProjectOptions {

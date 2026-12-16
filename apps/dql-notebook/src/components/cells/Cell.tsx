@@ -75,6 +75,7 @@ import { DQL_CELL_EXAMPLE, dqlCellHoldsPlainSql, queryCellKindLabel } from '../.
 import { useSnowflakeApp } from '../../snowflake-app/snowflake-app-mode';
 import { axisOptionLabel, queryTargetWords } from '../../snowflake-app/snowflake-app-words';
 import { BLOCK_BINDING_WORDS, boundQueryName } from './block-binding-words';
+import { withoutAccountFields } from '../../utils/screen-safe';
 
 interface CellProps {
   cell: Cell;
@@ -900,7 +901,8 @@ function researchStateColor(state: CellResearchState, t: Theme): string {
 
 function evidenceJson(value: unknown): string {
   try {
-    return JSON.stringify(value, null, 2);
+    // Never the warehouse account, even in a run saved before the server left it out.
+    return JSON.stringify(value, withoutAccountFields, 2);
   } catch {
     return String(value);
   }
