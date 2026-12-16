@@ -125,6 +125,7 @@ import { APP_STUDIO_DRAFT_FILE, appStudioDraftPath } from './history/tracked-fil
 import type { HistoryAppDrafts, HistoryAppSource, HistoryTrashedApp } from './history/history-service.js';
 import { historyAppIds } from './history/known-app-ids.js';
 import { advancedTileOperationProblem } from './datasets/dashboard-forecasts.js';
+import { withoutAccountIdentity } from './screen-safe.js';
 
 interface Ctx {
   req: IncomingMessage;
@@ -14116,7 +14117,8 @@ async function refreshGeneratedMetadata(projectRoot: string): Promise<void> {
 
 function sendJson(res: ServerResponse, status: number, body: unknown): void {
   res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
-  res.end(JSON.stringify(body));
+  // Never the warehouse account, as every answer of the local runtime (screen-safe.ts).
+  res.end(JSON.stringify(body, withoutAccountIdentity));
 }
 
 async function readJson<T = Record<string, unknown>>(req: IncomingMessage): Promise<T> {

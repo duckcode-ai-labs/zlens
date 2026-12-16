@@ -5395,9 +5395,9 @@ export interface WarehouseMetadataStatus {
   truncated?: boolean;
   source?: string;
   scopes: Array<{ catalogOrDatabase: string; schemas: string[] }>;
+  /** What the read signed in as. The server never sends the account identifier (end-to-end run on V18 p25, L1). */
   observedTarget?: {
     driver: string;
-    accountOrWorkspace?: string;
     role?: string;
     warehouse?: string;
     defaultCatalogOrDatabase?: string;

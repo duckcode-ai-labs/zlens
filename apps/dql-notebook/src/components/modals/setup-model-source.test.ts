@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { ContextAuthoringProposalV1, DbtOnboardingStatusResponse, WarehouseDiscoveryReport } from '../../api/client';
 import {
+  advancesAfterRead,
   MODEL_SOURCE_OPTIONS,
   ROWS_PRIVACY,
   ROWS_PRIVACY_SHORT,
@@ -332,5 +333,17 @@ describe('where Finish setup goes', () => {
   it('goes where the highlighted start card says: Apps unless models were drafted', () => {
     expect(setupFinishTarget({ drafted: false })).toEqual({ target: 'apps', action: 'Build an App' });
     expect(setupFinishTarget({ drafted: true })).toEqual({ target: 'domains', action: 'Open Modeling' });
+  });
+});
+
+describe('Back from "Ready to ask" in the app\'s setup (A3, V18 p25)', () => {
+  it('stays on "Choose your data" for the read already done; a read started or watched there moves on', () => {
+    // Back: the read card opens again, finds the same read done, and setup must not jump back.
+    expect(advancesAfterRead({ watched: false, cameBack: true })).toBe(false);
+    // A new read after Back moves on when it is done.
+    expect(advancesAfterRead({ watched: true, cameBack: true })).toBe(true);
+    // Setup opened (or reloaded) with the read done, or the read run on this page: it moves on, as before.
+    expect(advancesAfterRead({ watched: false, cameBack: false })).toBe(true);
+    expect(advancesAfterRead({ watched: true, cameBack: false })).toBe(true);
   });
 });
