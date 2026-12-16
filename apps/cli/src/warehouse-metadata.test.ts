@@ -13,6 +13,7 @@ import {
   discoverWarehouseMetadataScopes,
   normalizeConnectionMetadataScope,
   syncWarehouseMetadata,
+  warehouseMetadataStatus,
 } from './warehouse-metadata.js';
 
 const snowflakeConnection: ConnectionConfig = {
@@ -474,6 +475,11 @@ describe('warehouse metadata scope', () => {
         maxBytes: 24 * 1024 * 1024,
         deadlineMs: 60_000,
       });
+      // The snapshot keeps the account for the identity check; Settings › Database is never sent it (V18 p25, L1).
+      expect(active?.observedTarget?.accountOrWorkspace).toBe('ACME-PROD');
+      const status = warehouseMetadataStatus(projectRoot, scope.scopeFingerprint, 'primary');
+      expect(status.observedTarget).toEqual({ driver: 'snowflake', role: 'ANALYST', warehouse: 'REPORTING_WH', defaultCatalogOrDatabase: 'ANALYTICS_PROD', defaultSchema: 'SALES' });
+      expect(JSON.stringify(status)).not.toMatch(/ACME|XY123/);
     } finally {
       rmSync(projectRoot, { recursive: true, force: true });
     }

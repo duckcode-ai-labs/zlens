@@ -448,3 +448,13 @@ export async function synchronizeExistingProject(
   }
   return steps;
 }
+
+/**
+ * Whether the app's setup moves on to "Ready to ask" when the read of the chosen tables is done (A3, V18 p25: after
+ * "← Back" to "Choose your data", the read already done sent setup straight back, so Back seemed to do nothing).
+ * It moves on for a read the person started or watched run, and for one found done when setup opens; never for the
+ * read found done again after Back. `watched`: the read card started the read or saw it running.
+ */
+export function advancesAfterRead(input: { watched: boolean; cameBack: boolean }): boolean {
+  return input.watched || !input.cameBack;
+}

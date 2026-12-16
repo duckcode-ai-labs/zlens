@@ -29,8 +29,11 @@ export class SnowflakeConnector implements DatabaseConnector {
   private sdk: any = null;
   /** The connection's own `queryTag`, merged into every statement's tag (see snowflakeQueryTag). */
   private ownQueryTag: string | undefined;
+  /** The account and host this connection names: taken out of every error it raises (see withoutSnowflakeAddresses). */
+  private addresses: string[] = [];
 
   async connect(config: ConnectionConfig): Promise<void> {
+    this.addresses = [config.account, config.host].filter((value): value is string => typeof value === 'string');
     // snowflake-sdk is a CJS module, so the API lives on .default
     const mod = await importConnectorDependency('snowflake-sdk', config);
     this.sdk = (mod as any).default ?? mod;
@@ -118,7 +121,7 @@ export class SnowflakeConnector implements DatabaseConnector {
       this.connection = this.sdk.createConnection(connectionConfig);
       this.connection.connect((err: Error | undefined) => {
         if (err) {
-          reject(new Error(`Snowflake connection failed: ${err.message}`));
+          reject(new Error(`Snowflake connection failed: ${withoutSnowflakeAddresses(err.message, this.addresses)}`));
         } else {
           resolve();
         }
@@ -222,7 +225,7 @@ export class SnowflakeConnector implements DatabaseConnector {
           streamResult: true,
           complete: (err: Error | undefined, stmt: any) => {
             if (err) {
-              reject(snowflakeQueryError(err, stmt ?? submittedStatement));
+              reject(snowflakeQueryError(err, stmt ?? submittedStatement, this.addresses));
               return;
             }
             resolve(stmt ?? submittedStatement);
@@ -284,7 +287,7 @@ export class SnowflakeConnector implements DatabaseConnector {
       } catch (error) {
         if (timedOut) throw snowflakeControlError('TIMEOUT', `Snowflake query exceeded the ${deadlineMs}ms deadline.`);
         if (cancelled) throw snowflakeControlError('EXECUTION_CANCELLED', 'Snowflake query was cancelled.');
-        throw snowflakeQueryError(error, statement);
+        throw snowflakeQueryError(error, statement, this.addresses);
       }
 
       // Always yield a terminal batch so zero-row results retain columns/query ID
@@ -438,12 +441,45 @@ export function snowflakeLogLevel(env: NodeJS.ProcessEnv = process.env): string 
   return asked && ['OFF', 'ERROR', 'WARN', 'INFO', 'DEBUG', 'TRACE'].includes(asked) ? asked : 'OFF';
 }
 
-function snowflakeQueryError(error: unknown, statement?: any): ConnectorQueryError {
+/**
+ * A Snowflake address in a message, with its scheme, port and path: an account host (the account's name under
+ * Snowflake's computing domain, `.com` or `.cn`), or a Snowpark Container Services endpoint (`.app`, under that
+ * domain or `snowflake.app`). Snowflake's documentation (`docs.snowflake.com`) is not an address of an account.
+ */
+const SNOWFLAKE_DOMAIN = /\.snowflake(?:computing\.(?:com|app|cn)|\.app)$/i;
+const SNOWFLAKE_ADDRESS = /\b(?:https?:\/\/)?[a-z0-9](?:[a-z0-9_-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9_-]*[a-z0-9])?)*\.snowflake(?:computing\.(?:com|app|cn)|\.app)\b(?::\d+)?(?:\/[^\s'"(),]*)?/gi;
+
+/** What an account or host is called in a message once taken out. */
+const YOUR_ACCOUNT = 'your Snowflake account';
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+/**
+ * A message as the screen may show it: no Snowflake account host or endpoint, and none of the account names
+ * given (the connection's own account and host). Each reads "your Snowflake account". Snowflake's documentation
+ * links (docs.snowflake.com) stay. The account identifier is never shown (end-to-end run on V18 p25, L1).
+ */
+export function withoutSnowflakeAddresses(message: string, known: readonly string[] = []): string {
+  let text = message.replace(SNOWFLAKE_ADDRESS, YOUR_ACCOUNT);
+  const names = [...new Set(known
+    .map((value) => value.trim().replace(/^https?:\/\//i, '').split('/')[0]!.replace(SNOWFLAKE_DOMAIN, ''))
+    // A `${VAR}` template was never filled in, and a name of one to three characters would match ordinary words.
+    .filter((value) => value.length >= 4 && !value.includes('${')))]
+    .sort((left, right) => right.length - left.length);
+  for (const name of names) {
+    text = text.replace(new RegExp(`(?<![A-Za-z0-9_.-])${escapeRegExp(name)}(?![A-Za-z0-9_-])`, 'gi'), YOUR_ACCOUNT);
+  }
+  return text;
+}
+
+function snowflakeQueryError(error: unknown, statement?: any, addresses: readonly string[] = []): ConnectorQueryError {
   if (error instanceof ConnectorQueryError) return error;
   const record = error && typeof error === 'object' ? error as Record<string, unknown> : {};
   // Snowflake puts the reason on the lines after "SQL compilation error:"; a reader that keeps the
   // first line of a message would show no reason at all.
-  const rawMessage = (error instanceof Error ? error.message : String(error)).replace(/\s*\n\s*/g, ' ').trim();
+  const rawMessage = withoutSnowflakeAddresses((error instanceof Error ? error.message : String(error)).replace(/\s*\n\s*/g, ' ').trim(), addresses);
   const linePosition = /line\s+(\d+)\s+(?:at\s+)?position\s+(\d+)/i.exec(rawMessage);
   const queryId = cleanErrorString(record.queryId)
     ?? cleanErrorString(record.queryID)

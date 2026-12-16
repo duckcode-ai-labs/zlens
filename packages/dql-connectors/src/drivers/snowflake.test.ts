@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { Readable } from 'node:stream';
 import { ConnectorQueryError } from '../result-types.js';
 import { withQueryLabels } from '../query-labels.js';
-import { SnowflakeConnector, normalizeSnowflakePrivateKeyForAuth, readSnowflakePrivateKey, readSnowflakeTokenFile, snowflakeLogLevel, snowflakeQueryTag } from './snowflake.js';
+import { SnowflakeConnector, normalizeSnowflakePrivateKeyForAuth, readSnowflakePrivateKey, readSnowflakeTokenFile, snowflakeLogLevel, snowflakeQueryTag, withoutSnowflakeAddresses } from './snowflake.js';
 
 // A stand-in SDK for connect(): it records the connection settings ZLens hands it.
 const fakeSdk = vi.hoisted(() => {
@@ -488,6 +488,69 @@ describe('a Snowflake session that is abandoned, never ended', () => {
       expect(connection.destroyed).toBe(0);
     } finally {
       vi.useRealTimers();
+    }
+  });
+});
+
+describe('Snowflake errors never carry the account or its address (end-to-end run on V18 p25, L1)', () => {
+  // Made-up names, shaped like a real locator, organization-account name and host. The domain is put together so
+  // no account address is written out here.
+  const locator = 'QZ90817';
+  const orgAccount = 'EXAMPLEORG-EXAMPLEACCT';
+  const domain = ['snowflake', 'computing'].join('');
+  const host = `${locator.toLowerCase()}.us-east-1.${domain}.com`;
+
+  it('takes hosts, endpoints and the connection\'s own account names out of a message', () => {
+    const shown = withoutSnowflakeAddresses(
+      `Request to https://${host}:443/session/v1/login-request?warehouse=WH failed; ${orgAccount} and ${locator} were named; `
+      + `endpoint ab12-exampleorg-exampleacct.${domain}.app and cd34.snowflake.app; see https://docs.snowflake.com/en/user-guide.`,
+      [locator, orgAccount, host],
+    );
+    expect(shown).not.toContain(domain);
+    expect(shown).not.toContain('snowflake.app');
+    expect(shown).not.toContain(locator);
+    expect(shown.toLowerCase()).not.toContain(locator.toLowerCase());
+    expect(shown).not.toContain(orgAccount);
+    expect(shown).toContain('your Snowflake account');
+    // Snowflake's documentation stays a link a person can follow.
+    expect(shown).toContain('https://docs.snowflake.com/en/user-guide');
+  });
+
+  it('leaves a message alone when it names no account, and never matches short or template names', () => {
+    expect(withoutSnowflakeAddresses("Numeric value 'Components' is not recognized", ['${SNOWFLAKE_ACCOUNT}', 'ab'])).toBe("Numeric value 'Components' is not recognized");
+    // A table that happens to contain the account's letters inside a longer word is not touched.
+    expect(withoutSnowflakeAddresses(`Object 'DB.${locator}X_SALES' does not exist`, [locator])).toBe(`Object 'DB.${locator}X_SALES' does not exist`);
+  });
+
+  it('a failed statement\'s error names neither the host nor the account', async () => {
+    const connector = new SnowflakeConnector();
+    (connector as any).addresses = [locator, host];
+    (connector as any).connection = {
+      execute: (options: Record<string, any>) => {
+        const statement = { getStatementId: () => '01net' };
+        queueMicrotask(() => options.complete(new Error(`Network error. Could not reach https://${host}/queries/v1/query-request (account ${locator}).`), statement));
+        return statement;
+      },
+    };
+    const failed = await connector.execute('SELECT 1', [], { deadlineMs: 60_000 }).catch((caught) => caught);
+    expect(failed).toBeInstanceOf(ConnectorQueryError);
+    expect(failed.message).not.toContain(domain);
+    expect(failed.message.toLowerCase()).not.toContain(locator.toLowerCase());
+    expect(failed.message).toBe('Snowflake query failed: Network error. Could not reach your Snowflake account (account your Snowflake account).');
+  });
+
+  it('a failed sign-in names neither the host nor the account', async () => {
+    const create = fakeSdk.sdk.createConnection;
+    fakeSdk.sdk.createConnection = (() => ({
+      connect: (done: (err?: Error) => void) => done(new Error(`Incorrect account ${locator} at ${host}.`)),
+    })) as never;
+    try {
+      const failed = await new SnowflakeConnector()
+        .connect({ driver: 'snowflake', account: locator, host, username: 'svc', password: 'x' })
+        .catch((caught) => caught);
+      expect(failed.message).toBe('Snowflake connection failed: Incorrect account your Snowflake account at your Snowflake account.');
+    } finally {
+      fakeSdk.sdk.createConnection = create;
     }
   });
 });

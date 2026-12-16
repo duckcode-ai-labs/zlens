@@ -239,10 +239,33 @@ export function cortexRoute(host: string, now: number = Date.now()): 'rest' | 's
   return until !== undefined && until > now ? 'sql' : 'rest';
 }
 
-/** Tests and the server: forget a remembered refusal. */
+/** The route that last answered on each host (Settings says how Ask reaches Claude: A1b, V18 p25). */
+const answeredRoute = new Map<string, 'rest' | 'sql'>();
+
+/**
+ * How Ask reaches Claude on this host, as Settings says it: through SQL while a REST refusal is remembered, else the
+ * route that last answered (an account Snowflake keeps off REST stays `sql` after the remembered refusal runs out),
+ * else `rest`, the route tried first.
+ */
+export function cortexRouteInUse(host: string, now: number = Date.now()): 'rest' | 'sql' {
+  if (cortexRoute(host, now) === 'sql') return 'sql';
+  return answeredRoute.get(bareHost(host).toLowerCase()) ?? 'rest';
+}
+
+/** Tests and the server: forget a remembered refusal, and the route that last answered. */
 export function resetCortexRoute(host?: string): void {
-  if (host) restRefusedUntil.delete(bareHost(host).toLowerCase());
-  else restRefusedUntil.clear();
+  if (host) {
+    restRefusedUntil.delete(bareHost(host).toLowerCase());
+    answeredRoute.delete(bareHost(host).toLowerCase());
+  } else {
+    restRefusedUntil.clear();
+    answeredRoute.clear();
+  }
+}
+
+function rememberAnswer(host: string, route: 'rest' | 'sql', response: Response): Response {
+  if (response.ok) answeredRoute.set(bareHost(host).toLowerCase(), route);
+  return response;
 }
 
 function rememberRestRefusal(host: string, now: number = Date.now()): void {
@@ -361,14 +384,14 @@ type SendInit = Omit<RequestInit, 'body' | 'headers'>;
 /** One request on this host's current route: REST, or `AI_COMPLETE` while a REST refusal is remembered. */
 async function sendCortexOnce(sql: CortexSqlRunner | undefined, host: string, prepared: PreparedRequest, body: string, init: SendInit): Promise<Response> {
   const signal = init.signal ?? undefined;
-  if (sql && cortexRoute(host) === 'sql') return cortexSqlComplete(sql, body, signal ? { signal } : {});
+  if (sql && cortexRoute(host) === 'sql') return rememberAnswer(host, 'sql', await cortexSqlComplete(sql, body, signal ? { signal } : {}));
   const response = await fetch(prepared.url, { ...init, headers: prepared.headers, body });
-  if (!sql || response.status !== 403) return response;
+  if (!sql || response.status !== 403) return rememberAnswer(host, 'rest', response);
   const text = await response.clone().text().catch(() => '');
   if (!isCortexRestRefusal(response.status, text)) return response;
   rememberRestRefusal(host);
   console.warn(`[zlens] Snowflake refuses the Cortex REST API for ${bareHost(host)} (003001): answering through Cortex SQL (AI_COMPLETE) for ${CORTEX_REST_RETRY_AFTER_MS / 60_000} minutes, then trying REST again.`);
-  return cortexSqlComplete(sql, body, signal ? { signal } : {});
+  return rememberAnswer(host, 'sql', await cortexSqlComplete(sql, body, signal ? { signal } : {}));
 }
 
 /** Whether a response is Cortex saying it does not offer the model asked for (here, in this region). */
