@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Theme } from '../themes/notebook-theme';
 import {
   deploymentLine,
@@ -10,10 +10,12 @@ import {
   SEND_BACK_DEPLOYMENT_WORDS,
   SEND_BACK_INTRO,
   SEND_BACK_REMOVE_INTRO,
+  SEND_BACK_REMOVE_LABEL,
   shownCell,
   type SendBackDeployment,
   type SendBackOverview,
   type SendBackPrepared,
+  type SendBackKept,
   type SendBackResultSample,
 } from './send-back';
 import { SyncStatusLines } from './SyncStatus';
@@ -23,12 +25,19 @@ import { SyncStatusLines } from './SyncStatus';
  * view the app imported: how the view is kept (asked once), the last send, and Prepare. The result is a script to
  * run, or the entry for Git, or why ZLens will not send it (with both answers when the test found a difference).
  * ZLens never changes the view. Shows nothing when there is nothing to send to.
+ *
+ * Removing an entry is the same flow: "Prepare removal" once the answer is no longer certified (held, deprecated,
+ * withdrawn), and "Remove from semantic view" beside the send while it is certified. A prepared script stays on the
+ * page, and the server shows it again after a reload, until ZLens sees it applied (run 26: I12, I1r, where the row
+ * and its script left the page at once and never came back).
  */
 export interface SendToSemanticViewState {
-  /** The view a choice of Git or Snowflake is asked for. */
+  /** The view a choice of Git or Snowflake is asked for, and for what. */
   choosing?: string;
-  /** The view being prepared. */
+  choosingAction?: 'send' | 'remove';
+  /** The view being prepared, and what for. */
   working?: string;
+  workingAction?: 'send' | 'remove';
   result?: SendBackPrepared;
   error?: string;
 }
@@ -78,7 +87,7 @@ function CodeBox({ label, text, fileName, type, t }: { label: string; text: stri
   );
 }
 
-function PreparedResult({ result, t }: { result: SendBackPrepared; t: Theme }) {
+function PreparedResult({ result, t }: { result: SendBackPrepared | SendBackKept; t: Theme }) {
   if (result.status === 'needs_deployment') return null;
   const test = result.test;
   const testLine = test ? (
@@ -87,14 +96,15 @@ function PreparedResult({ result, t }: { result: SendBackPrepared; t: Theme }) {
     </div>
   ) : null;
   if (result.status === 'refused') {
+    const full = result.test;
     return (
       <div data-testid="send-back-refused" role="status" style={{ marginTop: 8 }}>
         <div style={{ fontSize: 12, color: t.warning }}>Not sent to {result.view}. {result.reason}</div>
         {testLine}
-        {test && !test.same ? (
+        {full && !full.same ? (
           <div style={{ display: 'flex', gap: 24, flexWrap: 'wrap', marginTop: 8 }}>
-            <ResultTable title="In the view's names" sample={test.view} t={t} />
-            <ResultTable title="The certified answer" sample={test.certified} t={t} />
+            <ResultTable title="In the view's names" sample={full.view} t={t} />
+            <ResultTable title="The certified answer" sample={full.certified} t={t} />
           </div>
         ) : null}
       </div>
@@ -133,11 +143,18 @@ export function SendToSemanticViewView({
   onChangeChoice: (view: string) => void;
   t: Theme;
 }) {
-  const removable = overview.views.filter((view) => view.canRemove);
+  // What a view shows: what was just prepared for it, else what the server kept (a reload shows it again).
+  const shownFor = (view: SendBackOverview['views'][number]): SendBackPrepared | SendBackKept | undefined =>
+    (state.result && state.result.view === view.view ? state.result : view.prepared);
+  // A view stays listed while its entry may be there, or a script prepared for it is not seen applied: never hide a
+  // prepared script (run 26: the row left the list, and its script with it).
+  const removable = overview.views.filter((view) => view.canRemove || view.prepared || state.result?.view === view.view || state.choosing === view.view);
   const sync = overview.sync ?? [];
   if (!overview.views.length || (!overview.answer.certified && !removable.length && !sync.length)) return null;
   const views = overview.answer.certified ? overview.views : removable;
   const action: 'send' | 'remove' = overview.answer.certified ? 'send' : 'remove';
+  const busy = (view: string, which: 'send' | 'remove') => state.working === view && (state.workingAction ?? action) === which;
+  const linkButton: React.CSSProperties = { border: 'none', background: 'none', padding: 0, color: t.accent, cursor: 'pointer', fontSize: 12, fontFamily: t.font };
   return (
     <div data-testid="send-to-semantic-view">
       <div style={{ fontSize: 11, fontWeight: 700, letterSpacing: '0.05em', textTransform: 'uppercase', color: t.textMuted, marginBottom: 8, fontFamily: t.font }}>Send to a semantic view</div>
@@ -156,11 +173,17 @@ export function SendToSemanticViewView({
               <span style={{ fontFamily: t.fontMono, color: t.textPrimary, fontWeight: 600 }}>{view.view}</span>
               <span style={{ color: t.textMuted }}>
                 {deploymentLine(view.deployment)}
-                {view.deployment ? <> · <button type="button" onClick={() => onChangeChoice(view.view)} style={{ border: 'none', background: 'none', padding: 0, color: t.accent, cursor: 'pointer', fontSize: 12, fontFamily: t.font }}>change</button></> : null}
+                {view.deployment ? <> · <button type="button" onClick={() => onChangeChoice(view.view)} style={linkButton}>change</button></> : null}
               </span>
               <button type="button" disabled={state.working === view.view} style={{ ...button(t, true), opacity: state.working === view.view ? 0.7 : 1 }} onClick={() => onPrepare(view.view, action)}>
-                {state.working === view.view ? 'Testing...' : action === 'send' ? 'Prepare' : 'Prepare removal'}
+                {busy(view.view, action) ? (action === 'send' ? 'Testing...' : 'Preparing...') : action === 'send' ? 'Prepare' : 'Prepare removal'}
               </button>
+              {/* A certified answer whose entry is in the view: take it out of that view, with the same script flow. */}
+              {action === 'send' && view.canRemove ? (
+                <button type="button" disabled={state.working === view.view} style={{ ...button(t), opacity: state.working === view.view ? 0.7 : 1 }} onClick={() => onPrepare(view.view, 'remove')}>
+                  {busy(view.view, 'remove') ? 'Preparing...' : SEND_BACK_REMOVE_LABEL}
+                </button>
+              ) : null}
             </div>
             {view.last ? <div style={{ color: t.textMuted, marginTop: 2 }}>{lastSendLine(view.last)}</div> : null}
             {state.choosing === view.view ? (
@@ -174,7 +197,7 @@ export function SendToSemanticViewView({
                 ))}
               </div>
             ) : null}
-            {state.result && state.result.view === view.view ? <PreparedResult result={state.result} t={t} /> : null}
+            {shownFor(view) ? <PreparedResult result={shownFor(view)!} t={t} /> : null}
           </li>
         ))}
       </ul>
@@ -183,7 +206,11 @@ export function SendToSemanticViewView({
   );
 }
 
-export function SendToSemanticView({ blockPath, t }: { blockPath: string; t: Theme }) {
+/**
+ * The panel, reading its views and sends from the server. `refreshKey` reads them again when it changes (the page
+ * passes the answer's status, so a Deprecate or a certify shows here without a reload).
+ */
+export function SendToSemanticView({ blockPath, refreshKey, t }: { blockPath: string; refreshKey?: string; t: Theme }) {
   const [overview, setOverview] = useState<SendBackOverview | null>(null);
   const [state, setState] = useState<SendToSemanticViewState>({});
   const load = useCallback(() => {
@@ -198,12 +225,21 @@ export function SendToSemanticView({ blockPath, t }: { blockPath: string; t: The
     setState({});
     return load();
   }, [load]);
+  // The answer's status changed on this page: read again. What the server kept shows again (a removal always; a send
+  // only while the answer is still certified), so a send script prepared before a Deprecate never stays on screen.
+  const firstKey = useRef(refreshKey);
+  useEffect(() => {
+    if (firstKey.current === refreshKey) return undefined;
+    firstKey.current = refreshKey;
+    setState({});
+    return load();
+  }, [refreshKey, load]);
 
   const run = (view: string, action: 'send' | 'remove', deployment?: SendBackDeployment) => {
-    setState({ working: view });
+    setState({ working: view, workingAction: action });
     void prepareSendBack({ path: blockPath, view, action, ...(deployment ? { deployment } : {}) })
       .then((result) => {
-        setState(result.status === 'needs_deployment' ? { choosing: view } : { result });
+        setState(result.status === 'needs_deployment' ? { choosing: view, choosingAction: action } : { result });
         if (result.status !== 'needs_deployment') load();
       })
       .catch((failure: unknown) => setState({ error: `ZLens could not prepare it: ${failure instanceof Error ? failure.message : String(failure)}` }));
@@ -214,7 +250,7 @@ export function SendToSemanticView({ blockPath, t }: { blockPath: string; t: The
       overview={overview}
       state={state}
       onPrepare={(view, chosen) => run(view, chosen)}
-      onChoose={(view, deployment) => run(view, overview.answer.certified ? 'send' : 'remove', deployment)}
+      onChoose={(view, deployment) => run(view, state.choosingAction ?? (overview.answer.certified ? 'send' : 'remove'), deployment)}
       onChangeChoice={(view) => setState({ choosing: view })}
       t={t}
     />

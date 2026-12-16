@@ -15,7 +15,8 @@ import {
  */
 
 function Details({ row, rows, prefix, t }: { row: VerifiedQuerySync; rows: ReadonlyArray<VerifiedQuerySync>; prefix: boolean; t: Theme }) {
-  const detail = syncDetail(row);
+  // The page's lines (prefix) sit above the views and their Prepare buttons; the check-up list's do not.
+  const detail = syncDetail(row, prefix ? 'page' : 'list');
   const differences = syncDifferenceLines(row);
   if (!detail && !differences.length) return null;
   return (

@@ -82,6 +82,7 @@ import { EngineBlockNote } from '../engine/EngineChangeNotice';
 import { isSnowflakeApp, useSnowflakeApp } from '../../snowflake-app/snowflake-app-mode';
 import { VerifiedQueryProvenance } from '../../snowflake-app/VerifiedQueryProvenance';
 import { SendToSemanticView } from '../../snowflake-app/SendToSemanticView';
+import { DeprecateConfirm } from '../../snowflake-app/DeprecateConfirm';
 import { localDay } from '../../snowflake-app/local-time';
 import { importableUpload, importUploadAccept, uploadAsBase64, usePowerBiWholeReport } from './powerbi-whole-report-mode';
 import { builderQueryWords, editedSavedQueryTags, importAddSqlStep, importContextHint, importDraftWords, importEmptyMessage, importHelpLine, importSourceModes, noDomainLabel, savedQueryDomainWords, savedQueryFolderWords, savedQueryTagsShown, sourceEditorWords, sqlConvertHint, sqlPlaceholder } from '../../snowflake-app/snowflake-app-words';
@@ -3546,7 +3547,7 @@ export function BlockDetailView({
         </div>
 
         {/* The app only: send a certified answer to a semantic view the app imported (or remove one withdrawn). */}
-        {snowflakeApp && blockPath && !proposed ? <SendToSemanticView blockPath={blockPath} t={t} /> : null}
+        {snowflakeApp && blockPath && !proposed ? <SendToSemanticView blockPath={blockPath} refreshKey={metadata?.reviewStatus ?? ''} t={t} /> : null}
       </div>
     </div>
   );
@@ -7134,8 +7135,11 @@ function StatusWorkflow({
   onStatusChanged: (newStatus: string) => void;
   t: Theme;
 }) {
+  const snowflakeApp = useSnowflakeApp();
   const [updating, setUpdating] = useState(false);
-  const transitions = STATUS_TRANSITIONS[currentStatus] ?? [];
+  // The app only (run 26, I1r): Deprecate asks first, then offers the removal of an entry sent to a semantic view.
+  const [confirming, setConfirming] = useState(false);
+  const [deprecatedHere, setDeprecatedHere] = useState(false);
 
   const handleTransition = async (newStatus: string) => {
     if (!blockPath) return;
@@ -7144,13 +7148,59 @@ function StatusWorkflow({
       const result = await api.updateBlockStatus(blockPath, newStatus);
       if (result.ok && result.status) {
         onStatusChanged(result.status);
+        setDeprecatedHere(result.status === 'deprecated');
       }
     } finally {
       setUpdating(false);
+      setConfirming(false);
     }
   };
 
+  const inApp = snowflakeApp && blockPath
+    ? confirming
+      ? <DeprecateConfirm blockPath={blockPath} busy={updating} onConfirm={() => void handleTransition('deprecated')} onCancel={() => setConfirming(false)} t={t} />
+      : deprecatedHere && currentStatus === 'deprecated' ? <SendToSemanticView blockPath={blockPath} t={t} /> : null
+    : null;
   return (
+    <StatusWorkflowView
+      currentStatus={currentStatus}
+      updating={updating}
+      asksFirst={snowflakeApp}
+      confirming={confirming}
+      onTransition={(status) => void handleTransition(status)}
+      onAsk={() => setConfirming(true)}
+      t={t}
+    >
+      {inApp}
+    </StatusWorkflowView>
+  );
+}
+
+/**
+ * The status bar and its moves. With `asksFirst` (the app for Snowflake), Deprecate opens a confirm (the children)
+ * instead of taking effect; without it, every move is one click, as in the standard edition.
+ */
+export function StatusWorkflowView({
+  currentStatus,
+  updating,
+  asksFirst,
+  confirming,
+  onTransition,
+  onAsk,
+  children,
+  t,
+}: {
+  currentStatus: string;
+  updating: boolean;
+  asksFirst: boolean;
+  confirming: boolean;
+  onTransition: (status: string) => void;
+  onAsk: (status: string) => void;
+  children?: React.ReactNode;
+  t: Theme;
+}) {
+  const transitions = (STATUS_TRANSITIONS[currentStatus] ?? []).filter((status) => !(confirming && status === 'deprecated'));
+  const bar = (
     <div style={{
       display: 'flex', alignItems: 'center', gap: 8,
       padding: '10px 12px', background: t.pillBg, borderRadius: 8,
@@ -7165,7 +7215,7 @@ function StatusWorkflow({
       }}>{currentStatus}</span>
       <span style={{ flex: 1 }} />
       {transitions.map((status) => (
-        <button key={status} onClick={() => void handleTransition(status)} disabled={updating} style={{
+        <button key={status} onClick={() => (asksFirst && status === 'deprecated' ? onAsk(status) : onTransition(status))} disabled={updating} style={{
           background: status === 'certified' ? '#3fb950' : status === 'deprecated' ? '#f85149' : t.btnBg,
           border: `1px solid ${status === 'certified' ? '#3fb950' : status === 'deprecated' ? '#f85149' : t.btnBorder}`,
           borderRadius: 4, color: status === 'certified' || status === 'deprecated' ? '#fff' : t.textSecondary,
@@ -7178,6 +7228,8 @@ function StatusWorkflow({
       ))}
     </div>
   );
+  if (!children) return bar;
+  return <div style={{ display: 'grid', gap: 8 }}>{bar}{children}</div>;
 }
 
 export function CertificationChecklistPanel({

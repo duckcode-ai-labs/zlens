@@ -87,7 +87,7 @@ export function syncPhrase(row: VerifiedQuerySync): string {
     case 'in_sync':
       return row.viewVersion ? `Certified v${row.viewVersion}, in sync` : 'in sync';
     case 'not_applied':
-      return 'not applied yet';
+      return row.lastSend?.action === 'remove' ? 'its removal is not applied yet' : 'not applied yet';
     case 'older_version':
       return `older version: it holds Certified v${row.viewVersion ?? '?'}, and v${row.certifiedVersion ?? '?'} is certified`;
     case 'line_out_of_date':
@@ -135,8 +135,11 @@ function preparedWords(row: VerifiedQuerySync): string {
   return `${what} to ${verb} ${row.entry}${version} was prepared${at ? ` on ${at}` : ''}`;
 }
 
-/** What to know or do next, in a sentence or two; null when it is in sync. */
-export function syncDetail(row: VerifiedQuerySync): string | null {
+/**
+ * What to know or do next, in a sentence or two; null when it is in sync. `where` is the page (the answer's own page
+ * or its held card, with the removal right below) or the check-up list.
+ */
+export function syncDetail(row: VerifiedQuerySync, where: 'page' | 'list' = 'list'): string | null {
   const read = syncDay(row.readAt);
   const imported = read ? `the import of ${read}` : 'the last import';
   switch (row.status) {
@@ -144,6 +147,8 @@ export function syncDetail(row: VerifiedQuerySync): string | null {
       return null;
     case 'not_applied': {
       if (row.sentAfterRead) return `${preparedWords(row)}, after ${imported} read the view. Import the view again once it is applied.`;
+      // A removal of an answer that stays certified, prepared before that import, and the view still holds the entry.
+      if (row.lastSend?.action === 'remove') return `${preparedWords(row)}; ${imported} still found it in the view. ${row.lastSend.mode === 'git' ? 'Remove the entry and deploy' : 'Run the script'}, then import the view again.`;
       const seen = syncDay(row.lastSeenAt);
       if (seen) return `It was in the view on ${seen} and ${imported} did not find it: a deploy may have replaced the view without it. Prepare it again, or add it back to the view's file.`;
       return `${preparedWords(row)}; ${imported} did not find it in the view. ${row.lastSend?.mode === 'git' ? 'Deploy the entry' : 'Run the script'}, then import the view again.`;
@@ -162,7 +167,7 @@ export function syncDetail(row: VerifiedQuerySync): string | null {
     case 'not_certified':
       return row.lastSend?.action === 'remove'
         ? `${preparedWords(row)} and is not applied yet.`
-        : 'Its removal can be prepared on the saved query\'s page.';
+        : where === 'page' ? 'Prepare its removal script below.' : 'Its removal can be prepared on the saved query\'s page.';
     case 'not_sent_here':
       return `This app has no record of sending it: another ZLens app may have, or this app's own state was reset.${row.verifiedBy ? ` Verified by: ${row.verifiedBy}.` : ''}`;
   }

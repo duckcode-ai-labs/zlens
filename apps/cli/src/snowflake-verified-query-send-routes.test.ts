@@ -481,9 +481,12 @@ describe('removing an entry ZLens sent (run 26: I12, I1r)', () => {
     expect(page.answer.certified).toBe(true);
     // As the last import read the view, the entry is there and its removal is not applied yet.
     expect(page.sync).toEqual([expect.objectContaining({ status: 'not_applied', lastSend: expect.objectContaining({ action: 'remove' }) })]);
-    // Sending it again replaces the removal: the page shows the send script.
+    // Sending it again instead: the view already holds what it sends, so the removal is no longer shown and nothing
+    // is left to apply.
     const again = await app.prepare({});
     expect(again.body).toMatchObject({ status: 'ready', action: 'replace' });
-    expect((await overviewOf(app)).views[0]).toMatchObject({ prepared: { action: 'replace', script: again.body.script } });
+    const resent = await overviewOf(app);
+    expect(resent.views[0]!.prepared).toBeUndefined();
+    expect(resent.sync).toEqual([expect.objectContaining({ status: 'in_sync' })]);
   }, 30_000);
 });

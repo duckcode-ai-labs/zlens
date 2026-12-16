@@ -1,5 +1,5 @@
 import { requestJson, requestLong } from '../api/client';
-import type { VerifiedQuerySync } from './sync-status';
+import { syncViewName, type VerifiedQuerySync } from './sync-status';
 import { localDay } from './local-time';
 
 /**
@@ -26,7 +26,15 @@ export interface SendBackSend {
 
 export interface SendBackOverview {
   answer: { path: string; name?: string; certified: boolean; entryName?: string; question?: string };
-  views: Array<{ view: string; deployment: SendBackDeployment | null; last: SendBackSend | null; canRemove: boolean }>;
+  views: Array<{
+    view: string;
+    deployment: SendBackDeployment | null;
+    last: SendBackSend | null;
+    /** The entry was put in the view and may still be there (also while its removal is prepared and not applied). */
+    canRemove: boolean;
+    /** The last send or removal prepared, as it was shown, until ZLens sees it applied: a reload shows it again. */
+    prepared?: SendBackKept;
+  }>;
   /** Whether each view holds what was sent, as the last import read it (sync-status.ts). */
   sync?: VerifiedQuerySync[];
 }
@@ -54,25 +62,31 @@ export interface SendBackEntry {
   verified_by: string;
 }
 
+/** A script or Git entry ready for the view's owner, as Prepare returns it. */
+export interface SendBackReady {
+  status: 'ready';
+  view: string;
+  deployment: SendBackDeployment;
+  action: 'add' | 'replace' | 'remove';
+  entryName: string;
+  entry?: SendBackEntry;
+  test?: SendBackTest;
+  script?: string;
+  scriptFileName?: string;
+  git?: { entryYaml: string; ddl: string; ddlNote: string; fileName: string };
+  removeNote?: string;
+  preparedAt: string;
+  /** One sentence when the entry goes without the Certified line as a column. */
+  lineNote?: string;
+}
+
+/** What the server kept of a ready result, to show again: the test's pass and sentence, not its rows. */
+export type SendBackKept = Omit<SendBackReady, 'entry' | 'test'> & { test?: Pick<SendBackTest, 'same' | 'detail' | 'columnNames'> };
+
 export type SendBackPrepared =
   | { status: 'needs_deployment'; view: string }
   | { status: 'refused'; view: string; reason: string; test?: SendBackTest }
-  | {
-    status: 'ready';
-    view: string;
-    deployment: SendBackDeployment;
-    action: 'add' | 'replace' | 'remove';
-    entryName: string;
-    entry?: SendBackEntry;
-    test?: SendBackTest;
-    script?: string;
-    scriptFileName?: string;
-    git?: { entryYaml: string; ddl: string; ddlNote: string; fileName: string };
-    removeNote?: string;
-    preparedAt: string;
-    /** One sentence when the entry goes without the Certified line as a column. */
-    lineNote?: string;
-  };
+  | SendBackReady;
 
 /** The two ways a view is kept: asked once per view, then remembered. */
 export const SEND_BACK_DEPLOYMENT_WORDS: Record<SendBackDeployment, { label: string; detail: string }> = {
@@ -90,6 +104,31 @@ export const SEND_BACK_INTRO = 'Make this certified answer a verified query of a
 
 export const SEND_BACK_REMOVE_INTRO = 'This answer is no longer certified. Its verified query in these views can be removed.';
 
+/** Beside the send on a certified answer whose entry is in a view (run 26, I1r): the same script flow, to remove it. */
+export const SEND_BACK_REMOVE_LABEL = 'Remove from semantic view';
+
+/** "A and B", "A, B and C". */
+const andList = (items: string[]) => (items.length <= 1 ? items.join('') : `${items.slice(0, -1).join(', ')} and ${items.at(-1)}`);
+
+/**
+ * What happens to an entry already sent when an answer stops being certified (Deprecate, a hold, Withdraw): it stays
+ * in the view until its removal script is applied. "ZLENS_X stays in SALES_SV until its removal script is applied
+ * there, so Cortex Analyst and agents can still answer from it." Empty when nothing was sent.
+ */
+export function staysInViewLine(entries: ReadonlyArray<{ view: string; entry: string }>): string {
+  if (!entries.length) return '';
+  const byEntry = new Map<string, string[]>();
+  for (const item of entries) {
+    const name = syncViewName(item.view, entries);
+    const views = byEntry.get(item.entry) ?? [];
+    if (!views.includes(name)) views.push(name);
+    byEntry.set(item.entry, views);
+  }
+  const one = byEntry.size === 1;
+  const parts = [...byEntry].map(([entry, views]) => `${entry} stays in ${andList(views)}`);
+  return `${andList(parts)} until ${one ? 'its removal script is' : 'their removal scripts are'} applied there, so Cortex Analyst and agents can still answer from ${one ? 'it' : 'them'}.`;
+}
+
 /** "Script prepared to add ZLENS_X, 10 Dec 2026, by JSMITH". */
 export function lastSendLine(send: SendBackSend): string {
   const verb = send.action === 'remove' ? 'remove' : send.action === 'replace' ? 'replace' : 'add';
@@ -104,7 +143,7 @@ export function deploymentLine(deployment: SendBackDeployment | null): string {
 }
 
 /** What the ready result says above the script or the entry. */
-export function preparedLine(prepared: Extract<SendBackPrepared, { status: 'ready' }>): string {
+export function preparedLine(prepared: SendBackReady | SendBackKept): string {
   const verb = prepared.action === 'remove' ? 'removes' : prepared.action === 'replace' ? 'replaces' : 'adds';
   return prepared.deployment === 'snowflake'
     ? `This script ${verb} ${prepared.entryName} in ${prepared.view}. Run it in a Snowsight worksheet as a role that owns the view. ZLens did not run it. If the view changed after ZLens read it, the script stops and changes nothing. The first time a view is applied this way, Snowflake also adds a CA extension to it; that is expected.`
