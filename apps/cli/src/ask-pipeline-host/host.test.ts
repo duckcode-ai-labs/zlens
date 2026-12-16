@@ -662,6 +662,8 @@ describe('a gap is headed by what it is', () => {
     expect(gapPresentation('not_retrieved', 'no rows matched "Totally Imaginary Person" on the warehouse').title).toBe('No matching data for that name');
     expect(gapPresentation('not_retrieved', 'no rows matched the restriction on is_drink_item').title).toBe('No matching data under those filters');
     expect(gapPresentation('not_retrieved', 'no rows fell inside the window 2030-01-01..2031-01-01').title).toBe('No matching data for that period');
+    // A certified saved query that returned nothing (run 25, I11) is headed as that, never as Certified.
+    expect(gapPresentation('not_retrieved', 'the certified saved query "Reseller net sales in 2024" returned nothing for this question')).toEqual({ title: 'The certified saved query returned nothing', code: 'no_data' });
     expect(gapPresentation('not_modeled').code).toBe('modeling_gap');
     expect(gapPresentation('unsupported')).toEqual({ title: 'No answer', code: 'modeling_gap' });
     expect(gapPresentation('denied').code).toBe('policy_blocked');

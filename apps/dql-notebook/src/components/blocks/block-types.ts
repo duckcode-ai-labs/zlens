@@ -45,6 +45,8 @@ export interface BlockEntry {
    * then pending_recertification; Saved queries lists it under Certified as held.
    */
   keepRightHold?: { reason: string; foundAt?: string; version?: number };
+  /** The ZLens app for Snowflake: a certified saved query's certified version and who approved it. */
+  certification?: { version?: number; approver?: string };
 }
 
 /**

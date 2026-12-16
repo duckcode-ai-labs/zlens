@@ -1,5 +1,6 @@
 import { requestJson, requestLong } from '../api/client';
 import type { VerifiedQuerySync } from './sync-status';
+import { localDay } from './local-time';
 
 /**
  * SEND A CERTIFIED ANSWER BACK TO A SEMANTIC VIEW, ON THE PAGE: the ZLens app for Snowflake only.
@@ -89,13 +90,11 @@ export const SEND_BACK_INTRO = 'Make this certified answer a verified query of a
 
 export const SEND_BACK_REMOVE_INTRO = 'This answer is no longer certified. Its verified query in these views can be removed.';
 
-const DAY = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' });
-
 /** "Script prepared to add ZLENS_X, 10 Dec 2026, by JSMITH". */
 export function lastSendLine(send: SendBackSend): string {
   const verb = send.action === 'remove' ? 'remove' : send.action === 'replace' ? 'replace' : 'add';
   const what = send.mode === 'script' ? 'Script prepared' : 'Git entry prepared';
-  const at = Number.isFinite(Date.parse(send.preparedAt)) ? DAY.format(new Date(send.preparedAt)) : undefined;
+  const at = localDay(send.preparedAt) ?? undefined;
   return `${what} to ${verb} ${send.entry}${at ? `, ${at}` : ''}${send.preparedBy ? `, by ${send.preparedBy}` : ''}.`;
 }
 

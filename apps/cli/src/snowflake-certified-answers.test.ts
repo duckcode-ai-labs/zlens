@@ -8,6 +8,7 @@ import {
   certifiedAnswersTable,
   deleteOthersStatement,
   deleteStatement,
+  hasSavedValue,
   refreshStatements,
   sqlTextLiteral,
   sqlWithDefaults,
@@ -217,12 +218,20 @@ describe('the row a certified saved query becomes', () => {
     ['no question', 'SELECT * FROM SALES.PUBLIC.ORDERS', [], { question: '' }, 'It has no question.'],
     ['no certified version in History', 'SELECT * FROM SALES.PUBLIC.ORDERS', [], { certifiedVersion: undefined }, 'History has no certified version of it.'],
     ['no receipt', 'SELECT * FROM SALES.PUBLIC.ORDERS', [], { companion: 'name: orders_by_customer\nreviewStatus: certified\n' }, 'It has no certification record'],
-    ['a metrics answer with inputs', 'SELECT * FROM SALES.PUBLIC.ORDERS WHERE YEAR(d) = ${year}', [param('year', 'number')], { semantic: true }, 'It is built from metrics, and its inputs filter them.'],
+    // Built from metrics, it is offered only compiled with its saved input values (local-runtime certifiedAnswerSql).
+    ['a metrics answer with an input that has no saved value', 'SELECT * FROM SALES.PUBLIC.ORDERS WHERE YEAR(d) = ${year}', [param('year', 'number'), param('month', 'number', 3)], { semantic: true }, 'Agents can run it only for the period it was certified for, and it has no saved value for year. Save a value for each input and certify it again.'],
+    ['a metrics answer with two inputs that have no saved value', 'SELECT * FROM SALES.PUBLIC.ORDERS WHERE d >= ${start} AND d < ${end}', [param('start', 'date'), param('end', 'date', '')], { semantic: true }, 'it has no saved value for start and end.'],
+    ['a metrics answer that did not compile with its saved values', 'SELECT * FROM SALES.PUBLIC.ORDERS WHERE YEAR(d) = ${year}', [param('year', 'number', 2025)], { semantic: true }, 'Agents can run it only for the period it was certified for, and ZLens could not compile it with its saved values.'],
     ['SQL that does not compile', '', [], { compiled: { reason: 'it does not compile: Line 3: unknown metric revenue.' } }, 'It cannot run as it stands: it does not compile: Line 3: unknown metric revenue.'],
   ])('lists %s as not offered, with the reason and no SQL', (_case, sql, parameters, extra, reason) => {
     const row = certifiedAnswerRow(answer(sql, parameters, extra))!;
     expect(row).toMatchObject({ name: 'orders_by_customer', offered: false, sqlText: null, binds: [], inputs: [] });
     expect(row.notOfferedReason).toContain(reason);
+  });
+
+  it('a saved value is one that is there: not missing, null or blank', () => {
+    expect([undefined, null, '', '   ', []].map(hasSavedValue)).toEqual([false, false, false, false, false]);
+    expect(['2025-01-01', 0, 2025, false, ['EU']].map(hasSavedValue)).toEqual([true, true, true, true, true]);
   });
 
   it('never lists a draft, a saved query in review, or one edited since it was certified', () => {

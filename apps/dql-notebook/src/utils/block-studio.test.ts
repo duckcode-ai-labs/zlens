@@ -224,6 +224,29 @@ SELECT region, revenue FROM revenue WHERE region = \${region}
     expect(result).not.toContain('unrelated_region: string');
     expect(result).not.toContain('unrelated_region = "dynamic"');
   });
+
+  it('leaves the source exactly as it was when nothing is dropped (run 25, bug 12)', () => {
+    // The formatter writes no `requested_filters` line when there are none; opening the builder used to add one.
+    const saved = `block "Total net sales" {
+  type = "semantic"
+  status = "certified"
+  owner = "DATA_LEAD"
+  parameterPolicy {
+    order_date_gte = "dynamic"
+  }
+  filterBindings {
+    order_date_gte = "sales_lines.order_date"
+  }
+  metrics = ["total_net_sales"]
+  dimensions = []
+  params {
+    order_date_gte: string = "2025-01-01"
+  }
+}
+`;
+    expect(reconcileSemanticCompatibility(saved, ['sales_lines.order_date', 'sales_lines.channel'])).toBe(saved);
+    expect(reconcileSemanticCompatibility(saved, [])).toBe(saved);
+  });
 });
 
 describe('block name edits', () => {

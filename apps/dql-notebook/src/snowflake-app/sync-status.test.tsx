@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { themes } from '../themes/notebook-theme';
 import { SemanticViewImportView, type SemanticViewsImportResponse } from '../components/modals/SemanticViewImportCard';
 import { SendToSemanticViewView } from './SendToSemanticView';
@@ -16,6 +16,11 @@ import {
   type VerifiedQuerySync,
   type VerifiedQuerySyncSummary,
 } from './sync-status';
+
+// Times show on the reader's clock (local-time.ts); these lines are read on a UTC clock unless a test moves it.
+const readerClock = process.env.TZ;
+beforeAll(() => { process.env.TZ = 'UTC'; });
+afterAll(() => { if (readerClock === undefined) delete process.env.TZ; else process.env.TZ = readerClock; });
 
 /**
  * Whether the answers ZLens sent are in the semantic views, on the page, in the ZLens app for Snowflake only: the
@@ -103,7 +108,7 @@ describe('the words', () => {
     }))).toEqual([
       'SQL: ZLens sent "SELECT SUM(line_net_sales) FROM __sales"; the view has "SELECT SUM(line_net_sales) * 1.1 FROM __sales".',
       'Verified by: ZLens sent "Finance lead via ZLens, Certified v1"; the view has nothing.',
-      'Verified at: ZLens sent 2026-12-09 08:00:00 UTC; the view has 2026-12-09 08:01:40 UTC.',
+      'Verified at: ZLens sent 9 Dec 2026, 08:00:00; the view has 9 Dec 2026, 08:01:40.',
     ]);
   });
 

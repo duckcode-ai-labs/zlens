@@ -304,7 +304,23 @@ export function describeResultColumns(intent: AnalyticalIntentV1, result: Pick<E
   }
   for (const ref of intent.display) { const entry = entryOf(ref); register(entry?.physical?.column ?? entry?.name, ref, kindOfEntry(ref)); }
   const values = (column: string) => result.rows.slice(0, 50).map((row) => row[column]).filter((value) => value !== null && value !== undefined);
-  return result.columns.map((rawColumn) => {
+  // A metric a semantic view import named with the view in front, because another metric had the plain name
+  // (`sv_total_net_sales` beside `total_net_sales`), is shown by the name the import gave it ("total net sales"),
+  // never as "Sv total net sales" (new-user test, run 25, I11).
+  const measureNames = new Set(vocabulary.entries.filter((entry) => entry.kind === 'metric' || entry.kind === 'measure').map((entry) => lower(entry.name)));
+  const prefixedLabel = (key: string): string | undefined => {
+    const entry = vocabulary.entries.find((item) => (item.kind === 'metric' || item.kind === 'measure') && (lower(item.name) === key || key.endsWith(`__${lower(item.name)}`)));
+    const label = entry?.label?.trim();
+    if (!entry || !label) return undefined;
+    const plain = lower(label).split(/[^a-z0-9]+/).filter(Boolean).join('_');
+    const name = lower(entry.name);
+    return plain && name !== plain && name.endsWith(`_${plain}`) && measureNames.has(plain) ? label : undefined;
+  };
+  const withLabel = (meta: ResultColumnMeta): ResultColumnMeta => {
+    const label = prefixedLabel(lower(meta.name));
+    return label ? { ...meta, label } : meta;
+  };
+  const describeColumn = (rawColumn: string): ResultColumnMeta => {
     const column = String(rawColumn ?? '');
     const key = lower(column);
     // Semantic engines qualify a column (`order_item__ordered_at__month`); the
@@ -324,7 +340,8 @@ export function describeResultColumns(intent: AnalyticalIntentV1, result: Pick<E
       return CURRENCY_NAME.test(column) ? { name: column, kind: 'currency', unit: 'USD' } : { name: column, kind: 'number' };
     }
     return { name: column, kind: 'text' };
-  });
+  };
+  return result.columns.map((rawColumn) => withLabel(describeColumn(rawColumn)));
 }
 
 /** What a column names, without the word that says how: SEASON_NAME and SEASON_ID are both about SEASON. */
@@ -580,7 +597,7 @@ function answerSentence(result: ExecutedRows, shown: string[], metaOf: (column: 
   if (result.rowCount === 1) {
     const row = result.rows[0] ?? {};
     const pairs = figures.map((column, index) => {
-      const name = readableColumnName(column);
+      const name = metaOf(column)?.label ?? readableColumnName(column);
       return labels.length ? `${name} ${value(row, column)}` : `${index === 0 ? capitalized(name) : name}: ${value(row, column)}`;
     });
     if (labels.length && pairs.length) return `${labels.map((column) => value(row, column)).join(' · ')}: ${pairs.join(', ')}.`;
@@ -590,7 +607,7 @@ function answerSentence(result: ExecutedRows, shown: string[], metaOf: (column: 
   // One figure beside its labels reads as "Bucks · 118.67"; two or more are each named.
   const labelled = figures.length >= 2;
   const first = result.rows.slice(0, 3).map((row) => (labelled
-    ? `${labels.length ? `${labels.map((column) => value(row, column)).join(' · ')}: ` : ''}${figures.map((column) => `${readableColumnName(column)} ${value(row, column)}`).join(', ')}`
+    ? `${labels.length ? `${labels.map((column) => value(row, column)).join(' · ')}: ` : ''}${figures.map((column) => `${metaOf(column)?.label ?? readableColumnName(column)} ${value(row, column)}`).join(', ')}`
     : columns.map((column) => value(row, column)).join(' · ')));
   const count = `${result.truncated ? `The first ${result.rowCount}` : result.rowCount} rows`;
   return `${count}, starting with ${first.join('; ')}.`;
