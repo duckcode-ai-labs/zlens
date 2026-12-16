@@ -39,14 +39,23 @@ afterEach(async () => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
 
-async function start(mode: 'app' | 'laptop' | 'sign-in-only', options: { holdCalls?: boolean; held?: boolean; advancedAnalytics?: boolean } = {}) {
+const SENT = { view: 'SALES.RETAIL.STORE_VIEW', entry: 'ZLENS_SALES_BY_YEAR', action: 'add', mode: 'script', answer: { path: 'blocks/sales_by_year.dql', name: 'sales_by_year' }, preparedAt: '2026-12-10T10:00:00.000Z', yamlSha256: 'a'.repeat(64) };
+const REMOVAL_PREPARED = { ...SENT, action: 'remove', preparedAt: '2026-12-14T07:00:00.000Z' };
+
+async function start(mode: 'app' | 'laptop' | 'sign-in-only', options: { holdCalls?: boolean; held?: boolean; advancedAnalytics?: boolean; sends?: unknown[]; viewRead?: { readAt: string; entries: string[] } } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'zlens-keep-right-'));
   roots.push(root);
   const files: Record<string, string> = { 'blocks/sales_by_year.dql': CERTIFIED, 'semantic-layer/blocks/sales_by_year.yaml': COMPANION };
   // Item 1's record: this answer was sent to one semantic view, and its entry is still there.
-  files['.dql/local/snowflake-send-back.json'] = JSON.stringify({ version: 1, views: {}, sends: [
-    { view: 'SALES.RETAIL.STORE_VIEW', entry: 'ZLENS_SALES_BY_YEAR', action: 'add', mode: 'script', answer: { path: 'blocks/sales_by_year.dql', name: 'sales_by_year' }, preparedAt: '2026-12-10T10:00:00.000Z', yamlSha256: 'a'.repeat(64) },
-  ] });
+  files['.dql/local/snowflake-send-back.json'] = JSON.stringify({ version: 1, views: {}, sends: options.sends ?? [SENT] });
+  // What the last import found in the view, when a test says.
+  if (options.viewRead) {
+    files['.dql/local/snowflake-zlens-entries.json'] = JSON.stringify({ version: 1, views: { [SENT.view]: {
+      readAt: options.viewRead.readAt,
+      entries: options.viewRead.entries.map((name) => ({ name, question: 'What were sales by store in 2024?', sql: 'SELECT 1' })),
+      lastSeen: {},
+    } } });
+  }
   for (const [path, content] of Object.entries(files)) {
     mkdirSync(join(root, path, '..'), { recursive: true });
     writeFileSync(join(root, path), content);
@@ -126,6 +135,27 @@ describe('the keep-right check, in the server', () => {
     for (const sql of app.keepRightStatements()) expect(sql).toMatch(/^(CALL ZLENS_APP\.APP_PUBLIC\.KEEP_RIGHT_CHECK\(|SELECT [^;]* FROM ZLENS_APP\.CORE\.KEEP_RIGHT(_RUNS)? )/);
     // The CALL alone carries a statement timeout of its own (900 seconds): every other statement keeps the usual one.
     expect(app.timeouts).toEqual([["CALL ZLENS_APP.APP_PUBLIC.KEEP_RIGHT_CHECK(NULL, 'start')", 900]]);
+  });
+
+  it('keeps a held answer\'s removal block after Prepare removal, until an import finds the entry gone (run 26: I12)', async () => {
+    const sentTo = async (app: Awaited<ReturnType<typeof start>>) => {
+      let answers: Array<Record<string, unknown>> = [];
+      await vi.waitFor(async () => {
+        const body = await (await app.call('/api/snowflake-app/keep-right', { headers: { 'x-dql-background': '1' } })).json() as { read: string; answers: Array<Record<string, unknown>> };
+        expect(body.read).toBe('ok');
+        answers = body.answers;
+      }, { timeout: 10_000, interval: 50 });
+      return answers[0]?.sentTo;
+    };
+    // The removal is prepared, and no import read the view since: the entry may still be there, so the card keeps it.
+    const prepared = await start('app', { sends: [SENT, REMOVAL_PREPARED], viewRead: { readAt: '2026-12-11T00:00:00.000Z', entries: ['ZLENS_SALES_BY_YEAR'] } });
+    expect(await sentTo(prepared)).toEqual([{ view: 'SALES.RETAIL.STORE_VIEW', entry: 'ZLENS_SALES_BY_YEAR' }]);
+    // An import after the removal still finds it: the owner has not run the script yet.
+    const notRun = await start('app', { sends: [SENT, REMOVAL_PREPARED], viewRead: { readAt: '2026-12-15T00:00:00.000Z', entries: ['ZLENS_SALES_BY_YEAR'] } });
+    expect(await sentTo(notRun)).toEqual([{ view: 'SALES.RETAIL.STORE_VIEW', entry: 'ZLENS_SALES_BY_YEAR' }]);
+    // An import after the removal no longer finds it: gone, so the card has nothing to remove.
+    const gone = await start('app', { sends: [SENT, REMOVAL_PREPARED], viewRead: { readAt: '2026-12-15T00:00:00.000Z', entries: [] } });
+    expect(await sentTo(gone)).toBeUndefined();
   });
 
   it('starts a check on Check now and answers at once, and asks only with POST', async () => {

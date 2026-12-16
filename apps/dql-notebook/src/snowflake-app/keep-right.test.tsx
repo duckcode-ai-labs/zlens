@@ -99,6 +99,13 @@ describe('the card on a certified answer', () => {
     expect(notSent).not.toContain('keep-right-removal');
   });
 
+  it('held and sent to a semantic view: says the entry stays there until its removal script is applied (run 26: I12)', () => {
+    const shown = text(renderToStaticMarkup(<KeepRightCard answer={answer({ outcome: 'held', detail: 'It returns nothing now, where it returned rows when it was approved.', path: 'blocks/net_sales_by_channel.dql', sentTo: [{ view: 'SALES.RETAIL.STORE_VIEW', entry: 'ZLENS_NET_SALES_BY_CHANNEL' }] })} onWithdraw={async () => undefined} t={t} />));
+    expect(shown).toContain('ZLENS_NET_SALES_BY_CHANNEL stays in STORE_VIEW until its removal script is applied there, so Cortex Analyst and agents can still answer from it. Prepare it below.');
+    const notSent = text(renderToStaticMarkup(<KeepRightCard answer={answer({ outcome: 'held', detail: 'x', path: 'blocks/net_sales_by_channel.dql' })} t={t} />));
+    expect(notSent).not.toContain('stays in');
+  });
+
   it('read-only: says what it found, with no actions', () => {
     const html = text(renderToStaticMarkup(<KeepRightCard answer={answer({ outcome: 'held', detail: 'Column NET_SALES in SALES_LINES is now text.' })} t={t} />));
     expect(html).toContain('Held: Column NET_SALES in SALES_LINES is now text.');
