@@ -1021,8 +1021,16 @@ export async function handleAppsApi(ctx: Ctx): Promise<boolean> {
       const result = await saveLocalAnalysisTileAsSavedQuery(projectRoot, id, body, ctx.saveAnalysisAsSavedQuery);
       sendJson(res, result.ok ? 200 : result.status, result.ok ? result : { ok: false, code: result.code, error: result.error });
     } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
-      sendJson(res, message.includes('APP_BUILD_') ? 409 : 400, { ok: false, error: message });
+      // Plain words for the person; the details go to the log.
+      logFailure('Saving local analysis as a saved query failed', err);
+      const conflict = err instanceof Error && err.message.includes('APP_BUILD_');
+      sendJson(res, conflict ? 409 : 400, {
+        ok: false,
+        code: conflict ? 'APP_BUILD_REVISION_CONFLICT' : 'LOCAL_ANALYSIS_SAVE_FAILED',
+        error: conflict
+          ? 'This App draft changed since you opened it. Refresh it, then try again.'
+          : 'ZLens could not save this tile as a saved query. Try again, or remove the tile.',
+      });
     }
     return true;
   }
@@ -8253,7 +8261,8 @@ export type AskAnswerSavedQueryOutcome =
   | { ok: false; code: 'NAME_TAKEN' }
   /** Saved, but it is not data an App can use (no SQL and no metric); the draft is not kept. */
   | { ok: false; code: 'NOT_APP_DATA'; path?: string }
-  | { ok: false; code: 'SAVE_FAILED'; error?: string };
+  /** The write or the catalog refresh failed; the details are in the log. */
+  | { ok: false; code: 'SAVE_FAILED' };
 
 /**
  * Ask runs an answer's statement for one row more than it shows (`LIMIT 501`
@@ -8682,7 +8691,7 @@ export async function saveLocalAnalysisTileAsSavedQuery(
         ? `${name} has no SQL and names no metric, so a saved query made from it would show no data. Ask the question again and add the answer, or remove the tile.`
         : outcome.code === 'NAME_TAKEN'
           ? `Saved queries already use the name ${name}. Rename the tile, then try again.`
-          : `ZLens could not save ${name} as a saved query${outcome.error ? `: ${outcome.error}` : '.'}`;
+          : `ZLens could not save ${name} as a saved query. Try again, or remove the tile.`;
     return refuse(outcome.code === 'SAVE_FAILED' ? 500 : 409, `LOCAL_ANALYSIS_${outcome.code}`, why);
   }
   const saved = outcome.source;

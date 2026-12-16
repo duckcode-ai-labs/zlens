@@ -209,7 +209,7 @@ describe('An Ask answer becomes App data a published App can show (run 26, F2)',
     expect(draft.reviewTasks.filter((task: Json) => task.status === 'open').map((task: Json) => task.tileId)).toEqual([textTile]);
     // A draft, never certified by this step.
     for (const saved of [savedMetrics, savedSql]) {
-      expect(saved.body.savedQuery.path).toMatch(/^blocks\/_drafts\/|_drafts\//);
+      expect(saved.body.savedQuery.path).toMatch(/(^|\/)_drafts\//);
       expect(readFileSync(join(app.root, saved.body.savedQuery.path), 'utf-8')).toMatch(/status = "draft"/);
       expect(draft.sources.find((source: Json) => source.id === saved.body.savedQuery.sourceId)).toMatchObject({ trustState: 'review_required' });
     }

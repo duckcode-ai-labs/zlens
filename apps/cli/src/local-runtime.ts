@@ -15329,7 +15329,8 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
       return { ok: true, source: fields?.ok ? fields.source : found };
     } catch (error) {
       if (options.removeUnusable && created) removeUnusableSavedQueryDraft(created);
-      return { ok: false, code: 'SAVE_FAILED', error: error instanceof Error ? error.message : String(error) };
+      logFailure('Saving an answer as a saved query draft failed', error);
+      return { ok: false, code: 'SAVE_FAILED' };
     }
   };
 
