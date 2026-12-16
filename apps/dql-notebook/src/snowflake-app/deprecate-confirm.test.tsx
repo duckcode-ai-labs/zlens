@@ -73,7 +73,7 @@ describe('Deprecate on a saved query', () => {
       'Deprecate this saved query? It stops being certified: people and agents no longer get it as a certified answer.',
       'ZLENS_TOTAL_NET_SALES stays in ORDERS_SV until its removal script is applied there, so Cortex Analyst and agents can still answer from it. Once it is deprecated, prepare the removal script here.',
     ]);
-    for (const line of lines) expect(line).not.toMatch(/[—–]/);
+    for (const line of lines) expect(line).not.toMatch(/[\u2014\u2013]/);
     const onConfirm = vi.fn();
     const onCancel = vi.fn();
     const tree = DeprecateConfirmView({ entries: [{ view: 'DEMO_DB.ERP.ORDERS_SV', entry: 'ZLENS_TOTAL_NET_SALES' }], busy: false, onConfirm, onCancel, t });
