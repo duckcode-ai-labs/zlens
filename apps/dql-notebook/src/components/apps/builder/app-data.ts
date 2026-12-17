@@ -80,12 +80,13 @@ export function sourceOriginLabel(source: Pick<AppBlockRecommendation, 'capabili
 
 /** A saved query (a block) whose result columns ZLens has not read yet. */
 export function savedQueryNeedsFields(source: Pick<AppBlockRecommendation, 'capabilities' | 'kind'>): boolean {
-  return sourceCatalogKindLabel(source) === 'Saved query' && !source.capabilities?.dataset && source.kind !== 'semantic';
+  return sourceCatalogKindLabel(source) === 'Saved query' && !source.capabilities?.dataset && source.kind !== 'semantic'
+    && !source.capabilities?.builtFromMetrics;
 }
 
 /** A saved query that "Make row-level" applies to: no row-level Dataset definition yet. */
 export function canMakeRowLevel(source: Pick<AppBlockRecommendation, 'capabilities' | 'kind'>): boolean {
-  return sourceCatalogKindLabel(source) === 'Saved query' && source.kind !== 'semantic';
+  return sourceCatalogKindLabel(source) === 'Saved query' && source.kind !== 'semantic' && !source.capabilities?.builtFromMetrics;
 }
 
 /** Visible trust uses two words only (T1): Certified or Not certified yet. */

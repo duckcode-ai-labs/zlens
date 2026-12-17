@@ -106,6 +106,12 @@ export interface AppBuildSourceCapabilities {
    */
   metricCapabilities?: Record<string, MetricCapabilityContract>;
   semanticModelId?: string;
+  /**
+   * A saved query built from Metrics (what Ask saves from a From Metrics
+   * answer): it has no SQL of its own, so its columns are not read as fields
+   * and it is not made row-level. It shows as it is: a table, chart or KPI.
+   */
+  builtFromMetrics?: boolean;
   parameters: Array<{
     name: string;
     type?: string;

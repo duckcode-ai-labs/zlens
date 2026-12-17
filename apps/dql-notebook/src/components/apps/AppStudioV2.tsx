@@ -234,8 +234,11 @@ import {
   planLegacySemanticApproval,
   draftTrust,
   draftWithSourceReceipts,
+  localAnalysisTiles,
+  NO_DATA_TILES_WARNING,
   plainReviewTaskMessage,
   publicationBlockingSources,
+  publicationHasNoDataTiles,
   publicationReadiness,
   REQUIRE_CERTIFIED_SENTENCE,
   tilePatchWithoutRelatedFields,
@@ -730,6 +733,8 @@ export function AppStudioV2({
     return () => { cancelled = true; };
   }, [publishReviewOpen, projectInGit]);
   const [publishIssues, setPublishIssues] = useState<string[]>([]);
+  /** Why a tile of local analysis could not be saved as a saved query (run 26, F2), in plain words. */
+  const [localAnalysisProblems, setLocalAnalysisProblems] = useState<string[]>([]);
   // The project's `apps.requireCertifiedToPublish` (T3), read when Publish opens.
   const [requireCertifiedToPublish, setRequireCertifiedToPublish] = useState(false);
   const [datasetAuthoringSource, setDatasetAuthoringSource] = useState<AppBlockRecommendation | null>(null);
@@ -2660,6 +2665,58 @@ export function AppStudioV2({
     }
   };
 
+  /**
+   * "Save as a saved query" (run 26, F2): each tile of local analysis is saved
+   * as a saved query draft, never certified here, and reads it instead, as it
+   * was. One after another, each from the draft the last one left. A tile that
+   * can't be saved says why and stays as it is, with Remove still offered.
+   */
+  const saveLocalAnalysisAsSavedQueries = () => enqueueDraftWork(async () => {
+    const start = latestDraftRef.current;
+    const tiles = start ? localAnalysisTiles(start) : [];
+    if (!start || tiles.length === 0) return;
+    setBusy(true);
+    setError(null);
+    setLocalAnalysisProblems([]);
+    setSavedMessage('Saving as a saved query…');
+    const problems: string[] = [];
+    let current = start;
+    let saved = 0;
+    for (const tile of tiles) {
+      try {
+        const result = await api.saveLocalAnalysisAsSavedQuery(current.id, {
+          pageId: tile.pageId,
+          tileId: tile.tileId,
+          expectedRevision: current.revision,
+          expectedProposalHash: current.proposalHash,
+        });
+        current = result.draft;
+        saved += 1;
+      } catch (cause) {
+        problems.push(messageOf(cause));
+      }
+    }
+    if (saved > 0) {
+      latestDraftRef.current = current;
+      setDraft(current);
+      setUndoStack((items) => [...items.slice(-29), start]);
+      setRedoStack([]);
+      // The tiles read their saved queries now: their page runs again.
+      previewSequenceRef.current += 1;
+      setPreviewRunsByPage({});
+      setPreviewHierarchyDrillsByPage({});
+      setFilterOptionsByPage({});
+      setSavedDatasetReviewDrafts({});
+      setPreviewing(false);
+      setPublishIssues([]);
+    }
+    setLocalAnalysisProblems(problems);
+    setSavedMessage(saved > 0
+      ? `${saved === 1 ? 'Saved as a saved query' : `${saved} tiles saved as saved queries`} · not certified yet`
+      : 'Not saved as a saved query');
+    setBusy(false);
+  });
+
   /** A tile on a join nobody certified yet: take its related fields off it (one of the publish dialog's choices). */
   const removeReviewRelatedFields = async (item: AppTileNeedingJoinReview) => {
     const tile = draft?.pages.find((page) => page.id === item.pageId)?.layout.items.find((candidate) => candidate.i === item.tileId);
@@ -4545,6 +4602,8 @@ export function AppStudioV2({
         onRefreshSources={() => void refreshCertifiedSourceTrust()}
         onApproveSemantic={() => void approveSemanticPreview()}
         onRemoveLocalAnalysis={() => void removeLocalAnalysisForPublication()}
+        onSaveLocalAnalysis={() => void saveLocalAnalysisAsSavedQueries()}
+        localAnalysisProblems={localAnalysisProblems}
         onCertifySource={(source) => setCertifyReview({ sourceId: source.id, name: appData.find((item) => (item.sourceId ?? item.id) === source.id)?.name ?? source.capabilities?.dataset?.label ?? source.sourceRef })}
         sourceName={(source) => appData.find((item) => (item.sourceId ?? item.id) === source.id)?.name ?? source.capabilities?.dataset?.label ?? source.sourceRef}
       /> : null}
@@ -4697,6 +4756,8 @@ export function PublishReadinessDialog({
   onRefreshSources,
   onApproveSemantic,
   onRemoveLocalAnalysis,
+  onSaveLocalAnalysis,
+  localAnalysisProblems = [],
   previewRunsByPage = {},
   requireCertifiedToPublish = false,
   onRemoveRelatedFields = () => undefined,
@@ -4744,6 +4805,10 @@ export function PublishReadinessDialog({
   onRefreshSources: () => void;
   onApproveSemantic: () => void;
   onRemoveLocalAnalysis: () => void;
+  /** Save each tile of local analysis as a saved query draft, and point the tile at it (run 26, F2). */
+  onSaveLocalAnalysis?: () => void;
+  /** Why a tile of local analysis could not be saved, in plain words. */
+  localAnalysisProblems?: string[];
 }): JSX.Element {
   // Under a host where certifying only proposes certification, the certify buttons say "propose" (what they do is unchanged).
   const certify = certifyWords(useHostUi()).publish;
@@ -4757,6 +4822,9 @@ export function PublishReadinessDialog({
   const countText = trust.text || 'No data tiles';
   const title = ready ? 'Ready to publish' : blockerCount > 0 ? `${blockerCount} ${blockerCount === 1 ? 'fix' : 'fixes'} before publishing` : 'Run the page once to check it';
   const notCertifiedTitle = tilesNotCertifiedText(notCertified.length);
+  const savableLocalTiles = onSaveLocalAnalysis ? localAnalysisTiles(draft).length : 0;
+  // No tile shows data (run 26): publishing stays the author's choice, with a warning first.
+  const noDataTiles = publicationHasNoDataTiles(draft);
 
   return <div className="proposal-scrim" role="dialog" aria-modal="true" aria-labelledby="publish-readiness-title">
     <section className="studio-readiness-card">
@@ -4800,17 +4868,23 @@ export function PublishReadinessDialog({
         /> : null}
         {localOnlySources.length ? <section className="readiness-item warning">
           <span className="step-mark"><FileText size={15} /></span>
-          <div><strong>Local analysis cannot publish</strong><p>{localAnalysisNames(localOnlySources, draft.pages).join(', ')}</p><small>It lives only on this machine. Replace it with saved data, or remove it from this draft. Removal is saved locally and can be undone from the Studio toolbar.</small><div className="readiness-actions"><button type="button" className="primary" onClick={onOpenSources}><Blocks size={13} /> Replace with saved data</button><button type="button" onClick={onRemoveLocalAnalysis} disabled={busy}><Trash2 size={13} /> Remove local analysis</button></div></div>
+          <div><strong>Local analysis cannot publish</strong><p>{localAnalysisNames(localOnlySources, draft.pages).join(', ')}</p><small>{savableLocalTiles ? `It lives only on this machine. Save it as a saved query (a draft, not certified yet) and its tile reads that instead, as it is. Or replace it with saved data, or remove it from this draft.` : 'It lives only on this machine. Replace it with saved data, or remove it from this draft.'} Removal is saved locally and can be undone from the Studio toolbar.</small>
+            {localAnalysisProblems.length ? <ul className="readiness-local-problems" role="status">{localAnalysisProblems.map((problem) => <li key={problem}>{problem}</li>)}</ul> : null}
+            <div className="readiness-actions">{savableLocalTiles ? <button type="button" className="primary" onClick={onSaveLocalAnalysis} disabled={busy}><Check size={13} /> {savableLocalTiles === 1 ? 'Save as a saved query' : `Save ${savableLocalTiles} tiles as saved queries`}</button> : null}<button type="button" className={savableLocalTiles ? '' : 'primary'} onClick={onOpenSources}><Blocks size={13} /> Replace with saved data</button><button type="button" onClick={onRemoveLocalAnalysis} disabled={busy}><Trash2 size={13} /> Remove local analysis</button></div></div>
+        </section> : null}
+        {noDataTiles && ready ? <section className="readiness-item warning" role="note">
+          <span className="step-mark"><AlertTriangle size={15} /></span>
+          <div><strong>No data tiles</strong><p>{NO_DATA_TILES_WARNING}</p><div className="readiness-actions"><button type="button" className="primary" onClick={onOpenSources}><Blocks size={13} /> Add data</button></div></div>
         </section> : null}
         {remainingIssues.map((issue) => <section className="readiness-item" key={issue.id}>
           <span className="step-mark"><Settings2 size={15} /></span>
           <div><strong>{issue.title}</strong><p>{issue.detail}</p>{issue.technical ? <details className="readiness-technical"><summary>Technical details</summary><code>{issue.technical}</code></details> : null}<div className="readiness-actions">{issue.action === 'filters' ? <button type="button" className="primary" onClick={onOpenFilters}><Filter size={13} /> Open Filters</button> : issue.action === 'refresh_sources' ? <button type="button" className="primary" onClick={onRefreshSources} disabled={busy}><ShieldCheck size={13} /> Accept current source</button> : issue.action === 'preview' ? <button type="button" className="primary" onClick={onRunAllPreviews} disabled={busy}><Play size={13} /> {busy ? 'Refreshing previews…' : 'Refresh all page previews'}</button> : <button type="button" className="primary" onClick={onOpenSources}><Blocks size={13} /> Replace or remove source</button>}</div></div>
         </section>)}
         {unusedNote ? <p className="readiness-unused-note" role="note"><Blocks size={14} /> {unusedNote}</p> : null}
-        {ready ? <div className={`readiness-ready ${trust.allCertified || trust.total === 0 ? '' : 'with-review'}`}><Check size={18} /><div><strong>{trust.allCertified || trust.total === 0 ? 'All checks passed' : `Ready to publish · ${countText}`}</strong><span>{publishSavesAsFilesSentence(inGitRepo)}</span></div></div> : null}
+        {ready ? <div className={`readiness-ready ${!noDataTiles && (trust.allCertified || trust.total === 0) ? '' : 'with-review'}`}><Check size={18} /><div><strong>{noDataTiles ? 'Ready to publish · No data tiles' : trust.allCertified || trust.total === 0 ? 'All checks passed' : `Ready to publish · ${countText}`}</strong><span>{publishSavesAsFilesSentence(inGitRepo)}</span></div></div> : null}
       </div>
       <footer><button type="button" onClick={onClose} disabled={busy}>Back to editing</button>{ready
-        ? <span className="readiness-publish">{trust.notCertified > 0 ? <small className="readiness-readers-note">{readersWillSeeText(trust.notCertified)}</small> : null}<button type="button" className="primary" onClick={onRetry} disabled={busy}>{busy ? 'Publishing…' : 'Publish'}</button></span>
+        ? <span className="readiness-publish">{trust.notCertified > 0 ? <small className="readiness-readers-note">{readersWillSeeText(trust.notCertified)}</small> : null}<button type="button" className="primary" onClick={onRetry} disabled={busy}>{busy ? 'Publishing…' : noDataTiles ? 'Publish without data' : 'Publish'}</button></span>
         : <span className="readiness-footer-hint">{requireCertified && notCertified.length && blockerCount === 1 ? 'Certify the tiles above to publish.' : 'Choose a fix above. This review updates as you work.'}</span>}</footer>
     </section>
   </div>;

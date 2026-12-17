@@ -50,6 +50,14 @@ describe('App data: one list per App (design D1, D3, D4)', () => {
     expect([topCustomersQuery, monthlyRevenueQuery, orderLinesDataset, marginMetrics].map(canMakeRowLevel)).toEqual([true, true, false, false]);
   });
 
+  it('shows a saved query built from Metrics as it is: no fields read, not made row-level (run 26, F1)', () => {
+    const fromMetrics = { ...topCustomersQuery, name: 'reseller_net_sales', capabilities: { ...topCustomersQuery.capabilities!, builtFromMetrics: true } };
+    expect(sourceCatalogKindLabel(fromMetrics)).toBe('Saved query');
+    expect(addDataKindOf(fromMetrics)).toBe('queries');
+    expect(savedQueryNeedsFields(fromMetrics)).toBe(false);
+    expect(canMakeRowLevel(fromMetrics)).toBe(false);
+  });
+
   it('sends the chosen domain chip to the catalog, and none for All', () => {
     expect(addDataCatalogRequest({ query: ' orders ', domain: 'finance' })).toEqual({ query: 'orders', limit: 100, domains: ['finance'] });
     expect(addDataCatalogRequest({ query: '', domain: '' })).toEqual({ query: '', limit: 100 });

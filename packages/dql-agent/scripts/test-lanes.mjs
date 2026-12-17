@@ -350,10 +350,12 @@ const EXPECTED_TEST_FILES = 240;
 // 3466 with a notebook forecast of a distinct count read from its one value column (analysis-cells.test.ts +1, G2), the
 // date field a forecast read kept in its ledger entry (forecast-ledger.test.ts +1), and a condition's count read only
 // from words that say what it counts (pattern-answer.test.ts +2, D5).
-const EXPECTED_TESTS = 3466;
+// 3467 with a saved query built from Metrics listed as App data, App-only for Ask
+// (app-source-catalog.test.ts +1, run 26 F1).
+const EXPECTED_TESTS = 3467;
 // The heavy lane's share of EXPECTED_TESTS (catalog.test.ts 77 + project-state.test.ts 4), pinned so
 // a lane run on its own (CI runs the two lanes as separate steps) is audited as exactly as both together.
-// The ordinary lane's share is the difference: 3385.
+// The ordinary lane's share is the difference: 3386.
 const EXPECTED_HEAVY_TESTS = 81;
 
 const LANES = ['all', 'ordinary', 'heavy'];

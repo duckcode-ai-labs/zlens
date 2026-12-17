@@ -1767,6 +1767,7 @@ export const APP_STUDIO_V2_STYLES = `
 .saved-query-panel p { margin:0; color:var(--text-secondary); font-size:12px; line-height:1.45; }
 .saved-query-label { color:var(--text-secondary); font-size:11px; font-weight:600; text-transform:uppercase; letter-spacing:.06em; }
 .dataset-source-actions { display:flex; flex-wrap:wrap; gap:10px; }
+.readiness-local-problems { margin:8px 0 0; padding-left:18px; color:var(--text-secondary); font-size:13px; }
 .readiness-unused-note { margin:0; display:flex; align-items:center; gap:8px; padding:10px 12px; border:1px solid var(--border-subtle); border-radius:8px; background:var(--bg-1); color:var(--text-secondary); font-size:13px; }
 @media (max-width:820px) {
   .data-step-body, .ai-data-step .data-step-body { grid-template-columns:minmax(0,1fr); }

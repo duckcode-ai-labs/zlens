@@ -943,3 +943,72 @@ describe('tile settings row count (B14)', () => {
     expect(studio.liveRowsLabel(1)).toBe('Live · 1 row');
   });
 });
+
+describe('Publish with local analysis or no data tiles (run 26, F2 and the tester\'s item 5)', () => {
+  const baseDraft = (items: unknown[], sources: unknown[], reviewTasks: unknown[] = []) => ({
+    version: 3, id: 'build_1', appId: 'sales-review', name: 'Sales review', revision: 4, proposalHash: 'hash',
+    authoringMode: 'manual', template: 'blank', sourcePolicy: 'include_review_required', state: 'local_draft',
+    frame: { goal: 'Sales', metrics: [], dimensions: [], filters: [] }, requirements: [], coverage: [],
+    sources,
+    pages: [{ version: 2, id: 'overview', metadata: { title: 'Overview' }, layout: { kind: 'grid', cols: 12, rowHeight: 80, items } }],
+    previewReceipts: [{ id: 'run', pageId: 'overview', revision: 4, snapshotId: 's', filterFingerprint: 'f', resultFingerprint: 'x', createdAt: '' }],
+    reviewTasks, createdAt: '', updatedAt: '',
+  }) as never;
+  const localTile = (i: string, title: string) => ({ i, x: 0, y: 0, w: 6, h: 4, title, draftAnalysis: { ref: `analysis/${i}.dql`, artifactFingerprint: 'sha256:1' }, viz: { type: 'kpi' } });
+  const localSource = (i: string) => ({ id: `review-dql:${i}`, kind: 'review_dql', sourceRef: `analysis/${i}.dql`, trustState: 'review_required', reviewStatus: 'required' });
+  const dialog = (draft: never, extra: Partial<Parameters<typeof AppStudioV2Module.PublishReadinessDialog>[0]> = {}) => renderToStaticMarkup(
+    <studio.PublishReadinessDialog
+      draft={draft}
+      serverIssues={[]}
+      busy={false}
+      previewRun={null}
+      onClose={vi.fn()}
+      onRetry={vi.fn()}
+      onRunPreview={vi.fn()}
+      onRunAllPreviews={vi.fn()}
+      onRemoveRequirement={vi.fn()}
+      onReviseRequirement={vi.fn()}
+      onAnswerQuestion={vi.fn()}
+      onResolveTask={vi.fn()}
+      onOpenSources={vi.fn()}
+      onOpenFilters={vi.fn()}
+      onRefreshSources={vi.fn()}
+      onApproveSemantic={vi.fn()}
+      onRemoveLocalAnalysis={vi.fn()}
+      {...extra}
+    />,
+  );
+
+  it('offers to save local analysis as a saved query in one step, before replacing or removing it', () => {
+    const draft = baseDraft([localTile('ask-1', 'Net sales by product category in 2024')], [localSource('ask-1')]);
+    const markup = dialog(draft, { onSaveLocalAnalysis: vi.fn() });
+    expect(markup).toContain('Local analysis cannot publish');
+    expect(markup).toMatch(/<button type="button" class="primary"><svg[^>]*>.*?<\/svg> Save as a saved query<\/button>/);
+    expect(markup).toContain('Save it as a saved query (a draft, not certified yet) and its tile reads that instead, as it is.');
+    expect(markup).toContain('Replace with saved data');
+    expect(markup).toContain('Remove local analysis');
+    const two = baseDraft([localTile('ask-1', 'Net sales'), { ...localTile('ask-2', 'Orders per day'), x: 6 }], [localSource('ask-1'), localSource('ask-2')]);
+    expect(dialog(two, { onSaveLocalAnalysis: vi.fn() })).toContain('Save 2 tiles as saved queries');
+    // Without the step (an older host), the row is as it was.
+    const plain = dialog(draft);
+    expect(plain).not.toContain('Save as a saved query');
+    expect(plain).toMatch(/<button type="button" class="primary"><svg[^>]*>.*?<\/svg> Replace with saved data<\/button>/);
+  });
+
+  it('says why a tile could not be saved, in plain words', () => {
+    const draft = baseDraft([localTile('ask-1', 'Net sales')], [localSource('ask-1')]);
+    const markup = dialog(draft, { onSaveLocalAnalysis: vi.fn(), localAnalysisProblems: ['Net sales’s query changed on this machine since it was added, so ZLens won’t save it as it is now. Add the answer from Ask again.'] });
+    expect(markup).toContain('class="readiness-local-problems"');
+    expect(markup).toContain('Net sales’s query changed on this machine since it was added');
+  });
+
+  it('warns before publishing an App with no data tiles, and names what Publish does', () => {
+    const text = { i: 'note', x: 0, y: 0, w: 12, h: 2, title: 'Why Reseller sales rose', text: { markdown: 'Reseller sales rose.' }, viz: { type: 'text' } };
+    const markup = dialog(baseDraft([text], []));
+    expect(markup).toContain('No data tiles');
+    expect(markup).toContain('Readers will see only its text: no tile shows data. Add data first, or publish it as it is.');
+    expect(markup).toContain('Ready to publish · No data tiles');
+    expect(markup).toContain('>Publish without data</button>');
+    expect(markup).not.toContain('All checks passed');
+  });
+});

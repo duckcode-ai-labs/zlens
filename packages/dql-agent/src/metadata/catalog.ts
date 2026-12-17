@@ -5792,11 +5792,15 @@ function addManifestBlockSourceObjects(
   const datasetProofs = loadDatasetGrainProofs(projectRoot);
   const resultColumns = loadSavedQueryResultColumns(projectRoot);
   for (const block of declarations) {
-    // A legacy semantic block has no SQL and is not an App source: semantic
-    // Datasets are projected below from exact metric capability contracts.
-    // Listing the block as well would add an App-only object to the shared
-    // catalog index and shift Ask retrieval for every question.
-    if (!block.sql?.trim() || !block.filePath) continue;
+    // A saved query built from Metrics (what Ask saves from a From Metrics
+    // answer) has no SQL of its own: it names metrics, dimensions and filters,
+    // and an App tile composes its SQL when it runs. It is a saved query, so
+    // App data lists it (run 26: "Saved queries 0" with three certified ones).
+    // Ask already reads it as its `dql_block` object, so this App source is
+    // App-only (`isAppOnlySemanticDatasetSource`). A semantic block that names
+    // no metric is still not an App source.
+    const semanticSavedQuery = isSemanticSavedQueryBlock(block);
+    if ((!block.sql?.trim() && !semanticSavedQuery) || !block.filePath) continue;
     // Migration rule: certified declarations remain available. Existing
     // hand-authored review/draft declarations have no generated provenance and
     // remain discoverable. Legacy Ask/research/generated drafts participate
@@ -5831,7 +5835,7 @@ function addManifestBlockSourceObjects(
         lifecycle: lifecycle as NonNullable<typeof dataset.descriptor>['lifecycle'],
         observed: resultColumns.get(sourceId),
       });
-    const outputs = block.declaredOutputs
+    const declaredOutputs = block.declaredOutputs
       ?? block.outputContract?.map((output) => output.name).filter(Boolean)
       ?? block.outputs?.map((output) => output.name).filter(Boolean)
       ?? [];
@@ -5851,6 +5855,11 @@ function addManifestBlockSourceObjects(
       ...(block.dimensionsRef ?? []),
       ...((block.outputContract ?? []).filter((output) => output.role === 'dimension').map((output) => output.name)),
     ])).sort();
+    // A saved query built from Metrics returns its dimensions and metrics: those
+    // are the columns Add data lists for it.
+    const outputs = declaredOutputs.length > 0 || !semanticSavedQuery
+      ? declaredOutputs
+      : Array.from(new Set([...dimensions.map((name) => name.split('.').pop() ?? name), ...measures]));
     const allowedVisualizations = Array.from(new Set([
       ...(block.displayHints?.allowedVisualizations ?? []),
       ...(block.displayHints?.defaultVisualization ? [block.displayHints.defaultVisualization] : []),
@@ -5881,6 +5890,7 @@ function addManifestBlockSourceObjects(
         datasetProofReason: dataset.reason,
         tags: block.tags,
         blockType: block.blockType,
+        semanticSavedQuery: semanticSavedQuery || undefined,
         chartType: block.chartType,
         allowedVisualizations,
         measures,
@@ -6068,10 +6078,18 @@ function sameSemanticDatasetTimeContract(
  * A semantic Dataset source is an App Studio projection of metrics Ask already
  * retrieves as `semantic_metric`. Admitting the projection to Ask evidence
  * would duplicate those metrics and, because it spans a model rather than a
- * Domain, make an otherwise unambiguous Domain briefing ambiguous.
+ * Domain, make an otherwise unambiguous Domain briefing ambiguous. A saved
+ * query built from Metrics is App-only too: Ask reads it as its `dql_block`.
  */
 export function isAppOnlySemanticDatasetSource(object: Pick<MetadataObject, 'objectType' | 'payload'>): boolean {
-  return object.objectType === 'dql_block_source' && object.payload?.kind === 'semantic';
+  return object.objectType === 'dql_block_source'
+    && (object.payload?.kind === 'semantic' || object.payload?.semanticSavedQuery === true);
+}
+
+/** A saved query built from Metrics: a semantic block with no SQL of its own that names at least one metric. */
+export function isSemanticSavedQueryBlock(block: Pick<ManifestBlock, 'blockType' | 'sql' | 'metricRefs' | 'metricsRef' | 'metricRef'>): boolean {
+  if (block.blockType !== 'semantic' || block.sql?.trim()) return false;
+  return Boolean(block.metricRefs?.length || block.metricsRef?.length || block.metricRef?.trim());
 }
 
 function addSemanticDatasetSourceObject(

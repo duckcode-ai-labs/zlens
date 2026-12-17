@@ -3480,6 +3480,8 @@ export interface AppBlockRecommendation {
     dataset?: DatasetDescriptor;
     metricCapabilities?: Record<string, MetricCapabilityContract>;
     semanticModelId?: string;
+    /** A saved query built from Metrics: no SQL of its own, so it shows as it is (no fields read). */
+    builtFromMetrics?: boolean;
     parameters: Array<{ name: string; type?: string; required: boolean; hasDefault: boolean }>;
   };
   eligibility?: {
@@ -8905,6 +8907,23 @@ export const api = {
     seriesTile?: { kind: 'forecast' | 'line' };
   }> {
     return request(`/api/app-builds/${encodeURIComponent(id)}/ask-results`, {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+  },
+
+  /**
+   * "Save as a saved query" on a tile of local analysis (run 26, F2): the
+   * answer is saved as a saved query draft (never certified here) and the
+   * tile reads it, as it was. Refused in plain words when it can't be saved.
+   */
+  async saveLocalAnalysisAsSavedQuery(id: string, input: {
+    pageId: string;
+    tileId: string;
+    expectedRevision: number;
+    expectedProposalHash: string;
+  }): Promise<{ ok: true; draft: AppStudioBuildDraft; pageId: string; tileId: string; savedQuery: { sourceId: string; title: string; path: string } }> {
+    return request(`/api/app-builds/${encodeURIComponent(id)}/local-analysis/save-as-saved-query`, {
       method: 'POST',
       body: JSON.stringify(input),
     });
