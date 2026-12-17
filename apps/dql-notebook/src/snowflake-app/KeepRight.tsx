@@ -2,13 +2,15 @@ import { useState } from 'react';
 import { AlertTriangle, Info, Loader2, RefreshCw } from 'lucide-react';
 import type { Theme } from '../themes/notebook-theme';
 import { keepRightHeld, keepRightHeldLine, keepRightLastCheckLine, keepRightNoteLine, type KeepRightAnswer, type KeepRightState } from './keep-right';
+import { staysInViewLine } from './send-back';
 import { SendToSemanticView } from './SendToSemanticView';
 
 /**
  * The keep-right check on Saved queries' Certified tab: the ZLens app for Snowflake only. A bar with the Held count,
  * the last check (when, and its warehouse time) and Check now; and on a certified answer's row, what the check found:
  * held (what broke and when, with Edit, Certify again, Withdraw, and the removal script for a view it was sent to), or
- * a note about a past period (never a hold). Saved queries renders none of it outside the app.
+ * a note about a past period (never a hold). A held answer sent to a semantic view says its entry stays there until
+ * the removal script is applied, as Deprecate does (run 26: I12). Saved queries renders none of it outside the app.
  */
 
 const button = (t: Theme, tone: 'plain' | 'primary' | 'danger' = 'plain'): React.CSSProperties => ({
@@ -76,6 +78,8 @@ export function KeepRightCard({ answer, onEdit, onCertifyAgain, onWithdraw, t }:
     );
   }
   if (answer.outcome !== 'held') return null;
+  // Sent to a semantic view: the entry stays there, where Cortex Analyst and agents still answer from it.
+  const stays = answer.path && answer.sentTo?.length ? staysInViewLine(answer.sentTo) : '';
   const withdraw = () => {
     if (!onWithdraw) return;
     setWithdrawing(true);
@@ -93,6 +97,7 @@ export function KeepRightCard({ answer, onEdit, onCertifyAgain, onWithdraw, t }:
           <span style={{ color: t.textMuted }}> Not served as certified, to people or agents, until you certify it again or a later check finds it fixed.</span>
         </span>
       </div>
+      {stays ? <div data-testid="keep-right-stays" style={{ fontSize: 12, color: 'var(--status-warning)', lineHeight: 1.5 }}>{stays} Prepare it below.</div> : null}
       {onEdit || onCertifyAgain || onWithdraw ? (
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
           {onEdit ? <button type="button" onClick={onEdit} style={button(t)}>Edit</button> : null}
@@ -100,7 +105,7 @@ export function KeepRightCard({ answer, onEdit, onCertifyAgain, onWithdraw, t }:
           {onWithdraw && !confirming ? <button type="button" onClick={() => setConfirming(true)} style={button(t, 'danger')}>Withdraw</button> : null}
           {onWithdraw && confirming ? (
             <span data-testid="keep-right-withdraw-confirm" style={{ display: 'inline-flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', fontSize: 12, color: t.textSecondary }}>
-              Withdraw it? It goes back to Drafts and no longer answers anything as certified.
+              Withdraw it? It goes back to Drafts and no longer answers anything as certified.{stays ? ` ${stays}` : ''}
               <button type="button" onClick={withdraw} disabled={withdrawing} style={{ ...button(t, 'danger'), opacity: withdrawing ? 0.7 : 1 }}>{withdrawing ? 'Withdrawing' : 'Withdraw'}</button>
               <button type="button" onClick={() => setConfirming(false)} disabled={withdrawing} style={button(t)}>Cancel</button>
             </span>

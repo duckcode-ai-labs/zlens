@@ -172,6 +172,20 @@ describe('the status of each answer ZLens sent, per view', () => {
     expect(verifiedQuerySync({ entries: held([]), sends: sends(send()), answer: withdrawn })).toEqual([]);
   });
 
+  it('a certified answer taken out of a view (run 26, I1r): its removal is not applied yet while the view holds it, then gone', () => {
+    const removal = send({ action: 'remove', preparedAt: '2026-12-10T13:00:00.000Z' });
+    // Prepared after the import read the view: not read since.
+    expect(verifiedQuerySync({ entries: held([inView()]), sends: sends(send(), removal), answer: certified(1) })).toEqual([
+      expect.objectContaining({ status: 'not_applied', sentAfterRead: true, certifiedVersion: 1, viewVersion: 1, lastSend: expect.objectContaining({ action: 'remove' }) }),
+    ]);
+    // An import after it still finds the entry: the owner has not run it.
+    const stillThere = verifiedQuerySync({ entries: held([inView()], { readAt: '2026-12-11T12:00:00.000Z' }), sends: sends(send(), removal), answer: certified(1) });
+    expect(stillThere).toEqual([expect.objectContaining({ status: 'not_applied', lastSend: expect.objectContaining({ action: 'remove' }) })]);
+    expect(stillThere[0]!.sentAfterRead).toBeUndefined();
+    // Applied: the view no longer holds it, and there is nothing to say.
+    expect(verifiedQuerySync({ entries: held([], { readAt: '2026-12-11T12:00:00.000Z' }), sends: sends(send(), removal), answer: certified(1) })).toEqual([]);
+  });
+
   it('chosen: a ZLENS_ entry this app never sent is "not sent from here", never drafted, with what the view holds', () => {
     const foreign = inView({ name: 'ZLENS_MARGIN', question: 'What was the margin?', verifiedBy: 'Ana via ZLens, Certified v3' });
     const rows = verifiedQuerySync({ entries: held([inView(), foreign]), sends: sends(send()), answer: certified(1) });

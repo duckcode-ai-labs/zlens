@@ -418,6 +418,8 @@ describe('prepareSendBack', () => {
       verifiedBy: 'Dana Lee via ZLens, Certified v3',
       verifiedAt: 1796893452,
       certifiedLine: 'Certified: net_sales_q1 (v3). Approved by Dana Lee, 10 Dec 2026.',
+      // What the page showed, so it shows it again after a reload (run 26); the test's rows are not kept.
+      shown: { script: prepared.script, scriptFileName: 'zlens_add_zlens_net_sales_q1.sql', test: { same: true, detail: 'Both return the same value.' } },
     }]);
     expect(readFileSync(join(root, SEND_BACK_RECORD_PATH), 'utf-8')).toContain('"version": 1');
 
@@ -427,6 +429,12 @@ describe('prepareSendBack', () => {
     expect(removed).toMatchObject({ status: 'ready', action: 'remove', entryName: 'ZLENS_NET_SALES_Q1' });
     expect((removed as { script: string }).script).toContain('-- What it does: removes verified query ZLENS_NET_SALES_Q1 (the answer "net_sales_q1" is no longer certified).');
     expect(readSendBackRecord(root).sends.map((send) => send.action)).toEqual(['add', 'remove']);
+    // Only the last send of an answer to a view keeps what the page showed.
+    expect(readSendBackRecord(root).sends.map((send) => send.shown?.script)).toEqual([undefined, (removed as { script: string }).script]);
+    // A removal can be prepared again (the view may have changed): the entry is the one last put there.
+    const again = await prepareSendBack({ projectRoot: root, view: VIEW, deployment: 'snowflake', change: { kind: 'remove', answer: { path: answer.path, name: answer.name }, stillCertified: true }, defaults: {}, readYaml: async () => sent, run, now: new Date('2026-12-12T10:00:00.000Z') });
+    expect(again).toMatchObject({ status: 'ready', action: 'remove', entryName: 'ZLENS_NET_SALES_Q1' });
+    expect((again as { script: string }).script).toContain('-- What it does: removes verified query ZLENS_NET_SALES_Q1 (the certified answer "net_sales_q1" is taken out of this view only; it stays certified in ZLens).');
   });
 
   it('refuses when the answer in the view\'s names returns something else, and shows both', async () => {

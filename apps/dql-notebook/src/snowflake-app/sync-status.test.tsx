@@ -112,6 +112,18 @@ describe('the words', () => {
     ]);
   });
 
+  it('a removal not applied yet: on a certified answer taken out of a view, and where the page shows the removal below', () => {
+    const removal = { action: 'remove' as const, mode: 'script' as const, preparedAt: '2026-12-11T09:00:00.000Z', preparedBy: 'JSMITH' };
+    expect(syncSummaryLine([row(SALES, 'not_applied', { lastSend: removal, sentAfterRead: true })])).toBe('SALES_SV: its removal is not applied yet.');
+    expect(syncDetail(row(SALES, 'not_applied', { lastSend: removal, sentAfterRead: true })))
+      .toBe('The script to remove ZLENS_NET_SALES_Q1 was prepared on 11 Dec 2026, after the import of 10 Dec 2026 read the view. Import the view again once it is applied.');
+    expect(syncDetail(row(SALES, 'not_applied', { lastSend: removal, readAt: '2026-12-12T09:00:00.000Z' })))
+      .toBe('The script to remove ZLENS_NET_SALES_Q1 was prepared on 11 Dec 2026; the import of 12 Dec 2026 still found it in the view. Run the script, then import the view again.');
+    // On the page (or the held card) the removal is right below; the check-up list sends to the page.
+    expect(syncDetail(row(SALES, 'not_certified'), 'page')).toBe('Prepare its removal script below.');
+    expect(syncDetail(row(SALES, 'not_certified'))).toBe("Its removal can be prepared on the saved query's page.");
+  });
+
   it('the import card\'s line counts them; nothing when none were sent', () => {
     expect(syncImportLine(summary({ total: 3, inSync: 1, notApplied: 1, changedInSnowflake: 1 }))).toBe("ZLens's answers in these views: 1 in sync, 1 not applied yet, 1 changed in Snowflake.");
     expect(syncImportLine(summary({ total: 3, olderVersion: 2, notCertified: 1 }))).toBe("ZLens's answers in these views: 2 older versions, 1 no longer certified.");
@@ -202,7 +214,7 @@ describe('the check-up list and the import card', () => {
     expect(home).toMatch(/if \(!snowflakeApp\) \{\n\s+setVerified\(\[\]\);\n\s+setZlensSync\(\[\]\);/);
     // The page lines live in the send-back panel, which the page shows in the app only.
     const studio = readFileSync(fileURLToPath(new URL('../components/block-studio/BlockStudio.tsx', import.meta.url)), 'utf-8');
-    expect(studio).toMatch(/\{snowflakeApp && blockPath && !proposed \? <SendToSemanticView blockPath=\{blockPath\} t=\{t\} \/> : null\}/);
+    expect(studio).toMatch(/\{snowflakeApp && blockPath && !proposed \? <SendToSemanticView blockPath=\{blockPath\} refreshKey=\{metadata\?\.reviewStatus \?\? ''\} t=\{t\} \/> : null\}/);
     expect(studio).not.toContain('SyncStatusLines');
   });
 });

@@ -101,7 +101,7 @@ import { LONG_REQUEST_PATH, answerLongRequest, handleLongRequestPoll, longReques
 import { ANALYSIS_CELL_FIELDS_PATH, ANALYSIS_CELL_RUN_PATH, describeAnalysisSource, runAnalysisCell, type AnalysisCellDeps } from './notebook-analysis-cells.js';
 import { chosenViews as chosenSemanticViews, importSemanticViews as importSnowflakeSemanticViews, listSemanticViews as listSnowflakeSemanticViews } from './snowflake-semantic-views.js';
 import { readVerifiedQueriesRecord, summarizeVerifiedQueries, VERIFIED_QUERY_LIMITS, verifiedQueryForBlock, type DraftVerifiedQueriesInput } from './snowflake-verified-queries.js';
-import { certifiedAnswerToSend, certifiedQuestionOf, lastSentEntry, parseSendBackViewKey, prepareSendBack, readAnswerFiles, readSemanticViewYamlSql, readSendBackRecord, rememberDeployment, sendBackBlockPath, sendBackOverview, sendBackViewKey, verifiedQueryCertifiedLine, type SendBackDeployment } from './snowflake-verified-query-send.js';
+import { certifiedAnswerToSend, certifiedQuestionOf, entryMayBeInView, parseSendBackViewKey, prepareSendBack, readAnswerFiles, readSemanticViewYamlSql, readSendBackRecord, rememberDeployment, sendBackBlockPath, sendBackOverview, sendBackViewKey, verifiedQueryCertifiedLine, type SendBackDeployment } from './snowflake-verified-query-send.js';
 import { readZlensEntriesRecord, summarizeSync, syncForAnswer, verifiedQuerySync, type SyncAnswerState } from './snowflake-verified-query-sync.js';
 import { IdleSuspender, SnowflakeAppSettings, chooseDatabase, countsAsUse, idleSuspendFromEnv, snowflakeAppSettingsFromEnv, snowflakeAppSetupPage, stoppingEventFrame, tellPagesOnStopSignal, type SnowflakeAppQuery, type SnowflakeAppSettingsOptions, type ZLensStoppingNotice } from './snowflake-app-settings.js';
 import { SnowflakeAppBackups } from './snowflake-app-backups.js';
@@ -17243,10 +17243,10 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
       };
     };
     /** Whether each sent answer is in the views the app imports now, as the imports last read them. */
-    const snowflakeSyncRows = async () => {
+    const snowflakeSyncRows = async (answers?: (blockPath: string) => SyncAnswerState) => {
       const manifest = loadSemanticImportManifest(projectRoot);
       const views = manifest?.provider === 'snowflake' ? (manifest.source.views ?? []).map(sendBackViewKey) : [];
-      return verifiedQuerySync({ entries: readZlensEntriesRecord(projectRoot), sends: readSendBackRecord(projectRoot), answer: await snowflakeSentAnswers(), views });
+      return verifiedQuerySync({ entries: readZlensEntriesRecord(projectRoot), sends: readSendBackRecord(projectRoot), answer: answers ?? await snowflakeSentAnswers(), views });
     };
 
     // Import my Snowflake semantic views (decision D14): the app for Snowflake only. List what the app can see, then
@@ -17406,9 +17406,12 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
         const record = readSendBackRecord(projectRoot);
         const name = block?.name ?? [...record.sends].reverse().find((sent) => sent.answer.path === blockPath)?.answer.name;
         const question = block ? certifiedQuestionOf(block) : undefined;
-        const overview = sendBackOverview(projectRoot, { path: blockPath, ...(name ? { name } : {}), certified: block?.status === 'certified', ...(question ? { question } : {}), views: importedViews() });
+        // The Certified line it is sent with now: a send prepared for another line is not shown again.
+        const sentAnswers = await snowflakeSentAnswers();
+        const certifiedLine = sentAnswers(blockPath).certifiedLine;
+        const overview = sendBackOverview(projectRoot, { path: blockPath, ...(name ? { name } : {}), certified: block?.status === 'certified', ...(question ? { question } : {}), views: importedViews(), ...(certifiedLine ? { certifiedLine } : {}) });
         // Whether the view holds what was sent, as the last import read it.
-        const sync = syncForAnswer(await snowflakeSyncRows(), { path: blockPath, certified: overview.answer.certified, ...(overview.answer.entryName ? { entryName: overview.answer.entryName } : {}) });
+        const sync = syncForAnswer(await snowflakeSyncRows(sentAnswers), { path: blockPath, certified: overview.answer.certified, ...(overview.answer.entryName ? { entryName: overview.answer.entryName } : {}) });
         send(200, { managed: true, ...overview, sync });
         return;
       }
@@ -17431,11 +17434,11 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
           const files = readAnswerFiles(projectRoot, blockPath);
           let change: Parameters<typeof prepareSendBack>[0]['change'];
           if (body.action === 'remove') {
-            if (block?.status === 'certified') return { status: 200, body: { managed: true, status: 'refused', view: key, reason: 'It is still certified. Send it again instead of removing it.' } };
             const name = block?.name ?? [...readSendBackRecord(projectRoot).sends].reverse().find((sent) => sent.answer.path === blockPath)?.answer.name ?? blockPath;
-            // Held by the keep-right check (the app for Snowflake): the script says what broke.
+            // Held by the keep-right check (the app for Snowflake): the script says what broke. A certified answer can
+            // be taken out of a view too (run 26, I1r): it stays certified, and the script says so.
             const held = block?.keepRightHold?.reason;
-            change = { kind: 'remove', answer: { path: blockPath, name }, ...(held ? { heldReason: held } : {}) };
+            change = { kind: 'remove', answer: { path: blockPath, name }, ...(held ? { heldReason: held } : {}), ...(block?.status === 'certified' ? { stillCertified: true } : {}) };
           } else {
             if (!block || !files) return { status: 404, body: { error: 'That saved query is not in the project.' } };
             let compiled: { sql: string } | { reason: string };
@@ -17607,15 +17610,17 @@ async function startLocalServerInScope(opts: LocalServerOptions, scope: DqlServe
         const answers = keepRightAnswersFrom(await snowflakeAppQuery(reads.answers));
         const lastRun = keepRightRunFrom(await snowflakeAppQuery(reads.lastRun));
         keepRight.applyAnswers(answers);
-        // A held answer sent to a semantic view (item 1): the views its entry is in, for a removal script the view's
-        // owner may apply. ZLens never runs it.
+        // A held answer sent to a semantic view (item 1): the views its entry may still be in, for a removal script the
+        // view's owner may apply. ZLens never runs it. A removal prepared and not seen applied keeps its view (run 26:
+        // the block went at once, with its script).
         const record = readSendBackRecord(projectRoot);
+        const entries = readZlensEntriesRecord(projectRoot);
         const pathOf = new Map(Object.values(safeBuildProjectManifest(projectRoot).blocks ?? {}).map((block) => [block.name, block.filePath]));
         const withViews = answers.map((answer) => {
           const blockPath = answer.outcome === 'held' ? pathOf.get(answer.name) : undefined;
           if (!blockPath) return answer;
           const sentTo = [...new Set(record.sends.filter((sent) => sent.answer.path === blockPath).map((sent) => sent.view))]
-            .map((view) => lastSentEntry(record, view, blockPath))
+            .map((view) => entryMayBeInView(record, entries, view, blockPath))
             .filter((sent): sent is NonNullable<typeof sent> => Boolean(sent))
             .map((sent) => ({ view: sent.view, entry: sent.entry }));
           return { ...answer, path: blockPath, ...(sentTo.length ? { sentTo } : {}) };

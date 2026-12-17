@@ -5,6 +5,7 @@ import { addCertifiedLineColumn, blockCompanionRelativePath, certifiedSourceStat
 import { readCompanionCertification } from './certification-receipt.js';
 import { dump as dumpYaml, load as loadYaml } from 'js-yaml';
 import { compareWithCertified, VERIFIED_QUERY_LIMITS, type VerifiedQueryResult } from './snowflake-verified-queries.js';
+import { readZlensEntriesRecord, syncDifferences, type ZlensEntriesRecord } from './snowflake-verified-query-sync.js';
 
 /**
  * SEND A CERTIFIED ANSWER BACK TO A SEMANTIC VIEW: the ZLens app for Snowflake only.
@@ -29,7 +30,8 @@ import { compareWithCertified, VERIFIED_QUERY_LIMITS, type VerifiedQueryResult }
  * says so in one sentence.
  *
  * Each view's way (Git or Snowflake) and each send are kept in `.dql/local/` (the app's own state, never in the
- * shared model files).
+ * shared model files). The last send of an answer to a view also keeps what the page showed (the script, or the Git
+ * entry), so the page shows it again until ZLens sees it applied (run 26: shown once, then lost).
  */
 
 /** How a view's definition is kept: asked once per view, then remembered. */
@@ -116,6 +118,20 @@ export type SendBackPrepared =
     lineNote?: string;
   };
 
+/**
+ * What the page showed when a send or removal was prepared: the script, or the Git entry, and the lines above it.
+ * Kept on the last send of an answer to a view only, so the page shows it again (run 26: shown once, then lost).
+ * The test's own rows are not kept: only whether it passed and its sentence.
+ */
+export interface SendBackShown {
+  script?: string;
+  scriptFileName?: string;
+  git?: SendBackGitSnippet;
+  removeNote?: string;
+  lineNote?: string;
+  test?: { same: boolean; detail: string; columnNames?: string };
+}
+
 /** What the app keeps of each send: PR-free, in the app's own state. */
 export interface SendBackRecordSend {
   view: string;
@@ -139,6 +155,8 @@ export interface SendBackRecordSend {
   certifiedLine?: string;
   /** Why the SQL does not carry that line as a column, when it does not. */
   lineLeftOut?: string;
+  /** What the page showed: on the last send of this answer to this view only. */
+  shown?: SendBackShown;
 }
 
 export interface SendBackRecord {
@@ -477,8 +495,11 @@ export function sendBackScript(input: {
   yaml: string;
   action: 'add' | 'replace' | 'remove';
   entryName: string;
-  /** heldReason: the keep-right check holds the answer (the app for Snowflake), and why; for a removal only. */
-  answer: { name: string; version?: number; heldReason?: string };
+  /**
+   * For a removal only: heldReason, the keep-right check holds the answer (the app for Snowflake), and why; or
+   * stillCertified, the answer stays certified and is taken out of this view only.
+   */
+  answer: { name: string; version?: number; heldReason?: string; stillCertified?: boolean };
   preparedAt: string;
   preparedBy?: string;
 }): string {
@@ -486,8 +507,10 @@ export function sendBackScript(input: {
   const fqn = `${quoteIdentifier(input.view.database)}.${quoteIdentifier(input.view.schema)}.${quoteIdentifier(input.view.name)}`;
   const schema = `${simpleName(input.view.database)}.${simpleName(input.view.schema)}`;
   const what = input.action === 'remove'
-    ? `removes verified query ${input.entryName} (the answer "${oneLine(input.answer.name)}" ${input.answer.heldReason
-      ? `is held: ${withoutTrailingDots(oneLine(input.answer.heldReason))}` : 'is no longer certified'})`
+    ? input.answer.stillCertified
+      ? `removes verified query ${input.entryName} (the certified answer "${oneLine(input.answer.name)}" is taken out of this view only; it stays certified in ZLens)`
+      : `removes verified query ${input.entryName} (the answer "${oneLine(input.answer.name)}" ${input.answer.heldReason
+        ? `is held: ${withoutTrailingDots(oneLine(input.answer.heldReason))}` : 'is no longer certified'})`
     : `${input.action === 'add' ? 'adds' : 'replaces'} verified query ${input.entryName} (the certified answer "${oneLine(input.answer.name)}"${input.answer.version ? `, Certified v${input.answer.version}` : ''})`;
   const done = input.action === 'remove' ? `removed ${input.entryName} from ${key}` : `${input.action === 'add' ? 'added' : 'replaced'} ${input.entryName} in ${key}`;
   return [
@@ -571,14 +594,62 @@ export function rememberDeployment(projectRoot: string, view: string, deployment
 
 export function recordSend(projectRoot: string, send: SendBackRecordSend): void {
   const record = readSendBackRecord(projectRoot);
+  // What the page showed is kept on the last send of this answer to this view only: the record stays small.
+  const sameAnswer = (other: SendBackRecordSend) => other.view === send.view && other.answer.path === send.answer.path;
+  record.sends = record.sends.map((other) => {
+    if (!other.shown || !sameAnswer(other)) return other;
+    const { shown: _shown, ...rest } = other;
+    return rest;
+  });
   record.sends.push(send);
   writeSendBackRecord(projectRoot, record);
 }
 
-/** The ZLens entry an answer was last sent to a view as, while it was not removed since. */
-export function lastSentEntry(record: SendBackRecord, view: string, path: string): SendBackRecordSend | undefined {
-  const last = [...record.sends].reverse().find((send) => send.view === view && send.answer.path === path);
-  return last && last.action !== 'remove' ? last : undefined;
+/** The last send of an answer to a view, whatever it did. */
+export function lastSend(record: SendBackRecord, view: string, path: string): SendBackRecordSend | undefined {
+  return [...record.sends].reverse().find((send) => send.view === view && send.answer.path === path);
+}
+
+/** The last time an answer was put in a view (added or replaced), whether a removal was prepared since or not. */
+export function lastPutEntry(record: SendBackRecord, view: string, path: string): SendBackRecordSend | undefined {
+  return [...record.sends].reverse().find((send) => send.view === view && send.answer.path === path && send.action !== 'remove');
+}
+
+/** What the last import that read a view found there: when it read it, and the view's ZLENS_ entries. */
+export type ViewEntriesRead = ZlensEntriesRecord['views'][string];
+
+/** The last import's read of one view (names in any case), or undefined when no import read it. */
+export function viewEntriesRead(entries: ZlensEntriesRecord, view: string): ViewEntriesRead | undefined {
+  return Object.entries(entries.views).find(([key]) => key.toUpperCase() === view.toUpperCase())?.[1];
+}
+
+const readAfter = (read: ViewEntriesRead, iso: string) => Date.parse(read.readAt) > Date.parse(iso);
+const holdsEntry = (read: ViewEntriesRead, name: string) => read.entries.some((entry) => entry.name.toUpperCase() === name.toUpperCase());
+
+/**
+ * Whether ZLens has seen a send applied, as the last import read the view: a removal when an import after it no
+ * longer found the entry; an add or replace when the view holds the entry as it was sent. Until then the page keeps
+ * what was prepared.
+ */
+export function sendSeenApplied(send: SendBackRecordSend, read: ViewEntriesRead | undefined): boolean {
+  if (!read) return false;
+  if (send.action === 'remove') return readAfter(read, send.preparedAt) && !holdsEntry(read, send.entry);
+  const inView = read.entries.find((entry) => entry.name.toUpperCase() === send.entry.toUpperCase());
+  return Boolean(inView) && syncDifferences(send, inView!).length === 0;
+}
+
+/**
+ * The ZLens entry an answer was put in a view as, while it may still be there: there was an add or replace, and no
+ * import that read the view after the answer's last send found the entry gone. A removal prepared and not seen
+ * applied keeps it (run 26: the removal's row left the page at once, with its script).
+ */
+export function entryMayBeInView(record: SendBackRecord, entries: ZlensEntriesRecord, view: string, path: string): SendBackRecordSend | undefined {
+  const put = lastPutEntry(record, view, path);
+  if (!put) return undefined;
+  const last = lastSend(record, view, path)!;
+  const read = viewEntriesRead(entries, view);
+  if (read && readAfter(read, last.preparedAt) && !holdsEntry(read, put.entry)) return undefined;
+  return put;
 }
 
 /* ------------------------------------------------------------------------------------------------------------------
@@ -636,8 +707,11 @@ export interface PrepareSendBackInput {
   projectRoot: string;
   view: SendBackView;
   deployment: SendBackDeployment;
-  /** Send a certified answer, or remove the entry of one that is no longer certified. */
-  change: { kind: 'send'; answer: SendBackAnswer } | { kind: 'remove'; answer: { path: string; name: string }; heldReason?: string };
+  /**
+   * Send a certified answer, or remove its entry: one that is no longer certified, or (stillCertified) one that stays
+   * certified and is taken out of this view only.
+   */
+  change: { kind: 'send'; answer: SendBackAnswer } | { kind: 'remove'; answer: { path: string; name: string }; heldReason?: string; stillCertified?: boolean };
   /** The connection's database and schema: what a table named without them is read from. */
   defaults: { database?: string; schema?: string };
   preparedBy?: string;
@@ -665,7 +739,8 @@ export async function prepareSendBack(input: PrepareSendBackInput): Promise<Send
     const other = [...lastByPath.values()].find((sent) => sent.answer.path !== path && sent.action !== 'remove');
     if (other) return refused(`${entryName} in ${key} already holds another certified answer (${other.answer.path}). Rename one of the two saved queries.`);
   } else {
-    const last = lastSentEntry(record, key, input.change.answer.path);
+    // The entry it was last put there as, also when a removal was prepared before (it can be prepared again).
+    const last = lastPutEntry(record, key, input.change.answer.path);
     if (!last) return refused(`ZLens has not sent this answer to ${key}, so there is nothing of it to remove`);
     entryName = last.entry;
   }
@@ -743,6 +818,7 @@ export async function prepareSendBack(input: PrepareSendBackInput): Promise<Send
           name: answerRecord.name,
           ...(input.change.kind === 'send' ? { version: input.change.answer.version } : {}),
           ...(input.change.kind === 'remove' && input.change.heldReason ? { heldReason: input.change.heldReason } : {}),
+          ...(input.change.kind === 'remove' && input.change.stillCertified ? { stillCertified: true } : {}),
         },
         preparedAt,
         ...(input.preparedBy ? { preparedBy: input.preparedBy } : {}),
@@ -755,6 +831,14 @@ export async function prepareSendBack(input: PrepareSendBackInput): Promise<Send
       : { ...base, removeNote: `In the view's YAML in your repository, remove the entry named ${entryName} under verified_queries (in DDL, remove ${entryName} AS (...) from AI_VERIFIED_QUERIES).` };
   }
 
+  const shown: SendBackShown = {
+    ...(prepared.script ? { script: prepared.script } : {}),
+    ...(prepared.scriptFileName ? { scriptFileName: prepared.scriptFileName } : {}),
+    ...(prepared.git ? { git: prepared.git } : {}),
+    ...(prepared.removeNote ? { removeNote: prepared.removeNote } : {}),
+    ...(prepared.lineNote ? { lineNote: prepared.lineNote } : {}),
+    ...(test ? { test: { same: test.same, detail: test.detail, ...(test.columnNames ? { columnNames: test.columnNames } : {}) } } : {}),
+  };
   recordSend(input.projectRoot, {
     view: key,
     entry: entryName,
@@ -767,6 +851,7 @@ export async function prepareSendBack(input: PrepareSendBackInput): Promise<Send
     ...(sentYamlSha256 ? { sentYamlSha256 } : {}),
     ...(entry ? { sql: entry.sql, verifiedBy: entry.verified_by, verifiedAt: entry.verified_at } : {}),
     ...(lined ? { certifiedLine: lined.line, ...(lined.leftOut ? { lineLeftOut: lined.leftOut } : {}) } : {}),
+    shown,
   });
   return prepared;
 }
@@ -847,21 +932,61 @@ export function certifiedAnswerToSend(input: {
   };
 }
 
+/** A prepared send or removal, as the page shows it again: what Prepare returned, without the test's rows. */
+export type SendBackPreparedAgain = Omit<Extract<SendBackPrepared, { status: 'ready' }>, 'entry' | 'test' | 'yamlSha256'> & {
+  test?: { same: boolean; detail: string; columnNames?: string };
+};
+
 export interface SendBackOverview {
   answer: { path: string; name?: string; certified: boolean; entryName?: string; question?: string };
   views: Array<{
     view: string;
     deployment: SendBackDeployment | null;
-    /** The last send of this answer to this view. */
-    last: SendBackRecordSend | null;
-    /** The entry can be removed: it was sent, and the answer is no longer certified. */
+    /** The last send of this answer to this view (without what the page showed: that is `prepared`). */
+    last: Omit<SendBackRecordSend, 'shown'> | null;
+    /**
+     * The entry can be removed: it was put in the view and may still be there (no import that read the view after
+     * the last send found it gone). Also while its removal is prepared and not seen applied.
+     */
     canRemove: boolean;
+    /**
+     * The last send or removal prepared for this answer and view, as the page showed it, until ZLens sees it applied.
+     * A send is shown again only while the answer is certified with the line it was prepared for.
+     */
+    prepared?: SendBackPreparedAgain;
   }>;
 }
 
+/** What the page shows again of a send: undefined when nothing was kept, or it no longer applies. */
+function preparedAgain(send: SendBackRecordSend, read: ViewEntriesRead | undefined, answer: { certified: boolean; certifiedLine?: string }): SendBackPreparedAgain | undefined {
+  const shown = send.shown;
+  if (!shown || sendSeenApplied(send, read)) return undefined;
+  // A send for a version, approver or day the answer no longer has, or for an answer no longer certified, must not
+  // be applied: the page says to prepare it again instead (sync status).
+  if (send.action !== 'remove' && !(answer.certified && send.certifiedLine && send.certifiedLine === answer.certifiedLine)) return undefined;
+  return {
+    status: 'ready',
+    view: send.view,
+    deployment: send.mode === 'git' ? 'git' : 'snowflake',
+    action: send.action,
+    entryName: send.entry,
+    preparedAt: send.preparedAt,
+    ...shown,
+  };
+}
+
 /** What the page shows before anything is read from Snowflake: the views the app imported and this answer's sends. */
-export function sendBackOverview(projectRoot: string, input: { path: string; name?: string; certified: boolean; question?: string; views: SendBackView[] }): SendBackOverview {
+export function sendBackOverview(projectRoot: string, input: {
+  path: string;
+  name?: string;
+  certified: boolean;
+  question?: string;
+  views: SendBackView[];
+  /** The Certified line the answer is sent with now: a send prepared for another line is not shown again. */
+  certifiedLine?: string;
+}): SendBackOverview {
   const record = readSendBackRecord(projectRoot);
+  const entries = readZlensEntriesRecord(projectRoot);
   return {
     answer: {
       path: input.path,
@@ -871,8 +996,21 @@ export function sendBackOverview(projectRoot: string, input: { path: string; nam
     },
     views: input.views.map((view) => {
       const key = sendBackViewKey(view);
-      const last = [...record.sends].reverse().find((send) => send.view === key && send.answer.path === input.path) ?? null;
-      return { view: key, deployment: record.views[key]?.deployment ?? null, last, canRemove: !input.certified && Boolean(last && last.action !== 'remove') };
+      const found = lastSend(record, key, input.path);
+      const deployment = record.views[key]?.deployment ?? null;
+      const prepared = found ? preparedAgain(found, viewEntriesRead(entries, key), { certified: input.certified, ...(input.certifiedLine ? { certifiedLine: input.certifiedLine } : {}) }) : undefined;
+      let last: Omit<SendBackRecordSend, 'shown'> | null = null;
+      if (found) {
+        const { shown: _shown, ...rest } = found;
+        last = rest;
+      }
+      return {
+        view: key,
+        deployment,
+        last,
+        canRemove: Boolean(entryMayBeInView(record, entries, key, input.path)),
+        ...(prepared ? { prepared } : {}),
+      };
     }),
   };
 }

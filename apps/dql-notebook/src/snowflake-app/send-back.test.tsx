@@ -2,7 +2,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { themes } from '../themes/notebook-theme';
 import { SendToSemanticViewView, type SendToSemanticViewState } from './SendToSemanticView';
-import { deploymentLine, lastSendLine, preparedLine, shownCell, type SendBackOverview, type SendBackPrepared } from './send-back';
+import { deploymentLine, lastSendLine, preparedLine, shownCell, staysInViewLine, type SendBackOverview, type SendBackPrepared } from './send-back';
 
 // Times show on the reader's clock (local-time.ts); these lines are read on a UTC clock unless a test moves it.
 const readerClock = process.env.TZ;
@@ -131,5 +131,68 @@ describe('the panel', () => {
     expect(shown).toContain('DEMO_DB.ERP.SALES_SV Changed in Snowflake · change Prepare removal');
     expect(shown).toContain('Script prepared to add ZLENS_NET_SALES_Q1, 9 Dec 2026.');
     expect(shown).not.toContain('OTHER_SV');
+  });
+});
+
+describe('the removal script stays on screen (run 26: I12, I1r)', () => {
+  const REMOVE: Extract<SendBackPrepared, { status: 'ready' }> = {
+    status: 'ready',
+    view: 'DEMO_DB.ERP.SALES_SV',
+    deployment: 'snowflake',
+    action: 'remove',
+    entryName: 'ZLENS_NET_SALES_Q1',
+    script: '-- ZLens: send certified answers to the semantic view DEMO_DB.ERP.SALES_SV\n-- What it does: removes verified query ZLENS_NET_SALES_Q1\nEXECUTE IMMEDIATE $$\nBEGIN\n  RETURN 1;\nEND;\n$$;\n',
+    scriptFileName: 'zlens_remove_zlens_net_sales_q1.sql',
+    preparedAt: '2026-12-11T04:31:00.000Z',
+  };
+  const removalSent = { view: 'DEMO_DB.ERP.SALES_SV', entry: 'ZLENS_NET_SALES_Q1', action: 'remove' as const, mode: 'script' as const, answer: { path: 'blocks/net_sales_q1.dql', name: 'net_sales_q1' }, preparedAt: '2026-12-11T04:31:00.000Z', preparedBy: 'JSMITH' };
+  const noLonger = (view: SendBackOverview['views'][number]): SendBackOverview => overview({ answer: { path: 'blocks/net_sales_q1.dql', name: 'net_sales_q1', certified: false }, views: [view] });
+
+  for (const which of ['held', 'deprecated'] as const) {
+    it(`a ${which} answer: the script, with Copy and Download, right after Prepare removal`, () => {
+      // Run 26: the list read again at once answered canRemove false and no script, and the whole block went.
+      const html = render(noLonger({ view: 'DEMO_DB.ERP.SALES_SV', deployment: 'snowflake', last: removalSent, canRemove: false }), { result: REMOVE });
+      const shown = text(html);
+      expect(shown).toContain('This script removes ZLENS_NET_SALES_Q1 in DEMO_DB.ERP.SALES_SV.');
+      expect(shown).toContain('Script Copy Download');
+      expect(html).toContain('EXECUTE IMMEDIATE $$');
+    });
+
+    it(`a ${which} answer: the script again after a reload, as the server keeps it`, () => {
+      const html = render(noLonger({ view: 'DEMO_DB.ERP.SALES_SV', deployment: 'snowflake', last: removalSent, canRemove: true, prepared: REMOVE }));
+      const shown = text(html);
+      expect(shown).toContain('Script prepared to remove ZLENS_NET_SALES_Q1, 11 Dec 2026, by JSMITH.');
+      expect(shown).toContain('This script removes ZLENS_NET_SALES_Q1 in DEMO_DB.ERP.SALES_SV.');
+      expect(shown).toContain('Script Copy Download');
+      expect(html).toContain('EXECUTE IMMEDIATE $$');
+      // It can be prepared again, if the view changed since.
+      expect(shown).toContain('Prepare removal');
+    });
+  }
+
+  it('a send script prepared earlier shows again too, until ZLens sees it applied', () => {
+    const html = render(overview({ views: [{ view: 'DEMO_DB.ERP.SALES_SV', deployment: 'snowflake', last: { ...removalSent, action: 'add' }, canRemove: true, prepared: READY }] }));
+    expect(text(html)).toContain('This script adds ZLENS_NET_SALES_Q1 in DEMO_DB.ERP.SALES_SV.');
+    expect(html).toContain('EXECUTE IMMEDIATE $$');
+    // What was just prepared wins over what the server kept.
+    const fresh = render(overview({ views: [{ view: 'DEMO_DB.ERP.SALES_SV', deployment: 'snowflake', last: null, canRemove: false, prepared: READY }] }), { result: REMOVE });
+    expect(text(fresh)).toContain('This script removes ZLENS_NET_SALES_Q1');
+    expect(text(fresh)).not.toContain('This script adds');
+  });
+
+  it('a certified answer in a view offers Remove from semantic view, beside the send', () => {
+    const inView = render(overview({ views: [{ view: 'DEMO_DB.ERP.SALES_SV', deployment: 'snowflake', last: { ...removalSent, action: 'add' }, canRemove: true }] }));
+    expect(text(inView)).toContain('DEMO_DB.ERP.SALES_SV Changed in Snowflake · change Prepare Remove from semantic view');
+    // Not in the view (never sent, or gone): no removal.
+    expect(text(render(overview()))).not.toContain('Remove from semantic view');
+  });
+
+  it('says the entry stays in the view until its removal script is applied', () => {
+    expect(staysInViewLine([{ view: 'DEMO_DB.ERP.SALES_SV', entry: 'ZLENS_NET_SALES_Q1' }]))
+      .toBe('ZLENS_NET_SALES_Q1 stays in SALES_SV until its removal script is applied there, so Cortex Analyst and agents can still answer from it.');
+    expect(staysInViewLine([{ view: 'DEMO_DB.ERP.SALES_SV', entry: 'ZLENS_NET_SALES_Q1' }, { view: 'DEMO_DB.FIN.FINANCE_SV', entry: 'ZLENS_NET_SALES_Q1' }]))
+      .toBe('ZLENS_NET_SALES_Q1 stays in SALES_SV and FINANCE_SV until its removal script is applied there, so Cortex Analyst and agents can still answer from it.');
+    expect(staysInViewLine([])).toBe('');
+    expect(staysInViewLine([{ view: 'A.B.SALES_SV', entry: 'ZLENS_X' }])).not.toMatch(/[\u2014\u2013]/);
   });
 });

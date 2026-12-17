@@ -4,9 +4,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { QueryExecutor, QueryResult } from '@zlens/connectors';
-import { certifiedSourceSha256 } from '@zlens/core';
+import { certifiedSourceSha256, setCertifiedAnswerHolds } from '@zlens/core';
 import { startLocalServer } from './local-runtime.js';
 import type { SnowflakeAppQuery } from './snowflake-app-settings.js';
+import { entryYaml } from './snowflake-verified-query-send.js';
 
 /**
  * The send-back routes: the ZLens app for Snowflake only. A laptop install answers 404 and sends nothing to the
@@ -123,6 +124,7 @@ const IMPORT_MANIFEST = JSON.stringify({
 const roots: string[] = [];
 const servers: Server[] = [];
 afterEach(async () => {
+  for (const root of roots) setCertifiedAnswerHolds(root, {});
   await Promise.all(servers.splice(0).map((server) => new Promise<void>((done) => { server.closeAllConnections?.(); server.close(() => done()); })));
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
@@ -135,11 +137,13 @@ const column = (name: string, type: 'string' | 'number') => ({ name, type, drive
  */
 function appWarehouse(options: { viewTotals?: number[]; viewYaml?: string; oneTotal?: number } = {}) {
   const statements: string[] = [];
+  // The view as Snowflake has it now: the owner may apply a script between two prepares.
+  let viewYaml = options.viewYaml ?? VIEW_YAML;
   const run = async (sql: string): Promise<QueryResult> => {
     if (sql.includes('CURRENT_ACCOUNT()')) return { columns: [], rows: [{ DQL_ACCOUNT: 'ORG-TEST', DQL_DATABASE: 'SALES', DQL_ROLE: 'APP', DQL_WAREHOUSE: 'WH' }], rowCount: 1, executionTimeMs: 1 };
     if (sql.startsWith('SELECT SYSTEM$READ_YAML_FROM_SEMANTIC_VIEW(')) {
       statements.push(sql);
-      return { columns: [column('VIEW_YAML', 'string')], rows: [{ VIEW_YAML: options.viewYaml ?? VIEW_YAML }], rowCount: 1, executionTimeMs: 1 };
+      return { columns: [column('VIEW_YAML', 'string')], rows: [{ VIEW_YAML: viewYaml }], rowCount: 1, executionTimeMs: 1 };
     }
     if (options.oneTotal !== undefined && /\bSALES\.RETAIL\.STORE_SALES\b|^WITH __store_sales AS \(/.test(sql)) {
       statements.push(sql);
@@ -162,7 +166,7 @@ function appWarehouse(options: { viewTotals?: number[]; viewYaml?: string; oneTo
     executeQuery: (sql: string) => run(sql),
     disconnect: async () => undefined,
   } as unknown as QueryExecutor;
-  return { executor, statements };
+  return { executor, statements, setViewYaml: (text: string) => { viewYaml = text; } };
 }
 
 const appSettings: SnowflakeAppQuery = (async (sql: string) => {
@@ -383,5 +387,106 @@ describe('sending a certified answer back to a semantic view: the routes', () =>
     const prepared = await app.prepare({ path: 'blocks/total_net_sales.dql', deployment: 'git' });
     expect(prepared.body).toMatchObject({ status: 'refused', reason: 'It cannot be run as it stands: it has no saved value for order_date_gte, and it is sent only for the period it was certified for.' });
     expect(app.warehouse.statements).toEqual([]);
+  }, 30_000);
+});
+
+describe('removing an entry ZLens sent (run 26: I12, I1r)', () => {
+  type Overview = {
+    answer: { certified: boolean };
+    views: Array<{ view: string; canRemove: boolean; last: Record<string, unknown> | null; prepared?: Record<string, unknown> }>;
+    sync: Array<Record<string, unknown>>;
+  };
+  type Entry = { name: string; question: string; sql: string; verified_at: number; verified_by: string };
+  const overviewOf = async (app: Awaited<ReturnType<typeof start>>) => await (await app.call('/api/snowflake-app/verified-queries/send-back?path=blocks/sales_by_store.dql')).json() as Overview;
+  /** What an import found in the view: its ZLENS_ entries, read at a time. */
+  const importRead = (root: string, entries: Entry[], readAt: string) => {
+    mkdirSync(join(root, '.dql', 'local'), { recursive: true });
+    writeFileSync(join(root, '.dql', 'local', 'snowflake-zlens-entries.json'), JSON.stringify({ version: 1, views: { 'SALES.RETAIL.RETAIL_SV': {
+      readAt,
+      entries: entries.map((entry) => ({ name: entry.name, question: entry.question, sql: entry.sql, verifiedBy: entry.verified_by, verifiedAt: entry.verified_at })),
+      lastSeen: {},
+    } } }));
+  };
+  const minuteAfter = (iso: unknown) => new Date(Date.parse(String(iso)) + 60_000).toISOString();
+
+  /** The certified answer is sent, the owner runs the script, and an import reads the view with the entry in it. */
+  async function sentAndApplied() {
+    const app = await start({ snowflakeApp: true });
+    const sent = await app.prepare({ deployment: 'snowflake' });
+    expect(sent.body).toMatchObject({ status: 'ready', action: 'add' });
+    const entry = sent.body.entry as Entry;
+    // Until ZLens sees it applied, the page serves the send script again (a reload no longer loses it).
+    const pending = await overviewOf(app);
+    expect(pending.views[0]).toMatchObject({ prepared: { status: 'ready', action: 'add', script: sent.body.script } });
+    app.warehouse.setViewYaml(`${VIEW_YAML}${entryYaml(entry)}`);
+    importRead(app.root, [entry], minuteAfter(sent.body.preparedAt));
+    const applied = await overviewOf(app);
+    expect(applied.views[0]!.prepared).toBeUndefined();
+    return { app, entry };
+  }
+
+  /** Prepare removal, then the page reads again (as it does at once) and once more (a reload). */
+  async function removalStaysOnThePage(app: Awaited<ReturnType<typeof start>>, words: string) {
+    const removal = await app.prepare({ action: 'remove' });
+    expect(removal.body).toMatchObject({ status: 'ready', action: 'remove', entryName: 'ZLENS_SALES_BY_STORE', scriptFileName: 'zlens_remove_zlens_sales_by_store.sql' });
+    const script = removal.body.script as string;
+    expect(script).toContain(words);
+    for (let read = 0; read < 2; read += 1) {
+      const page = await overviewOf(app);
+      expect(page.views).toEqual([expect.objectContaining({
+        view: 'SALES.RETAIL.RETAIL_SV',
+        canRemove: true,
+        last: expect.objectContaining({ action: 'remove', entry: 'ZLENS_SALES_BY_STORE' }),
+        prepared: expect.objectContaining({ status: 'ready', action: 'remove', deployment: 'snowflake', entryName: 'ZLENS_SALES_BY_STORE', script, scriptFileName: 'zlens_remove_zlens_sales_by_store.sql' }),
+      })]);
+      // The script comes once, as prepared, not again inside the last send.
+      expect(page.views[0]!.last!.shown).toBeUndefined();
+    }
+    // It can be prepared again (the view may have changed since): ZLens still knows the entry.
+    expect((await app.prepare({ action: 'remove' })).body).toMatchObject({ status: 'ready', action: 'remove' });
+    return { script, preparedAt: removal.body.preparedAt };
+  }
+
+  it('a held answer keeps its removal script on the page after Prepare removal and after a reload, until the entry is gone', async () => {
+    const { app } = await sentAndApplied();
+    setCertifiedAnswerHolds(app.root, { sales_by_store: { reason: 'It returns nothing now, where it returned rows when it was approved.', foundAt: '2026-12-11T04:29:31.000Z', version: 1 } });
+    expect(await overviewOf(app)).toMatchObject({ answer: { certified: false }, views: [{ canRemove: true }] });
+    expect((await overviewOf(app)).views[0]!.prepared).toBeUndefined();
+    const { preparedAt } = await removalStaysOnThePage(app, 'removes verified query ZLENS_SALES_BY_STORE (the answer "sales_by_store" is held: It returns nothing now, where it returned rows when it was approved)');
+    // An import before the owner ran it still finds the entry: the script stays.
+    importRead(app.root, [(await overviewOf(app)).views[0]!.last as unknown as Entry].map(() => ({ name: 'ZLENS_SALES_BY_STORE', question: 'q', sql: 's', verified_at: 0, verified_by: 'b' })), minuteAfter(preparedAt));
+    expect((await overviewOf(app)).views[0]).toMatchObject({ canRemove: true, prepared: { action: 'remove' } });
+    // The owner ran it; the next import no longer finds the entry: nothing is left to remove or show.
+    importRead(app.root, [], minuteAfter(minuteAfter(preparedAt)));
+    const done = await overviewOf(app);
+    expect(done.views[0]).toMatchObject({ canRemove: false });
+    expect(done.views[0]!.prepared).toBeUndefined();
+  }, 30_000);
+
+  it('a deprecated answer keeps its removal script on the page after Prepare removal and after a reload', async () => {
+    const { app } = await sentAndApplied();
+    const deprecated = await app.call('/api/blocks/status', { method: 'POST', body: JSON.stringify({ path: 'blocks/sales_by_store.dql', newStatus: 'deprecated' }) });
+    expect(deprecated.status).toBe(200);
+    const page = await overviewOf(app);
+    expect(page).toMatchObject({ answer: { certified: false }, views: [{ canRemove: true }] });
+    expect(page.sync).toEqual([expect.objectContaining({ status: 'not_certified' })]);
+    await removalStaysOnThePage(app, 'removes verified query ZLENS_SALES_BY_STORE (the answer "sales_by_store" is no longer certified)');
+  }, 30_000);
+
+  it('a certified answer in a view can have its entry removed, with the same script flow, and stays certified', async () => {
+    const { app } = await sentAndApplied();
+    expect(await overviewOf(app)).toMatchObject({ answer: { certified: true }, views: [{ canRemove: true }] });
+    await removalStaysOnThePage(app, 'removes verified query ZLENS_SALES_BY_STORE (the certified answer "sales_by_store" is taken out of this view only; it stays certified in ZLens)');
+    const page = await overviewOf(app);
+    expect(page.answer.certified).toBe(true);
+    // As the last import read the view, the entry is there and its removal is not applied yet.
+    expect(page.sync).toEqual([expect.objectContaining({ status: 'not_applied', lastSend: expect.objectContaining({ action: 'remove' }) })]);
+    // Sending it again instead: the view already holds what it sends, so the removal is no longer shown and nothing
+    // is left to apply.
+    const again = await app.prepare({});
+    expect(again.body).toMatchObject({ status: 'ready', action: 'replace' });
+    const resent = await overviewOf(app);
+    expect(resent.views[0]!.prepared).toBeUndefined();
+    expect(resent.sync).toEqual([expect.objectContaining({ status: 'in_sync' })]);
   }, 30_000);
 });

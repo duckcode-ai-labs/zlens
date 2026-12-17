@@ -16,7 +16,8 @@ import type { SendBackRecord, SendBackRecordSend } from './snowflake-verified-qu
  *
  * - In sync: the view holds what ZLens sent for the certified version.
  * - Not applied yet: sent, and not in the view when it was last imported (never applied, or gone since, as when a
- *   deploy from Git did not carry it).
+ *   deploy from Git did not carry it). Also a removal prepared for an answer that stays certified (it is taken out of
+ *   that view only), while the view still holds the entry.
  * - Older version: the view holds what ZLens sent for an earlier certified version.
  * - Changed in Snowflake: the view's entry is not what ZLens sent; each field that differs is named.
  * - Certified line out of date: the view holds what ZLens sent, but not with the Certified line the answer has now
@@ -282,7 +283,10 @@ export function verifiedQuerySync(input: {
       const matched = [...puts].reverse().find((send) => syncDifferences(send, inView).length === 0);
       const viewVersion = matched?.answer.version ?? certifiedVersionIn(inView.verifiedBy);
       const withView = { ...common, ...(viewVersion ? { viewVersion } : {}) };
-      if (!state.exists || !state.certified) {
+      if (state.exists && state.certified && last.action === 'remove' && lastOfAnswer.get(last.answer.path) === last) {
+        // Its removal from this view was prepared and the view still holds it: not applied yet, though still certified.
+        rows.push({ ...withView, status: 'not_applied', ...(Date.parse(last.preparedAt) > Date.parse(held.readAt) ? { sentAfterRead: true } : {}) });
+      } else if (!state.exists || !state.certified) {
         rows.push({ ...withView, status: 'not_certified' });
       } else if (!matched) {
         rows.push({ ...withView, status: 'changed_in_snowflake', differences: syncDifferences(puts.at(-1)!, inView) });
