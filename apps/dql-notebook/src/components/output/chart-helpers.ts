@@ -1,5 +1,5 @@
 import type { QueryResult, CellChartConfig, ResultColumnMeta } from '../../store/types';
-import { formatChartValue, isCurrencyOnlyByName } from '@zlens/core/apps/value-format';
+import { formatChartValue, formatQuarter, isCurrencyOnlyByName } from '@zlens/core/apps/value-format';
 
 /**
  * Data-side chart helpers shared by the SVG charts in ChartOutput and the
@@ -195,9 +195,17 @@ export function formatDateLabel(val: string, maxLen = 8, monthBucket = false): s
   return String(val).length > maxLen ? String(val).slice(0, maxLen) : String(val);
 }
 
-export function formatCategoryLabel(value: string, column: string, maxLen = 16): string {
+/**
+ * A category on an axis or in a tooltip. `grain` is the column's own (its result meta): a quarter reads "Q1 2024",
+ * a month "Jan 2024", never the period's first day.
+ */
+export function formatCategoryLabel(value: string, column: string, maxLen = 16, grain?: string): string {
+  if (grain === 'quarter') {
+    const quarter = formatQuarter(value);
+    if (quarter) return quarter;
+  }
   if (DATE_NAME_RE.test(column) || /^\d{4}-\d{2}(-\d{2})?(T|$)/.test(value)) {
-    return formatDateLabel(value, maxLen, /month/i.test(column));
+    return formatDateLabel(value, maxLen, grain === 'month' || /month/i.test(column));
   }
   return value.length > maxLen ? `${value.slice(0, Math.max(1, maxLen - 1))}…` : value;
 }

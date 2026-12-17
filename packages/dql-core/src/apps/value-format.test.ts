@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { alignedColumnMeta, formatChartValue, formatDisplayValue, inferDisplayValueKind, isCurrencyOnlyByName, isIdentifierColumn } from './value-format.js';
+import { alignedColumnMeta, formatChartValue, formatDisplayValue, formatQuarter, inferDisplayValueKind, isCurrencyOnlyByName, isIdentifierColumn } from './value-format.js';
 
 describe('semantic value formatting', () => {
   it('renders monetary measures consistently', () => {
@@ -164,5 +164,16 @@ describe('a currency only its name suggests', () => {
     expect(values.map((value) => formatDisplayValue('NET_REVENUE_M', value, values, { meta: { kind: 'number' } }))).toEqual(['1,333.63', '1,329.23', '1,344.88']);
     expect(formatChartValue('NET_REVENUE_M', 1500, undefined, { kind: 'number' })).toBe('1.5K');
     expect(formatDisplayValue('NET_REVENUE_M', 1333.63, values)).toBe('$1,333.63');
+  });
+});
+
+describe('a quarter reads as the quarter (D1)', () => {
+  it('shows a quarter column\'s first day as "Q1 2024", never "Jan 1, 2024"', () => {
+    const meta = { kind: 'date' as const, grain: 'quarter' };
+    expect(['2024-01-01', '2024-04-01', '2024-07-01T00:00:00.000Z', '2024-10-01'].map((value) => formatDisplayValue('order_quarter', value, [], { meta }))).toEqual(['Q1 2024', 'Q2 2024', 'Q3 2024', 'Q4 2024']);
+    expect(formatQuarter('2025-06-29')).toBe('Q2 2025');
+    expect(formatQuarter('not a date')).toBeUndefined();
+    // A day stays a day.
+    expect(formatDisplayValue('order_date', '2024-01-01', [], { meta: { kind: 'date', grain: 'day' } })).toBe('Jan 1, 2024');
   });
 });

@@ -78,11 +78,17 @@ const isBooleanField = (vocabulary: VocabularyIndex, ref: string) => {
 /** "Is Drink Order" -> "drink order". */
 const outcomeWords = (label: string) => label.replace(/_/g, ' ').replace(/^(is|has|was|did)\s+/i, '').trim().toLowerCase();
 
+const CONDITION_WORDS: Record<string, string> = { gt: 'above', gte: 'at least', lt: 'below', lte: 'at most' };
+
 /**
  * The outcome a reading names: a rate of two counts, or a count with the yes-or-no field that marks the outcome (as a
- * filter "is true", or as the field it groups by). Undefined when the reading names neither.
+ * filter "is true", or as the field it groups by), or a count with one condition on a number that marks it ("orders
+ * whose discount amount is above zero", D5). Undefined when the reading names none of them.
+ *
+ * A condition is read as two counts per segment, every row and the rows that meet it (`conditionRef`), each an
+ * ordinary filtered reading: a semantic layer cannot restrict one measure of two, but every engine filters.
  */
-export function patternOutcomeOf(reading: AnalyticalIntentV1, metric: InvestigationMetric, vocabulary: VocabularyIndex): { outcome: PatternOutcomeV1; eventRef?: string; keptFilters: IntentPredicate[] } | undefined {
+export function patternOutcomeOf(reading: AnalyticalIntentV1, metric: InvestigationMetric, vocabulary: VocabularyIndex): { outcome: PatternOutcomeV1; eventRef?: string; condition?: IntentPredicate; keptFilters: IntentPredicate[] } | undefined {
   const rowsLabel = (ref: string) => entryLabel(vocabulary, ref).toLowerCase();
   if (metric.ratio) {
     return {
@@ -98,8 +104,21 @@ export function patternOutcomeOf(reading: AnalyticalIntentV1, metric: Investigat
     && (filter.op === 'is_true' || (filter.op === 'eq' && filter.values.length === 1 && isTrue(filter.values[0]))));
   const grouped = flag ? undefined : reading.groupBy.find((group) => group.role !== 'time' && isBooleanField(vocabulary, group.ref));
   const eventRef = flag?.ref ?? grouped?.ref;
-  if (!eventRef) return undefined;
   const unit = { ref: metric.ref, ...(metric.aggregation ? { aggregation: metric.aggregation } : {}) };
+  if (!eventRef) {
+    // Only a count can be split into the rows that meet a condition, and only one condition on a number marks it.
+    const counts = !metric.aggregation || metric.aggregation === 'count' || metric.aggregation === 'count_distinct';
+    const conditions = reading.filters.filter((filter) => filter.on !== 'aggregate' && CONDITION_WORDS[filter.op] && filter.values.length === 1
+      && (typeof filter.values[0] === 'number' || (typeof filter.values[0] === 'string' && filter.values[0].trim() !== '' && Number.isFinite(Number(filter.values[0])))));
+    if (!counts || conditions.length !== 1 || (reading.time?.ref && fieldIdentity(conditions[0]!.ref, vocabulary) === fieldIdentity(reading.time.ref, vocabulary))) return undefined;
+    const condition = conditions[0]!;
+    const label = `${outcomeWords(entryLabel(vocabulary, condition.ref))} ${CONDITION_WORDS[condition.op]} ${condition.values[0]}`;
+    return {
+      outcome: { kind: 'event', label, rowsLabel: rowsLabel(metric.ref), eventsLabel: label, rows: unit, events: { ...unit, scope: [{ ...condition, source: 'inherited' }] } },
+      condition,
+      keptFilters: reading.filters.filter((filter) => filter !== condition),
+    };
+  }
   return {
     outcome: eventOutcome({ label: outcomeWords(entryLabel(vocabulary, eventRef)), eventsLabel: outcomeWords(entryLabel(vocabulary, eventRef)), rowsLabel: rowsLabel(metric.ref), unit, eventRef }),
     eventRef,
@@ -155,9 +174,9 @@ export async function runPatternInvestigation(input: {
   if (!metric) return refusal('no_outcome', 'The question names no outcome to look at, such as a rate or a yes-or-no field.');
   const found = patternOutcomeOf(reading, metric, vocabulary);
   if (!found) {
-    return refusal('no_outcome', `To look for what goes with an outcome, the question needs a rate of one count over another, or a yes-or-no field that marks the outcome (such as cancelled or converted). It was read as: ${reading.reading}`);
+    return refusal('no_outcome', `To look for what goes with an outcome, the question needs a rate of one count over another, or a yes-or-no field that marks the outcome (such as cancelled or converted), or a count with one condition on a number that marks it (such as a discount above zero). It was read as: ${reading.reading}`);
   }
-  const { outcome, eventRef } = found;
+  const { outcome, eventRef, condition } = found;
   const timeRef = planned.status === 'planned' ? planned.plan.timeRef : reading.time?.ref ?? '';
   const identity = (ref: string) => fieldIdentity(ref, vocabulary);
   const keep = (filter: IntentPredicate) => filter.on !== 'aggregate' && !(timeRef && identity(filter.ref) === identity(timeRef));
@@ -169,8 +188,9 @@ export async function runPatternInvestigation(input: {
   const frame = { metric, timeRef, baseFilters, lane, reading: reading.reading };
   const compatible = runtime.compatibleDimensionRefs?.(metric.ratio?.denominatorRef ?? metric.ref);
   const { candidates } = candidateDimensions({ vocabulary, frame, question: input.question, ...(compatible ? { compatibleRefs: compatible } : {}), cap: PATTERN_CANDIDATE_DIMENSIONS + 1, codesAsCategories: true });
+  const outcomeRef = eventRef ?? condition?.ref;
   const dimensions = candidates
-    .filter((candidate) => !eventRef || identity(candidate.ref) !== identity(eventRef))
+    .filter((candidate) => !outcomeRef || identity(candidate.ref) !== identity(outcomeRef))
     .slice(0, PATTERN_CANDIDATE_DIMENSIONS)
     .map((candidate) => ({ ref: candidate.ref, label: candidate.label }));
   if (!dimensions.length) return refusal('no_dimensions', `No field is known to split ${outcome.rowsLabel} into segments.`, { outcome: { label: outcome.label, rowsLabel: outcome.rowsLabel, kind: outcome.kind } });
@@ -179,9 +199,19 @@ export async function runPatternInvestigation(input: {
   // 3. The scan: every reading through the pipeline, corrected for the number of segments tested. An outcome marked
   // by a yes-or-no field is read as the count grouped by that field too, then folded back into rows and events: a
   // semantic layer cannot restrict one measure of two (`measure_scope_not_expressible`), but every engine groups.
+  // A condition's scan reads twice per segment set, so it reads half as many sets within the same statement budget.
   const scan = await runPatternScan(
-    { outcome, dimensions, ...(baseFilters.length ? { baseFilters } : {}), ...(window ? { window } : {}) },
+    { outcome, dimensions, ...(baseFilters.length ? { baseFilters } : {}), ...(window ? { window } : {}), ...(condition ? { limits: { maxReadings: Math.max(2, Math.floor(limits.maxStatements / 2)) } } : {}) },
     async (patternReading) => {
+      const split = condition ? conditionIntents(patternReading.intent, outcome) : undefined;
+      if (split) {
+        const all = await runInvestigationQuery(run, { purpose: 'pattern', programId: patternReading.id, label: split.rows.reading, intent: split.rows, allowAiSql: lane === 'ai' });
+        if (all.status !== 'answered') return all;
+        const meeting = await runInvestigationQuery(run, { purpose: 'pattern', programId: `${patternReading.id}:condition`, label: split.events.reading, intent: split.events, allowAiSql: lane === 'ai' });
+        // No row meets the condition in any of these segments: none of them has an event.
+        if (meeting.status === 'no_rows') return mergeConditionCounts(all, undefined, split.rows, vocabulary, outcome);
+        return meeting.status === 'answered' ? mergeConditionCounts(all, meeting, split.rows, vocabulary, outcome) : meeting;
+      }
       const folded = eventRef ? foldedEventIntent(patternReading.intent, eventRef) : undefined;
       const result = await runInvestigationQuery(run, { purpose: 'pattern', programId: patternReading.id, label: patternReading.label, intent: folded ?? patternReading.intent, allowAiSql: lane === 'ai' });
       return folded && result.status === 'answered' ? foldEventCounts(result, eventRef!, folded, vocabulary) : result;
@@ -229,6 +259,95 @@ export function foldedEventIntent(intent: AnalyticalIntentV1, eventRef: string):
     measures: [rows],
     groupBy: [...intent.groupBy, { ref: eventRef, role: 'categorical' }],
     expectedShape: 'grouped',
+  };
+}
+
+/**
+ * A condition outcome's reading as two ordinary readings: every row, and the rows that meet the condition (the events
+ * measure's one scope, made a filter). Undefined when the reading is not one.
+ *
+ * Each says in its own words what it counts. AI-written SQL is drafted from the words, and the scan's words ("Count of
+ * orders and those with discount amount above 0") ask for both counts: the re-test's statement counted both in one
+ * SELECT with no WHERE, and every order was read as discounted (D5).
+ */
+export function conditionIntents(intent: AnalyticalIntentV1, outcome: Pick<PatternOutcomeV1, 'rowsLabel' | 'label'>): { rows: AnalyticalIntentV1; events: AnalyticalIntentV1 } | undefined {
+  const rows = intent.measures.find((measure) => measure.alias === 'rows');
+  const events = intent.measures.find((measure) => measure.alias === 'events');
+  if (!rows || !events || events.ref !== rows.ref || events.scope?.length !== 1) return undefined;
+  const { scope, ...unit } = events;
+  const both = `${outcome.rowsLabel} and those with ${outcome.label}`;
+  const say = (counted: string) => (intent.reading.includes(both) ? intent.reading.replace(both, counted) : `Count of ${counted}.`);
+  return {
+    rows: { ...intent, reading: say(outcome.rowsLabel), measures: [rows] },
+    events: { ...intent, reading: say(`${outcome.rowsLabel} with ${outcome.label}`), measures: [{ ...unit, alias: 'rows' }], filters: [...intent.filters, scope[0]!] },
+  };
+}
+
+/**
+ * The two readings of a condition outcome as the scan reads them: per segment, `rows` from the first and `events`
+ * from the second (none where no row meets the condition; `meeting` undefined when no row met it at all). Columns are
+ * recognised as in `foldEventCounts`.
+ *
+ * Each reading holds one count. A statement that returns a second number counted something else beside it (the
+ * re-test's "orders" beside "orders with a discount", with no WHERE), so neither number is known to be the one asked
+ * for, and the reading is not used; nor is one where more rows meet the condition than there are rows.
+ */
+export function mergeConditionCounts(
+  all: Extract<Awaited<ReturnType<typeof runInvestigationQuery>>, { status: 'answered' }>,
+  meeting: Extract<Awaited<ReturnType<typeof runInvestigationQuery>>, { status: 'answered' }> | undefined,
+  intent: AnalyticalIntentV1,
+  vocabulary: VocabularyIndex,
+  outcome: Pick<PatternOutcomeV1, 'rowsLabel' | 'label'>,
+): Awaited<ReturnType<typeof runInvestigationQuery>> {
+  const leaf = (ref: string) => (vocabulary.get(ref)?.name ?? ref.replace(/^[a-z_]+:/i, '').split('.').pop() ?? ref).toLowerCase();
+  const segmentRefs = intent.groupBy.map((group) => group.ref);
+  const unitRef = intent.measures[0]?.ref;
+  const isNumber = (value: unknown) => typeof value === 'number' || typeof value === 'bigint' || (typeof value === 'string' && value.trim() !== '' && Number.isFinite(Number(value)));
+  const columnsOf = (executed: typeof all.rows) => {
+    const metas = executed.columnsMeta ?? [];
+    const byRef = (ref: string) => metas.find((meta) => meta.ref === ref)?.name
+      ?? executed.columns.find((column) => column.toLowerCase() === leaf(ref) || column.toLowerCase().endsWith(`__${leaf(ref)}`));
+    const count = executed.columns.find((column) => column.toLowerCase() === 'rows') ?? (unitRef ? byRef(unitRef) : undefined);
+    const segments = segmentRefs.map(byRef);
+    // Any other column holding numbers is a second count.
+    const others = executed.columns.filter((column) => column !== count && !segments.includes(column)
+      && executed.rows.some((row) => row[column] !== null && row[column] !== undefined) && executed.rows.every((row) => row[column] === null || row[column] === undefined || isNumber(row[column])));
+    return { count, segments, others };
+  };
+  const first = columnsOf(all.rows);
+  const second = meeting ? columnsOf(meeting.rows) : { count: 'rows', segments: first.segments, others: [] };
+  if (!first.count || !second.count || first.segments.some((column) => !column) || second.segments.some((column) => !column)) {
+    return { status: 'unanswered', id: all.id, message: `the two readings do not show which column holds the count or each segment (columns: ${all.rows.columns.join(', ')})` };
+  }
+  for (const [read, columns, words] of [[all, first, outcome.rowsLabel], [meeting, second, `${outcome.rowsLabel} with ${outcome.label}`]] as const) {
+    if (read && columns.others.length) {
+      return { status: 'unanswered', id: read.id, message: `the statement that counts ${words} returned more than one count, so it is not known which one is the count asked for` };
+    }
+  }
+  const key = (row: Record<string, unknown>, columns: Array<string | undefined>) => JSON.stringify(columns.map((column) => row[column!] ?? null));
+  const events = new Map<string, number>();
+  for (const row of meeting?.rows.rows ?? []) {
+    const count = Number(row[second.count] ?? 0);
+    if (!Number.isFinite(count)) return { status: 'unanswered', id: meeting!.id, message: 'a reading returned a count that is not a number' };
+    events.set(key(row, second.segments), (events.get(key(row, second.segments)) ?? 0) + count);
+  }
+  const rows = all.rows.rows.map((row) => {
+    const count = Number(row[first.count!] ?? 0);
+    return { ...Object.fromEntries(first.segments.map((column) => [column!, row[column!] ?? null])), rows: Number.isFinite(count) ? count : NaN, events: events.get(key(row, first.segments)) ?? 0 };
+  });
+  if (rows.some((row) => !Number.isFinite(row.rows))) return { status: 'unanswered', id: all.id, message: 'a reading returned a count that is not a number' };
+  if (rows.some((row) => row.events > row.rows)) {
+    return { status: 'unanswered', id: meeting?.id ?? all.id, message: `more ${outcome.rowsLabel} with ${outcome.label} were counted than ${outcome.rowsLabel} in a segment, so the two counts do not read the same rows` };
+  }
+  const metas = all.rows.columnsMeta ?? [];
+  return {
+    status: 'answered', id: all.id, aiSql: all.aiSql || Boolean(meeting?.aiSql),
+    rows: {
+      columns: [...(first.segments as string[]), 'rows', 'events'], rows, rowCount: rows.length,
+      executionTimeMs: (all.rows.executionTimeMs ?? 0) + (meeting?.rows.executionTimeMs ?? 0),
+      ...(all.rows.truncated || meeting?.rows.truncated ? { truncated: true } : {}),
+      columnsMeta: [...first.segments.map((column, index) => ({ ...(metas.find((meta) => meta.name === column) ?? { name: column!, kind: 'text' as const }), ref: segmentRefs[index] })), { name: 'rows', kind: 'number' }, { name: 'events', kind: 'number' }],
+    } as typeof all.rows,
   };
 }
 

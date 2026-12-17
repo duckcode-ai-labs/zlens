@@ -126,7 +126,7 @@ describe('a forecast cell is the forecast engine\'s answer, never Certified', ()
 
   it('answers with the line the backtest chose and the range in the same sentence', () => {
     const rows = months(36, (at) => 1000 + 10 * at + 150 * Math.sin((2 * Math.PI * at) / 12));
-    const result = foldForecastCell({ measure: { field: 'amount', label: 'Amount' }, grain: 'month', horizon: 2, level: 0.8, additive: true, rows, today });
+    const result = foldForecastCell({ measure: { field: 'amount', label: 'Amount' }, grain: 'month', horizon: 2, level: 0.8, additive: true, rate: false, rows, today });
     expect(result.status).toBe('answered');
     if (result.status !== 'answered') return;
     expect(['forecast_backtested', 'baseline_forecast']).toContain(result.line.id);
@@ -136,16 +136,36 @@ describe('a forecast cell is the forecast engine\'s answer, never Certified', ()
   });
 
   it('a short history is refused with the engine\'s plain reason', () => {
-    const result = foldForecastCell({ measure: { field: 'amount', label: 'Amount' }, grain: 'month', horizon: 1, level: 0.8, additive: true, rows: months(10, () => 100), today });
+    const result = foldForecastCell({ measure: { field: 'amount', label: 'Amount' }, grain: 'month', horizon: 1, level: 0.8, additive: true, rate: false, rows: months(10, () => 100), today });
     expect(result.status).toBe('refused');
     if (result.status === 'refused') expect(result.message).toContain('needs at least 12 points');
   });
 
   it('a rate forecasts numerator over denominator, and a missing period is refused rather than read as zero', () => {
     const rows = months(30, (at) => at).map((row, at) => ({ period: row.period, numerator: 30 + (at % 12), denominator: 100 }));
-    const answered = foldForecastCell({ measure: { field: 'discounted', label: 'Discount rate' }, grain: 'month', horizon: 1, level: 0.8, additive: false, rows, today, unit: { kind: 'percent' } });
+    const answered = foldForecastCell({ measure: { field: 'discounted', label: 'Discount rate' }, grain: 'month', horizon: 1, level: 0.8, additive: false, rate: true, rows, today, unit: { kind: 'percent' } });
     expect(answered.history.every((point) => point.value > 0.29 && point.value < 0.42)).toBe(true);
-    const gap = foldForecastCell({ measure: { field: 'discounted', label: 'Discount rate' }, grain: 'month', horizon: 1, level: 0.8, additive: false, rows: rows.filter((_, at) => at !== 5), today });
+    const gap = foldForecastCell({ measure: { field: 'discounted', label: 'Discount rate' }, grain: 'month', horizon: 1, level: 0.8, additive: false, rate: true, rows: rows.filter((_, at) => at !== 5), today });
     expect(gap.status).toBe('refused');
+  });
+
+  it('a measure that does not add up but is not a rate (a distinct count) reads its one value column, and a gap is refused, never zero', () => {
+    // A metric source returns `period` and `value` whatever its type: a distinct count of orders by day, the last 400 days.
+    const days = Array.from({ length: 400 }, (_, at) => {
+      const date = new Date(Date.UTC(2025, 5, 29 - at));
+      return { period: date.toISOString().slice(0, 10), value: 40 + 6 * date.getUTCDay() + (at % 3) };
+    });
+    const dayToday = new Date(Date.UTC(2025, 5, 30));
+    const answered = foldForecastCell({ measure: { field: 'orders', label: 'Orders' }, grain: 'day', horizon: 7, level: 0.8, additive: false, rate: false, rows: days, today: dayToday });
+    expect(answered.status).toBe('answered');
+    if (answered.status !== 'answered') return;
+    expect(answered.history).toHaveLength(400);
+    expect(answered.history.at(-1)!.period).toBe('2025-06-29');
+    expect(answered.points).toHaveLength(7);
+    expect(answered.points[0]!.period).toBe('2025-06-30');
+    // A distinct count over a day with no rows is unknown, not zero: the gap is refused.
+    const gap = foldForecastCell({ measure: { field: 'orders', label: 'Orders' }, grain: 'day', horizon: 7, level: 0.8, additive: false, rate: false, rows: days.filter((_, at) => at !== 10), today: dayToday });
+    expect(gap.status).toBe('refused');
+    if (gap.status === 'refused') expect(gap.message).not.toMatch(/no values/);
   });
 });
