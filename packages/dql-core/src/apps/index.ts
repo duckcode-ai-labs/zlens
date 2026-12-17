@@ -43,6 +43,7 @@ export {
   formatInUnits,
   formatDuration,
   formatDisplayValue,
+  formatQuarter,
   formatChartValue,
   inferDisplayValueKind,
   isCurrencyOnlyByName,

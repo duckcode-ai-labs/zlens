@@ -31,6 +31,18 @@ export function cellsFromPixels(deltaPx: number, cellPx: number): number {
 
 const PRESENTATION_KEYS = new Set(['title', 'description', 'owner', 'viz', 'display', 'x', 'y', 'w', 'h', 'sectionId']);
 
+/**
+ * An edit that keeps the page's settled run, as the draft does on the server: the preview stays on screen and the
+ * page does not run again. Marking a check resolved is one: it changes no query, so the publish checklist loses
+ * that check and nothing else.
+ */
+export function keepsSettledPreview(operation: AppStudioDraftOperation): boolean {
+  if (operation.type === 'set_layout' || operation.type === 'set_narrative' || operation.type === 'set_canvas') return true;
+  if (operation.type === 'set_review_task') return true;
+  if (operation.type !== 'update_tile') return false;
+  return Object.keys(operation.patch).every((key) => PRESENTATION_KEYS.has(key));
+}
+
 export interface IncrementalPreviewPlan {
   /** Tiles whose results must run again. */
   rerunTileIds: string[];

@@ -55,6 +55,8 @@ export interface LedgerSeriesReading {
   metricRef: string;
   label: string;
   grain: SeriesTileGrain;
+  /** The date field the forecast read, when its entries recorded it. */
+  timeField?: string;
   filters: string;
   entries: ForecastLedgerEntryV1[];
   numbers: 1;
@@ -119,7 +121,8 @@ export function ledgerSeriesReadings(entries: readonly ForecastLedgerEntryV1[], 
   const today = formatDay(input.now);
   const groups = new Map<string, ForecastLedgerEntryV1[]>();
   for (const entry of entries) {
-    const key = `${entry.metric.ref}|${entry.grain}|${entry.filters}`;
+    // A forecast read on another date field is another series.
+    const key = `${entry.metric.ref}|${entry.grain}|${entry.filters}${entry.timeField ? `|${entry.timeField}` : ''}`;
     groups.set(key, [...(groups.get(key) ?? []), entry]);
   }
   const out: LedgerSeriesReading[] = [];
@@ -131,7 +134,7 @@ export function ledgerSeriesReadings(entries: readonly ForecastLedgerEntryV1[], 
       return end <= today && (!entry.lastPeriod || entry.lastPeriod < entry.period) && (!input.since || end > input.since.slice(0, 10));
     });
     if (!happened) continue;
-    out.push({ kind: 'forecast_ledger', key: `forecast:${key}`, metricRef: first.metric.ref, label: humanLabel(first.metric.label), grain: first.grain, filters: first.filters, entries: group, numbers: 1 });
+    out.push({ kind: 'forecast_ledger', key: `forecast:${key}`, metricRef: first.metric.ref, label: humanLabel(first.metric.label), grain: first.grain, ...(first.timeField ? { timeField: first.timeField } : {}), filters: first.filters, entries: group, numbers: 1 });
   }
   return out.sort((left, right) => left.key.localeCompare(right.key));
 }
@@ -316,7 +319,7 @@ const SAFE_VALUE = /^[^"\n\r,[\]=]{1,120}$/;
  * date field at its grain, under the forecast's own filters. Refused, with
  * why, when the metric, its date field or a filter cannot be stated that way.
  */
-export function ledgerSeriesSource(layer: SemanticLayerLike | undefined, reading: Pick<LedgerSeriesReading, 'metricRef' | 'grain' | 'filters' | 'key'>): { source: string; timeField: string } | { problem: string } {
+export function ledgerSeriesSource(layer: SemanticLayerLike | undefined, reading: Pick<LedgerSeriesReading, 'metricRef' | 'grain' | 'filters' | 'key' | 'timeField'>): { source: string; timeField: string } | { problem: string } {
   if (!layer) return { problem: 'There is no semantic layer to read the forecast metric from.' };
   const ref = reading.metricRef.replace(/^metric:/, '');
   const metric = layer.getMetric(ref.split('.').pop() ?? ref) ?? layer.getMetric(ref);
@@ -326,7 +329,14 @@ export function ledgerSeriesSource(layer: SemanticLayerLike | undefined, reading
   const own = metric.aggTimeDimension ? dates.filter((dimension) => dimension.name === metric.aggTimeDimension) : [];
   if (metric.aggTimeDimension && !own.length) dates.push({ name: metric.aggTimeDimension, table: metric.table, ...(metric.cube ? { cube: metric.cube } : {}) });
   const primary = dates.filter((dimension) => dimension.primaryTime);
-  const choices = metric.aggTimeDimension ? dates.filter((dimension) => dimension.name === metric.aggTimeDimension) : primary.length ? primary : dates;
+  // The date field the forecast recorded decides first: it is the one its history was read on.
+  const recorded = reading.timeField ? reading.timeField.replace(/^[a-z_]+:/i, '').split('.').pop() : undefined;
+  if (recorded && !dates.some((dimension) => dimension.name === recorded)) {
+    return { problem: `The forecast read its history by ${recorded.replace(/_+/g, ' ')}, which is no longer a date field of the forecast metric.` };
+  }
+  const choices = recorded
+    ? dates.filter((dimension) => dimension.name === recorded)
+    : metric.aggTimeDimension ? dates.filter((dimension) => dimension.name === metric.aggTimeDimension) : primary.length ? primary : dates;
   const names = [...new Set(choices.map((dimension) => dimension.name))];
   if (names.length !== 1) return { problem: names.length ? 'The forecast metric has more than one date field, so the list cannot tell which one the forecast read.' : 'The forecast metric has no date field.' };
   const time = choices.find((dimension) => dimension.name === names[0])!;

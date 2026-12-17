@@ -9,7 +9,7 @@ import {
   type ForecastTileRefused,
 } from '@zlens/core/apps/forecast-tile';
 import { themes, type Theme } from '../../themes/notebook-theme';
-import type { AnalysisCellConfig, AnalysisCellMeasure, AnalysisCellRun, AnalysisCellStatement, Cell, ThemeMode } from '../../store/types';
+import type { AnalysisCellConfig, AnalysisCellFilter, AnalysisCellMeasure, AnalysisCellRun, AnalysisCellStatement, Cell, ThemeMode } from '../../store/types';
 import { makeCell, useNotebook } from '../../store/NotebookStore';
 import { api, DqlApiError } from '../../api/client';
 import { useAdvancedAnalytics } from '../agent/advanced-analytics-mode';
@@ -20,12 +20,16 @@ import {
   ANALYSIS_CELL_UNAVAILABLE_TEXT,
   ANALYSIS_GRAIN_OPTIONS,
   ANALYSIS_LEVEL_OPTIONS,
+  ANALYSIS_MAX_FILTERS,
   ANALYSIS_MAX_HORIZON,
   STATEMENT_ROWS_SHOWN,
   analysisCellProblems,
   analysisChange,
   analysisFigure,
+  analysisFilter,
   analysisShare,
+  filterValuesFromText,
+  isNegativeFilter,
   sourceCellPayload,
   sourceCellsAbove,
   sourceFromKey,
@@ -202,7 +206,7 @@ function AnalysisCellBody({ cell, cells, index, onUpdate, kind, t }: AnalysisCel
                   aria-label="Numbers from"
                   value={key}
                   style={input}
-                  onChange={(event) => update({ source: sourceFromKey(event.target.value), measure: undefined, timeField: undefined, dimensions: undefined })}
+                  onChange={(event) => update({ source: sourceFromKey(event.target.value), measure: undefined, timeField: undefined, dimensions: undefined, filters: undefined })}
                 >
                   <option value="">Choose a source…</option>
                   {above.length ? (
@@ -346,6 +350,16 @@ function AnalysisCellBody({ cell, cells, index, onUpdate, kind, t }: AnalysisCel
                 </div>
               </fieldset>
             ) : null}
+            {config.source && ready ? (
+              <FiltersEditor
+                filters={config.filters ?? []}
+                fields={splitFields.map((field) => field.name)}
+                t={t}
+                input={input}
+                button={button}
+                onChange={(filters) => update({ filters: filters.length ? filters : undefined })}
+              />
+            ) : null}
             {fields.state === 'loading' ? <p style={{ margin: 0, fontSize: 12, color: t.textMuted }}>Reading the source’s fields…</p> : null}
             {fields.state === 'error' ? <p role="alert" style={{ margin: 0, fontSize: 12, color: t.error }}>{fields.message}</p> : null}
             {ready ? (
@@ -369,6 +383,89 @@ function AnalysisCellBody({ cell, cells, index, onUpdate, kind, t }: AnalysisCel
         {!run && !error && !settingsOpen ? <p style={{ margin: 0, fontSize: 12, color: t.textMuted }}>Run the cell to see the result.</p> : null}
       </div>
     </div>
+  );
+}
+
+/**
+ * "Only the rows where": a field, "is" or "is not", and the values as typed
+ * (a comma between values). Values are matched exactly, capitals included,
+ * as the warehouse holds them. The typed text is kept while typing and saved
+ * when the box is left, so a comma can be typed before the next value.
+ */
+function FiltersEditor({ filters, fields, t, input, button, onChange }: {
+  filters: AnalysisCellFilter[];
+  fields: string[];
+  t: Theme;
+  input: React.CSSProperties;
+  button: React.CSSProperties;
+  onChange: (filters: AnalysisCellFilter[]) => void;
+}) {
+  const [adding, setAdding] = useState(false);
+  const rows: Array<AnalysisCellFilter | null> = adding ? [...filters, null] : filters;
+  const change = (index: number, next: AnalysisCellFilter | null) => {
+    const kept = rows.map((filter, at) => (at === index ? next : filter)).filter((filter): filter is AnalysisCellFilter => Boolean(filter && filter.values.length));
+    if (index === filters.length && adding) setAdding(false);
+    onChange(kept);
+  };
+  return (
+    <fieldset data-testid="analysis-cell-filters" style={{ border: `1px solid ${t.cellBorder}`, borderRadius: 4, padding: '6px 10px', margin: 0, display: 'flex', flexDirection: 'column', gap: 6 }}>
+      <legend style={{ fontSize: 11, color: t.textMuted }}>Only the rows where</legend>
+      {rows.map((filter, index) => (
+        <FilterRow key={index} filter={filter} fields={fields} t={t} input={input} button={button} onChange={(next) => change(index, next)} onRemove={() => change(index, null)} />
+      ))}
+      {!rows.length ? <span style={{ fontSize: 12, color: t.textMuted }}>Every row is read.</span> : null}
+      {!adding && filters.length < ANALYSIS_MAX_FILTERS && fields.length ? (
+        <span><button type="button" style={button} onClick={() => setAdding(true)}>Add a filter</button></span>
+      ) : null}
+      {!fields.length ? <span style={{ fontSize: 12, color: t.textMuted }}>This source has no fields to filter by.</span> : null}
+    </fieldset>
+  );
+}
+
+function FilterRow({ filter, fields, t, input, button, onChange, onRemove }: {
+  filter: AnalysisCellFilter | null;
+  fields: string[];
+  t: Theme;
+  input: React.CSSProperties;
+  button: React.CSSProperties;
+  onChange: (filter: AnalysisCellFilter) => void;
+  onRemove: () => void;
+}) {
+  const [field, setField] = useState(filter?.field ?? fields[0] ?? '');
+  const [negative, setNegative] = useState(filter ? isNegativeFilter(filter) : false);
+  const [text, setText] = useState(filter?.values.join(', ') ?? '');
+  useEffect(() => {
+    if (!filter) return;
+    setField(filter.field);
+    setNegative(isNegativeFilter(filter));
+    setText(filter.values.join(', '));
+  }, [filter]);
+  const commit = (next: { field?: string; negative?: boolean; text?: string }) => {
+    const values = filterValuesFromText(next.text ?? text);
+    if (!values.length) return;
+    onChange(analysisFilter(next.field ?? field, next.negative ?? negative, values));
+  };
+  return (
+    <span style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
+      <select aria-label="Filter field" value={field} style={input} onChange={(event) => { setField(event.target.value); commit({ field: event.target.value }); }}>
+        {fields.map((name) => <option key={name} value={name}>{name}</option>)}
+      </select>
+      <select aria-label="Filter is or is not" value={negative ? 'not' : 'is'} style={{ ...input, minWidth: 70 }} onChange={(event) => { setNegative(event.target.value === 'not'); commit({ negative: event.target.value === 'not' }); }}>
+        <option value="is">is</option>
+        <option value="not">is not</option>
+      </select>
+      <input
+        aria-label="Filter values"
+        placeholder="Online, or EMEA, APAC"
+        value={text}
+        style={input}
+        onChange={(event) => setText(event.target.value)}
+        onBlur={() => commit({})}
+        onKeyDown={(event) => { if (event.key === 'Enter') commit({}); }}
+      />
+      <button type="button" style={button} aria-label="Remove this filter" onClick={onRemove}>Remove</button>
+      <span style={{ fontSize: 11, color: t.textMuted }}>Matched exactly, capitals included.</span>
+    </span>
   );
 }
 

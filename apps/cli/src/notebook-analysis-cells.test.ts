@@ -118,9 +118,110 @@ describe('who vouches for a cell\'s numbers (never Certified in a notebook cell)
     const run = (answer.body as { run: any }).run;
     expect(run.result.status).toBe('refused');
     expect(run.trust).toEqual({ id: 'not_in_this_data', words: 'Not in this data' });
-    expect(run.statements.map((statement: { id: string }) => statement.id)).toEqual(['series']);
+    // Where the data ends first, then the series read back from there (G2).
+    expect(run.statements.map((statement: { id: string }) => statement.id)).toEqual(['coverage', 'series']);
     expect(run.notes.join(' ')).toBe('A forecast has no report to check against, so its range is checked against past periods instead.');
     expect(JSON.stringify(run)).not.toMatch(/certified/i);
+  });
+});
+
+describe('a forecast cell reads its history back from where the data ends (G2)', () => {
+  /** Daily orders from 1 May 2024 to 29 Jun 2025, newest first, with a weekly pattern. */
+  const dailyRows = (from: string): Rows => {
+    const rows: Rows = [];
+    for (let at = Date.parse('2025-06-29T00:00:00Z'); at >= Math.max(Date.parse('2024-05-01T00:00:00Z'), Date.parse(`${from}T00:00:00Z`)); at -= 86_400_000) {
+      const date = new Date(at);
+      rows.push({ period: date.toISOString().slice(0, 10), value: 30 + 3 * date.getUTCDay() + ((date.getUTCDate() * 7) % 5) });
+    }
+    return rows;
+  };
+  const endedDeps = (lastDay: string | null) => fakeDeps({
+    today: () => new Date('2026-12-12T12:00:00Z'),
+    runStatement: async (sql) => {
+      if (sql.includes('AS first_day')) {
+        const rows = [{ first_day: lastDay ? '2024-05-01' : null, last_day: lastDay, row_count: lastDay ? 425 : 0 }];
+        return { executedSql: sql, columns: ['first_day', 'last_day', 'row_count'], rows, rowCount: 1 };
+      }
+      const from = /CAST\('(\d{4}-\d{2}-\d{2})' AS DATE\)/.exec(sql)?.[1] ?? '2026-12-12';
+      const rows = dailyRows(from);
+      return { executedSql: sql, columns: ['period', 'value'], rows, rowCount: rows.length };
+    },
+  });
+  const forecastConfig = { version: 1, source: { kind: 'cell', cellName: 'orders_q' }, measure: { kind: 'count' }, timeField: 'order_date', grain: 'day', horizon: 7, level: 0.8 };
+
+  it('data that ended on 29 Jun 2025 is forecast from 30 Jun 2025, a year and a half before today', async () => {
+    const deps = endedDeps('2025-06-29');
+    const answer = await runAnalysisCell(deps, { kind: 'forecast', sourceCell, config: forecastConfig });
+    expect(answer.status).toBe(200);
+    const run = (answer.body as { run: any }).run;
+    expect(run.statements.map((statement: { id: string }) => statement.id)).toEqual(['coverage', 'series']);
+    // 400 days back from 30 Jun 2025, never from today (it was `>= 2025-11-07` counted back from today).
+    expect(run.statements[1].sql).toContain(`WHERE CAST("order_date" AS DATE) >= CAST('2024-05-26' AS DATE)`);
+    expect(run.result.status).toBe('answered');
+    expect(run.result.history.at(-1).period).toBe('2025-06-29');
+    expect(run.result.points[0].period).toBe('2025-06-30');
+    expect(run.result.points).toHaveLength(7);
+    expect(run.result.droppedPartial).toBeUndefined();
+    expect(run.notes[0]).toBe('The data runs through 29 Jun 2025, so the history ends there and the forecast starts after it.');
+    expect(run.trust.words).toBe('From your SQL');
+  });
+
+  it('a source with no dated rows says so, with no figure', async () => {
+    const answer = await runAnalysisCell(endedDeps(null), { kind: 'forecast', sourceCell, config: { ...forecastConfig, filters: [{ field: 'channel', op: 'eq', values: ['online'] }] } });
+    const run = (answer.body as { run: any }).run;
+    expect(run.statements.map((statement: { id: string }) => statement.id)).toEqual(['coverage']);
+    expect(run.trust).toEqual({ id: 'not_in_this_data', words: 'Not in this data' });
+    expect(run.result).toMatchObject({ status: 'refused', reason: 'no_history' });
+    expect(run.result.message).toBe('The source has no rows with a order date where channel is online (values are matched exactly, capitals included), so there is no history to forecast from.');
+  });
+
+  it('a metric that does not add up (a distinct count) forecasts from its one value column, not from parts it never returned', async () => {
+    const composed: Array<Record<string, unknown>> = [];
+    const layer = {
+      getMetric: (name: string) => (name === 'orders' ? { name: 'orders', label: 'Orders', type: 'count_distinct' } : undefined),
+      composeQuery: (input: Record<string, unknown>) => {
+        composed.push(input);
+        return { sql: 'SELECT order_date_day, orders FROM sales_orders', joins: [], strategy: 'single_model' };
+      },
+    };
+    const deps = { ...endedDeps('2025-06-29'), semanticLayer: () => layer as never };
+    const answer = await runAnalysisCell(deps, {
+      kind: 'forecast',
+      config: { version: 1, source: { kind: 'metric', name: 'orders' }, timeField: 'order_date', grain: 'day', horizon: 7, level: 0.8, filters: [{ field: 'channel', op: 'eq', values: ['Online'] }] },
+    });
+    expect(answer.status).toBe(200);
+    const run = (answer.body as { run: any }).run;
+    expect(composed[0]).toMatchObject({ metrics: ['orders'], filters: [{ dimension: 'channel', operator: 'eq', values: ['Online'] }] });
+    expect(run.statements.map((statement: { id: string }) => statement.id)).toEqual(['coverage', 'series']);
+    expect(run.statements[1].rowCount).toBe(400);
+    expect(run.result.status).toBe('answered');
+    expect(run.result.history).toHaveLength(400);
+    expect(run.result.points).toHaveLength(7);
+    expect(run.trust.words).toBe('From Metrics');
+    // Not additive: a day the metric has no row for is refused, never read as zero.
+    const gapDeps = fakeDeps({
+      ...deps,
+      runStatement: async (sql) => {
+        const full = await deps.runStatement(sql);
+        if (sql.includes('AS first_day')) return full;
+        const rows = full.rows.filter((row) => row.period !== '2025-06-10');
+        return { ...full, rows, rowCount: rows.length };
+      },
+    });
+    const gap = await runAnalysisCell(gapDeps, { kind: 'forecast', config: { version: 1, source: { kind: 'metric', name: 'orders' }, timeField: 'order_date', grain: 'day', horizon: 7, level: 0.8 } });
+    const gapRun = (gap.body as { run: any }).run;
+    expect(gapRun.result.status).toBe('refused');
+    expect(gapRun.result.message).not.toContain('no values');
+  });
+
+  it('takes a filter: every statement keeps only those rows, and the result says so', async () => {
+    const deps = endedDeps('2025-06-29');
+    const answer = await runAnalysisCell(deps, { kind: 'forecast', sourceCell, config: { ...forecastConfig, filters: [{ field: 'channel', op: 'eq', values: ['Online'] }] } });
+    const run = (answer.body as { run: any }).run;
+    expect(run.statements).toHaveLength(2);
+    for (const statement of run.statements) expect(statement.sql).toContain(`"channel" = 'Online'`);
+    expect(run.notes).toContain('Only the rows where channel is Online.');
+    expect(run.result.status).toBe('answered');
   });
 });
 
