@@ -9,7 +9,7 @@ import { parseDqlNotebook, serializeDqlNotebook } from '../../utils/parse-workbo
 import { setAdvancedAnalytics } from '../agent/advanced-analytics-mode';
 import { addCellPalette } from '../notebook/AddCellBar';
 import { AnalysisCell, AnalysisRunView } from './AnalysisCell';
-import { analysisCellProblems, sourceCellPayload, sourceCellsAbove, sourceFromKey, sourceKey } from './analysis-cell-view';
+import { analysisCellProblems, analysisFilter, filterValuesFromText, sourceCellPayload, sourceCellsAbove, sourceFromKey, sourceKey } from './analysis-cell-view';
 
 const text = (html: string) => html.replace(/<style>[\s\S]*?<\/style>/g, '').replace(/<[^>]+>/g, ' ').replace(/&#x27;/g, "'").replace(/&quot;/g, '"').replace(/&amp;/g, '&').replace(/\s+/g, ' ');
 const t = themes.obsidian ?? Object.values(themes)[0]!;
@@ -95,6 +95,21 @@ describe('breakdown and forecast cells with the switch off (every laptop): nothi
     const plain = serializeDqlNotebook('Plain', [sql]);
     expect(plain).not.toContain('analysisConfig');
     expect(parseDqlNotebook(plain).cells[0]).not.toHaveProperty('analysisConfig');
+  });
+
+  it('a forecast cell keeps its filter in the notebook file: "only the rows where channel is Online" (G2)', () => {
+    expect(filterValuesFromText(' Online ')).toEqual(['Online']);
+    expect(filterValuesFromText('EMEA, APAC,, EMEA ')).toEqual(['EMEA', 'APAC']);
+    expect(analysisFilter('channel', false, ['Online'])).toEqual({ field: 'channel', op: 'eq', values: ['Online'] });
+    expect(analysisFilter('region', true, ['EMEA', 'APAC'])).toEqual({ field: 'region', op: 'not_in', values: ['EMEA', 'APAC'] });
+    const forecast: Cell = {
+      ...makeCell('forecast'),
+      id: 'f1',
+      name: 'next',
+      analysisConfig: { version: 1, source: { kind: 'metric', name: 'orders' }, timeField: 'order_date', grain: 'day', horizon: 7, level: 0.8, filters: [{ field: 'channel', op: 'eq', values: ['Online'] }] },
+    };
+    const loaded = parseDqlNotebook(serializeDqlNotebook('Orders', [forecast]));
+    expect(loaded.cells[0]!.analysisConfig).toEqual(forecast.analysisConfig);
   });
 
   it('a change to the settings shows in version history like any other cell change', () => {

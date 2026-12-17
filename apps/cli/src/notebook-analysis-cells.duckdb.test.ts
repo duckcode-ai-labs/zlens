@@ -166,8 +166,9 @@ describe('breakdown and forecast cells on a real DuckDB (switch on)', () => {
       const answer = await post(base.on, ANALYSIS_CELL_RUN_PATH, body);
       expect(answer.status, answer.text).toBe(200);
       const run = answer.body.run;
-      expect(run.statements.map((statement: { id: string }) => statement.id)).toEqual(['series']);
-      expect(run.statements[0].rowCount).toBeGreaterThanOrEqual(36);
+      // Where the data ends first, then the history read back from there (G2).
+      expect(run.statements.map((statement: { id: string }) => statement.id)).toEqual(['coverage', 'series']);
+      expect(run.statements[1].rowCount).toBeGreaterThanOrEqual(36);
       expect(run.result.status, JSON.stringify(run.result.checks)).toBe('answered');
       expect(['forecast_backtested', 'baseline_forecast']).toContain(run.result.line.id);
       expect(run.result.points).toHaveLength(body.config.horizon);

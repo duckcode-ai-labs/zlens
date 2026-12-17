@@ -6,6 +6,7 @@ import {
   cellsFromPixels,
   copyTileId,
   incrementalPreviewPlan,
+  keepsSettledPreview,
   loadStudioHistory,
   saveStudioHistory,
   tileBodyHeight,
@@ -42,6 +43,14 @@ describe('Studio canvas interactions (RFC 0008 step 5)', () => {
   it('reruns the whole page for page-wide edits or edits on another page', () => {
     expect(incrementalPreviewPlan([{ type: 'remove_filter', pageId: 'p', filterId: 'region' } as never], 'p')).toBeUndefined();
     expect(incrementalPreviewPlan([{ type: 'remove_tile', pageId: 'other', tileId: 'a' }], 'p')).toBeUndefined();
+  });
+
+  it('keeps the page\'s run for an edit that changes no query, Mark resolved included', () => {
+    expect(keepsSettledPreview({ type: 'set_review_task', task: { id: 'review-ask-since', message: 'Review the Ask narrative Since when before publication.', status: 'resolved' } })).toBe(true);
+    expect(keepsSettledPreview({ type: 'update_tile', pageId: 'p', tileId: 'b', patch: { title: 'Renamed', w: 6 } })).toBe(true);
+    expect(keepsSettledPreview({ type: 'set_layout', pageId: 'p', layout: { kind: 'grid', cols: 12, rowHeight: 80, items: [] } as never })).toBe(true);
+    expect(keepsSettledPreview({ type: 'update_tile', pageId: 'p', tileId: 'a', patch: { query: {} as never } })).toBe(false);
+    expect(keepsSettledPreview({ type: 'add_tile', pageId: 'p', tile: tile('c') })).toBe(false);
   });
 
   it('names copies without colliding', () => {

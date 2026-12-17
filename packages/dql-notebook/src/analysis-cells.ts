@@ -47,6 +47,16 @@ export type AnalysisMeasureV1 =
 
 export type BreakdownComparison = 'previous_period' | 'year_earlier';
 
+/**
+ * Keep only the rows where a field of the source holds (or does not hold) one
+ * of these values: "only online orders". Values are matched exactly, as typed.
+ */
+export interface AnalysisCellFilterV1 {
+  field: string;
+  op: 'eq' | 'neq' | 'in' | 'not_in';
+  values: string[];
+}
+
 /** The settings a breakdown or forecast cell keeps in the notebook file (`analysisConfig`). */
 export interface AnalysisCellConfigV1 {
   version: 1;
@@ -64,6 +74,8 @@ export interface AnalysisCellConfigV1 {
   horizon?: number;
   /** Forecast: the range's level (0.8, 0.9 or 0.95). */
   level?: number;
+  /** Keep only the rows these filters allow (every filter holds). */
+  filters?: AnalysisCellFilterV1[];
 }
 
 /** Most dimensions one breakdown cell splits by. */
@@ -75,6 +87,9 @@ export const ANALYSIS_CELL_HISTORY_SPAN: Record<AnalysisGrain, number> = { day: 
 export const ANALYSIS_CELL_FORECAST_LEVELS: readonly number[] = [0.8, 0.9, 0.95];
 export const ANALYSIS_CELL_DEFAULT_LEVEL = 0.8;
 export const ANALYSIS_CELL_MAX_HORIZON = 12;
+/** Most filters one cell keeps, and most values one filter lists. */
+export const ANALYSIS_CELL_MAX_FILTERS = 5;
+export const ANALYSIS_CELL_MAX_FILTER_VALUES = 50;
 
 const DAY = /^(\d{4})-(\d{2})-(\d{2})$/;
 const isGrain = (value: unknown): value is AnalysisGrain => typeof value === 'string' && (ANALYSIS_GRAINS as readonly string[]).includes(value);
@@ -100,6 +115,25 @@ function readMeasure(value: unknown): AnalysisMeasureV1 | undefined {
   return undefined;
 }
 
+function readFilters(value: unknown): AnalysisCellFilterV1[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const filters: AnalysisCellFilterV1[] = [];
+  for (const entry of value) {
+    if (!entry || typeof entry !== 'object') continue;
+    const record = entry as Record<string, unknown>;
+    const field = text(record.field);
+    const op = record.op;
+    if (!field || (op !== 'eq' && op !== 'neq' && op !== 'in' && op !== 'not_in') || !Array.isArray(record.values)) continue;
+    const values = [...new Set(record.values
+      .map((item) => (typeof item === 'string' ? item : typeof item === 'number' || typeof item === 'boolean' ? String(item) : undefined))
+      .filter((item): item is string => item !== undefined && item.trim() !== ''))].slice(0, ANALYSIS_CELL_MAX_FILTER_VALUES);
+    if (!values.length) continue;
+    filters.push({ field, op, values });
+    if (filters.length >= ANALYSIS_CELL_MAX_FILTERS) break;
+  }
+  return filters.length ? filters : undefined;
+}
+
 /**
  * The stored settings, read leniently: a part that is missing or not valid is
  * left out (the cell then asks for it), never guessed.
@@ -114,6 +148,7 @@ export function readAnalysisCellConfig(value: unknown): AnalysisCellConfigV1 {
     : undefined;
   const horizon = typeof record.horizon === 'number' && Number.isInteger(record.horizon) && record.horizon >= 1 && record.horizon <= ANALYSIS_CELL_MAX_HORIZON ? record.horizon : undefined;
   const level = typeof record.level === 'number' && ANALYSIS_CELL_FORECAST_LEVELS.includes(record.level) ? record.level : undefined;
+  const filters = readFilters(record.filters);
   return {
     version: 1,
     ...(source ? { source } : {}),
@@ -125,7 +160,17 @@ export function readAnalysisCellConfig(value: unknown): AnalysisCellConfigV1 {
     ...(dimensions?.length ? { dimensions } : {}),
     ...(horizon ? { horizon } : {}),
     ...(level ? { level } : {}),
+    ...(filters ? { filters } : {}),
   };
+}
+
+/** "channel is Online", "region is not EMEA or APAC": a filter in plain words. */
+export function analysisFilterWords(filter: AnalysisCellFilterV1): string {
+  const negative = filter.op === 'neq' || filter.op === 'not_in';
+  const values = filter.values.length <= 1
+    ? filter.values.join('')
+    : `${filter.values.slice(0, -1).join(', ')} or ${filter.values.at(-1)}`;
+  return `${filter.field} is ${negative ? 'not ' : ''}${values}`;
 }
 
 /** What the cell still needs before it can run, in plain words. Empty when it is ready. */
@@ -285,6 +330,13 @@ export type AnalysisSqlMeasure =
   | { kind: 'count' }
   | { kind: 'rate'; numerator: AnalysisFieldRef; denominator: AnalysisFieldRef };
 
+/** A filter as the statements read it: a field of the source as SQL, and the values as typed. */
+export interface AnalysisSqlFilter {
+  ref: AnalysisFieldRef;
+  op: AnalysisCellFilterV1['op'];
+  values: string[];
+}
+
 export interface AnalysisSqlInput {
   /** The source's own SQL, exactly as its cell, saved query or metric compiles. */
   baseSql: string;
@@ -292,6 +344,8 @@ export interface AnalysisSqlInput {
   driver?: string;
   time: AnalysisFieldRef;
   measure: AnalysisSqlMeasure;
+  /** Keep only these rows of the source, in every statement (a metric source applies its filters when it compiles). */
+  filters?: AnalysisSqlFilter[];
 }
 
 export const ANALYSIS_PERIOD_CURRENT = 'current';
@@ -347,6 +401,25 @@ const dateLiteral = (dialect: SQLDialect, day: string) => dialect.castToDate(dia
 const within = (dialect: SQLDialect, ref: AnalysisFieldRef, range: AnalysisPeriod) =>
   `${dayOf(dialect, ref)} >= ${dateLiteral(dialect, range.start)} AND ${dayOf(dialect, ref)} < ${dateLiteral(dialect, range.end)}`;
 
+/**
+ * The filters as predicates. Every value is a quoted string, whatever the
+ * column holds: a warehouse casts a quoted number to a number column, while a
+ * bare number compared with a text column fails on its first text value.
+ */
+function filterPredicates(dialect: SQLDialect, filters: AnalysisSqlFilter[] | undefined): string[] {
+  return (filters ?? []).filter((filter) => filter.values.length).map((filter) => {
+    const values = filter.values.map((value) => dialect.quoteString(value));
+    const negative = filter.op === 'neq' || filter.op === 'not_in';
+    if (values.length === 1) return `${filter.ref} ${negative ? '<>' : '='} ${values[0]}`;
+    return `${filter.ref} ${negative ? 'NOT IN' : 'IN'} (${values.join(', ')})`;
+  });
+}
+
+/** `WHERE …` for the filters (and any other conditions), or nothing. */
+function whereClause(conditions: string[], indent = ''): string[] {
+  return conditions.length ? [`${indent}WHERE ${conditions.join(' AND ')}`] : [];
+}
+
 function measureColumns(measure: AnalysisSqlMeasure): string[] {
   switch (measure.kind) {
     case 'sum': return [`${measure.value} AS measure_value`];
@@ -367,6 +440,7 @@ export function coverageStatement(input: AnalysisSqlInput): AnalysisStatementPla
       withSource(input.baseSql),
       `SELECT MIN(${day}) AS first_day, MAX(${day}) AS last_day, COUNT(*) AS row_count`,
       'FROM source',
+      ...whereClause(filterPredicates(dialect, input.filters)),
     ].join('\n'),
   };
 }
@@ -416,6 +490,7 @@ export function breakdownTotalsStatement(input: AnalysisSqlInput & { periods: Br
           `${periodCase(dialect, input.time, list)},`,
           [`    ${dayOf(dialect, input.time)} AS day`, ...measureColumns(input.measure).map((column) => `    ${column}`)].join(',\n'),
           '  FROM source',
+          ...whereClause(filterPredicates(dialect, input.filters), '  '),
           ')',
         ].join('\n'),
       ]),
@@ -466,6 +541,7 @@ export function breakdownSegmentsStatement(input: AnalysisSqlInput & { periods: 
           `${periodCase(dialect, input.time, list)},`,
           [`    ${input.dimension.ref} AS member`, ...measureColumns(input.measure).map((column) => `    ${column}`)].join(',\n'),
           '  FROM source',
+          ...whereClause(filterPredicates(dialect, input.filters), '  '),
           ')',
         ].join('\n'),
         [
@@ -485,9 +561,30 @@ export function breakdownSegmentsStatement(input: AnalysisSqlInput & { periods: 
   };
 }
 
-/** The first day of the history a forecast reads. */
+/** The first day of the history a forecast reads: its span before the period holding `today` (or `end`). */
 export function forecastHistoryStart(input: { grain: AnalysisGrain; today: CalendarDay }): string {
   return formatCalendarDay(addGrains(startOfGrain(input.today, input.grain), input.grain, -ANALYSIS_CELL_HISTORY_SPAN[input.grain]));
+}
+
+/**
+ * The day a forecast reads the data up to (exclusive): the day after the
+ * data's last day, or today when the data runs on to today. Ask's forecast
+ * reads its history up to the same day.
+ */
+export function forecastDataLimit(input: { lastDataDay: CalendarDay; today: CalendarDay }): CalendarDay {
+  const dayAfterData = addDays(input.lastDataDay, 1);
+  return toUtc(dayAfterData) < toUtc(input.today) ? dayAfterData : input.today;
+}
+
+/**
+ * Where a forecast's complete history ends: the start of the period holding
+ * `forecastDataLimit`. The history is read back from here, never from today's
+ * date when the data stopped earlier: a window counted back from today finds
+ * no values in data that ended a year ago (G2). A period the data has not
+ * reached the end of is left out as still running.
+ */
+export function forecastHistoryEnd(input: { grain: AnalysisGrain; lastDataDay: CalendarDay; today: CalendarDay }): CalendarDay {
+  return startOfGrain(forecastDataLimit(input), input.grain);
 }
 
 /**
@@ -510,7 +607,7 @@ export function forecastSeriesStatement(input: AnalysisSqlInput & { grain: Analy
       withSource(input.baseSql),
       `SELECT ${bucket} AS period, ${aggregates.join(', ')}`,
       'FROM source',
-      `WHERE ${dayOf(dialect, input.time)} >= ${dateLiteral(dialect, input.from)}`,
+      ...whereClause([`${dayOf(dialect, input.time)} >= ${dateLiteral(dialect, input.from)}`, ...filterPredicates(dialect, input.filters)]),
       `GROUP BY ${bucket}`,
       `ORDER BY ${bucket} DESC`,
       dialect.limitClause(ANALYSIS_CELL_ROW_LIMIT + 1),
