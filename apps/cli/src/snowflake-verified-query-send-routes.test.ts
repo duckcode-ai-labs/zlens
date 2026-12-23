@@ -393,7 +393,7 @@ describe('sending a certified answer back to a semantic view: the routes', () =>
 describe('removing an entry ZLens sent (run 26: I12, I1r)', () => {
   type Overview = {
     answer: { certified: boolean };
-    views: Array<{ view: string; canRemove: boolean; last: Record<string, unknown> | null; prepared?: Record<string, unknown> }>;
+    views: Array<{ view: string; canRemove: boolean; last: Record<string, unknown> | null; prepared?: Record<string, unknown>; seenAppliedAt?: string }>;
     sync: Array<Record<string, unknown>>;
   };
   type Entry = { name: string; question: string; sql: string; verified_at: number; verified_by: string };
@@ -488,5 +488,38 @@ describe('removing an entry ZLens sent (run 26: I12, I1r)', () => {
     const resent = await overviewOf(app);
     expect(resent.views[0]!.prepared).toBeUndefined();
     expect(resent.sync).toEqual([expect.objectContaining({ status: 'in_sync' })]);
+  }, 30_000);
+
+  it('says when an import saw the add, and then the removal, applied, and not before (run 27, gap 3)', async () => {
+    const app = await start({ snowflakeApp: true });
+    const sent = await app.prepare({ deployment: 'snowflake' });
+    const entry = sent.body.entry as Entry;
+    expect((await overviewOf(app)).views[0]).toMatchObject({ last: { action: 'add' } });
+    expect((await overviewOf(app)).views[0]!.seenAppliedAt).toBeUndefined();
+    // An import before the owner ran it: the entry is not there, so it is not seen applied.
+    const before = minuteAfter(sent.body.preparedAt);
+    importRead(app.root, [], before);
+    expect((await overviewOf(app)).views[0]!.seenAppliedAt).toBeUndefined();
+    // The owner ran it; the next import finds the entry as sent.
+    app.warehouse.setViewYaml(`${VIEW_YAML}${entryYaml(entry)}`);
+    const added = minuteAfter(before);
+    importRead(app.root, [entry], added);
+    expect((await overviewOf(app)).views[0]).toMatchObject({ last: { action: 'add' }, seenAppliedAt: added });
+
+    // The certified answer is taken out of this view. Until an import finds it gone, the removal is only prepared.
+    expect((await app.prepare({ action: 'remove' })).body).toMatchObject({ status: 'ready', action: 'remove' });
+    const pending = await overviewOf(app);
+    expect(pending.views[0]).toMatchObject({ last: { action: 'remove' }, canRemove: true });
+    expect(pending.views[0]!.seenAppliedAt).toBeUndefined();
+    const stillThere = minuteAfter(added);
+    importRead(app.root, [entry], stillThere);
+    expect((await overviewOf(app)).views[0]!.seenAppliedAt).toBeUndefined();
+    // Applied: the next import no longer finds it.
+    app.warehouse.setViewYaml(VIEW_YAML);
+    const removed = minuteAfter(stillThere);
+    importRead(app.root, [], removed);
+    const done = await overviewOf(app);
+    expect(done).toMatchObject({ answer: { certified: true }, views: [{ last: { action: 'remove', entry: 'ZLENS_SALES_BY_STORE' }, canRemove: false, seenAppliedAt: removed }] });
+    expect(done.views[0]!.prepared).toBeUndefined();
   }, 30_000);
 });

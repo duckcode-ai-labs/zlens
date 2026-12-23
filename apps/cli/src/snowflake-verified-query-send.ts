@@ -519,6 +519,8 @@ export function sendBackScript(input: {
     `-- What it does: ${what}. Nothing else in the view changes.`,
     '-- The view\'s tags are left out of the YAML because Snowflake refuses them here; the tags themselves stay as they are.',
     '-- The first time a view is applied from YAML, Snowflake adds a CA extension to it (DESC SEMANTIC VIEW shows it). That is expected.',
+    // Run 27, item 2: a removal does not take the extension out, so the view is not byte for byte as before the add.
+    ...(input.action === 'remove' ? ['-- Removing the entry leaves that CA extension in the view, so the view is not exactly as it was before the first ZLens script. That is expected.'] : []),
     '-- Run it as a role that owns the view. If the view changed after ZLens read it, the script stops and changes nothing.',
     'EXECUTE IMMEDIATE $$',
     'DECLARE',
@@ -954,6 +956,12 @@ export interface SendBackOverview {
      * A send is shown again only while the answer is certified with the line it was prepared for.
      */
     prepared?: SendBackPreparedAgain;
+    /**
+     * When an import saw the last send applied (an add or replace in the view as sent, a removal gone from it): the
+     * time that import read the view. Absent until then. Run 27, gap 3: the line kept "Script prepared to remove ..."
+     * after the import had found the entry gone.
+     */
+    seenAppliedAt?: string;
   }>;
 }
 
@@ -998,7 +1006,9 @@ export function sendBackOverview(projectRoot: string, input: {
       const key = sendBackViewKey(view);
       const found = lastSend(record, key, input.path);
       const deployment = record.views[key]?.deployment ?? null;
-      const prepared = found ? preparedAgain(found, viewEntriesRead(entries, key), { certified: input.certified, ...(input.certifiedLine ? { certifiedLine: input.certifiedLine } : {}) }) : undefined;
+      const read = viewEntriesRead(entries, key);
+      const prepared = found ? preparedAgain(found, read, { certified: input.certified, ...(input.certifiedLine ? { certifiedLine: input.certifiedLine } : {}) }) : undefined;
+      const seenAppliedAt = found && read && sendSeenApplied(found, read) ? read.readAt : undefined;
       let last: Omit<SendBackRecordSend, 'shown'> | null = null;
       if (found) {
         const { shown: _shown, ...rest } = found;
@@ -1010,6 +1020,7 @@ export function sendBackOverview(projectRoot: string, input: {
         last,
         canRemove: Boolean(entryMayBeInView(record, entries, key, input.path)),
         ...(prepared ? { prepared } : {}),
+        ...(seenAppliedAt ? { seenAppliedAt } : {}),
       };
     }),
   };

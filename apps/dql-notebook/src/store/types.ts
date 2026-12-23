@@ -1870,6 +1870,11 @@ export type NotebookAction =
       newPath?: string;
       payload: BlockStudioOpenPayload;
     }
+  /**
+   * The server wrote a new status into the open saved query (Deprecate, Move to draft): `draft` is the page's text
+   * with that status in it, and `payload` the file as the server now has it, once read again. Never an edit.
+   */
+  | { type: 'BLOCK_STUDIO_STATUS_CHANGED'; path: string; status: string; draft: string; payload?: BlockStudioOpenPayload }
   | { type: 'START_NEW_BLOCK_WORKSPACE'; blockType?: 'custom' | 'semantic' }
   | { type: 'SET_BLOCK_STUDIO_DRAFT'; draft: string }
   | { type: 'SET_BLOCK_STUDIO_DIRTY'; dirty: boolean }
