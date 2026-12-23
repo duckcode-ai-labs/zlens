@@ -515,6 +515,30 @@ function reduceNotebook(state: NotebookState, action: NotebookAction): NotebookS
           : null,
       };
 
+    case 'BLOCK_STUDIO_STATUS_CHANGED': {
+      // A status the server wrote is the page's saved state, never an unsaved change (run 27, bug 1: Deprecate left
+      // "unsaved changes" and a "Save your changes before leaving?" with nothing edited). block-status-change.ts.
+      const current = state.blockStudioMetadata;
+      if (state.activeBlockPath !== action.path || !current) return state;
+      const file = action.payload?.path === action.path ? action.payload : undefined;
+      if (!state.blockStudioDirty) {
+        // Nothing edited: the page is the file as the server wrote it.
+        return file
+          ? { ...state, notebookTitle: file.metadata.name, blockStudioDraft: file.source, blockStudioMetadata: file.metadata, blockStudioValidation: file.validation, blockStudioDirty: false }
+          : { ...state, blockStudioDraft: action.draft, blockStudioMetadata: { ...current, reviewStatus: action.status }, blockStudioDirty: false };
+      }
+      // Edits made before it stay unsaved, with the new status in them. Once the file is read again, it is what they
+      // are compared with, and its fingerprint is the one a later Certify sends.
+      const edited = {
+        ...state,
+        blockStudioDraft: action.draft,
+        blockStudioMetadata: { ...current, reviewStatus: action.status, ...(file?.metadata.sourceFingerprint ? { sourceFingerprint: file.metadata.sourceFingerprint } : {}) },
+      };
+      if (!file) return edited;
+      const saved = blockStudioSnapshot({ ...state, blockStudioDraft: file.source, blockStudioMetadata: file.metadata });
+      return { ...edited, blockStudioSaved: saved, blockStudioDirty: blockStudioSnapshot(edited) !== saved };
+    }
+
     case 'RECONCILE_BLOCK_CERTIFICATION': {
       const nextPath = action.newPath ?? action.payload.path;
       const nextFile: NotebookState['files'][number] = {
