@@ -30,6 +30,7 @@ import {
   analysisShare,
   filterValuesFromText,
   isNegativeFilter,
+  metricChoiceLabels,
   sourceCellPayload,
   sourceCellsAbove,
   sourceFromKey,
@@ -94,6 +95,7 @@ function AnalysisCellBody({ cell, cells, index, onUpdate, kind, t }: AnalysisCel
   const [settingsOpen, setSettingsOpen] = useState(!run);
   const above = useMemo(() => sourceCellsAbove(cells, index), [cells, index]);
   const metrics = state.semanticLayer?.metrics ?? [];
+  const metricLabels = useMemo(() => metricChoiceLabels(metrics), [metrics]);
   const sourceCell = config.source?.kind === 'cell' ? above.find((candidate) => candidate.name === (config.source as { cellName: string }).cellName) : undefined;
   const key = sourceKey(config.source);
 
@@ -221,7 +223,7 @@ function AnalysisCellBody({ cell, cells, index, onUpdate, kind, t }: AnalysisCel
                   ) : null}
                   {metrics.length ? (
                     <optgroup label="Metrics">
-                      {metrics.map((metric) => <option key={metric.name} value={`metric:${metric.name}`}>{metric.label || metric.name}</option>)}
+                      {metrics.map((metric) => <option key={metric.name} value={`metric:${metric.name}`}>{metricLabels.get(metric.name) ?? (metric.label || metric.name)}</option>)}
                     </optgroup>
                   ) : null}
                 </select>

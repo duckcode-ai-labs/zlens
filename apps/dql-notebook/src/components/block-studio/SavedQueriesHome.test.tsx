@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { SavedQueriesHome, openingSavedQueriesTab, savedQueryRows, savedQuerySourceLine, type MetricDraftEntry } from './SavedQueriesHome';
+import { SavedQueriesHome, SavedQueryListRow, openingSavedQueriesTab, savedQueryRows, savedQuerySourceLine, showDeprecatedTab, type MetricDraftEntry } from './SavedQueriesHome';
+import { savedQueriesSummary } from '../panels/BuildSidebar';
 import type { BlockEntry } from '../blocks/block-types';
 import type { ListedRun } from './most-asked';
 import { themes } from '../../themes/notebook-theme';
@@ -86,6 +87,49 @@ describe('Saved queries: the Drafts and Certified tabs', () => {
 
   it('searches names and where they came from', () => {
     expect(savedQueryRows({ blocks, metricDrafts, runs, tab: 'drafts', kind: 'all', search: 'tableau' }).map((row) => row.name)).toEqual(['warriors_season_review']);
+  });
+});
+
+describe('a deprecated saved query is in the Deprecated tab, and the counts agree (run 27, gap 2)', () => {
+  // The run: two certified answers and one deprecated. The list said "Drafts (0) · Certified (2)" while the sidebar
+  // said "3 saved queries · 1 draft": the deprecated answer was in no tab, and the sidebar counted it as a draft.
+  const run = [
+    block('Total net sales', { status: 'certified' }),
+    block('Net sales by month in 2024', { status: 'certified' }),
+    block('Reseller net sales in 2024', { status: 'deprecated' }),
+  ];
+  const tab = (name: 'drafts' | 'certified' | 'deprecated', from: BlockEntry[] = run) => savedQueryRows({ blocks: from, metricDrafts: [], runs: [], tab: name, kind: 'all' });
+
+  it('lists every retired saved query under Deprecated, with what replaced it', () => {
+    expect(tab('drafts').map((row) => row.name)).toEqual([]);
+    expect(tab('certified').map((row) => row.name).sort()).toEqual(['Net sales by month in 2024', 'Total net sales']);
+    expect(tab('deprecated').map((row) => [row.name, row.state])).toEqual([['Reseller net sales in 2024', 'Deprecated']]);
+    // Retired by deprecation or by a replacement: both are deprecated, never lost.
+    const retired = tab('deprecated', blocks);
+    expect(retired.map((row) => row.name).sort()).toEqual(['old_wins', 'retired']);
+    expect(retired.find((row) => row.name === 'old_wins')!.replacedBy).toBe('orders_by_store');
+    const line = renderToStaticMarkup(
+      <SavedQueryListRow row={retired.find((row) => row.name === 'old_wins')!} first actionLabel="Open" onOpen={() => {}} buttonStyle={{}} t={themes.paper} />,
+    ).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ');
+    expect(line).toContain('deprecated, replaced by orders_by_store');
+  });
+
+  it('every saved query is in exactly one tab, and the sidebar counts the same way', () => {
+    const listed = tab('drafts').length + tab('certified').length + tab('deprecated').length;
+    expect(listed).toBe(run.length);
+    expect(savedQueriesSummary(run)).toBe('3 saved queries · 1 deprecated');
+    expect(savedQueriesSummary([...run, block('draft one')])).toBe('4 saved queries · 1 draft · 1 deprecated');
+    // A held answer (the app for Snowflake) is listed under Certified, so it is not a draft in the sidebar either.
+    const held = block('Held answer', { status: 'pending_recertification', keepRightHold: { reason: 'a column was renamed' } });
+    expect(tab('certified', [held]).map((row) => row.state)).toEqual(['Held']);
+    expect(savedQueriesSummary([held])).toBe('1 saved query');
+  });
+
+  it('shows the Deprecated tab only when something is deprecated', () => {
+    expect(showDeprecatedTab(0, 'drafts')).toBe(false);
+    expect(showDeprecatedTab(1, 'certified')).toBe(true);
+    // Still shown while open, so the open tab never disappears under the person.
+    expect(showDeprecatedTab(0, 'deprecated')).toBe(true);
   });
 });
 

@@ -413,3 +413,15 @@ describe('the App data pickers say a certified query differs from its old report
     expect(APP_STUDIO_V2_STYLES).not.toContain('.dataset-menu button span {');
   });
 });
+
+describe('Add data opened from the "No data tiles" warning (run 27, gap 4)', () => {
+  it('offers "Add a tile" for data in the App with no tile, only when Add data places tiles (run 27, gap 4)', () => {
+    // The run: the saved query read "Added · Remove" with no tile, and nothing on the row could place one.
+    const inApp = draftWith({ sources: [appDataSourceFromCandidate(topCustomersQuery)] });
+    const placing = renderToStaticMarkup(<AddDataBrowser draftId="build_1" draft={inApp} initialItems={[topCustomersQuery, marginMetrics]} initialTables={[]} onAdd={vi.fn(async () => true)} onAddTile={vi.fn(async () => true)} onRemove={vi.fn()} />);
+    expect(placing).toContain('aria-label="Add a table tile for Top Customers"');
+    expect(placing.match(/Add a tile/g)).toHaveLength(1);
+    const plain = renderToStaticMarkup(<AddDataBrowser draftId="build_1" draft={inApp} initialItems={[topCustomersQuery, marginMetrics]} initialTables={[]} onAdd={vi.fn(async () => true)} onRemove={vi.fn()} />);
+    expect(plain).not.toContain('Add a tile');
+  });
+});

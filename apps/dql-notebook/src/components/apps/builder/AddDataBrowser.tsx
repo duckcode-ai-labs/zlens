@@ -38,6 +38,7 @@ import {
   datasetSampleQuery,
   filterAddDataCatalog,
   isAddedToApp,
+  offersAddTile,
   ownerWords,
   needsReview,
   savedQueryNeedsFields,
@@ -77,6 +78,11 @@ export interface AddDataBrowserProps {
   readFields?: FieldsReader;
   /** Connect one source to the App. Resolves to false when it was not added. */
   onAdd: (sourceId: string, options: { allowReview: boolean }) => Promise<boolean>;
+  /**
+   * Opened from the "No data tiles" warning (run 27, gap 4): each add places a table tile, and data already in the
+   * App that no tile uses offers "Add a tile". Not given elsewhere: Add data only adds data.
+   */
+  onAddTile?: (sourceId: string) => Promise<boolean>;
   onRemove: (sourceId: string) => void;
   /** @deprecated Ignored: there is no per-App data rule (T3). */
   onChangePolicy?: (policy: SourcePolicy) => void;
@@ -112,6 +118,7 @@ export function AddDataBrowser({
   loadTables,
   readFields,
   onAdd,
+  onAddTile,
   onRemove,
   fieldsEnabled = true,
   onFieldsAdded,
@@ -224,6 +231,17 @@ export function AddDataBrowser({
     try {
       const added = await onAdd(sourceId, { allowReview });
       if (added) setHighlightId(sourceId);
+    } finally {
+      setAddingId(null);
+    }
+  };
+
+  /** A tile for data already in the App that no tile uses (opened from the "No data tiles" warning). */
+  const addTile = async (sourceId: string) => {
+    if (!onAddTile) return;
+    setAddingId(sourceId);
+    try {
+      if (await onAddTile(sourceId)) setHighlightId(sourceId);
     } finally {
       setAddingId(null);
     }
@@ -352,6 +370,7 @@ export function AddDataBrowser({
           fieldRead={fieldReads[sourceId]}
           onToggle={() => toggle(item)}
           onAdd={(allowReview) => void add(item, allowReview)}
+          {...(onAddTile && offersAddTile(draft, sourceId) ? { onAddTile: () => void addTile(sourceId) } : {})}
           onRemove={() => onRemove(sourceId)}
           sameNameOrigin={sameNames.get(item.id)}
           {...(fieldsEnabled && canMakeRowLevel(item) ? { onMakeRowLevel: () => setRowLevelFor(item) } : {})}
@@ -374,7 +393,7 @@ export function AddDataBrowser({
             </div>
           </div>
           <div className="add-data-action">{state.kind === 'added'
-            ? <span className="add-data-added"><Check size={13} /> Added</span>
+            ? <><span className="add-data-added"><Check size={13} /> Added</span>{onAddTile && offersAddTile(draft, state.dataset.sourceId) ? <AddTileButton name={humanize(state.dataset.name)} adding={addingId === state.dataset.sourceId} disabled={disabled} onAddTile={() => void addTile(state.dataset.sourceId)} /> : null}</>
             : state.kind === 'made'
               ? <button type="button" className="primary" disabled={disabled || addingId === state.dataset.sourceId} onClick={() => void addMadeTable(state.dataset.sourceId)} aria-label={`Add ${table.name} to App as ${humanize(state.dataset.name)}`}>{addingId === state.dataset.sourceId ? 'Adding…' : <><Plus size={13} /> Add to App</>}</button>
               : <button type="button" disabled={disabled} onClick={() => setCheckingTable(table)} aria-label={`Check ${table.name} and add it`}><Plus size={13} /> Check and add</button>}</div>
@@ -421,6 +440,7 @@ function AddDataRow({
   fieldRead,
   onToggle,
   onAdd,
+  onAddTile,
   onRemove,
   onMakeRowLevel,
   onCertify,
@@ -436,6 +456,8 @@ function AddDataRow({
   fieldRead?: { state: 'reading' } | { state: 'failed'; error: string };
   onToggle: () => void;
   onAdd: (allowReview: boolean) => void;
+  /** In the App with no tile, and Add data places tiles: "Add a tile" (gap 4). */
+  onAddTile?: () => void;
   onRemove: () => void;
   /** A saved query: open "Make row-level". */
   onMakeRowLevel?: () => void;
@@ -461,7 +483,7 @@ function AddDataRow({
     </button>
     <div className="add-data-action">
       {added
-        ? <><span className="add-data-added"><Check size={13} /> Added</span><RemoveDataButton name={dataName(item.name)} tileCount={tilesUsingSource(draft, sourceId).length} disabled={disabled} onRemove={onRemove} /></>
+        ? <><span className="add-data-added"><Check size={13} /> Added</span>{onAddTile ? <AddTileButton name={dataName(item.name)} adding={adding} disabled={disabled} onAddTile={onAddTile} /> : null}<RemoveDataButton name={dataName(item.name)} tileCount={tilesUsingSource(draft, sourceId).length} disabled={disabled} onRemove={onRemove} /></>
         : <button type="button" className="primary" disabled={disabled || adding} onClick={() => onAdd(false)} aria-label={`Add to App: ${dataName(item.name)}`}>{adding ? 'Adding…' : <><Plus size={13} /> Add to App</>}</button>}
       {onMakeRowLevel || onCertify ? <span className="add-data-more-menu">
         <button type="button" className="more" aria-haspopup="menu" aria-expanded={menuOpen} aria-label={`More for ${humanize(item.name)}`} disabled={disabled} onClick={() => setMenuOpen((open) => !open)}><MoreHorizontal size={14} /></button>
@@ -473,6 +495,11 @@ function AddDataRow({
     </div>
     {expanded ? <AddDataDetail item={item} fieldsEnabled={fieldsEnabled} {...(fieldRead ? { fieldRead } : {})} /> : null}
   </article>;
+}
+
+/** "Add a tile": a table tile for data already in the App that no tile uses (gap 4). */
+function AddTileButton({ name, adding, disabled, onAddTile }: { name: string; adding: boolean; disabled: boolean; onAddTile: () => void }): JSX.Element {
+  return <button type="button" className="primary" disabled={disabled || adding} onClick={onAddTile} aria-label={`Add a table tile for ${name}`}>{adding ? 'Adding…' : <><Plus size={13} /> Add a tile</>}</button>;
 }
 
 /** Remove, asking first when tiles use the data (they are removed with it). */

@@ -8,6 +8,7 @@ import { datasetPhysicalField } from '@zlens/core/datasets/descriptor';
 import { tileQueryValidationRuns, validateTileQuery, type TileQuery } from '@zlens/core/apps/tile-query';
 import { appSourceIdsUsedByTiles, appSourcesNotUsedByTiles } from '@zlens/core/apps/app-data-sources';
 import { NOT_CERTIFIED_YET, certifiedByLabel, certifiedDateLabel, certifierDisplayName, checkedNotCertifiedDetail, differsSinceCertifiedWarning } from '@zlens/core/apps/reader-trust';
+import { dataName } from './studio-ui';
 
 /**
  * The App's data (design D1, D3, D4): one list of data sources per App, kept
@@ -453,4 +454,62 @@ export function datasetSampleQuery(descriptor: DatasetDescriptor | undefined, li
   } catch {
     return undefined;
   }
+}
+
+/** Under Add data's title when it was opened from the "No data tiles" warning (run 27, gap 4). */
+export const ADD_DATA_PLACES_TILES_NOTE = 'Each one you add gets a table tile on this page.';
+
+export type AddDataTilePlan = { ok: true; query?: TileQuery } | { ok: false; message: string };
+
+/**
+ * The table tile Add data places for a source when it was opened from the "No data tiles" warning (run 27, gap 4:
+ * the source was added and no tile came, so the warning stayed). A saved query shows as it is; Metrics and a
+ * Dataset with a measure get ZLens's usual first tile (no query here: the server picks its first measure); a
+ * Dataset with no measure shows its first rows. Data with nothing a tile can show is added with no tile, and says so.
+ */
+export function addDataTilePlan(candidate: Pick<AppBlockRecommendation, 'name' | 'capabilities'>): AddDataTilePlan {
+  const dataset = candidate.capabilities?.dataset;
+  if (!dataset) return { ok: true };
+  if (dataset.fields.some((field) => field.kind === 'measure' && field.status === 'approved')) return { ok: true };
+  const rows = datasetSampleQuery(dataset, 100);
+  return rows
+    ? { ok: true, query: rows }
+    : { ok: false, message: `${dataName(candidate.name)} was added, but it has no field a tile can show yet. Open it in the Data pane to choose one.` };
+}
+
+/** Add data offers "Add a tile" for data already in the App that no tile uses, when it places tiles (gap 4). */
+export function offersAddTile(draft: Pick<AppStudioBuildDraft, 'sources' | 'pages'>, sourceId: string): boolean {
+  return draft.sources.some((source) => source.id === sourceId) && tilesUsingSource(draft, sourceId).length === 0;
+}
+
+/** A table tile for one source, as `addDataTilePlan` says; `placeTable` composes it on the open page. */
+export async function placeDataTableTile(
+  candidate: AppBlockRecommendation,
+  placeTable: (candidate: AppBlockRecommendation, query?: TileQuery) => Promise<boolean>,
+): Promise<{ placed: boolean; problem?: string }> {
+  const plan = addDataTilePlan(candidate);
+  if (!plan.ok) return { placed: false, problem: plan.message };
+  return { placed: await placeTable(candidate, plan.query) };
+}
+
+/**
+ * Add data opened from the "No data tiles" warning (run 27, gap 4): the data is added as everywhere else, then its
+ * table tile is placed. `added` is whether the data is in the App, with or without its tile.
+ */
+export async function addDataWithTile(
+  sourceId: string,
+  options: { allowReview: boolean },
+  steps: {
+    add: (sourceId: string, options: { allowReview: boolean }) => Promise<{ ok: boolean; candidate?: AppBlockRecommendation }>;
+    placeTable: (candidate: AppBlockRecommendation, query?: TileQuery) => Promise<boolean>;
+  },
+): Promise<{ added: boolean; placed: boolean; problem?: string }> {
+  const added = await steps.add(sourceId, options);
+  if (!added.ok || !added.candidate) return { added: added.ok, placed: false };
+  return { added: true, ...(await placeDataTableTile(added.candidate, steps.placeTable)) };
+}
+
+/** Done in Add data opened from the warning, with a tile placed: Review and publish opens again, without the warning. */
+export function reviewAgainAfterAddData(placesTiles: boolean, tilesPlaced: number): boolean {
+  return placesTiles && tilesPlaced > 0;
 }

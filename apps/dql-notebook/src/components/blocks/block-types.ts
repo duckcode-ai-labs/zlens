@@ -49,6 +49,19 @@ export interface BlockEntry {
   certification?: { version?: number; approver?: string };
 }
 
+/** A retired saved query: deprecated, or replaced by another. Saved queries lists it under Deprecated. */
+export function isRetiredBlock(block: Pick<BlockEntry, 'status' | 'replacedBy' | 'deprecatedOn'>): boolean {
+  return Boolean(block.replacedBy) || Boolean(block.deprecatedOn) || block.status === 'deprecated';
+}
+
+/**
+ * The app for Snowflake: a certified answer the keep-right check holds. Saved queries lists it under Certified, as
+ * held, not among the drafts: nobody changed it, its logic broke. Never true elsewhere (no block has a hold).
+ */
+export function isHeldBlock(block: Pick<BlockEntry, 'status' | 'keepRightHold'>): boolean {
+  return Boolean(block.keepRightHold) && block.status === 'pending_recertification';
+}
+
 /**
  * The saved queries a picker offers: every one but the drafts Ask saved on
  * its own (new-user test: a "Saved query" cell offered 29 of them, named

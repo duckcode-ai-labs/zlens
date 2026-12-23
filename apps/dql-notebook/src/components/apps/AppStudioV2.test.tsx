@@ -1011,4 +1011,27 @@ describe('Publish with local analysis or no data tiles (run 26, F2 and the teste
     expect(markup).toContain('>Publish without data</button>');
     expect(markup).not.toContain('All checks passed');
   });
+
+  it('its Add data places a tile for what is added, and Add data says so (run 27, gap 4)', () => {
+    const text = { i: 'note', x: 0, y: 0, w: 12, h: 2, title: 'Why Reseller sales rose', text: { markdown: 'Reseller sales rose.' }, viz: { type: 'text' } };
+    expect(dialog(baseDraft([text], []), { onAddDataTiles: vi.fn() })).toContain('aria-label="Add data and a tile for it"');
+    // The warning's button is Add data that places tiles, not the plain one the other buttons open.
+    const onAddData = vi.fn();
+    const warning = studio.NoDataTilesWarning({ onAddData });
+    const find = (node: unknown): { props: { onClick?: () => void } } | undefined => {
+      if (!node || typeof node !== 'object') return undefined;
+      if (Array.isArray(node)) return node.map(find).find(Boolean);
+      const element = node as { props?: { 'aria-label'?: string; children?: unknown } };
+      if (element.props?.['aria-label'] === 'Add data and a tile for it') return element as never;
+      return find(element.props?.children);
+    };
+    find(warning)?.props.onClick?.();
+    expect(onAddData).toHaveBeenCalledTimes(1);
+    const placing = renderToStaticMarkup(<studio.AddDataDialog placesTiles onClose={vi.fn()}><p>list</p></studio.AddDataDialog>);
+    expect(placing).toContain('Connect a table, Metrics or a saved query to this App. Each one you add gets a table tile on this page.');
+    // Opened any other way, Add data only adds data, as before.
+    const plain = renderToStaticMarkup(<studio.AddDataDialog onClose={vi.fn()}><p>list</p></studio.AddDataDialog>);
+    expect(plain).toContain('Connect a table, Metrics or a saved query to this App.</p>');
+    expect(plain).not.toContain('table tile');
+  });
 });
