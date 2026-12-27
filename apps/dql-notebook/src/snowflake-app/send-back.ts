@@ -34,6 +34,8 @@ export interface SendBackOverview {
     canRemove: boolean;
     /** The last send or removal prepared, as it was shown, until ZLens sees it applied: a reload shows it again. */
     prepared?: SendBackKept;
+    /** When an import saw the last send applied: the time it read the view. Absent until then. */
+    seenAppliedAt?: string;
   }>;
   /** Whether each view holds what was sent, as the last import read it (sync-status.ts). */
   sync?: VerifiedQuerySync[];
@@ -135,6 +137,18 @@ export function lastSendLine(send: SendBackSend): string {
   const what = send.mode === 'script' ? 'Script prepared' : 'Git entry prepared';
   const at = localDay(send.preparedAt) ?? undefined;
   return `${what} to ${verb} ${send.entry}${at ? `, ${at}` : ''}${send.preparedBy ? `, by ${send.preparedBy}` : ''}.`;
+}
+
+/**
+ * The view's line once an import saw the last send applied (run 27, gap 3: it kept "Script prepared to remove ..."
+ * after the import found the entry gone): "Removed ZLENS_X from SALES_SV (seen on import, 16 Dec 2026)." Until then,
+ * what was prepared (lastSendLine). `viewName` is the view as the page names it (syncViewName).
+ */
+export function sendStatusLine(send: SendBackSend, seenAppliedAt: string | undefined, viewName: string): string {
+  if (!seenAppliedAt) return lastSendLine(send);
+  const done = send.action === 'remove' ? `Removed ${send.entry} from` : send.action === 'replace' ? `Replaced ${send.entry} in` : `Added ${send.entry} to`;
+  const at = localDay(seenAppliedAt);
+  return `${done} ${viewName} (seen on import${at ? `, ${at}` : ''}).`;
 }
 
 /** "Changed in Snowflake" or "Not chosen yet". */

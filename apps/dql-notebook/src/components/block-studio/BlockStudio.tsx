@@ -85,6 +85,7 @@ import { SendToSemanticView } from '../../snowflake-app/SendToSemanticView';
 import { DeprecateConfirm } from '../../snowflake-app/DeprecateConfirm';
 import { localDay } from '../../snowflake-app/local-time';
 import { importableUpload, importUploadAccept, uploadAsBase64, usePowerBiWholeReport } from './powerbi-whole-report-mode';
+import { applyBlockStatusChange } from './block-status-change';
 import { builderQueryWords, editedSavedQueryTags, importAddSqlStep, importContextHint, importDraftWords, importEmptyMessage, importHelpLine, importSourceModes, noDomainLabel, savedQueryDomainWords, savedQueryFolderWords, savedQueryTagsShown, sourceEditorWords, sqlConvertHint, sqlPlaceholder } from '../../snowflake-app/snowflake-app-words';
 import { SQLCellEditor } from '../cells/SQLCellEditor';
 import { ChartOutput, CHART_TYPE_OPTIONS, resolveChartType } from '../output/ChartOutput';
@@ -2184,10 +2185,14 @@ export function BlockStudio() {
                     currentStatus={blockDisplayStatus(state.blockStudioMetadata.reviewStatus ?? 'draft', state.blockStudioMetadata, proposesCertification)}
                     blockPath={state.activeBlockPath}
                     onStatusChanged={(newStatus) => {
-                      if (state.blockStudioMetadata) {
-                        dispatch({ type: 'SET_BLOCK_STUDIO_METADATA', metadata: { ...state.blockStudioMetadata, reviewStatus: newStatus } });
-                        dispatch({ type: 'SET_BLOCK_STUDIO_DRAFT', draft: setBlockStringField(state.blockStudioDraft, 'status', newStatus) });
-                      }
+                      if (!state.activeBlockPath) return;
+                      void applyBlockStatusChange({
+                        path: state.activeBlockPath,
+                        status: newStatus,
+                        getState: () => useNotebookStore.getState(),
+                        dispatch,
+                        reopen: (path) => api.openBlockStudio(path),
+                      });
                     }}
                     t={t}
                   />

@@ -4,13 +4,13 @@ import {
   deploymentLine,
   downloadText,
   fetchSendBack,
-  lastSendLine,
   prepareSendBack,
   preparedLine,
   SEND_BACK_DEPLOYMENT_WORDS,
   SEND_BACK_INTRO,
   SEND_BACK_REMOVE_INTRO,
   SEND_BACK_REMOVE_LABEL,
+  sendStatusLine,
   shownCell,
   type SendBackDeployment,
   type SendBackOverview,
@@ -19,6 +19,7 @@ import {
   type SendBackResultSample,
 } from './send-back';
 import { SyncStatusLines } from './SyncStatus';
+import { syncViewName } from './sync-status';
 
 /**
  * "Send to a semantic view" on a certified saved query's page: the ZLens app for Snowflake only. For each semantic
@@ -148,11 +149,15 @@ export function SendToSemanticViewView({
     (state.result && state.result.view === view.view ? state.result : view.prepared);
   // A view stays listed while its entry may be there, or a script prepared for it is not seen applied: never hide a
   // prepared script (run 26: the row left the list, and its script with it).
-  const removable = overview.views.filter((view) => view.canRemove || view.prepared || state.result?.view === view.view || state.choosing === view.view);
+  const open = (view: SendBackOverview['views'][number]) => view.canRemove || Boolean(view.prepared) || state.result?.view === view.view || state.choosing === view.view;
+  // A removal an import saw applied stays listed too, saying so, with nothing left to prepare (run 27, gap 3).
+  const removedSeen = (view: SendBackOverview['views'][number]) => view.last?.action === 'remove' && Boolean(view.seenAppliedAt);
+  const removable = overview.views.filter((view) => open(view) || removedSeen(view));
   const sync = overview.sync ?? [];
   if (!overview.views.length || (!overview.answer.certified && !removable.length && !sync.length)) return null;
   const views = overview.answer.certified ? overview.views : removable;
   const action: 'send' | 'remove' = overview.answer.certified ? 'send' : 'remove';
+  const offers = (view: SendBackOverview['views'][number]) => action === 'send' || open(view);
   const busy = (view: string, which: 'send' | 'remove') => state.working === view && (state.workingAction ?? action) === which;
   const linkButton: React.CSSProperties = { border: 'none', background: 'none', padding: 0, color: t.accent, cursor: 'pointer', fontSize: 12, fontFamily: t.font };
   return (
@@ -160,7 +165,7 @@ export function SendToSemanticViewView({
       <div style={{ fontSize: 11, fontWeight: 700, letterSpacing: '0.05em', textTransform: 'uppercase', color: t.textMuted, marginBottom: 8, fontFamily: t.font }}>Send to a semantic view</div>
       {/* Whether each view holds what was sent, as the last import read it. */}
       <SyncStatusLines rows={sync} t={t} />
-      {views.length ? (
+      {views.some(offers) ? (
         <div style={{ fontSize: 12, color: t.textMuted, marginBottom: 8, lineHeight: 1.5 }}>
           {action === 'send' ? SEND_BACK_INTRO : SEND_BACK_REMOVE_INTRO}
           {action === 'send' && overview.answer.entryName ? ` It is sent as ${overview.answer.entryName}${overview.answer.question ? `, with the question "${overview.answer.question}"` : ''}.` : ''}
@@ -175,9 +180,11 @@ export function SendToSemanticViewView({
                 {deploymentLine(view.deployment)}
                 {view.deployment ? <> · <button type="button" onClick={() => onChangeChoice(view.view)} style={linkButton}>change</button></> : null}
               </span>
-              <button type="button" disabled={state.working === view.view} style={{ ...button(t, true), opacity: state.working === view.view ? 0.7 : 1 }} onClick={() => onPrepare(view.view, action)}>
-                {busy(view.view, action) ? (action === 'send' ? 'Testing...' : 'Preparing...') : action === 'send' ? 'Prepare' : 'Prepare removal'}
-              </button>
+              {offers(view) ? (
+                <button type="button" disabled={state.working === view.view} style={{ ...button(t, true), opacity: state.working === view.view ? 0.7 : 1 }} onClick={() => onPrepare(view.view, action)}>
+                  {busy(view.view, action) ? (action === 'send' ? 'Testing...' : 'Preparing...') : action === 'send' ? 'Prepare' : 'Prepare removal'}
+                </button>
+              ) : null}
               {/* A certified answer whose entry is in the view: take it out of that view, with the same script flow. */}
               {action === 'send' && view.canRemove ? (
                 <button type="button" disabled={state.working === view.view} style={{ ...button(t), opacity: state.working === view.view ? 0.7 : 1 }} onClick={() => onPrepare(view.view, 'remove')}>
@@ -185,7 +192,7 @@ export function SendToSemanticViewView({
                 </button>
               ) : null}
             </div>
-            {view.last ? <div style={{ color: t.textMuted, marginTop: 2 }}>{lastSendLine(view.last)}</div> : null}
+            {view.last ? <div style={{ color: t.textMuted, marginTop: 2 }}>{sendStatusLine(view.last, view.seenAppliedAt, syncViewName(view.view, overview.views))}</div> : null}
             {state.choosing === view.view ? (
               <div data-testid="send-back-choose" style={{ marginTop: 6, display: 'flex', flexDirection: 'column', gap: 6 }}>
                 <div style={{ color: t.textSecondary }}>How is this view kept? ZLens asks once and remembers it for this view.</div>
