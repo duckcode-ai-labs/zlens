@@ -1,6 +1,12 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import type { AppBlockRecommendation } from '../../../api/client';
 import {
   addDataCatalogRequest,
+  addDataTilePlan,
+  addDataWithTile,
+  offersAddTile,
+  placeDataTableTile,
+  reviewAgainAfterAddData,
   addDataDomainChips,
   appDataItems,
   appDataSourceFromCandidate,
@@ -176,5 +182,55 @@ describe('App data: one list per App (design D1, D3, D4)', () => {
     });
     expect(datasetSampleQuery({ ...descriptor, operations: ['group'] })).toBeUndefined();
     expect(datasetSampleQuery(undefined)).toBeUndefined();
+  });
+});
+
+describe('Add data from the "No data tiles" warning places a table tile (run 27, gap 4)', () => {
+  // The run: the certified saved query was added there, it read "Added · Remove", and no tile came, so the warning
+  // stayed and the checklist said the data would not be saved with the App.
+  const metricsWithMeasure = {
+    ...marginMetrics,
+    capabilities: { ...marginMetrics.capabilities!, dataset: { ...marginMetrics.capabilities!.dataset!, fields: [{ name: 'gross_margin', kind: 'measure', status: 'approved', aggregation: 'sum' }] } },
+  } as unknown as AppBlockRecommendation;
+  const tableNoMeasure = {
+    ...ordersTableDataset,
+    capabilities: { ...ordersTableDataset.capabilities!, dataset: { ...ordersTableDataset.capabilities!.dataset!, fields: ordersTableDataset.capabilities!.dataset!.fields.filter((field) => field.kind !== 'measure') } },
+  } as unknown as AppBlockRecommendation;
+
+  it('adds the data, then places its table tile: a saved query as it is, Metrics by their first measure', async () => {
+    for (const candidate of [topCustomersQuery, metricsWithMeasure, orderLinesDataset]) {
+      const add = vi.fn(async () => ({ ok: true, candidate }));
+      const placeTable = vi.fn(async () => true);
+      const sourceId = candidate.sourceId ?? candidate.id;
+      expect(await addDataWithTile(sourceId, { allowReview: false }, { add, placeTable })).toEqual({ added: true, placed: true });
+      expect(add).toHaveBeenCalledWith(sourceId, { allowReview: false });
+      // No query: ZLens's usual first tile (the server picks it, as for any table tile).
+      expect(placeTable).toHaveBeenCalledWith(candidate, undefined);
+    }
+  });
+
+  it('shows the first rows of a Dataset with no measure, and says so when nothing can be shown', async () => {
+    expect(addDataTilePlan(tableNoMeasure)).toEqual({ ok: true, query: { dimensions: [], measures: [], detail: true, detailColumns: ['order_line_id', 'region', 'ordered_at'], limit: 100 } });
+    const placeTable = vi.fn(async () => true);
+    expect(await placeDataTableTile(marginMetrics, placeTable)).toEqual({ placed: false, problem: 'Margin was added, but it has no field a tile can show yet. Open it in the Data pane to choose one.' });
+    expect(placeTable).not.toHaveBeenCalled();
+  });
+
+  it('places nothing when the data was not added', async () => {
+    const placeTable = vi.fn(async () => true);
+    expect(await addDataWithTile('gone', { allowReview: false }, { add: async () => ({ ok: false }), placeTable })).toEqual({ added: false, placed: false });
+    expect(placeTable).not.toHaveBeenCalled();
+  });
+
+  it('offers "Add a tile" only for data in the App that no tile uses, and goes back to the review once a tile is placed', () => {
+    const source = appDataSourceFromCandidate(topCustomersQuery);
+    expect(offersAddTile(draftWith({ sources: [source] }), source.id)).toBe(true);
+    const tile = { i: 'top', x: 0, y: 0, w: 6, h: 4, sourceId: source.id, block: { ref: 'blocks/top_customers.dql' }, viz: { type: 'table' } } as never;
+    expect(offersAddTile(draftWith({ sources: [source], items: [tile] }), source.id)).toBe(false);
+    expect(offersAddTile(draftWith(), source.id)).toBe(false);
+    expect(reviewAgainAfterAddData(true, 1)).toBe(true);
+    expect(reviewAgainAfterAddData(true, 0)).toBe(false);
+    // Every other way into Add data only adds data, as before.
+    expect(reviewAgainAfterAddData(false, 1)).toBe(false);
   });
 });

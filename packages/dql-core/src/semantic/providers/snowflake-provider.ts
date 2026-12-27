@@ -33,7 +33,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import * as yaml from 'js-yaml';
 import { SemanticLayer } from '../semantic-layer.js';
-import type { MetricDefinition, DimensionDefinition, JoinDefinition } from '../semantic-layer.js';
+import type { MetricDefinition, DimensionDefinition, JoinDefinition, TimeDimensionDefinition } from '../semantic-layer.js';
 import type { SemanticLayerProviderConfig } from './provider.js';
 import { snowflakeSqlName, snowflakeVerifiedQueries, type SnowflakeVerifiedQuery, type VerifiedQueryWrapperTable } from './snowflake-verified-queries.js';
 
@@ -1074,12 +1074,16 @@ export function importSnowflakeSemanticView(layer: SemanticLayer, view: { name: 
       cube,
       source: source('dimension', `${fqn}.${dimension.name}`, dimension.name),
     };
-    layer.addDimension(definition);
+    // A date is a time dimension everywhere the layer keeps it, with its grains. It was added as a plain dimension
+    // and only the cube's copy had grains: the plain one shadowed it, so no metric of that table could be broken
+    // down by time and Add data left its Metrics out (run 27, gap 5: Metrics offered 1 of 10).
+    const time: TimeDimensionDefinition | undefined = definition.type === 'date' ? { ...definition, isTimeDimension: true, granularities: ['day', 'week', 'month', 'quarter', 'year'] } : undefined;
+    layer.addDimension(time ?? definition);
     dimensionRefs.set(key, `${cube}.${definition.name}`);
     report.imported.dimensions += 1;
     const model = layer.getSemanticModel(cube);
-    if (definition.type === 'date') {
-      layer.getCube(cube)?.timeDimensions.push({ ...definition, isTimeDimension: true, granularities: ['day', 'week', 'month', 'quarter', 'year'] });
+    if (time) {
+      layer.getCube(cube)?.timeDimensions.push(time);
       model?.timeDimensions.push(definition.name);
     } else {
       layer.getCube(cube)?.dimensions.push(definition);

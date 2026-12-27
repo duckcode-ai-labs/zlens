@@ -9,7 +9,7 @@ import { parseDqlNotebook, serializeDqlNotebook } from '../../utils/parse-workbo
 import { setAdvancedAnalytics } from '../agent/advanced-analytics-mode';
 import { addCellPalette } from '../notebook/AddCellBar';
 import { AnalysisCell, AnalysisRunView } from './AnalysisCell';
-import { analysisCellProblems, analysisFilter, filterValuesFromText, sourceCellPayload, sourceCellsAbove, sourceFromKey, sourceKey } from './analysis-cell-view';
+import { analysisCellProblems, analysisFilter, filterValuesFromText, metricChoiceLabels, sourceCellPayload, sourceCellsAbove, sourceFromKey, sourceKey } from './analysis-cell-view';
 
 const text = (html: string) => html.replace(/<style>[\s\S]*?<\/style>/g, '').replace(/<[^>]+>/g, ' ').replace(/&#x27;/g, "'").replace(/&quot;/g, '"').replace(/&amp;/g, '&').replace(/\s+/g, ' ');
 const t = themes.obsidian ?? Object.values(themes)[0]!;
@@ -184,5 +184,36 @@ describe('breakdown and forecast cells with the switch on (the app for Snowflake
     expect(words).toContain('Not in this data');
     expect(words).toContain('this needs at least 12 points');
     expect(words).not.toContain('Forecast, backtested');
+  });
+});
+
+describe('the Metrics list names every metric apart (run 27, gap 5)', () => {
+  // Two semantic views over copies of one model: "total net sales" was listed twice with no view name.
+  const fromView = (view: string, name: string, label: string, cube: string) => ({
+    name, label, cube, source: { provider: 'snowflake', objectType: 'metric', objectId: `"SAMPLE_DB"."ERP"."${view}".${name.toUpperCase()}`, objectName: name.toUpperCase() },
+  });
+  const metrics = [
+    fromView('ERP_VIEW', 'total_net_sales', 'total net sales', 'erp_view_sales'),
+    fromView('ERP_VIEW', 'orders', 'orders', 'erp_view_sales'),
+    fromView('COPY_VIEW', 'copy_view_total_net_sales', 'total net sales', 'copy_view_sales'),
+    fromView('COPY_VIEW', 'total_quota', 'total quota', 'copy_view_quota'),
+  ];
+
+  it('adds the semantic view to a label two metrics share, and keeps every metric', () => {
+    const labels = metricChoiceLabels(metrics);
+    expect([...labels.values()]).toEqual(['total net sales (ERP_VIEW)', 'orders', 'total net sales (COPY_VIEW)', 'total quota']);
+    expect(labels.size).toBe(metrics.length);
+    expect(new Set(labels.values()).size).toBe(metrics.length);
+  });
+
+  it('uses the model when no view is known, and the name when even that is shared', () => {
+    const plain = [
+      { name: 'revenue', label: 'Revenue', cube: 'orders' },
+      { name: 'store_revenue', label: 'Revenue', cube: 'stores' },
+      { name: 'margin', label: 'Margin', cube: 'orders' },
+    ];
+    expect([...metricChoiceLabels(plain).values()]).toEqual(['Revenue (orders)', 'Revenue (stores)', 'Margin']);
+    const same = [{ name: 'net_a', label: 'Net', cube: 'sales' }, { name: 'net_b', label: 'Net', cube: 'sales' }];
+    expect([...metricChoiceLabels(same).values()]).toEqual(['Net (sales) · net_a', 'Net (sales) · net_b']);
   });
 });

@@ -8,7 +8,7 @@ import { makeCell, useNotebook } from '../../store/NotebookStore';
 import type { ExecutionTarget, NotebookFile } from '../../store/types';
 import type { Theme } from '../../themes/notebook-theme';
 import { themes } from '../../themes/notebook-theme';
-import type { BlockEntry } from '../blocks/block-types';
+import { isHeldBlock, isRetiredBlock, type BlockEntry } from '../blocks/block-types';
 import { BlockStatusBadge, blockDisplayStatus } from '../blocks/BlockStatusBadge';
 import { SemanticTreeView } from './CatalogTree';
 import { blockDomains, filterBlocksForDomain } from './block-domain-filter';
@@ -898,7 +898,7 @@ function BlocksList({ t, search, domain, onDomainChange, onOpenBlock, onDeleteBl
     }
   };
 
-  const draftCount = filtered.filter((block) => blockDisplayStatus(String(block.status ?? 'draft'), block, hostProposes) !== 'certified').length;
+  const summary = savedQueriesSummary(filtered, hostProposes);
   const automaticDrafts = blocks.filter((block) => block.automaticDraft).length;
   const certifiedNames = new Set(blocks.filter((block) => block.status === 'certified').map((block) => block.name));
   const retry = <button type="button" onClick={() => setRetryKey((current) => current + 1)} style={{ marginLeft: 10, border: 'none', background: 'transparent', color: t.accent, cursor: 'pointer', fontSize: 11.5, fontWeight: 650, padding: 0, fontFamily: t.font }}>Retry</button>;
@@ -917,7 +917,7 @@ function BlocksList({ t, search, domain, onDomainChange, onOpenBlock, onDeleteBl
       value={selectedDomain}
       options={domainOptions}
       onChange={(value) => onDomainChange?.(value)}
-      summary={<>{filtered.length} {filtered.length === 1 ? 'saved query' : 'saved queries'}{draftCount ? ` · ${draftCount} draft${draftCount === 1 ? '' : 's'}` : ''} · {scopeLabel}</>}
+      summary={<>{summary} · {scopeLabel}</>}
       t={t}
     />
     {onDeleteBlock && automaticDrafts > 0 ? <ClearAskDrafts count={automaticDrafts} onCleared={() => setRetryKey((current) => current + 1)} t={t} /> : null}
@@ -943,6 +943,22 @@ function BlocksList({ t, search, domain, onDomainChange, onOpenBlock, onDeleteBl
         />}
     {publishError ? <div role="alert" style={{ padding: '8px 12px', fontSize: 11.5, color: t.error, fontFamily: t.font }}>{publishError}</div> : null}
   </div>;
+}
+
+/**
+ * The sidebar's count line: "3 saved queries · 1 deprecated". A deprecated saved query is counted as deprecated,
+ * never as a draft, and a held answer (the app for Snowflake) is not a draft either, as Saved queries lists them (run
+ * 27, gap 2: the sidebar said "1 draft" for a deprecated answer while the list said Drafts (0)).
+ */
+export function savedQueriesSummary(blocks: ReadonlyArray<BlockEntry>, hostProposes = false): string {
+  const retired = blocks.filter((block) => isRetiredBlock(block)).length;
+  const drafts = blocks.filter((block) => !isRetiredBlock(block) && !isHeldBlock(block)
+    && blockDisplayStatus(String(block.status ?? 'draft'), block, hostProposes) !== 'certified').length;
+  return [
+    `${blocks.length} ${blocks.length === 1 ? 'saved query' : 'saved queries'}`,
+    drafts ? `${drafts} draft${drafts === 1 ? '' : 's'}` : '',
+    retired ? `${retired} deprecated` : '',
+  ].filter(Boolean).join(' · ');
 }
 
 /** The confirm sentence for "Clear drafts": how many go, and what stays. */

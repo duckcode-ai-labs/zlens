@@ -120,8 +120,12 @@ import { useHostUi } from '../../host/host-ui';
 import { appStudioAiDataResume, isEmptyAiDraft } from './app-studio-handoff';
 import { addTileStep } from './add-tile-step';
 import {
+  ADD_DATA_PLACES_TILES_NOTE,
   FIELD_TILES_OFF_MESSAGE,
+  addDataWithTile,
   appDataItems,
+  placeDataTableTile,
+  reviewAgainAfterAddData,
   initialStudioStage,
   planAddDataSource,
   planRemoveDataSource,
@@ -639,6 +643,12 @@ export function AppStudioV2({
   const [aiDataFlow, setAiDataFlow] = useState(false);
   /** The canvas "+ Add data" dialog. */
   const [addDataOpen, setAddDataOpen] = useState(false);
+  /**
+   * Add data was opened from the "No data tiles" warning (run 27, gap 4): each add also places a table tile, and
+   * Done goes back to Review and publish when one was placed. Off for every other way into Add data.
+   */
+  const [addDataPlacesTiles, setAddDataPlacesTiles] = useState(false);
+  const addDataTilesPlacedRef = useRef(0);
   /** Catalog records resolved when data was added, so the App's data list can show domain and owner. */
   const [knownSourceItems, setKnownSourceItems] = useState<Record<string, AppBlockRecommendation>>({});
   /** Tile settings "Choose another Dataset" opens the Data pane switcher. */
@@ -1888,9 +1898,14 @@ export function AppStudioV2({
    * `upsert_source` operation. Certified or not, data is added the same way
    * (T3: no per-App data rule).
    */
-  const addDataSource = async (sourceId: string, options: { allowReview: boolean; refresh?: boolean }): Promise<boolean> => {
+  const addDataSource = async (sourceId: string, options: { allowReview: boolean; refresh?: boolean }): Promise<boolean> => (
+    (await addDataSourceResolved(sourceId, options)).ok
+  );
+
+  /** addDataSource, with the catalog record it added (a tile is placed from it). */
+  const addDataSourceResolved = async (sourceId: string, options: { allowReview: boolean; refresh?: boolean }): Promise<{ ok: boolean; candidate?: AppBlockRecommendation }> => {
     const current = latestDraftRef.current;
-    if (!current) return false;
+    if (!current) return { ok: false };
     setError(null);
     try {
       let resolved = await api.resolveAppSourceCandidates(current.id, [sourceId], { includeReviewRequired: true });
@@ -1909,20 +1924,64 @@ export function AppStudioV2({
       const plan = planAddDataSource(current, candidate, options);
       if (!plan.ok) {
         setError(plan.error);
-        return false;
+        return { ok: false };
       }
       const next = await mutate(plan.operations);
-      if (!next) return false;
+      if (!next) return { ok: false };
       if (candidate) setKnownSourceItems((items) => ({ ...items, [sourceId]: candidate }));
       setSavedMessage(options.refresh
         ? `${candidate ? humanize(candidate.name) : 'Data'} fields are ready`
         : `${candidate ? humanize(candidate.name) : 'Data'} added to this App`);
       if (stage === 'canvas' && candidate) setChosenDatasetKey(candidate.id);
-      return true;
+      return { ok: true, ...(candidate ? { candidate } : {}) };
+    } catch (cause) {
+      setError(messageOf(cause));
+      return { ok: false };
+    }
+  };
+
+  /** A table tile for data in the App, on the open page (Add data opened from the "No data tiles" warning, gap 4). */
+  const placeTableTile = async (candidate: AppBlockRecommendation, query?: TileQuery): Promise<boolean> => {
+    const placed = await addComponent('table', candidate, query);
+    if (placed) addDataTilesPlacedRef.current += 1;
+    return placed;
+  };
+
+  /** Add data from the "No data tiles" warning: the data is added, then its table tile is placed (gap 4). */
+  const addDataAndTile = async (sourceId: string, options: { allowReview: boolean }): Promise<boolean> => {
+    const outcome = await addDataWithTile(sourceId, options, { add: addDataSourceResolved, placeTable: placeTableTile });
+    if (outcome.problem) setError(outcome.problem);
+    return outcome.added;
+  };
+
+  /** "Add a tile" for data already in the App that no tile uses (gap 4: the run's saved query was added, with no tile). */
+  const addTileForSource = async (sourceId: string): Promise<boolean> => {
+    const current = latestDraftRef.current;
+    if (!current) return false;
+    try {
+      const known = knownSourceItems[sourceId] ?? catalog.find((item) => (item.sourceId ?? item.id) === sourceId);
+      const candidate = known ?? (await api.resolveAppSourceCandidates(current.id, [sourceId], { includeReviewRequired: true }))
+        .items.find((item) => (item.sourceId ?? item.id) === sourceId);
+      if (!candidate) {
+        setError('This data is no longer in the project. Remove it, then add data again.');
+        return false;
+      }
+      const outcome = await placeDataTableTile(candidate, placeTableTile);
+      if (outcome.problem) setError(outcome.problem);
+      return outcome.placed;
     } catch (cause) {
       setError(messageOf(cause));
       return false;
     }
+  };
+
+  /** Close Add data. Opened from the "No data tiles" warning and a tile was placed: Review and publish opens again. */
+  const closeAddData = () => {
+    setAddDataOpen(false);
+    const back = reviewAgainAfterAddData(addDataPlacesTiles, addDataTilesPlacedRef.current);
+    setAddDataPlacesTiles(false);
+    addDataTilesPlacedRef.current = 0;
+    if (back) void publishFromToolbarRef.current();
   };
 
   /**
@@ -3587,7 +3646,8 @@ export function AppStudioV2({
     ...(draftDomain ? { appDomain: draftDomain } : {}),
     domainOptions,
     disabled: busy,
-    onAdd: addDataSource,
+    onAdd: addDataPlacesTiles ? addDataAndTile : addDataSource,
+    ...(addDataPlacesTiles ? { onAddTile: addTileForSource } : {}),
     onRemove: (sourceId: string) => void removeDataSource(sourceId),
     fieldsEnabled: datasetTilesEnabled,
     onFieldsAdded: (sourceId: string, status: 'checked' | 'review' | 'draft') => void savedQueryFieldsAdded(sourceId, status),
@@ -4598,6 +4658,15 @@ export function AppStudioV2({
           setAddDataOpen(true);
           setSavedMessage('Add the saved query or Metrics that answer it, build its tile, then remove the local analysis');
         }}
+        onAddDataTiles={() => {
+          // "No data tiles · Add data" (run 27, gap 4): what is added here gets a table tile on the open page.
+          setPublishReviewOpen(false);
+          setPanel('sources');
+          setPanelOpen(true);
+          addDataTilesPlacedRef.current = 0;
+          setAddDataPlacesTiles(true);
+          setAddDataOpen(true);
+        }}
         onOpenFilters={() => { setPublishReviewOpen(false); setPanel('filters'); setPanelOpen(true); }}
         onRefreshSources={() => void refreshCertifiedSourceTrust()}
         onApproveSemantic={() => void approveSemanticPreview()}
@@ -4646,14 +4715,9 @@ export function AppStudioV2({
         onClose={() => setSavedQueryFields(null)}
         onAdded={(sourceId, status) => void savedQueryFieldsAdded(sourceId, status)}
       /> : null}
-      {addDataOpen ? <div className="proposal-scrim" role="dialog" aria-modal="true" aria-labelledby="studio-add-data-title" onKeyDown={(event) => { if (event.key === 'Escape' && !(event.target as HTMLElement).closest('.table-dataset-card')) setAddDataOpen(false); }}>
-        <section className="studio-add-data-card">
-          <header><div><h2 id="studio-add-data-title">Add data</h2><p>Connect a table, Metrics or a saved query to this App.</p></div><button type="button" className="icon" onClick={() => setAddDataOpen(false)} aria-label="Close"><X size={15} /></button></header>
-          {error ? <StudioErrorBanner error={error} onRefresh={() => void reloadLatestDraft()} /> : null}
-          <AddDataBrowser {...addDataBrowserProps} draftId={draft.id} draft={draft} />
-          <footer><button type="button" className="primary" onClick={() => setAddDataOpen(false)}>Done</button></footer>
-        </section>
-      </div> : null}
+      {addDataOpen ? <AddDataDialog placesTiles={addDataPlacesTiles} onClose={closeAddData} error={error ? <StudioErrorBanner error={error} onRefresh={() => void reloadLatestDraft()} /> : null}>
+        <AddDataBrowser {...addDataBrowserProps} draftId={draft.id} draft={draft} />
+      </AddDataDialog> : null}
       {/* A restore from History writes this App's draft: the Studio reads it again. */}
       {historyOpen ? <AppHistoryDialog
         appId={draft.appId}
@@ -4737,6 +4801,29 @@ export function publishSavesAsFilesSentence(inGitRepo: boolean | undefined): str
     : 'Publishing saves the App as files in your project folder.';
 }
 
+/** "No data tiles" in Review and publish. Its Add data places a table tile for what is added (run 27, gap 4). */
+export function NoDataTilesWarning({ onAddData }: { onAddData: () => void }): JSX.Element {
+  return <section className="readiness-item warning" role="note">
+    <span className="step-mark"><AlertTriangle size={15} /></span>
+    <div><strong>No data tiles</strong><p>{NO_DATA_TILES_WARNING}</p><div className="readiness-actions"><button type="button" className="primary" onClick={onAddData} aria-label="Add data and a tile for it"><Blocks size={13} /> Add data</button></div></div>
+  </section>;
+}
+
+/**
+ * The canvas "+ Add data" dialog. Opened from the "No data tiles" warning it says that each one added gets a table
+ * tile (run 27, gap 4); from anywhere else it only adds data, as before.
+ */
+export function AddDataDialog({ placesTiles = false, error, onClose, children }: { placesTiles?: boolean; error?: ReactNode; onClose: () => void; children: ReactNode }): JSX.Element {
+  return <div className="proposal-scrim" role="dialog" aria-modal="true" aria-labelledby="studio-add-data-title" onKeyDown={(event) => { if (event.key === 'Escape' && !(event.target as HTMLElement).closest('.table-dataset-card')) onClose(); }}>
+    <section className="studio-add-data-card">
+      <header><div><h2 id="studio-add-data-title">Add data</h2><p>Connect a table, Metrics or a saved query to this App.{placesTiles ? ` ${ADD_DATA_PLACES_TILES_NOTE}` : ''}</p></div><button type="button" className="icon" onClick={onClose} aria-label="Close"><X size={15} /></button></header>
+      {error}
+      {children}
+      <footer><button type="button" className="primary" onClick={onClose}>Done</button></footer>
+    </section>
+  </div>;
+}
+
 export function PublishReadinessDialog({
   draft,
   serverIssues,
@@ -4752,6 +4839,7 @@ export function PublishReadinessDialog({
   onAnswerQuestion,
   onResolveTask,
   onOpenSources,
+  onAddDataTiles,
   onOpenFilters,
   onRefreshSources,
   onApproveSemantic,
@@ -4801,6 +4889,8 @@ export function PublishReadinessDialog({
   onAnswerQuestion: (questionId: string, answerId: string) => void;
   onResolveTask: (task: AppStudioBuildDraft['reviewTasks'][number]) => void;
   onOpenSources: () => void;
+  /** "No data tiles · Add data": Add data that places a table tile for what is added (run 27, gap 4). Falls back to `onOpenSources`. */
+  onAddDataTiles?: () => void;
   onOpenFilters: () => void;
   onRefreshSources: () => void;
   onApproveSemantic: () => void;
@@ -4872,10 +4962,7 @@ export function PublishReadinessDialog({
             {localAnalysisProblems.length ? <ul className="readiness-local-problems" role="status">{localAnalysisProblems.map((problem) => <li key={problem}>{problem}</li>)}</ul> : null}
             <div className="readiness-actions">{savableLocalTiles ? <button type="button" className="primary" onClick={onSaveLocalAnalysis} disabled={busy}><Check size={13} /> {savableLocalTiles === 1 ? 'Save as a saved query' : `Save ${savableLocalTiles} tiles as saved queries`}</button> : null}<button type="button" className={savableLocalTiles ? '' : 'primary'} onClick={onOpenSources}><Blocks size={13} /> Replace with saved data</button><button type="button" onClick={onRemoveLocalAnalysis} disabled={busy}><Trash2 size={13} /> Remove local analysis</button></div></div>
         </section> : null}
-        {noDataTiles && ready ? <section className="readiness-item warning" role="note">
-          <span className="step-mark"><AlertTriangle size={15} /></span>
-          <div><strong>No data tiles</strong><p>{NO_DATA_TILES_WARNING}</p><div className="readiness-actions"><button type="button" className="primary" onClick={onOpenSources}><Blocks size={13} /> Add data</button></div></div>
-        </section> : null}
+        {noDataTiles && ready ? <NoDataTilesWarning onAddData={onAddDataTiles ?? onOpenSources} /> : null}
         {remainingIssues.map((issue) => <section className="readiness-item" key={issue.id}>
           <span className="step-mark"><Settings2 size={15} /></span>
           <div><strong>{issue.title}</strong><p>{issue.detail}</p>{issue.technical ? <details className="readiness-technical"><summary>Technical details</summary><code>{issue.technical}</code></details> : null}<div className="readiness-actions">{issue.action === 'filters' ? <button type="button" className="primary" onClick={onOpenFilters}><Filter size={13} /> Open Filters</button> : issue.action === 'refresh_sources' ? <button type="button" className="primary" onClick={onRefreshSources} disabled={busy}><ShieldCheck size={13} /> Accept current source</button> : issue.action === 'preview' ? <button type="button" className="primary" onClick={onRunAllPreviews} disabled={busy}><Play size={13} /> {busy ? 'Refreshing previews…' : 'Refresh all page previews'}</button> : <button type="button" className="primary" onClick={onOpenSources}><Blocks size={13} /> Replace or remove source</button>}</div></div>

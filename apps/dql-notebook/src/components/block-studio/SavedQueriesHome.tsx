@@ -3,7 +3,7 @@ import { Blocks, Bot, ChevronDown, Code2, FileInput, Plus, Search } from 'lucide
 import { api } from '../../api/client';
 import { useNotebook } from '../../store/NotebookStore';
 import type { Theme } from '../../themes/notebook-theme';
-import type { BlockEntry } from '../blocks/block-types';
+import { isHeldBlock, isRetiredBlock, type BlockEntry } from '../blocks/block-types';
 import { askedQuestionKey, mostAskedQuestions, type ListedRun } from './most-asked';
 import { useSnowflakeApp } from '../../snowflake-app/snowflake-app-mode';
 import {
@@ -28,9 +28,11 @@ import { KeepRightBar, KeepRightCard } from '../../snowflake-app/KeepRight';
  * saved queries" cards: Drafts and Certified tabs, the Drafts tab filtered by Queries or Metrics and sorted most
  * asked first (counted from Ask's chat runs), Import, and New with Ask AI and Build manually under it. Each row says
  * where it came from: an Ask answer saved with Save, an imported SQL, Tableau or Power BI file, or one written here.
+ * A deprecated saved query is under a third tab, Deprecated, shown only when there is one (run 27, gap 2: it was in
+ * no tab, so the list said "Drafts (0) · Certified (2)" while the sidebar said 3 saved queries).
  */
 
-export type SavedQueriesTab = 'drafts' | 'certified';
+export type SavedQueriesTab = 'drafts' | 'certified' | 'deprecated';
 export type SavedQueriesKind = 'all' | 'queries' | 'metrics';
 
 export interface MetricDraftEntry {
@@ -49,22 +51,28 @@ export interface SavedQueryRow {
   /** Where it came from, in a line: "From Ask · asked 4 times · saved by TEST_ADMIN". */
   source: string;
   askedTimes: number;
-  /** "Draft", "Changed since certified", "Certified", or (the app for Snowflake) "Held". */
+  /** "Draft", "Changed since certified", "Certified", "Deprecated", or (the app for Snowflake) "Held". */
   state: string;
   path: string;
   importId?: string;
   lastModified?: string;
   /** The app for Snowflake: "Certified v3, approved by DATA_LEAD", on a certified (or held) saved query. */
   certifiedLine?: string;
+  /** A deprecated saved query: the one that replaced it, when it names one. */
+  replacedBy?: string;
 }
 
 const DRAFT_STATES = new Set(['draft', 'review', 'proposed', 'pending_recertification']);
 
-/**
- * The app for Snowflake: a certified answer the keep-right check holds. It is listed under Certified, as held, not
- * among the drafts: nobody changed it, its logic broke. Never true elsewhere (no block has a hold).
- */
-const heldNow = (block: BlockEntry) => Boolean(block.keepRightHold) && block.status === 'pending_recertification';
+/** The app for Snowflake: a certified answer the keep-right check holds (see isHeldBlock). */
+const heldNow = (block: BlockEntry) => isHeldBlock(block);
+
+/** The tab a saved query is listed under, or none (a status no tab shows). */
+export function savedQueryTabOf(block: BlockEntry): SavedQueriesTab | null {
+  if (isRetiredBlock(block)) return 'deprecated';
+  if (block.status === 'certified' || heldNow(block)) return 'certified';
+  return DRAFT_STATES.has(block.status) ? 'drafts' : null;
+}
 
 const IMPORT_KIND_WORDS: Record<string, string> = {
   'tableau-workbook': 'Tableau',
@@ -117,8 +125,8 @@ export function certifiedVersionLine(certification: BlockEntry['certification'])
 }
 
 /**
- * The rows a tab shows: drafts (saved queries waiting for review, and metric drafts) or certified saved queries,
- * most asked first, then the most recently changed. Retired saved queries are in neither.
+ * The rows a tab shows: drafts (saved queries waiting for review, and metric drafts), certified saved queries, or
+ * deprecated ones (retired: deprecated or replaced), most asked first, then the most recently changed.
  */
 export function savedQueryRows(input: {
   blocks: ReadonlyArray<BlockEntry>;
@@ -133,22 +141,24 @@ export function savedQueryRows(input: {
     block.sourceQuestion ? asked.get(askedQuestionKey(block.sourceQuestion)) ?? 0 : 0,
     block.askedTimes ?? 0,
   );
-  const live = input.blocks.filter((block) => !block.replacedBy && !block.deprecatedOn && block.status !== 'deprecated');
-  const queries: SavedQueryRow[] = (input.kind === 'metrics' && input.tab === 'drafts' ? [] : live)
-    .filter((block) => (input.tab === 'certified' ? block.status === 'certified' || heldNow(block) : DRAFT_STATES.has(block.status) && !heldNow(block)))
+  const queries: SavedQueryRow[] = (input.kind === 'metrics' && input.tab === 'drafts' ? [] : input.blocks)
+    .filter((block) => savedQueryTabOf(block) === input.tab)
     .map((block) => {
       const times = askedOf(block);
-      const certifiedLine = block.status === 'certified' || heldNow(block) ? certifiedVersionLine(block.certification) : undefined;
+      const retired = input.tab === 'deprecated';
+      const certifiedLine = !retired && (block.status === 'certified' || heldNow(block)) ? certifiedVersionLine(block.certification) : undefined;
+      const replacedBy = retired ? block.replacement?.name ?? block.replacedBy : undefined;
       return {
         key: `query:${block.path}`,
         kind: 'query' as const,
         name: block.name,
         source: savedQuerySourceLine(block, times),
         askedTimes: times,
-        state: heldNow(block) ? 'Held' : block.status === 'certified' ? 'Certified' : block.status === 'pending_recertification' ? 'Changed since certified' : 'Draft',
+        state: retired ? 'Deprecated' : heldNow(block) ? 'Held' : block.status === 'certified' ? 'Certified' : block.status === 'pending_recertification' ? 'Changed since certified' : 'Draft',
         path: block.path,
         lastModified: block.lastModified,
         ...(certifiedLine ? { certifiedLine } : {}),
+        ...(replacedBy ? { replacedBy } : {}),
       };
     });
   const metrics: SavedQueryRow[] = input.tab === 'drafts' && input.kind !== 'queries'
@@ -169,6 +179,19 @@ export function savedQueryRows(input: {
     .sort((left, right) => right.askedTimes - left.askedTimes
       || String(right.lastModified ?? '').localeCompare(String(left.lastModified ?? ''))
       || left.name.localeCompare(right.name));
+}
+
+/** Under the Deprecated tab. */
+export const DEPRECATED_TAB_NOTE = 'Deprecated saved queries are not certified answers any more.';
+
+/** The end of a deprecated row's line: " · deprecated", and what replaced it when it names one. */
+export function deprecatedRowWords(replacedBy: string | undefined): string {
+  return replacedBy ? ` · deprecated, replaced by ${replacedBy}` : ' · deprecated';
+}
+
+/** The Deprecated tab shows only when something is deprecated, or while it is the open tab. */
+export function showDeprecatedTab(deprecated: number, tab: SavedQueriesTab): boolean {
+  return deprecated > 0 || tab === 'deprecated';
 }
 
 /**
@@ -371,6 +394,7 @@ export function SavedQueriesHome({
   const counts = useMemo(() => ({
     drafts: blocks ? savedQueryRows({ blocks, metricDrafts, runs, tab: 'drafts', kind: 'all' }).length : 0,
     certified: blocks ? savedQueryRows({ blocks, metricDrafts, runs, tab: 'certified', kind: 'all' }).length : 0,
+    deprecated: blocks ? savedQueryRows({ blocks, metricDrafts, runs, tab: 'deprecated', kind: 'all' }).length : 0,
   }), [blocks, metricDrafts, runs]);
   // Open on the tab that has something in it, once, unless the person already picked one.
   const tabSettled = useRef(false);
@@ -489,6 +513,11 @@ export function SavedQueriesHome({
         <button type="button" role="tab" aria-selected={tab === 'certified'} onClick={() => pickTab('certified')} style={tabStyle(tab === 'certified')}>
           Certified{blocks ? ` (${counts.certified})` : ''}
         </button>
+        {showDeprecatedTab(counts.deprecated, tab) ? (
+          <button type="button" role="tab" aria-selected={tab === 'deprecated'} onClick={() => pickTab('deprecated')} style={tabStyle(tab === 'deprecated')}>
+            Deprecated ({counts.deprecated})
+          </button>
+        ) : null}
         <div style={{ flex: 1 }} />
         <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, border: `1px solid ${t.inputBorder}`, background: t.inputBg, borderRadius: 6, padding: '4px 8px', marginBottom: 6 }}>
           <Search size={12} color={t.textMuted} aria-hidden="true" />
@@ -544,7 +573,9 @@ export function SavedQueriesHome({
               ? snowflakeDrafts.length ? 'No draft from Snowflake has that check-up result.' : 'No drafts from Snowflake.'
               : tab === 'certified'
               ? 'Nothing is certified yet. Open a draft, review what it returns and how it is worked out, then certify it.'
-              : 'No drafts. Save an answer from Ask, import the SQL behind your reports, or start a new saved query.'}
+              : tab === 'deprecated'
+                ? 'No deprecated saved queries.'
+                : 'No drafts. Save an answer from Ask, import the SQL behind your reports, or start a new saved query.'}
         </div>
       ) : (
         <div role="list" style={{ border: `1px solid ${t.headerBorder}`, borderRadius: 8, background: t.cellBg, overflow: 'hidden' }}>
@@ -554,7 +585,7 @@ export function SavedQueriesHome({
             const shown = found && (found.outcome === 'held' || found.outcome === 'note') ? found : undefined;
             return (
               <React.Fragment key={row.key}>
-                <SavedQueryListRow row={row} first={index === 0} actionLabel={tab === 'certified' ? 'Open' : 'Review'} onOpen={openRow} buttonStyle={buttonStyle(false)} t={t} />
+                <SavedQueryListRow row={row} first={index === 0} actionLabel={tab === 'drafts' ? 'Review' : 'Open'} onOpen={openRow} buttonStyle={buttonStyle(false)} t={t} />
                 {shown ? (
                   <KeepRightCard
                     answer={shown.outcome === 'held' && !shown.path ? { ...shown, path: row.path } : shown}
@@ -580,6 +611,9 @@ export function SavedQueriesHome({
 
       {tab === 'drafts' ? (
         <div style={{ fontSize: 11.5, color: t.textMuted }}>Drafts aren&apos;t used to answer questions until you certify them.</div>
+      ) : null}
+      {tab === 'deprecated' ? (
+        <div style={{ fontSize: 11.5, color: t.textMuted }}>{DEPRECATED_TAB_NOTE}</div>
       ) : null}
     </div>
   );
@@ -617,7 +651,7 @@ export function SavedQueryListRow({ row, first, actionLabel, onOpen, buttonStyle
           {row.name}
         </button>
         <span style={{ fontSize: 11.5, color: t.textMuted, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-          {row.source}{row.certifiedLine ? ` · ${row.certifiedLine}` : ''}{row.state === 'Changed since certified' ? ' · changed since certified' : row.state === 'Held' ? ' · held, not certified now' : ''}
+          {row.source}{row.certifiedLine ? ` · ${row.certifiedLine}` : ''}{row.state === 'Changed since certified' ? ' · changed since certified' : row.state === 'Held' ? ' · held, not certified now' : row.state === 'Deprecated' ? deprecatedRowWords(row.replacedBy) : ''}
         </span>
       </div>
       <span style={{ fontSize: 10.5, fontWeight: 700, letterSpacing: '0.04em', textTransform: 'uppercase', color: t.textSecondary, border: `1px solid ${t.headerBorder}`, borderRadius: 999, padding: '2px 8px' }}>

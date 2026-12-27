@@ -20,6 +20,45 @@ export const ANALYSIS_MAX_HORIZON = 12;
 /** Most filters one cell keeps (the server keeps the same). */
 export const ANALYSIS_MAX_FILTERS = 5;
 
+/** A metric as the Metrics list reads it from the semantic layer. */
+export interface MetricChoice {
+  name: string;
+  label?: string | null;
+  cube?: string | null;
+  source?: Record<string, unknown> | null;
+}
+
+/** The semantic view a metric was imported from: `"DB"."SCHEMA"."VIEW".METRIC` gives VIEW. */
+function semanticViewOf(metric: MetricChoice): string | undefined {
+  const objectId = metric.source?.provider === 'snowflake' ? metric.source.objectId : undefined;
+  if (typeof objectId !== 'string') return undefined;
+  const match = /^"(?:[^"]|"")*"\."(?:[^"]|"")*"\."((?:[^"]|"")*)"\./.exec(objectId);
+  return match ? match[1]!.replace(/""/g, '"') : undefined;
+}
+
+/**
+ * The name each metric shows in the Metrics list: its label, and when two metrics share a label, the semantic view
+ * it comes from after it, "total net sales (ERP_VIEW)" and "total net sales (COPY_VIEW)" (run 27, gap 5: the list showed
+ * "total net sales" twice). Its model stands in when no view is known. Every metric keeps its own line.
+ */
+export function metricChoiceLabels(metrics: ReadonlyArray<MetricChoice>): Map<string, string> {
+  const base = (metric: MetricChoice) => metric.label?.trim() || metric.name;
+  const count = (labels: string[]) => labels.reduce((seen, label) => seen.set(label.toLowerCase(), (seen.get(label.toLowerCase()) ?? 0) + 1), new Map<string, number>());
+  const first = metrics.map(base);
+  const firstCount = count(first);
+  const second = metrics.map((metric, index) => {
+    if ((firstCount.get(first[index]!.toLowerCase()) ?? 0) < 2) return first[index]!;
+    const origin = semanticViewOf(metric) ?? metric.cube?.trim();
+    return origin ? `${first[index]} (${origin})` : first[index]!;
+  });
+  // Two with the same label from the same view: the metric's own name tells them apart.
+  const secondCount = count(second);
+  return new Map(metrics.map((metric, index) => [
+    metric.name,
+    (secondCount.get(second[index]!.toLowerCase()) ?? 0) > 1 && second[index] !== metric.name ? `${second[index]} · ${metric.name}` : second[index]!,
+  ]));
+}
+
 /** The values a person typed, one per comma: "EMEA, APAC" is two values; blanks are dropped. */
 export function filterValuesFromText(text: string): string[] {
   return [...new Set(text.split(',').map((value) => value.trim()).filter(Boolean))];
