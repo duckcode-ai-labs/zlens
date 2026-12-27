@@ -187,6 +187,50 @@ describe('the removal script stays on screen (run 26: I12, I1r)', () => {
     expect(text(render(overview()))).not.toContain('Remove from semantic view');
   });
 
+  describe('the line says when an import saw it applied (run 27, gap 3)', () => {
+    const SEEN = '2026-12-16T09:41:00.000Z';
+    const sent = (action: 'add' | 'replace' | 'remove', mode: 'script' | 'git' = 'script') => ({ ...removalSent, action, mode, preparedAt: '2026-12-16T09:39:00.000Z', preparedBy: 'JSMITH' });
+    const row = (view: Partial<SendBackOverview['views'][number]>): SendBackOverview['views'][number] => ({ view: 'DEMO_DB.ERP.SALES_SV', deployment: 'snowflake', last: null, canRemove: false, ...view });
+
+    it('a certified answer taken out of a view: "Removed ... (seen on import, ...)", not "Script prepared to remove"', () => {
+      const shown = text(render(overview({ views: [row({ last: sent('remove'), seenAppliedAt: SEEN })] })));
+      expect(shown).toContain('Removed ZLENS_NET_SALES_Q1 from SALES_SV (seen on import, 16 Dec 2026).');
+      expect(shown).not.toContain('Script prepared');
+      // It can be sent again.
+      expect(shown).toContain('Prepare');
+      expect(shown).not.toContain('Remove from semantic view');
+    });
+
+    it('an add or a replace: "Added ... to" and "Replaced ... in", from a script or a Git entry', () => {
+      const added = text(render(overview({ views: [row({ last: sent('add'), canRemove: true, seenAppliedAt: SEEN })] })));
+      expect(added).toContain('Added ZLENS_NET_SALES_Q1 to SALES_SV (seen on import, 16 Dec 2026).');
+      expect(added).not.toContain('Script prepared');
+      expect(text(render(overview({ views: [row({ last: sent('replace', 'git'), canRemove: true, seenAppliedAt: SEEN })] }))))
+        .toContain('Replaced ZLENS_NET_SALES_Q1 in SALES_SV (seen on import, 16 Dec 2026).');
+    });
+
+    it('until an import sees it, the line still says what was prepared', () => {
+      const shown = text(render(overview({ views: [row({ last: sent('remove'), canRemove: true, prepared: { ...REMOVE, preparedAt: '2026-12-16T09:39:00.000Z' } })] })));
+      expect(shown).toContain('Script prepared to remove ZLENS_NET_SALES_Q1, 16 Dec 2026, by JSMITH.');
+      expect(shown).not.toContain('seen on import');
+    });
+
+    it('a deprecated answer: the view stays listed with the removal seen, and nothing left to prepare', () => {
+      const shown = text(render(noLonger(row({ last: sent('remove'), seenAppliedAt: SEEN }))));
+      expect(shown).toContain('DEMO_DB.ERP.SALES_SV');
+      expect(shown).toContain('Removed ZLENS_NET_SALES_Q1 from SALES_SV (seen on import, 16 Dec 2026).');
+      expect(shown).not.toContain('Prepare removal');
+      expect(shown).not.toContain('can be removed');
+      // A view it was never removed from, and is not in, is still not listed.
+      expect(text(render(noLonger(row({ last: sent('add') }))))).toBe('');
+    });
+
+    it('names the view in full when two imported views share a name', () => {
+      const twin = overview({ views: [row({ last: sent('remove'), seenAppliedAt: SEEN }), row({ view: 'DEMO_DB.FIN.SALES_SV' })] });
+      expect(text(render(twin))).toContain('Removed ZLENS_NET_SALES_Q1 from DEMO_DB.ERP.SALES_SV (seen on import, 16 Dec 2026).');
+    });
+  });
+
   it('says the entry stays in the view until its removal script is applied', () => {
     expect(staysInViewLine([{ view: 'DEMO_DB.ERP.SALES_SV', entry: 'ZLENS_NET_SALES_Q1' }]))
       .toBe('ZLENS_NET_SALES_Q1 stays in SALES_SV until its removal script is applied there, so Cortex Analyst and agents can still answer from it.');

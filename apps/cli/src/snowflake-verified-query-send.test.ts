@@ -280,6 +280,19 @@ describe('the script', () => {
     expect(withdrawn).toContain('-- What it does: removes verified query ZLENS_X (the answer "x" is no longer certified). Nothing else in the view changes.');
   });
 
+  it('a removal script says the CA extension stays in the view after it (run 27, item 2); an add script does not', () => {
+    const stays = '-- Removing the entry leaves that CA extension in the view, so the view is not exactly as it was before the first ZLens script. That is expected.';
+    const removal = sendBackScript({ view: VIEW, readYamlSha256: 'ab12', yaml: 'name: SALES_SV\n', action: 'remove', entryName: 'ZLENS_X', answer: { name: 'x', stillCertified: true }, preparedAt: '2026-12-16T09:39:00.000Z' });
+    const header = removal.slice(0, removal.indexOf('EXECUTE IMMEDIATE $$')).split('\n');
+    // Right after the line that says Snowflake adds it, in the header the worksheet shows first.
+    const added = header.indexOf('-- The first time a view is applied from YAML, Snowflake adds a CA extension to it (DESC SEMANTIC VIEW shows it). That is expected.');
+    expect(added).toBeGreaterThan(0);
+    expect(header[added + 1]).toBe(stays);
+    expect(stays).not.toMatch(/[\u2014\u2013]/);
+    const add = sendBackScript({ view: VIEW, readYamlSha256: 'ab12', yaml: 'name: SALES_SV\n', action: 'add', entryName: 'ZLENS_X', answer: { name: 'x', version: 1 }, preparedAt: '2026-12-16T09:39:00.000Z' });
+    expect(add).not.toContain('Removing the entry');
+  });
+
   it('checks the view is the one ZLens read, then applies it, in one block a worksheet runs', () => {
     const yaml = "name: SALES_SV\nverified_queries:\n- name: ZLENS_X\n  question: It's $$1?\n  sql: SELECT 'a\\b' AS x\n";
     const script = sendBackScript({
