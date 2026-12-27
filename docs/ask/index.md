@@ -12,7 +12,7 @@ ZLens tries the most trusted source first:
 The Ask page says this in its header: **Certified first · semantic next ·
 generated SQL last**.
 
-If none of these can answer safely, Ask refuses and says why.
+When the data cannot answer, Ask declines and says why.
 
 !!! note "Before you start"
     Ask needs an AI provider, even for certified answers. See
@@ -52,7 +52,7 @@ Other trust lines:
 | **Answer from Metrics** | Built from semantic metrics and dimensions. Not certified. |
 | **AI-generated answer** | AI wrote the SQL from your tables. Check it before relying on it. **Save as saved query** keeps it as a draft for review; see [Answers that need review](needs-review.md). |
 | **Needs clarification** | Ask needs one more detail. Answer the question it asks. |
-| **Not in this data**, **No matching data** or **Couldn't run this query** | The data does not hold it, nothing matched, or the query could not run. Ask says why. See [When Ask refuses](refusals.md). |
+| **Not in this data**, **No matching data** or **Couldn't run this query** | The data does not hold it, nothing matched, or the query could not run. Ask says why. See [When Ask declines](refusals.md). |
 
 {{ video("ask1-labels") }}
 

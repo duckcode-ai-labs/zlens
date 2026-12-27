@@ -1,8 +1,9 @@
 # ZLens
 
-Governed analytics in your Snowflake account: a semantic layer, certified answers with trust labels,
-and Apps. This free app serves **one person**. ZLens runs here, reads only what you grant it, and
-keeps its projects on a volume in your account.
+Governed analytics in your Snowflake account. Every answer carries a label: Certified, From Metrics or
+AI-generated. ZLens declines when the data cannot answer, and you can check a number against your old
+report before you certify it. It also has a semantic layer and Apps. This free app serves **one person**.
+ZLens runs here, reads only what you grant it, and keeps its projects on a volume in your account.
 
 New to ZLens? Follow the [step-by-step setup guide with screenshots](https://zlens.app/guides/snowflake-get-started.html):
 Get, set up, ask, review and certify, in 20 short steps.

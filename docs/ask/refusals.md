@@ -1,7 +1,7 @@
-# When Ask refuses
+# When Ask declines
 
-If ZLens cannot answer a question safely, it does not guess. It runs no
-query and tells you why. A refusal with a clear reason is a correct answer:
+When the data cannot answer a question, Ask declines. It runs no query
+and tells you why. A decline with a clear reason is a correct answer:
 it means the data or the definitions you need are not in the project yet.
 
 {{ clip("ask-refusal") }}
