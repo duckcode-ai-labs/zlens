@@ -1,5 +1,6 @@
 import type { DatabaseConnector, ConnectionConfig, TableInfo, ColumnInfo } from '../connector.js';
-import type { QueryResult, ColumnMeta, ColumnType, Row } from '../result-types.js';
+import type { QueryExecutionOptions, QueryResult, ColumnMeta, ColumnType, Row } from '../result-types.js';
+import { boundedResult, withDeadline } from './shared.js';
 
 interface DatabricksStatementResponse {
   statement_id?: string;
@@ -65,70 +66,96 @@ export class DatabricksConnector implements DatabaseConnector {
     }
   }
 
-  async execute(sql: string, params?: unknown[]): Promise<QueryResult> {
+  async execute(sql: string, params?: unknown[], options: QueryExecutionOptions = {}): Promise<QueryResult> {
     if (!this.baseUrl || !this.token || !this.warehouseId) {
       throw new Error('Databricks connector not connected. Call connect() first.');
     }
+    const baseUrl = this.baseUrl;
+    const token = this.token;
     // `?` placeholders become the Statement Execution API's named parameters: values never enter the text.
     const bound = params && params.length > 0 ? databricksNamedParameters(sql, params) : { statement: sql, parameters: undefined };
 
     const startTime = performance.now();
-    const response = await fetch(`${this.baseUrl}/api/2.0/sql/statements`, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${this.token}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        statement: bound.statement,
-        ...(bound.parameters ? { parameters: bound.parameters } : {}),
-        warehouse_id: this.warehouseId,
-        catalog: this.catalog,
-        schema: this.schema,
-        format: 'JSON_ARRAY',
-        disposition: 'INLINE',
-        wait_timeout: this.waitTimeout,
-        byte_limit: this.byteLimit,
-      }),
-    });
-
-    if (!response.ok) {
-      throw new Error(`Databricks query failed: ${await response.text()}`);
-    }
-
-    let payload = await response.json() as DatabricksStatementResponse;
-    while (payload.status?.state === 'PENDING' || payload.status?.state === 'RUNNING') {
-      await delay(500);
-      const poll = await fetch(`${this.baseUrl}/api/2.0/sql/statements/${payload.statement_id}`, {
-        headers: { Authorization: `Bearer ${this.token}` },
-      });
-      if (!poll.ok) {
-        throw new Error(`Databricks polling failed: ${await poll.text()}`);
-      }
-      payload = await poll.json() as DatabricksStatementResponse;
-    }
-
-    if (payload.status?.error?.message) {
-      throw new Error(`Databricks query failed: ${payload.status.error.message}`);
-    }
-    if (payload.status?.state && payload.status.state !== 'SUCCEEDED') {
-      throw new Error(`Databricks query did not complete. Final state: ${payload.status.state}.`);
-    }
-
-    const columns: ColumnMeta[] = (payload.manifest?.schema?.columns ?? []).map((column) => ({
-      name: column.name,
-      type: mapWarehouseType(column.type_text ?? column.type_name ?? ''),
-      driverType: column.type_text ?? column.type_name ?? '',
-    }));
-    const dataArray = await this.collectRowsFromChunks(payload);
-    const rows = dataArray.map((row) => Object.fromEntries(columns.map((column, index) => [column.name, row[index]])) as Row);
-
-    return {
-      columns,
-      rows,
-      rowCount: rows.length,
-      executionTimeMs: performance.now() - startTime,
+    const controller = new AbortController();
+    let stopped = false;
+    // The statement while it is still pending or running on the warehouse: the one a deadline or cancel stops.
+    let runningId: string | undefined;
+    const cancel = () => {
+      stopped = true;
+      controller.abort();
+      return runningId ? cancelDatabricksStatement(baseUrl, token, runningId) : undefined;
     };
+
+    return withDeadline('Databricks', options, async () => {
+      // Not aborted with the others: the answer carries the statement's id, which a cancel needs.
+      const response = await fetch(`${baseUrl}/api/2.0/sql/statements`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          statement: bound.statement,
+          ...(bound.parameters ? { parameters: bound.parameters } : {}),
+          warehouse_id: this.warehouseId,
+          catalog: this.catalog,
+          schema: this.schema,
+          format: 'JSON_ARRAY',
+          disposition: 'INLINE',
+          wait_timeout: databricksWaitTimeout(this.waitTimeout ?? '50s', options.deadlineMs),
+          // A statement still running when the wait ends keeps running and comes back with its id, to poll or cancel.
+          on_wait_timeout: 'CONTINUE',
+          byte_limit: this.byteLimit,
+          // One row more than the cap proves a cut.
+          ...(options.maxRows !== undefined ? { row_limit: Math.max(0, options.maxRows) + 1 } : {}),
+        }),
+      });
+
+      if (!response.ok) {
+        throw new Error(`Databricks query failed: ${await response.text()}`);
+      }
+
+      let payload = await response.json() as DatabricksStatementResponse;
+      const statementId = payload.statement_id;
+      runningId = isRunning(payload) ? statementId : undefined;
+      if (stopped) {
+        // The deadline or cancel came while the first answer was on its way: stop the statement now that its id is known.
+        if (runningId) await cancelDatabricksStatement(baseUrl, token, runningId);
+        throw new Error('Databricks query was stopped.');
+      }
+      while (isRunning(payload)) {
+        if (!statementId) throw new Error('Databricks did not return a statement id to poll.');
+        await delay(500);
+        if (stopped) throw new Error('Databricks query was stopped.');
+        const poll = await fetch(`${baseUrl}/api/2.0/sql/statements/${encodeURIComponent(statementId)}`, {
+          headers: { Authorization: `Bearer ${token}` },
+          signal: controller.signal,
+        });
+        if (!poll.ok) {
+          throw new Error(`Databricks polling failed: ${await poll.text()}`);
+        }
+        payload = await poll.json() as DatabricksStatementResponse;
+        runningId = isRunning(payload) ? statementId : undefined;
+      }
+
+      if (payload.status?.error?.message) {
+        throw new Error(`Databricks query failed: ${payload.status.error.message}`);
+      }
+      if (payload.status?.state && payload.status.state !== 'SUCCEEDED') {
+        throw new Error(`Databricks query did not complete. Final state: ${payload.status.state}.`);
+      }
+
+      const columns: ColumnMeta[] = (payload.manifest?.schema?.columns ?? []).map((column) => ({
+        name: column.name,
+        type: mapWarehouseType(column.type_text ?? column.type_name ?? ''),
+        driverType: column.type_text ?? column.type_name ?? '',
+      }));
+      const dataArray = await this.collectRowsFromChunks(payload, options.maxRows, controller.signal);
+      const rows = dataArray.map((row) => Object.fromEntries(columns.map((column, index) => [column.name, row[index]])) as Row);
+
+      // The cap applied again here, with Databricks' own report of a cut (`row_limit` or `byte_limit`).
+      return boundedResult(columns, rows, startTime, options, payload.manifest?.truncated ? { truncated: true } : {});
+    }, cancel);
   }
 
   async disconnect(): Promise<void> {
@@ -187,18 +214,20 @@ export class DatabricksConnector implements DatabaseConnector {
     }));
   }
 
-  private async collectRowsFromChunks(payload: DatabricksStatementResponse): Promise<unknown[][]> {
+  private async collectRowsFromChunks(payload: DatabricksStatementResponse, maxRows: number | undefined, signal: AbortSignal): Promise<unknown[][]> {
     const rows = [...extractDataArray(payload)];
     let nextChunk = extractNextChunkLink(payload);
     const seen = new Set<string>();
 
     while (nextChunk) {
+      // Enough rows to answer and prove the cut: read no more chunks.
+      if (maxRows !== undefined && rows.length > maxRows) break;
       if (seen.has(nextChunk)) {
         throw new Error(`Databricks returned a repeated result chunk link: ${nextChunk}`);
       }
       seen.add(nextChunk);
 
-      const chunk = await this.fetchChunk(nextChunk);
+      const chunk = await this.fetchChunk(nextChunk, signal);
       rows.push(...extractDataArray(chunk));
       nextChunk = extractNextChunkLink(chunk);
     }
@@ -212,7 +241,7 @@ export class DatabricksConnector implements DatabaseConnector {
     return rows;
   }
 
-  private async fetchChunk(internalLink: string): Promise<DatabricksStatementResponse> {
+  private async fetchChunk(internalLink: string, signal: AbortSignal): Promise<DatabricksStatementResponse> {
     if (!this.baseUrl || !this.token) {
       throw new Error('Databricks connector not connected. Call connect() first.');
     }
@@ -222,6 +251,7 @@ export class DatabricksConnector implements DatabaseConnector {
       : `${this.baseUrl}${internalLink.startsWith('/') ? internalLink : `/${internalLink}`}`;
     const response = await fetch(url, {
       headers: { Authorization: `Bearer ${this.token}` },
+      signal,
     });
     if (!response.ok) {
       throw new Error(`Databricks chunk fetch failed: ${await response.text()}`);
@@ -351,4 +381,31 @@ export function databricksNamedParameters(sql: string, params: unknown[]): { sta
 
 function delay(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function isRunning(payload: DatabricksStatementResponse): boolean {
+  return payload.status?.state === 'PENDING' || payload.status?.state === 'RUNNING';
+}
+
+/**
+ * The statement API's wait for a first answer (`wait_timeout`: 0, or 5 to 50 seconds), never past the caller's
+ * deadline, so the statement's id comes back in time to stop it there. Under 5 seconds left: no wait (`0s`).
+ */
+export function databricksWaitTimeout(configured: string, deadlineMs?: number): string {
+  if (deadlineMs === undefined || !Number.isFinite(deadlineMs)) return configured;
+  const match = /^(\d+)s$/.exec(configured.trim());
+  const seconds = Math.min(match ? Number(match[1]) : 50, 50, Math.floor(deadlineMs / 1000));
+  return seconds >= 5 ? `${seconds}s` : '0s';
+}
+
+/** Ask Databricks to stop a statement (best effort: the answer only says the request arrived). */
+async function cancelDatabricksStatement(baseUrl: string, token: string, statementId: string): Promise<void> {
+  try {
+    await fetch(`${baseUrl}/api/2.0/sql/statements/${encodeURIComponent(statementId)}/cancel`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}` },
+    });
+  } catch {
+    // The caller is released either way.
+  }
 }

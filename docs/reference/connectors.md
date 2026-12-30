@@ -23,13 +23,24 @@ every database driver. Configure connections in `dql.config.json` or in
 | SQLite | `sqlite` | Built in (read-only) | — |
 | Trino / Starburst | `trino` | Built in (HTTP) | Password (HTTPS only) or JWT / OAuth token |
 
-Every connector honours the same execution contract:
+Every connector honours the same execution contract (Databricks SQL: see the
+note below the list):
 
 - the caller's deadline and cancel stop the statement on the server, not only in ZLens;
 - results are capped at the requested row and byte limits, and a cut is reported as `truncated`;
 - calendar dates come back as the `YYYY-MM-DD` the warehouse holds, never shifted by the machine's time zone;
 - exact integers and decimals come back as numbers;
 - a failed sign-in never repeats the password.
+
+**Databricks SQL.** The driver uses the Statement Execution API. It sends the
+row limit as `row_limit` and checks it again on every result chunk it reads,
+and caps bytes in ZLens. The first request waits for an answer
+(`wait_timeout`) no longer than the deadline, polling stops at the deadline,
+and on a deadline or cancel ZLens asks Databricks to cancel the statement. A
+cancel that comes before Databricks has answered the first request is sent as
+soon as the statement's id arrives. Integers and decimals come back as text,
+not numbers. None of this has been tested against a live Databricks workspace
+yet: only unit tests with a stand-in API.
 
 ## Project-local driver install
 
