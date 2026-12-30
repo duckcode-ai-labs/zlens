@@ -79,40 +79,12 @@ RUN mkdir -p /out/workspace /out/home \
  && printf 'root:x:0:0:root:/root:/sbin/nologin\nnobody:x:65534:65534:nobody:/nonexistent:/sbin/nologin\nnonroot:x:65532:65532:nonroot:/home/nonroot:/sbin/nologin\nzlens:x:1000:1000:zlens:/home/zlens:/sbin/nologin\n' > /out/passwd \
  && printf 'root:x:0:\nnobody:x:65534:\nnonroot:x:65532:\nzlens:x:1000:\n' > /out/group
 
-# TEMPORARY: Debian's fixed C library for the Snowflake app image, until distroless ships it.
-# The distroless image below carries libc6 2.41-12+deb13u5, which has one fixable high CVE
-# (CVE-2026-136270: a setuid program can be handed an unchecked OUTPUT_CHARSET), so the release scan
-# fails. Debian fixed it in 2.41-12+deb13u6 (trixie-security, DSA-6693-1, 7 Dec 2026). This stage
-# downloads exactly that version, checks the .deb's SHA256 against apt's index, which apt verified with
-# Debian's signing keys, and unpacks it with its dpkg record.
-# The .deb has the same files as the base image's libc6 layer.
-# Remove this stage and its COPY in snowflake-app when gcr.io/distroless/nodejs24-debian13:latest carries
-# libc6 2.41-12+deb13u6 or newer, and pin that digest instead. If apt can no longer find this version
-# (Debian published a newer one), check distroless first.
-FROM node:${NODE_VERSION}-trixie-slim AS snowflake-libc6
-ARG LIBC6_VERSION=2.41-12+deb13u6
-# /tmp: apt downloads as its own unprivileged user (_apt), which can write there.
-WORKDIR /tmp
-RUN apt-get update \
- && apt-get download "libc6=${LIBC6_VERSION}" \
- && deb="$(ls libc6_*.deb)" \
- && sha="$(apt-cache show "libc6=${LIBC6_VERSION}" | sed -n 's/^SHA256: //p' | head -n 1)" \
- && test -n "$sha" && echo "$sha  $deb" | sha256sum -c - \
- && dpkg-deb -x "$deb" /out \
- && dpkg-deb -e "$deb" control \
- && mkdir -p /out/var/lib/dpkg/status.d \
- && cp control/control /out/var/lib/dpkg/status.d/libc6 \
- && cp control/md5sums /out/var/lib/dpkg/status.d/libc6.md5sums \
- && rm -rf /var/lib/apt/lists/*
-
 # gcr.io/distroless/nodejs24-debian13 (Debian 13, as the builder), pinned; Dependabot proposes new digests.
-FROM gcr.io/distroless/nodejs24-debian13@sha256:302890bc76ea169db085dfc12110a0a054492d74a8bdf27a62519fbaa1274413 AS snowflake-app
+FROM gcr.io/distroless/nodejs24-debian13@sha256:51e7a46572a894c9c7be64145d557fc3f9ae167d52b86aa9dcf8daea99d06e55 AS snowflake-app
 ENV NODE_ENV=production \
     ZLENS_HOST=0.0.0.0 \
     ZLENS_CONNECTOR_PATH=/opt/zlens/drivers \
     HOME=/home/zlens
-# TEMPORARY (see the snowflake-libc6 stage): libc6 2.41-12+deb13u6 over the base image's 2.41-12+deb13u5.
-COPY --from=snowflake-libc6 /out/ /
 COPY --from=snowflake-files /out/passwd /etc/passwd
 COPY --from=snowflake-files /out/group /etc/group
 COPY --from=builder /tmp/deploy-cli /opt/dql
