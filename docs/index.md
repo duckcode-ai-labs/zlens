@@ -51,8 +51,9 @@ Everything is a file in your project, so it is reviewed in git like code. ZLens 
 - **Ask tries the most trusted source first**: a certified saved query, then the
   semantic layer, then SQL written by AI, which is marked for review and saved
   as a draft.
-- **When ZLens cannot answer safely, it says so**, and why, instead of
-  guessing.
+- **When the data cannot answer, ZLens declines** and says why.
+- **You can check a number against your old report** before you certify it.
+  See [Prove the numbers match](guides/migrate.md#prove-the-numbers-match).
 
 ## Packages
 

@@ -10,7 +10,8 @@
 <p align="center">
   Certified answers on your warehouse.<br>
   Every answer says what it is built on:<br>
-  a certified saved query, your semantic metrics, or SQL that AI wrote and someone still needs to review.
+  a certified saved query, your semantic metrics, or SQL that AI wrote and someone still needs to review.<br>
+  ZLens declines when the data cannot answer, and you can check its numbers against your old report.
 </p>
 
 <p align="center">
@@ -62,7 +63,7 @@ labels what it used:
 | ◐ **From Metrics** | your semantic layer | Built from approved metrics and dimensions. Not certified. |
 | ○ **AI-generated** | SQL written by AI | Grounded in your schema and checked before it runs. Save it, and it waits as a draft until someone reviews and certifies it. |
 
-If none of these can answer safely, Ask refuses and says why. It never dresses
+When the data cannot answer, Ask declines and says why. It never dresses
 an unreviewed number up as a trusted one.
 
 - **dbt stays the source of truth.** ZLens reads your manifest, semantic
@@ -264,11 +265,11 @@ New here? Watch **Start here**, then **Quick Start**. The [Video tutorials](http
 
 | Playlist | What it covers |
 |---|---|
-| [Start here](https://youtu.be/nsyLc4UfKxo) | The whole idea in 90 seconds: certified answers, AI answers you can review, refusals instead of guesses. |
+| [Start here](https://youtu.be/nsyLc4UfKxo) | The whole idea in 90 seconds: certified answers, AI answers you can review, and a decline when the data cannot answer. |
 | [Quick Start](https://www.youtube.com/playlist?list=PLOQWt259Y25k) | Install, Guided Setup, your first question with a trust label, then your own data, with or without dbt. |
 | [Notebooks](https://www.youtube.com/playlist?list=PLUdJRzKhNIRA) | SQL, charts, inputs and AI in one file you share, review in git and save as a saved query. |
 | [Blocks and certification](https://www.youtube.com/playlist?list=PLRvLK1Q_JFQA) | Saved queries your team can trust: import your SQL, add tests, then certify, change or retire. |
-| [Ask and trust](https://www.youtube.com/playlist?list=PLahuj-J7h3TY) | How Ask picks a source, what each label means, and when it refuses. |
+| [Ask and trust](https://www.youtube.com/playlist?list=PLahuj-J7h3TY) | How Ask picks a source, what each label means, and when it declines. |
 | [Semantic layer](https://www.youtube.com/playlist?list=PLXjz0fV3orFg) | Define a metric once so every answer computes it the same way, and certify how tables join. (These videos use the older label "Governed"; it is now "From Metrics".) |
 | [Lineage](https://www.youtube.com/playlist?list=PLJIc5kBRmBLs) | Trace a number to its source, and see what a change will break before you make it. |
 | [Share and review with git](https://www.youtube.com/playlist?list=PLZGwS382JLAs) | Review data work like code: see what changed, share a review branch and pull request, get updates. |

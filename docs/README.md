@@ -18,7 +18,7 @@ same pages are plain Markdown here.
 
 - [Ask a question](./ask/index.md)
 - [Answers that need review](./ask/needs-review.md)
-- [When Ask refuses](./ask/refusals.md)
+- [When Ask declines](./ask/refusals.md)
 - [How Ask answered](./ask/how-it-answered.md)
 - [Cite your team's documents](./ask/team-documents.md)
 
